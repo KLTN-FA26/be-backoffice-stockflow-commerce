@@ -326,6 +326,38 @@ class ShortageCardExecutionIntegrationTest {
         assertThat(onBehalf(held.orderId(), "CLOSE_REMAINDER")).isZero();
     }
 
+    @Test
+    @DisplayName("ship part on a LATER batch (order already Partially Fulfilled): close-rest is refused until the "
+            + "warehouse has completed the check, whatever the order's status says; then it closes (UNH-CR-1129)")
+    void closeRestWaitsForTheWarehouseCheckEvenWhenTheOrderAlreadyReadsPartiallyFulfilled() throws Exception {
+        Held held = orderHeldForOneMissingCarton();
+        UUID cardId = cardChosen(held.orderId(), "SHIP_PART_CLOSE_REST");
+        String closeRest = "{\"reasonCode\":\"OUT_OF_STOCK\"}";
+        as(sales(), "SALES_STAFF", post(execute(held.orderId(), cardId, "ship-part"))
+                .contentType("application/json").content("{\"version\":" + version(cardId) + "}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.partialCheckDone").value(false));
+        // As the later batch of an order whose first batch was already checked in part: the status says Partially
+        // Fulfilled before this batch's check is done.
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.customer_order SET status = 'PARTIALLY_FULFILLED' "
+                + "WHERE id = ?", held.orderId()));
+
+        as(sales(), "SALES_STAFF", post(execute(held.orderId(), cardId, "close-rest"))
+                .contentType("application/json").content(closeRest))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SHORTAGE_CARD_STATE_CONFLICT"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("Kho chưa kiểm xong")));
+        assertThat(card(cardId)).containsEntry("status", "ANSWERED");
+        assertThat(orders.findById(held.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+
+        checkInPart(held.task());
+        Await.until("Sales told to close the rest", ASYNC, () -> notified(sales(), cardId, "CLOSE_REST_DUE"));
+        assertThat(jdbc.queryForObject("SELECT partial_check_completed_at IS NOT NULL FROM ordering.shortage_card "
+                + "WHERE id = ?", Boolean.class, cardId)).isTrue();
+        as(sales(), "SALES_STAFF", post(execute(held.orderId(), cardId, "close-rest"))
+                .contentType("application/json").content(closeRest))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("EXECUTED"));
+    }
+
     /** The picker picks every open line, completes picking, checks and labels the cartons, completes in part. */
     private void checkInPart(UUID task) throws Exception {
         tx.executeWithoutResult(st -> jdbc.update("""

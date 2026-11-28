@@ -332,10 +332,11 @@ public class ShortageCardService implements ShortageCards {
     /**
      * The warehouse completed the partial check of an order whose live card's "ship part, close the rest" Sales started
      * (17 §4.14 step 58): whoever looks after the customer is told to close the rest now ({@code CLOSE_REST_DUE}). Called
-     * by the order's own step that records the partial check, under its lock; nothing for an order without such a card.
+     * by the order's own step that records the partial check, under its lock; nothing for an order without such a card. The
+     * card records that the check is done (UNH-CR-1129), once; a repeat tells nobody again.
      */
     public void partialCheckCompleted(UUID orderId) {
-        List<ShortageCard> started = cards.liveOf(orderId).stream()
+        List<ShortageCard> started = cards.liveForUpdate(orderId).stream()
                 .filter(c -> c.chosenOption() == ShortageOption.SHIP_PART_CLOSE_REST && c.executionStartedAt() != null)
                 .toList();
         if (started.isEmpty()) {
@@ -343,7 +344,12 @@ public class ShortageCardService implements ShortageCards {
         }
         Instant now = clock.instant();
         Order order = orders.findById(new OrderId(orderId)).orElse(null);
-        started.forEach(card -> announce(card, order, "CLOSE_REST_DUE", now));
+        // UNH-CR-1129: the card remembers it - "close the rest" is refused until then, whatever the order's status was.
+        for (ShortageCard card : started) {
+            if (card.partialCheckCompleted(now)) {
+                announce(cards.save(card), order, "CLOSE_REST_DUE", now);
+            }
+        }
     }
 
     // ---- drawing the card ---------------------------------------------------------------------------------------------
@@ -521,7 +527,8 @@ public class ShortageCardService implements ShortageCards {
                 c.missingCartons(), c.lines().stream().map(ShortageCardService::toLine).toList(), c.options(),
                 c.salesNote(), c.sentAt(),
                 c.chosenOption() == null ? null : new Chosen(c.chosenOption(), c.chosenAt(), c.customerNote()),
-                c.executedAt(), c.executionStartedAt() != null, c.endedReason(), c.chatMessageId());
+                c.executedAt(), c.executionStartedAt() != null, c.partialCheckCompletedAt() != null, c.endedReason(),
+                c.chatMessageId());
     }
 
     private StaffCard staffView(ShortageCard c, Order order) {
