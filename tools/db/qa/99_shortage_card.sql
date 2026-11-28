@@ -193,4 +193,8 @@ SELECT pg_temp.expect_fail('SC39 a line of a card that does not exist', $q$
 SELECT pg_temp.expect_true('SC40 chat.message accepts the SHORTAGE_CHOICE card kind', EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'ck_message_card_kind'
        AND pg_get_constraintdef(oid) LIKE '%SHORTAGE_CHOICE%' AND pg_get_constraintdef(oid) LIKE '%SAMPLE_APPROVAL%'));
+
+-- UNH-CR-1129: the partial check is done only on a card whose execution started.
+SELECT pg_temp.expect_fail('SC41 a partial check done on a card whose execution never started', $q$
+    UPDATE ordering.shortage_card SET partial_check_completed_at = NOW() WHERE id = md5('qa99:c3')::uuid $q$);
 ROLLBACK;

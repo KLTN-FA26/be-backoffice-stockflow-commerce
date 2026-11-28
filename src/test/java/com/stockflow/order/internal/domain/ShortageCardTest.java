@@ -105,6 +105,19 @@ class ShortageCardTest {
     }
 
     @Test
+    void thePartialCheckIsRecordedOnceAndOnlyAfterTheExecutionStarted() {
+        ShortageCard card = card();
+        card.choose(ShortageOption.SHIP_PART_CLOSE_REST, customerUser, null, NOW);
+        assertThat(card.partialCheckCompleted(NOW)).as("nothing to check before step 1").isFalse();
+        assertThat(card.partialCheckCompletedAt()).isNull();
+        card.startExecution(sales, NOW);
+        assertThat(card.partialCheckCompleted(NOW.plusSeconds(30))).isTrue();
+        assertThat(card.partialCheckCompletedAt()).isEqualTo(NOW.plusSeconds(30));
+        assertThat(card.partialCheckCompleted(NOW.plusSeconds(90))).as("recorded once").isFalse();
+        assertThat(card.partialCheckCompletedAt()).isEqualTo(NOW.plusSeconds(30));
+    }
+
+    @Test
     void aNewerCardSupersedesALiveOneAndNothingElse() {
         ShortageCard sent = card();
         UUID newer = UUID.randomUUID();

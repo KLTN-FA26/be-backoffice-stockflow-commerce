@@ -187,7 +187,9 @@ public class ShortageCardExecutionService {
     /**
      * Ship part, close the rest - step 2 (17 §4.14 step 58, §4.8 step 33): the remainder closure as the order's own
      * endpoint runs it (the labelled cartons not handed over stay and are delivered), with its fee rule; the closure marks
-     * the card EXECUTED. Only once step 1 was carried out.
+     * the card EXECUTED. Only once step 1 was carried out <b>and the warehouse completed the check of the cartons that can
+     * go</b> (owner decision UNH-CR-1129): until then the cartons of this batch still being checked would be closed with
+     * the rest.
      */
     public ShortageCards.Card closeRest(UUID orderId, UUID cardId, Long version, CancellationReasonCode reasonCode,
                                         String note, CancellationFee fee, UUID by) {
@@ -196,6 +198,13 @@ public class ShortageCardExecutionService {
         if (card.executionStartedAt() == null) {
             throw new BusinessException(ErrorCode.SHORTAGE_CARD_STATE_CONFLICT, ("Shortage card %s: ship the part first, "
                     + "then close the rest").formatted(cardId)).localized("refusal.shortage.closeRestNotStarted");
+        }
+        if (card.partialCheckCompletedAt() == null) {
+            // UNH-CR-1129: the cartons of this batch that can go are still being checked - closing the rest now would close
+            // them too. The order's own status cannot tell (a later batch of an order already PARTIALLY_FULFILLED).
+            throw new BusinessException(ErrorCode.SHORTAGE_CARD_STATE_CONFLICT, ("Shortage card %s: the warehouse has not "
+                    + "finished checking the cartons that can go - wait for it, then close the rest").formatted(cardId))
+                    .localized("refusal.shortage.closeRestWaitingCheck");
         }
         if (reasonCode == null) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "reasonCode is required");

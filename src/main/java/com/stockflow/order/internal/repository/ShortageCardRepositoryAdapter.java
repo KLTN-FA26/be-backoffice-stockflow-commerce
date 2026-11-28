@@ -43,7 +43,7 @@ class ShortageCardRepositoryAdapter implements ShortageCardRepository {
             c.id, c.code, c.order_id, c.delivery_batch_id, c.customer_id, c.status, CAST(c.amounts AS TEXT),
             c.expected_delivery_date, c.expected_date_source, c.sales_note, c.sent_by, c.sent_at, c.chosen_option,
             c.chosen_by, c.chosen_at, c.customer_note, c.execution_started_at, c.executed_by, c.executed_at,
-            c.ended_reason, c.superseded_by, c.chat_message_id, c.version""";
+            c.ended_reason, c.superseded_by, c.chat_message_id, c.version, c.partial_check_completed_at""";
 
     private final EntityManager entityManager;
     private final ObjectMapper json;
@@ -76,6 +76,7 @@ class ShortageCardRepositoryAdapter implements ShortageCardRepository {
                                chosen_at = CAST(:chosenAt AS TIMESTAMPTZ),
                                customer_note = CAST(:customerNote AS VARCHAR),
                                execution_started_at = CAST(:executionStartedAt AS TIMESTAMPTZ),
+                               partial_check_completed_at = CAST(:partialCheckCompletedAt AS TIMESTAMPTZ),
                                executed_by = CAST(:executedBy AS UUID),
                                executed_at = CAST(:executedAt AS TIMESTAMPTZ),
                                ended_reason = CAST(:endedReason AS VARCHAR),
@@ -87,6 +88,7 @@ class ShortageCardRepositoryAdapter implements ShortageCardRepository {
                 .setParameter("chosenBy", card.chosenBy()).setParameter("chosenAt", timestamp(card.chosenAt()))
                 .setParameter("customerNote", card.customerNote())
                 .setParameter("executionStartedAt", timestamp(card.executionStartedAt()))
+                .setParameter("partialCheckCompletedAt", timestamp(card.partialCheckCompletedAt()))
                 .setParameter("executedBy", card.executedBy()).setParameter("executedAt", timestamp(card.executedAt()))
                 .setParameter("endedReason", card.endedReason() == null ? null : card.endedReason().name())
                 .setParameter("supersededBy", card.supersededBy())
@@ -203,7 +205,7 @@ class ShortageCardRepositoryAdapter implements ShortageCardRepository {
                 read((String) r[6]), date(r[7]),
                 r[8] == null ? null : ShortageCard.DateSource.valueOf((String) r[8]), (String) r[9], (UUID) r[10],
                 instant(r[11]), r[12] == null ? null : ShortageOption.valueOf((String) r[12]), (UUID) r[13],
-                instant(r[14]), (String) r[15], instant(r[16]), (UUID) r[17], instant(r[18]),
+                instant(r[14]), (String) r[15], instant(r[16]), instant(r[23]), (UUID) r[17], instant(r[18]),
                 r[19] == null ? null : ShortageCardEnd.valueOf((String) r[19]), (UUID) r[20], (UUID) r[21],
                 ((Number) r[22]).longValue())).toList();
     }
