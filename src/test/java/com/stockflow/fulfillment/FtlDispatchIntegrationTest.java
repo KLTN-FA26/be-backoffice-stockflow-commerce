@@ -4406,6 +4406,17 @@ class FtlDispatchIntegrationTest {
         sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"), cancelKeeping(4_000_000)))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_INVALID_TRANSITION"));
+        // FB-DF-1128 (D50): the fee kept for goods already made names who bears it, Sales' choice with no default -
+        // asked before anything about the case is read, so a fee without a bearer (or a bearer without a fee) is a 400
+        // on both forms of the cancellation, whatever state the case is in.
+        String feeWithoutBearer = cancelKeeping(4_000_000).replace(",\"feeBearer\":\"CUSTOMER\"", "");
+        sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"), feeWithoutBearer))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        sales(body(post(failures(orderId) + "/cancellation"), feeWithoutBearer))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"),
+                "{\"note\":\"Khách không nhận lại hàng\",\"feeBearer\":\"COMPANY\"}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
         sales(body(post(failures(orderId) + "/cancellation"), "{\"note\":\"Khách không nhận lại hàng\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_INVALID_TRANSITION"));
