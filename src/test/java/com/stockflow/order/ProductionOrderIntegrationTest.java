@@ -751,6 +751,35 @@ class ProductionOrderIntegrationTest {
     }
 
     @Test
+    @DisplayName("UNH-R2-1129: a sent production order makes fewer cartons when a shortage card dropped some - written to "
+            + "the line, the slip as sent untouched; one left with no carton is cancelled by the caller, never emptied")
+    void aSentProductionOrderMakesFewerCartonsAfterAShortageCardDroppedSome() {
+        UUID orderId = confirmedOrder();
+        choose(orderId, a);
+        UUID line = lineOf(orderId);
+        ProductionOrder sent = sent(drawUp(orderId, 1));
+        int before = jdbc.queryForObject("SELECT cartons FROM ordering.production_order_line WHERE production_order_id = ?",
+                Integer.class, sent.id());
+
+        ProductionOrder lowered = productionOrders.reduceCartons(sent.id(), Map.of(line, 2));
+
+        assertThat(lowered.status()).isEqualTo(ProductionOrderStatus.SENT);
+        assertThat(jdbc.queryForObject("SELECT cartons FROM ordering.production_order_line WHERE production_order_id = ?",
+                Integer.class, sent.id())).as("exactly the dropped cartons less").isEqualTo(before - 2);
+        assertThat(slips(sent.id())).as("the slip as sent is kept as it was").isEqualTo(1);
+        assertThatThrownBy(() -> productionOrders.reduceCartons(sent.id(), Map.of(line, before - 2)))
+                .as("nothing left: cancel it instead").extracting(ProductionOrderIntegrationTest::code)
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThatThrownBy(() -> productionOrders.reduceCartons(sent.id(), Map.of(line, before)))
+                .as("more than it still makes").extracting(ProductionOrderIntegrationTest::code)
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        productionOrders.cancel(sent.id(), lowered.version(), "Khách giảm hết số thùng", coordinator);
+        assertThatThrownBy(() -> productionOrders.reduceCartons(sent.id(), Map.of(line, 1)))
+                .as("cancelled: not lowered").extracting(ProductionOrderIntegrationTest::code)
+                .isEqualTo(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID);
+    }
+
+    @Test
     @DisplayName("BR-23 rewritten: the coordinator who drew a production order up sends it - no second person")
     void theDrawerSendsTheirOwnOrder() {
         UUID orderId = confirmedOrder();
@@ -976,7 +1005,11 @@ class ProductionOrderIntegrationTest {
                 .hasMessageContaining("does not change");
         assertThatThrownBy(() -> sql("DELETE FROM ordering.production_order WHERE id = ?", draft.id()))
                 .isInstanceOf(DataAccessException.class).hasMessageContaining("production orders are kept");
-        assertThatThrownBy(() -> sql("UPDATE ordering.production_order_line SET cartons = 1 "
+        assertThatThrownBy(() -> sql("UPDATE ordering.production_order_line SET packing_requirements = 'one more' "
+                + "WHERE production_order_id = ?", sentOne.id())).isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("lines are not edited");
+        // UNH-R2-1129: the one change a sent line lets through is fewer cartons - never more.
+        assertThatThrownBy(() -> sql("UPDATE ordering.production_order_line SET cartons = cartons + 1 "
                 + "WHERE production_order_id = ?", sentOne.id())).isInstanceOf(DataAccessException.class)
                 .hasMessageContaining("lines are not edited");
 

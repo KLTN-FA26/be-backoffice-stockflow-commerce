@@ -2,6 +2,7 @@ package com.stockflow.notification.internal.service;
 
 import com.stockflow.common.logging.LogSafe;
 import com.stockflow.contracts.ShortageCardChanged;
+import com.stockflow.contracts.ShortageProductionOrdersAffected;
 import com.stockflow.notification.api.Inbox;
 import com.stockflow.notification.api.InboxMessage;
 import com.stockflow.notification.api.InboxSeverity;
@@ -32,6 +33,9 @@ import java.util.UUID;
  *       to make the batch's missing cartons;</li>
  *   <li>the partial check of a "ship part" is done ({@code CLOSE_REST_DUE}) - whoever looks after the customer, to close
  *       the rest.</li>
+ *   <li>"Giảm số thùng" dropped cartons that production orders were making (UNH-R2-1129,
+ *       {@link ShortageProductionOrdersAffected}) - those who draw up production orders ({@value #PRODUCTION_AUDIENCE}): the
+ *       orders before mass printing now make less (tell the producer), the ones already in production are theirs to decide.</li>
  * </ul>
  * Sending a card is the customer's notice (the chat's, like any card); a card ending, replaced or carried out as "ship
  * part" at the closure, tells nobody here.
@@ -97,6 +101,36 @@ class ShortageCardNotificationListener {
                     executed(event, "inbox.shortage.executed.body"));
         }
         log.info("Shortage card {} carried out ({}): {} newly told", event.cardId(), event.chosenOption(), told);
+    }
+
+    /** Dropped cartons that production orders were making: the coordinators are told what changed and what is theirs. */
+    @ApplicationModuleListener
+    public void on(ShortageProductionOrdersAffected event) {
+        ResourceBundle texts = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"));
+        String number = LogSafe.text(event.orderNumber());
+        String link = "/admin/orders/" + event.orderId() + "#shortage";
+        List<UUID> coordinators = holders(PRODUCTION_AUDIENCE, event.shippingWarehouseId());
+        int told = 0;
+        if (!event.loweredCodes().isEmpty()) {
+            told += inbox.post(coordinators, poNotice(texts, "lowered", event, number, link,
+                    String.join(", ", event.loweredCodes())));
+        }
+        if (!event.decideCodes().isEmpty()) {
+            told += inbox.post(coordinators, poNotice(texts, "decide", event, number, link,
+                    String.join(", ", event.decideCodes())));
+        }
+        log.info("Shortage card {}: {} production order(s) lowered, {} to decide - {} newly told", event.cardId(),
+                event.loweredCodes().size(), event.decideCodes().size(), told);
+    }
+
+    private static InboxMessage poNotice(ResourceBundle texts, String kind, ShortageProductionOrdersAffected event,
+                                         String number, String link, String codes) {
+        String prefix = "inbox.shortage.po." + kind;
+        return new InboxMessage(CATEGORY, InboxSeverity.INFO,
+                cut(texts.getString(prefix + ".title").formatted(number), InboxMessage.TITLE_MAX),
+                cut(texts.getString(prefix + ".body").formatted(number, LogSafe.text(event.cardCode()),
+                        event.droppedCartons(), LogSafe.text(codes)), InboxMessage.BODY_MAX),
+                link, SOURCE_TYPE, event.orderId().toString(), "shortage:" + event.cardId() + ":PO_" + kind);
     }
 
     private void closeRestDue(ShortageCardChanged event) {

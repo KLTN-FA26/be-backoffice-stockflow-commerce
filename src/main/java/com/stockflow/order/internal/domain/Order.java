@@ -1943,6 +1943,20 @@ public final class Order extends AggregateRoot {
     }
 
     /**
+     * Whether dropping {@code units} would leave the order with nothing to deliver while nothing was ever handed over
+     * (UNH-R1-1129): the case {@link #dropShortCartons} refuses - the caller then cancels the order instead.
+     *
+     * @param units per order line, the units of the cartons dropped
+     */
+    public boolean dropLeavesNothingAndNothingWentOut(Map<UUID, Integer> units) {
+        int dropping = 0;
+        for (OrderLine line : lines) {
+            dropping += units.getOrDefault(line.id(), 0);
+        }
+        return dropping > 0 && shipments.isEmpty() && outstandingUnits() == dropping;
+    }
+
+    /**
      * "Giảm số thùng" carried out (kltn-docs 17 §4.14 step 58, D45; 15 §4.6 step 19): the missing cartons of the batch
      * being shipped come off the order - {@code units} per line, closed as a closure of the rest closes units
      * ({@link OrderLine#closeUnits}, the last units of the line on its cumulative scale), so the value is the arithmetic

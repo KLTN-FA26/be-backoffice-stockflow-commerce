@@ -431,6 +431,23 @@ public class ProductionOrderService {
     }
 
     /**
+     * "Giảm số thùng" dropped cartons this production order was making (17 §4.14 step 58, UNH-R2-1129): before mass
+     * printing it makes exactly that much less. Called inside the card's transaction, under the sales order's lock
+     * ({@code ShortageProductionOrders}); a production order left with no line is cancelled by the caller instead.
+     *
+     * @param drops cartons to take off, per order line
+     */
+    @Auditable(action = AuditAction.UPDATE, resourceType = "production-order", resourceId = "#id")
+    public ProductionOrder reduceCartons(UUID id, Map<UUID, Integer> drops) {
+        lockOrderOf(id);
+        ProductionOrder production = productionOrders.findByIdForUpdate(id)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No production order with id " + id));
+        production.reduceCartons(drops);
+        log.info("Production order {}: cartons lowered for a shortage card", production.code());
+        return productionOrders.save(production);
+    }
+
+    /**
      * Closed after mass printing started, short or before anything came, with a reason (BR-06), while no goods receipt
      * against it is a draft (03 edge cases). Its producer is told to stop (4A-3).
      *

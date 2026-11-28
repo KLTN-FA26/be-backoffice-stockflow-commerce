@@ -94,6 +94,7 @@ public class ShortageCardExecutionService {
     private final DeliveryBatchService batches;
     private final ObjectProvider<ShortPickLines> shortLines;
     private final SalesContractRepository contracts;
+    private final ShortageProductionOrders productionOrders;
     private final OrderEventPublisher events;
     private final Clock clock;
 
@@ -101,7 +102,7 @@ public class ShortageCardExecutionService {
                                  ShortageCardService shortageCards, OrderServiceImpl orderService,
                                  PartialShipments partialShipments, DeliveryBatchService batches,
                                  ObjectProvider<ShortPickLines> shortLines, SalesContractRepository contracts,
-                                 OrderEventPublisher events, Clock clock) {
+                                 ShortageProductionOrders productionOrders, OrderEventPublisher events, Clock clock) {
         this.orders = orders;
         this.cards = cards;
         this.shortageCards = shortageCards;
@@ -110,6 +111,7 @@ public class ShortageCardExecutionService {
         this.batches = batches;
         this.shortLines = shortLines;
         this.contracts = contracts;
+        this.productionOrders = productionOrders;
         this.events = events;
         this.clock = clock;
     }
@@ -281,17 +283,47 @@ public class ShortageCardExecutionService {
         int carried = batch.lines().stream().mapToInt(DeliveryBatch.Line::cartons).sum();
         boolean emptied = carried == card.missingCartons();
         String text = noteOf(card, note);
+        if (locked.order().dropLeavesNothingAndNothingWentOut(units)) {
+            // UNH-R1-1129: every carton of the only batch is gone and nothing was ever handed over - no rule of the docs ends
+            // an order by a reduction here, so the choice becomes what it comes to: the order is cancelled, no fee.
+            return cancelInsteadOfReducing(orderId, card, text, by);
+        }
         giveUpShortLines(orderId, by);
         orderService.dropShortCartons(orderId, card.id(), card.deliveryBatchId(), units, emptied, text, by);
         orderService.resolveHold(orderId, text, by, null);
         ShortageCards.Card done = executed(card, orderId, by);
+        Order order = orders.findById(new OrderId(orderId)).orElseThrow();
         if (emptied) {
             orderService.batchEmptied(orderId, text, by);
-            Order order = orders.findById(new OrderId(orderId)).orElseThrow();
             events.publish(new ShortageBatchEmptied(orderId, order.orderNumber().value(), card.deliveryBatchId(),
                     batch.seq(), card.code(), by));
+        } else {
+            // UNH-R2-1129: the production orders that were making the cartons dropped make less - or the coordinator decides.
+            productionOrders.follow(card, order.orderNumber().value(), order.shippingWarehouseId(), by);
         }
         return done;
+    }
+
+    /**
+     * "Giảm số thùng" chosen for every carton of an order's only batch, nothing handed over (UNH-R1-1129, owner decision
+     * 29/11): dropping them leaves an order with nothing to deliver and nothing delivered, which the docs' closure rules do
+     * not end (17 §4.8 step 33 closes the rest of goods that went). So it is the existing staff cancellation, reason
+     * {@code OUT_OF_STOCK}, with no fee: everything collected is refundable as for any cancellation (15 §4.6). The card
+     * is marked carried out first, inside the transaction, so the cancellation does not end it as "cancelled by another
+     * route"; a refused cancellation rolls both back.
+     */
+    private ShortageCards.Card cancelInsteadOfReducing(UUID orderId, ShortageCard card, String text, UUID by) {
+        String reason = text + ". " + ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"))
+                .getString("shortage.execution.reduceBecomesCancel");
+        giveUpShortLines(orderId, by);
+        Instant at = clock.instant();
+        card.executed(by, at);
+        ShortageCard saved = cards.save(card);
+        orderService.cancel(orderId, new CancelOrderCommand(CancellationReasonCode.OUT_OF_STOCK, reason, null, by));
+        shortageCards.announce(saved, orders.findById(new OrderId(orderId)).orElse(null), "EXECUTED", at);
+        log.info("Order {}: every carton of shortage card {} was dropped and nothing was handed over - cancelled, no fee",
+                orderId, card.code());
+        return shortageCards.card(card.id()).orElseThrow();
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------------------

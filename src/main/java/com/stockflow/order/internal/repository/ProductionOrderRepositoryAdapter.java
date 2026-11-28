@@ -242,17 +242,28 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
     }
 
     /**
-     * Lines are written with the draft and rewritten while it is one; afterwards only what was received moves (4A-5),
-     * which the database lets through ({@code check_production_order_line}).
+     * Lines are written with the draft and rewritten while it is one; afterwards what was received moves (4A-5) and,
+     * before mass printing, the cartons a shortage choice took off ({@code ProductionOrder#reduceCartons}, UNH-R2-1129;
+     * a line left with none is deleted) - which the database lets through ({@code check_production_order_line}).
      */
     private void writeLines(ProductionOrder order, boolean created) {
         if (!created && order.status() != ProductionOrderStatus.DRAFT) {
             for (ProductionOrder.Line line : order.lines()) {
                 entityManager.createNativeQuery("""
-                                UPDATE ordering.production_order_line SET received_cartons = :received
-                                 WHERE id = :id AND received_cartons <> :received""")
+                                UPDATE ordering.production_order_line SET received_cartons = :received,
+                                                                          cartons = :cartons
+                                 WHERE id = :id AND (received_cartons <> :received OR cartons <> :cartons)""")
                         .setParameter("received", line.receivedCartons())
+                        .setParameter("cartons", line.cartons())
                         .setParameter("id", line.id())
+                        .executeUpdate();
+            }
+            if (order.beforeMassPrinting() && !order.lines().isEmpty()) {
+                entityManager.createNativeQuery("""
+                                DELETE FROM ordering.production_order_line
+                                 WHERE production_order_id = :order AND id NOT IN (:kept)""")
+                        .setParameter("order", order.id())
+                        .setParameter("kept", order.lines().stream().map(ProductionOrder.Line::id).toList())
                         .executeUpdate();
             }
             return;
