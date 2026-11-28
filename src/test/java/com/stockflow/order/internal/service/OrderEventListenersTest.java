@@ -33,7 +33,8 @@ class OrderEventListenersTest {
 
         private final OrderRepository repository = mock(OrderRepository.class);
         private final InstallmentOrdersAdapter adapter = new InstallmentOrdersAdapter(repository,
-                mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.repository.OrderHistoryNotes.class));
+                mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.repository.OrderHistoryNotes.class),
+                mock(com.stockflow.order.internal.domain.ShortageCardRepository.class));
 
         @Test
         @DisplayName("a confirmed order reports whose it is, its status, its currency and that it may be held")

@@ -119,6 +119,7 @@ public class ShortageCardMessages {
         }
         payload.put("executedAt", card.executedAt() == null ? null : card.executedAt().toString());
         payload.put("executionStarted", card.executionStarted());
+        payload.put("partialCheckDone", card.partialCheckDone());
         payload.put("endedReason", card.endedReason() == null ? null : card.endedReason().name());
         return payload;
     }

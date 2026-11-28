@@ -292,23 +292,33 @@ class ShortageCardReduceIntegrationTest {
     }
 
     @Test
-    @DisplayName("D52 gap: the only batch emptied with nothing ever handed over would leave an order with nothing to "
-            + "deliver - no rule ends it so; refused, nothing changes")
-    void anOrderLeftWithNothingIsRefused() throws Exception {
+    @DisplayName("UNH-R1-1129: the only batch emptied with nothing ever handed over - the choice becomes a cancellation "
+            + "of the order, no fee, reason out of stock; what was collected is refundable; the card is carried out")
+    void anOrderLeftWithNothingIsCancelledWithNoFee() throws Exception {
         Held held = heldForOneMissingCarton(1, 1);
         UUID cardId = UUID.fromString(reduceChosen(held.orderId()).path("cardId").asText());
 
         as(sales(), "SALES_STAFF", post(reduce(held.orderId(), cardId)).contentType("application/json")
                 .content("{\"version\":" + version(cardId) + "}"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("SHORTAGE_OPTION_NOT_AVAILABLE"));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("EXECUTED"));
 
-        assertThat(jdbc.queryForObject("SELECT status FROM ordering.shortage_card WHERE id = ?", String.class, cardId))
-                .isEqualTo("ANSWERED");
+        assertThat(orders.findById(held.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.CANCELLED);
+        assertThat(jdbc.queryForMap("SELECT status, ended_reason FROM ordering.shortage_card WHERE id = ?", cardId))
+                .as("carried out, not ended as 'cancelled by another route'").containsEntry("status", "EXECUTED")
+                .containsEntry("ended_reason", null);
+        assertThat(jdbc.queryForObject("SELECT cancellation_reason_code FROM ordering.customer_order WHERE id = ?",
+                String.class, held.orderId())).isEqualTo("OUT_OF_STOCK");
+        assertThat(jdbc.queryForObject("SELECT cancellation_fee_amount FROM ordering.customer_order WHERE id = ?",
+                BigDecimal.class, held.orderId())).as("no fee").isNull();
+        Map<String, Object> settlement = jdbc.queryForMap("SELECT kind, fee_amount, refundable_amount, collected_amount "
+                + "FROM payment.order_settlement WHERE order_id = ?", held.orderId());
+        assertThat(settlement).containsEntry("kind", "ORDER_CANCELLED");
+        assertThat((BigDecimal) settlement.get("fee_amount")).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat((BigDecimal) settlement.get("refundable_amount")).as("everything collected goes back")
+                .isEqualByComparingTo((BigDecimal) settlement.get("collected_amount"));
         assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.pick_line WHERE id = ?", String.class,
-                held.shortLine())).isEqualTo("SHORT");
-        assertThat(orders.findById(held.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
+                held.shortLine())).isEqualTo("CANCELLED");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.order_settlement WHERE source_id = ?", Long.class,
-                cardId)).isZero();
+                cardId)).as("no closure settlement for the card: it is the cancellation's").isZero();
     }
 }

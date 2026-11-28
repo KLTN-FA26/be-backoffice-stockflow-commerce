@@ -31,6 +31,8 @@ class ProductionOrderTest {
     private static final UUID LINE = UUID.randomUUID();
     private static final UUID LINE_A = UUID.randomUUID();
     private static final UUID LINE_B = UUID.randomUUID();
+    /** The order line of the lid line of {@code stored}. */
+    private static final UUID LINE_B_ORDER_LINE = UUID.randomUUID();
     private static final UUID RECEIVER = UUID.randomUUID();
 
     private static ProductionOrder drawn(boolean firstTime) {
@@ -239,8 +241,38 @@ class ProductionOrderTest {
                 null, null, null, null,
                 List.of(new ProductionOrder.Line(LINE_A, LINE, "CUP-12OZ-ACME", 8, 50, UUID.randomUUID(),
                                 "a".repeat(64), null, 0),
-                        new ProductionOrder.Line(LINE_B, UUID.randomUUID(), "LID-12OZ-ACME", 2, 50, UUID.randomUUID(),
+                        new ProductionOrder.Line(LINE_B, LINE_B_ORDER_LINE, "LID-12OZ-ACME", 2, 50, UUID.randomUUID(),
                                 "b".repeat(64), null, 0)), 4L);
+    }
+
+    @Test
+    @DisplayName("UNH-R2-1129: before mass printing a shortage card's dropped cartons come off its lines - a line left "
+            + "with none leaves it, an order left with no line is refused (cancel it); from IN_PRODUCTION nothing changes")
+    void reduceCartonsBeforeMassPrinting() {
+        for (ProductionOrderStatus before : EnumSet.of(ProductionOrderStatus.DRAFT, ProductionOrderStatus.SENT,
+                ProductionOrderStatus.ACCEPTED, ProductionOrderStatus.SAMPLE_PENDING)) {
+            ProductionOrder order = stored(before, false);
+            order.reduceCartons(Map.of(LINE, 3));
+            assertThat(order.lines()).as("%s: 3 of 8 cartons dropped", before).extracting(ProductionOrder.Line::cartons)
+                    .containsExactly(5, 2);
+        }
+        ProductionOrder order = stored(ProductionOrderStatus.SENT, false);
+        order.reduceCartons(Map.of(LINE, 8));
+        assertThat(order.lines()).as("a line left with nothing leaves").extracting(ProductionOrder.Line::sku)
+                .containsExactly("LID-12OZ-ACME");
+        assertThatThrownBy(() -> stored(ProductionOrderStatus.SENT, false)
+                .reduceCartons(Map.of(LINE, 8, LINE_B_ORDER_LINE, 2)))
+                .as("nothing left: cancel it instead").extracting(ProductionOrderTest::code)
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThatThrownBy(() -> stored(ProductionOrderStatus.SENT, false).reduceCartons(Map.of(LINE, 9)))
+                .as("more than it makes").extracting(ProductionOrderTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        for (ProductionOrderStatus started : EnumSet.of(ProductionOrderStatus.IN_PRODUCTION,
+                ProductionOrderStatus.PARTIALLY_RECEIVED, ProductionOrderStatus.CLOSED)) {
+            assertThatThrownBy(() -> stored(started, false).reduceCartons(Map.of(LINE, 1)))
+                    .as("%s: not lowered", started).extracting(ProductionOrderTest::code)
+                    .isEqualTo(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID);
+        }
+        assertThat(stored(ProductionOrderStatus.IN_PRODUCTION, false).beforeMassPrinting()).isFalse();
     }
 
     @Test

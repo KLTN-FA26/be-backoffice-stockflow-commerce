@@ -56,6 +56,13 @@ public interface InstallmentOrders {
     java.util.Set<UUID> lostShipments(java.util.Collection<UUID> shipmentIds);
 
     /**
+     * UNH-R3-1129: the codes "TT-yyyyMMdd-NNNN" of those of {@code sourceIds} that are shortage cards - what a settlement
+     * made by "Giảm số thùng" was made for - so the paper that shows its reduction can name the card. A source that is not
+     * a shortage card (a closure, a return, an order) has no entry.
+     */
+    java.util.Map<UUID, String> shortageCardCodes(java.util.Collection<UUID> sourceIds);
+
+    /**
      * 4B-8 (15 §4.1, 17 §4.5 "Đợt thanh toán gắn đợt giao"): the delivery batches of the order delivered in full - every
      * unit of the batch in a delivered shipment - each with the moment its last unit was delivered. An installment paid
      * after delivery that is tied to a batch is due from that moment, not from the whole order's delivery. Empty for an

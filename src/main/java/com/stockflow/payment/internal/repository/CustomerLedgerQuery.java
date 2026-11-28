@@ -83,9 +83,11 @@ public class CustomerLedgerQuery {
      * A settlement: what it kept of the money collected as a fee, and what it made refundable.
      *
      * @param shipmentId SHIPMENT_RETURNED: the shipment brought back or lost; null for every other kind
+     * @param sourceId   what the settlement was made for (a closure, a return, a shortage card): see
+     *                   {@code InstallmentOrders.shortageCardCodes}
      */
     public record Settlement(LocalDate day, String kind, String orderNumber, String contractNumber,
-                             BigDecimal feeCovered, BigDecimal refundable, UUID shipmentId) {
+                             BigDecimal feeCovered, BigDecimal refundable, UUID shipmentId, UUID sourceId) {
     }
 
     /**
@@ -94,9 +96,10 @@ public class CustomerLedgerQuery {
      * charged.
      *
      * @param shipmentId SHIPMENT_RETURNED: the shipment brought back or lost; null for every other kind
+     * @param sourceId   what the settlement was made for (a closure, a return, a shortage card)
      */
     public record Reduction(LocalDate day, String kind, String orderNumber, String contractNumber, UUID shipmentId,
-                            int seq, BigDecimal amount) {
+                            int seq, BigDecimal amount, UUID sourceId) {
     }
 
     /** A refund in force. */
@@ -161,7 +164,7 @@ public class CustomerLedgerQuery {
     public List<Reduction> reductions(UUID customerId) {
         return jdbc.query("""
                 SELECT CAST(GREATEST(s.settled_at, i.reached_at) AT TIME ZONE 'Asia/Ho_Chi_Minh' AS date) AS day,
-                       s.kind, s.order_number, s.contract_number, s.shipment_id, i.seq, r.amount
+                       s.kind, s.order_number, s.contract_number, s.shipment_id, i.seq, r.amount, s.source_id
                   FROM payment.installment_reduction r
                   JOIN payment.order_settlement s ON s.id = r.settlement_id
                   JOIN payment.installment i ON i.id = r.installment_id
@@ -169,7 +172,8 @@ public class CustomerLedgerQuery {
                  ORDER BY GREATEST(s.settled_at, i.reached_at), s.settled_at, i.seq""".formatted(CHARGED),
                 (rs, n) -> new Reduction(rs.getObject("day", LocalDate.class), rs.getString("kind"),
                         rs.getString("order_number"), rs.getString("contract_number"),
-                        rs.getObject("shipment_id", UUID.class), rs.getInt("seq"), rs.getBigDecimal("amount")),
+                        rs.getObject("shipment_id", UUID.class), rs.getInt("seq"), rs.getBigDecimal("amount"),
+                        rs.getObject("source_id", UUID.class)),
                 customerId);
     }
 
@@ -193,13 +197,13 @@ public class CustomerLedgerQuery {
     public List<Settlement> settlements(UUID customerId) {
         return jdbc.query("""
                 SELECT CAST(s.settled_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS date) AS day, s.kind, s.order_number,
-                       s.contract_number, s.fee_covered_amount, s.refundable_amount, s.shipment_id
+                       s.contract_number, s.fee_covered_amount, s.refundable_amount, s.shipment_id, s.source_id
                   FROM payment.order_settlement s
                  WHERE s.customer_id = ?
                  ORDER BY s.settled_at""", (rs, n) -> new Settlement(rs.getObject("day", LocalDate.class),
                 rs.getString("kind"), rs.getString("order_number"), rs.getString("contract_number"),
                 rs.getBigDecimal("fee_covered_amount"), rs.getBigDecimal("refundable_amount"),
-                rs.getObject("shipment_id", UUID.class)), customerId);
+                rs.getObject("shipment_id", UUID.class), rs.getObject("source_id", UUID.class)), customerId);
     }
 
     /**

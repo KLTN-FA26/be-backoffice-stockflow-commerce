@@ -80,13 +80,15 @@ public interface ShortageCards {
      *                         notes and the window history it writes name
      * @param version          the version the customer's choice must name; a stale one is refused
      * @param executionStarted SHIP_PART_CLOSE_REST: Sales started it
+     * @param partialCheckDone SHIP_PART_CLOSE_REST: the warehouse completed the check of the cartons that can go - only
+     *                         then may the rest be closed (UNH-CR-1129)
      * @param endedReason      for SUPERSEDED and EXPIRED, why
      * @param chatMessageId    the chat message the card was posted as; null until posted
      */
     record Card(UUID cardId, String code, UUID orderId, String orderNumber, UUID customerId,
                 ShortageCardStatus status, long version, Batch batch, int missingCartons, List<Line> lines, List<Option> options,
                 String salesNote, Instant sentAt, Chosen chosen, Instant executedAt, boolean executionStarted,
-                ShortageCardEnd endedReason, UUID chatMessageId) {
+                boolean partialCheckDone, ShortageCardEnd endedReason, UUID chatMessageId) {
 
         public Card {
             lines = List.copyOf(lines);
