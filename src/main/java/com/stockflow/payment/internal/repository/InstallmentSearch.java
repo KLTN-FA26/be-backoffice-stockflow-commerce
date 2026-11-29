@@ -45,16 +45,38 @@ public interface InstallmentSearch {
      * a bank transfer of that amount could pay) - what {@link Installment#outstanding} answers and the list shows: the
      * amount less what was paid and taken off, zero once cancelled. Compared as numbers, so {@code 660000} matches
      * {@code 660000.0000}.</p>
+     *
+     * <p>{@code responsibleTo} keeps the installments of those customers only, whatever the search found (role screens
+     * Q-9: the customers the caller owns or covers today, read through {@code customer :: api}): null is any customer.
+     * Never empty - a caller who answers for no customer is answered without a read, and an empty set is refused here.
+     * Unlike {@code customerIds} it is never widened by the number search - it narrows the list the
+     * other filters make.</p>
      */
     record InstallmentFilter(UUID customerId, UUID orderId, InstallmentStatus status, InstallmentMilestone milestone,
                              LocalDate dueBefore, Boolean reached, Boolean overdue, LocalDate overdueOn,
                              LocalDate dueFrom, java.util.Collection<UUID> customerIds, Boolean owing,
-                             Boolean unannounced, String search, BigDecimal outstanding) {
+                             Boolean unannounced, String search, BigDecimal outstanding,
+                             java.util.Collection<UUID> responsibleTo) {
 
         public InstallmentFilter {
             overdueOn = overdue == null ? null : java.util.Objects.requireNonNull(overdueOn, "overdueOn");
             customerIds = customerIds == null ? null : java.util.List.copyOf(customerIds);
             search = search == null || search.isBlank() ? null : search.strip();
+            if (responsibleTo != null && responsibleTo.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "No customer to list: a caller who answers for none is answered without a read");
+            }
+            responsibleTo = responsibleTo == null ? null : java.util.List.copyOf(responsibleTo);
+        }
+
+        /** Without the caller's own customers. */
+        public InstallmentFilter(UUID customerId, UUID orderId, InstallmentStatus status,
+                                 InstallmentMilestone milestone, LocalDate dueBefore, Boolean reached,
+                                 Boolean overdue, LocalDate overdueOn, LocalDate dueFrom,
+                                 java.util.Collection<UUID> customerIds, Boolean owing, Boolean unannounced,
+                                 String search, BigDecimal outstanding) {
+            this(customerId, orderId, status, milestone, dueBefore, reached, overdue, overdueOn, dueFrom, customerIds,
+                    owing, unannounced, search, outstanding, null);
         }
 
         /** Without the accountant's number search or the outstanding amount. */

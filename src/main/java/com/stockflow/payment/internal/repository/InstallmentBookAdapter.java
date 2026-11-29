@@ -269,6 +269,8 @@ class InstallmentBookAdapter implements InstallmentBook, InstallmentSearch {
                 // Specs.in: null is any customer, empty is none - a search that matched no customer finds nothing,
                 // unless the term is in a contract or order number.
                 .and(customersOrNumbers(filter.customerIds(), filter.search()))
+                // Role screens Q-9: the caller's own customers narrow whatever the rest found (null: any).
+                .and(Specs.in("customerId", filter.responsibleTo()))
                 .and(filter.outstanding() == null ? null : outstanding(filter.outstanding()))
                 .and(Boolean.TRUE.equals(filter.owing()) ? owing() : null)
                 .and(Boolean.TRUE.equals(filter.unannounced()) ? (root, query, cb) -> cb.or(
