@@ -89,9 +89,18 @@ class ReturnReceiptController {
     @GetMapping("/{receiptId}")
     @Operation(summary = "One return receipt: its cartons, and the cartons its shipment or order carried",
             description = """
-                    `expectedCartons` is what the source carried - the shipment's cartons, or those delivered on the \
-                    return request's order - each `scanned` when it is on the receipt (03 §4.2 step 11). Fewer \
-                    scanned than expected does not stop the confirmation.""")
+                    `expectedCartons` is what the source carried - the shipment's cartons, or for a return request \
+                    those of the SKUs it approved - each `scanned` when it is on the receipt (03 §4.2 step 11), \
+                    `receivedEarlier` when it came back on a receipt of the same shipment or return confirmed before \
+                    (an earlier trip or parcel: not missing). Fewer scanned than expected does not stop the \
+                    confirmation. A return request's receipt also carries `returnProgress`, per approved SKU: \
+                    `approvedQuantity`, `confirmedReceivedQuantity` (its other CLOSED receipts), \
+                    `currentReceiptQuantity` (this receipt, 0 once CANCELLED) and `remainingQuantity` (the approval \
+                    less every receipt not cancelled, drafts included - what the scan caps by). While it is a DRAFT, \
+                    `candidateCartons` lists every carton of its source with an `eligibility` (`RECEIVABLE`, \
+                    `COUNT_REQUIRED`, `ON_THIS_RECEIPT`, or why not: `SKU_NOT_APPROVED`, \
+                    `APPROVED_QUANTITY_REACHED`, `IN_WAREHOUSE`, `RETURNED_OPENED`, `CUSTOMER_GOODS`, `NOT_FOUND`) \
+                    and `maxReceivableQuantity`. Advisory: the scan decides again. Both lists are empty otherwise.""")
     @RequiresPermission(resource = GoodsReceiptResources.GOODS_RECEIPTS, action = Action.READ)
     public ApiResponse<ReturnReceiptView> get(@PathVariable UUID receiptId) {
         return ApiResponse.ok(receipts.get(receiptId));
@@ -111,7 +120,8 @@ class ReturnReceiptController {
                     return request against a shipment takes that shipment's cartons only, and only of a SKU the \
                     return approved while some of it is still to come back: `RETURN_CARTON_NOT_CLAIMED` (409) \
                     otherwise - record such goods in custody on the return request (`POST /returns/{id}/custody`). \
-                    A carton that came back opened before is `RETURN_CARTON_IN_WAREHOUSE`. \
+                    A carton that came back opened before is `RETURN_CARTON_IN_WAREHOUSE`; its `details.reason` says \
+                    which refusal: `IN_WAREHOUSE`, `RETURNED_OPENED` or `CUSTOMER_GOODS`. \
                     `INVALID_RECEIPT_TRANSITION` once the receipt is not a draft.""")
     @RequiresPermission(resource = GoodsReceiptResources.GOODS_RECEIPTS, action = Action.UPDATE)
     public ApiResponse<ReturnReceiptView> scan(@PathVariable UUID receiptId,
