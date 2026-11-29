@@ -382,6 +382,47 @@ public final class ProductionOrder {
     }
 
     /**
+     * Whether a shortage choice may lower the cartons it makes ({@link #reduceCartons}): only a draft (owner decision
+     * UNH-R2-SENT, 29/11) - once sent, accepted, awaiting a sample, in production or anything else, the system changes
+     * nothing and the coordinator decides.
+     */
+    public boolean lowerable() {
+        return status == ProductionOrderStatus.DRAFT;
+    }
+
+    /**
+     * "Giảm số thùng" dropped cartons this production order was making (kltn-docs 17 §4.14 step 58; owner decisions
+     * UNH-R2-1129, UNH-R2-SENT): a draft makes exactly that much less - per order line, {@code drops} cartons fewer, a
+     * line left with none leaves the order. Only a draft: a sent one keeps its lines ({@code check_production_order_line}).
+     *
+     * @param drops cartons to take off, per order line; a line not named keeps its cartons; at most what the line still
+     *              has to receive
+     * @throws BusinessException {@code PRODUCTION_ORDER_STATUS_INVALID} unless it is a draft, or for a replacement;
+     *         {@code VALIDATION_FAILED} for a drop past what is left, or one that would leave no line (cancel it then)
+     */
+    public void reduceCartons(Map<UUID, Integer> drops) {
+        if (!lowerable() || replacement != null) {
+            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID,
+                    "Production order %s is %s and its cartons cannot be lowered".formatted(code, status));
+        }
+        List<Line> next = new ArrayList<>();
+        for (Line line : lines) {
+            int drop = drops.getOrDefault(line.orderLineId(), 0);
+            if (drop < 0 || drop > line.cartons() - line.receivedCartons()) {
+                throw invalid("%s: %d carton(s) are left to make, not %d to drop".formatted(line.sku(),
+                        line.cartons() - line.receivedCartons(), drop));
+            }
+            if (drop < line.cartons()) {
+                next.add(drop == 0 ? line : line.withCartons(line.cartons() - drop, line.packingRequirements()));
+            }
+        }
+        if (next.isEmpty()) {
+            throw invalid("Production order %s would make nothing: cancel it instead".formatted(code));
+        }
+        this.lines = next;
+    }
+
+    /**
      * 4B-8 (kltn-docs 17 §4.5 "Dời cửa sổ giao", BR-26): the window of its delivery batch moved, so a draft takes the
      * default needed-by date again - the first day of the window in force. One already sent keeps its date: the
      * production coordinator tells the producer if it must change.

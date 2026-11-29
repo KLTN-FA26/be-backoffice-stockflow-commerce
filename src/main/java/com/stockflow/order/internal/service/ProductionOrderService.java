@@ -4,6 +4,7 @@ import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.audit.AuditAction;
 import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.error.BusinessException;
+import com.stockflow.contracts.ProductionOrderStopRefusedByDraftReceipts;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.persistence.SortWhitelist;
@@ -124,6 +125,9 @@ public class ProductionOrderService {
     private final ProductionOrderDispatch dispatch;
     private final Clock clock;
     private final TransactionTemplate tx;
+    /** A refusal's notice is its own transaction: it survives the rollback of the refused request. */
+    private final TransactionTemplate notice;
+    private final OrderEventPublisher events;
     private final com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords;
     private final WarehouseCapacityService capacity;
     private final DamagedWriteOffs damagedWriteOffs;
@@ -134,7 +138,9 @@ public class ProductionOrderService {
                            WarehouseDirectory warehouses, CustomerSkus customerSkus, DesignService designs,
                            ProductionOrderDispatch dispatch, Clock clock, PlatformTransactionManager transactions,
                            com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords,
-                           WarehouseCapacityService capacity, DamagedWriteOffs damagedWriteOffs) {
+                           WarehouseCapacityService capacity, DamagedWriteOffs damagedWriteOffs,
+                           OrderEventPublisher events) {
+        this.events = events;
         this.capacity = capacity;
         this.damagedWriteOffs = damagedWriteOffs;
         this.batchRecords = batchRecords;
@@ -151,6 +157,8 @@ public class ProductionOrderService {
         this.dispatch = dispatch;
         this.clock = clock;
         this.tx = new TransactionTemplate(transactions);
+        this.notice = new TransactionTemplate(transactions);
+        this.notice.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     /**
@@ -431,6 +439,23 @@ public class ProductionOrderService {
     }
 
     /**
+     * "Giảm số thùng" dropped cartons this production order was making (17 §4.14 step 58, UNH-R2-1129): before mass
+     * printing it makes exactly that much less. Called inside the card's transaction, under the sales order's lock
+     * ({@code ShortageProductionOrders}); a production order left with no line is cancelled by the caller instead.
+     *
+     * @param drops cartons to take off, per order line
+     */
+    @Auditable(action = AuditAction.UPDATE, resourceType = "production-order", resourceId = "#id")
+    public ProductionOrder reduceCartons(UUID id, Map<UUID, Integer> drops) {
+        lockOrderOf(id);
+        ProductionOrder production = productionOrders.findByIdForUpdate(id)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No production order with id " + id));
+        production.reduceCartons(drops);
+        log.info("Production order {}: cartons lowered for a shortage card", production.code());
+        return productionOrders.save(production);
+    }
+
+    /**
      * Closed after mass printing started, short or before anything came, with a reason (BR-06), while no goods receipt
      * against it is a draft (03 edge cases). Its producer is told to stop (4A-3).
      *
@@ -522,9 +547,14 @@ public class ProductionOrderService {
     private void requireNoDraftReceipt(ProductionOrder production, String what) {
         List<String> drafts = receipts.drafts(production.id());
         if (!drafts.isEmpty()) {
+            // UNH-DRAFT-RCPT: still refused - the warehouse that receives it is told (in its own transaction, the request
+            // rolls back) and the refusal names the receipts and what to do.
+            String numbers = String.join(", ", drafts);
+            notice.executeWithoutResult(status -> events.publish(new ProductionOrderStopRefusedByDraftReceipts(
+                    production.id(), production.code(), what, drafts, production.receivingWarehouseId(), clock.instant())));
             throw new BusinessException(ErrorCode.PRODUCTION_ORDER_HAS_DRAFT_RECEIPTS, ("Production order %s has draft "
-                    + "receipt(s) %s: confirm or cancel them before it is %s").formatted(production.code(),
-                    String.join(", ", drafts), what));
+                    + "receipt(s) %s: the warehouse cancels them, then press again (it is %s)").formatted(production.code(),
+                    numbers, what)).localized("refusal.productionOrder.draftReceipts", production.code(), numbers);
         }
     }
 

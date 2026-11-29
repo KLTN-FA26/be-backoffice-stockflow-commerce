@@ -35,6 +35,19 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
             + "'IN_PRODUCTION', 'PARTIALLY_RECEIVED')";
 
     /**
+     * The window of batch {@code b} in force (17 BR-28), as {@code DeliveryBatchRecords#windowInForce} reads it: the
+     * latest move of it, else the one the contract was signed with - which stays as signed. {@code wc} is the move, null
+     * when there is none: {@code COALESCE(wc.new_window_start, b.window_start)}. The schedule shows what a card or Sales
+     * moved a window to, never the signed one.
+     */
+    private static final String WINDOW_IN_FORCE = """
+              LEFT JOIN LATERAL (SELECT w.new_window_start, w.new_window_end
+                                   FROM ordering.delivery_batch_window_change w
+                                  WHERE w.delivery_batch_id = b.id
+                                  ORDER BY w.changed_at DESC, w.id DESC LIMIT 1) wc ON TRUE
+            """;
+
+    /**
      * An order in one of {@code :statuses}, or on hold from one of them (DelayAlertService.followed: a credit hold placed
      * at signing has no status before it and is not followed).
      */
@@ -136,13 +149,16 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                 .addValue("warehouses", warehouses).addValue("limit", limit);
         String sql = """
                 SELECT p.id, p.code, p.status, p.producer_id, pr.code AS producer_code, pr.name AS producer_name,
-                       p.sales_order_id, o.order_number, p.customer_id, p.delivery_batch_id, b.seq, b.window_start,
-                       b.window_end, p.receiving_warehouse_id, p.need_by_date, p.expected_completion_date,
+                       p.sales_order_id, o.order_number, p.customer_id, p.delivery_batch_id, b.seq,
+                       COALESCE(wc.new_window_start, b.window_start) AS window_start,
+                       COALESCE(wc.new_window_end, b.window_end) AS window_end, p.receiving_warehouse_id, p.need_by_date,
+                       p.expected_completion_date,
                        COALESCE(l.cartons, 0) AS cartons, COALESCE(l.received, 0) AS received
                   FROM ordering.production_order p
                   JOIN ordering.producer pr ON pr.id = p.producer_id
                   JOIN ordering.customer_order o ON o.id = p.sales_order_id
                   JOIN ordering.delivery_batch b ON b.id = p.delivery_batch_id
+                """ + WINDOW_IN_FORCE + """
                   LEFT JOIN (SELECT production_order_id, SUM(cartons) AS cartons, SUM(received_cartons) AS received
                                FROM ordering.production_order_line GROUP BY production_order_id) l
                     ON l.production_order_id = p.id
@@ -201,19 +217,20 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                   FROM ordering.customer_order o
                   JOIN ordering.sales_contract c ON c.order_id = o.id
                   JOIN ordering.delivery_batch b ON b.contract_id = c.id
+                """ + WINDOW_IN_FORCE + """
                  WHERE """ + FOLLOWED + """
                            AND o.contract_signed_at IS NOT NULL
                    AND (CAST(:warehouse AS uuid) IS NULL OR o.shipping_warehouse_id = :warehouse)
-                   AND (b.window_start IS NOT NULL OR NOT :ranged)
-                   AND (CAST(:from AS date) IS NULL OR b.window_start >= :from)
-                   AND (CAST(:to AS date) IS NULL OR b.window_start <= :to)
+                   AND (COALESCE(wc.new_window_start, b.window_start) IS NOT NULL OR NOT :ranged)
+                   AND (CAST(:from AS date) IS NULL OR COALESCE(wc.new_window_start, b.window_start) >= :from)
+                   AND (CAST(:to AS date) IS NULL OR COALESCE(wc.new_window_start, b.window_start) <= :to)
                 """ + (warehouses == null ? "" : "   AND o.shipping_warehouse_id IN (:warehouses)\n")
                 + (!alertsOnly ? "" : """
                    AND EXISTS (SELECT 1 FROM ordering.delay_alert a
                                 WHERE a.delivery_batch_id = b.id AND a.closed_at IS NULL)
                 """) + """
                  GROUP BY o.id, o.order_number, o.customer_id, o.shipping_warehouse_id, o.status, o.contract_signed_at
-                 ORDER BY MIN(b.window_start) NULLS LAST, o.contract_signed_at, o.id
+                 ORDER BY MIN(COALESCE(wc.new_window_start, b.window_start)) NULLS LAST, o.contract_signed_at, o.id
                  LIMIT :limit""";
         return named.query(sql, params, (rs, row) -> new FollowedOrder(rs.getObject("id", UUID.class),
                 rs.getString("order_number"), rs.getObject("customer_id", UUID.class),

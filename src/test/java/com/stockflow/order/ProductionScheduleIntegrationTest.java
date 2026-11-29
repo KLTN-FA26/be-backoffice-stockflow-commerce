@@ -315,6 +315,24 @@ class ProductionScheduleIntegrationTest {
         });
     }
 
+    /**
+     * A window moved the way a card or Sales move it (17 BR-28): the signed one stays on the batch and a change row
+     * records the new one. Written by SQL with triggers off - the evidence a real move carries is not what is tested.
+     */
+    private void windowChanged(UUID orderId, UUID batchId, LocalDate oldStart, LocalDate oldEnd, LocalDate start,
+                               LocalDate end) {
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("""
+                    INSERT INTO ordering.delivery_batch_window_change (id, delivery_batch_id, order_id,
+                        old_window_start, old_window_end, new_window_start, new_window_end, reason_code, note,
+                        evidence_message_id, changed_by, changed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'SELLER_DELAY', 'Moved by the shortage card', ?, ?, NOW())""",
+                    Identifiers.newId(), batchId, orderId, oldStart, oldEnd, start, end, Identifiers.newId(),
+                    coordinator);
+        });
+    }
+
     /** The open alert of {@code type} on {@code subject}, if any. */
     private UUID openAlert(DelayAlertType type, UUID subject) {
         List<UUID> ids = jdbc.queryForList("""
@@ -389,6 +407,47 @@ class ProductionScheduleIntegrationTest {
     }
 
     // ---- the schedule -----------------------------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("BR-28: a window moved by a card or Sales is the one the schedule and the delay alerts show - the "
+            + "signed window stays on the contract")
+    void theScheduleShowsTheWindowInForce() throws Exception {
+        UUID orderId = confirmedOrder(this::twoBatches, a);
+        UUID first = batchId(orderId, 1);
+        LocalDate signedStart = today.plusDays(21);
+        LocalDate signedEnd = today.plusDays(23);
+        LocalDate movedStart = today.plusDays(40);
+        LocalDate movedEnd = today.plusDays(42);
+        windowChanged(orderId, first, signedStart, signedEnd, movedStart, movedEnd);
+
+        assertThat(shortOf(scheduleOf(null, a.id(), null, null, false), orderId).stream()
+                .filter(batch -> batch.seq() == 1).findFirst().orElseThrow())
+                .as("a short batch").satisfies(batch -> {
+                    assertThat(batch.windowStart()).isEqualTo(movedStart);
+                    assertThat(batch.windowEnd()).isEqualTo(movedEnd);
+                });
+        assertThat(shortOf(scheduleOf(null, a.id(), today.plusDays(38), today.plusDays(45), false), orderId))
+                .as("the range is asked of the moved window").extracting(ShortBatch::seq).containsExactly(1);
+        assertThat(shortOf(scheduleOf(null, a.id(), signedStart, signedEnd, false), orderId))
+                .extracting(ShortBatch::seq).as("not of the signed one").isEmpty();
+
+        ProductionOrder made = drawUp(orderId, 1);
+        Entry entry = scheduleOf(producer.id(), null, null, null, false).productionOrders().stream()
+                .filter(e -> e.production().productionOrderId().equals(made.id())).findFirst().orElseThrow();
+        assertThat(entry.production().windowStart()).as("an open production order's row").isEqualTo(movedStart);
+        assertThat(entry.production().windowEnd()).isEqualTo(movedEnd);
+        assertThat(entry.production().needByDate()).as("drawn up after the move: needed when it now starts")
+                .isEqualTo(movedStart);
+
+        // The alerts count by it too: signed in the past, moved to the future - nothing is late.
+        UUID second = confirmedOrder(this::twoBatches, a);
+        UUID late = batchId(second, 1);
+        moveWindow(late, today.minusDays(5), today.minusDays(2));
+        windowChanged(second, late, today.minusDays(5), today.minusDays(2), today.plusDays(30), today.plusDays(32));
+        sweep();
+        assertThat(openAlert(DelayAlertType.DELIVERY_LATE, late)).as("the window in force has not ended").isNull();
+        assertThat(openAlert(DelayAlertType.PO_NEEDED, late)).as("and starts in 30 days").isNull();
+    }
 
     @Test
     @DisplayName("step 47: open production orders by need-by day, and the batches still short that nothing covers")

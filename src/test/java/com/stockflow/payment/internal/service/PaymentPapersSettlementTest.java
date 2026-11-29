@@ -99,9 +99,9 @@ class PaymentPapersSettlementTest {
                 2, "Sau giao hàng", "AFTER_DELIVERY", new BigDecimal("70000000"), new BigDecimal("50000000"),
                 new BigDecimal("20000000"), day(11, 4), false)));
         when(ledger.reductions(CUSTOMER)).thenReturn(List.of(new CustomerLedgerQuery.Reduction(day(11, 10),
-                "GOODS_RETURNED", "SO-1", "HD-1", null, 2, new BigDecimal("50000000"))));
+                "GOODS_RETURNED", "SO-1", "HD-1", null, 2, new BigDecimal("50000000"), null)));
         when(ledger.settlements(CUSTOMER)).thenReturn(List.of(new CustomerLedgerQuery.Settlement(day(11, 10),
-                "GOODS_RETURNED", "SO-1", "HD-1", BigDecimal.ZERO, BigDecimal.ZERO, null)));
+                "GOODS_RETURNED", "SO-1", "HD-1", BigDecimal.ZERO, BigDecimal.ZERO, null, null)));
 
         DebtReconciliationDocument.Facts october = reconcile(day(10, 1), day(10, 31));
         assertThat(october.opening()).isEqualByComparingTo("0");
@@ -118,6 +118,30 @@ class PaymentPapersSettlementTest {
     }
 
     @Test
+    @DisplayName("UNH-R3: a reduction made by \"Giảm số thùng\" keeps the generic closure words and names its shortage "
+            + "card; a closure that came from anything else has no card note")
+    void aReductionByAShortageCardNamesTheCard() {
+        UUID card = UUID.randomUUID();
+        UUID closure = UUID.randomUUID();
+        when(orders.shortageCardCodes(any())).thenReturn(Map.of(card, "TT-20261129-0003"));
+        when(ledger.charges(CUSTOMER)).thenReturn(List.of(new CustomerLedgerQuery.Charge(day(11, 1), "SO-1", "HD-1",
+                1, "Trước giao hàng", "BEFORE_DELIVERY", new BigDecimal("1000"), new BigDecimal("300"),
+                new BigDecimal("700"), day(12, 1), false)));
+        when(ledger.reductions(CUSTOMER)).thenReturn(List.of(
+                new CustomerLedgerQuery.Reduction(day(11, 5), "REMAINDER_CLOSED", "SO-1", "HD-1", null, 1,
+                        new BigDecimal("200"), card),
+                new CustomerLedgerQuery.Reduction(day(11, 6), "REMAINDER_CLOSED", "SO-1", "HD-1", null, 1,
+                        new BigDecimal("100"), closure)));
+        when(ledger.settlements(CUSTOMER)).thenReturn(List.of());
+
+        DebtReconciliationDocument.Facts facts = reconcile(day(11, 1), day(11, 30));
+
+        String generic = T.getString("payment-papers.debt.closed").formatted("SO-1");
+        assertThat(facts.entries()).extracting(DebtReconciliationDocument.Entry::description).contains(
+                generic + " " + T.getString("payment-papers.debt.cardNote").formatted("TT-20261129-0003"), generic);
+    }
+
+    @Test
     @DisplayName("contract M-1: a lost shipment's reduction and its refundable money read \"thất lạc\", a shipment "
             + "brought back still reads as back at the warehouse")
     void aLostShipmentIsWordedAsLostOnTheReconciliation() {
@@ -126,14 +150,14 @@ class PaymentPapersSettlementTest {
                 new BigDecimal("700"), day(12, 1), false)));
         when(ledger.reductions(CUSTOMER)).thenReturn(List.of(
                 new CustomerLedgerQuery.Reduction(day(11, 5), "SHIPMENT_RETURNED", "SO-1", "HD-1", LOST, 2,
-                        new BigDecimal("200")),
+                        new BigDecimal("200"), null),
                 new CustomerLedgerQuery.Reduction(day(11, 6), "SHIPMENT_RETURNED", "SO-1", "HD-1", BACK, 2,
-                        new BigDecimal("100"))));
+                        new BigDecimal("100"), null)));
         when(ledger.settlements(CUSTOMER)).thenReturn(List.of(
                 new CustomerLedgerQuery.Settlement(day(11, 5), "SHIPMENT_RETURNED", "SO-1", "HD-1", BigDecimal.ZERO,
-                        new BigDecimal("50"), LOST),
+                        new BigDecimal("50"), LOST, null),
                 new CustomerLedgerQuery.Settlement(day(11, 6), "REMAINDER_CLOSED", "SO-1", "HD-1", BigDecimal.ZERO,
-                        new BigDecimal("10"), null)));
+                        new BigDecimal("10"), null, null)));
 
         DebtReconciliationDocument.Facts facts = reconcile(day(11, 1), day(11, 30));
 

@@ -139,6 +139,7 @@ class ProductionReceiptIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
     @Autowired TransactionTemplate tx;
+    @Autowired org.springframework.context.ApplicationEventPublisher publisher;
     @MockitoBean JavaMailSenderImpl mail;
 
     private CurrentUser sales;
@@ -800,6 +801,49 @@ class ProductionReceiptIntegrationTest {
     }
 
     @Test
+    @DisplayName("UNH-DRAFT-RCPT, card 'Giảm số thùng' path: a batch emptied by the card (the event the card publishes) stops "
+            + "its production order, a draft receipt refuses it, and the warehouse's goods-receipt holder gets the notice "
+            + "- which survives the refusal's rollback")
+    void warehouseIsToldWhenAnEmptiedBatchRunsIntoADraftReceipt() throws Exception {
+        UUID orderId = confirmedOrderAtA();
+        ProductionOrder sent = sentWithoutSample(orderId, 1);
+        ReceiptView draft = start(sent);
+        UUID holder = tx.execute(s -> ReferenceRows.user(entityManager));
+        UUID bystander = tx.execute(s -> ReferenceRows.user(entityManager));
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO identity.user_role (id, user_id, role_id, version, created_at)
+                    SELECT gen_random_uuid(), ?, id, 0, NOW() FROM identity.app_role WHERE code = 'WAREHOUSE_MANAGER'""",
+                    holder);
+            jdbc.update("""
+                    INSERT INTO identity.user_warehouse (id, user_id, warehouse_id, version, created_at)
+                    VALUES (gen_random_uuid(), ?, ?, 0, NOW())""", holder, a.id());
+        });
+        String orderNumber = jdbc.queryForObject("SELECT order_number FROM ordering.customer_order WHERE id = ?",
+                String.class, orderId);
+
+        // What "Giảm số thùng" publishes once it has emptied the batch (package-private: built by reflection).
+        Class<?> emptied = Class.forName("com.stockflow.order.internal.service.ShortageBatchEmptied");
+        var constructor = emptied.getDeclaredConstructors()[0];
+        constructor.setAccessible(true);
+        Object event = constructor.newInstance(orderId, orderNumber, sent.deliveryBatchId(), 1, "TT-20261129-0001",
+                sales.userId());
+        tx.executeWithoutResult(s -> publisher.publishEvent(event));
+
+        String dedupe = "production-order:" + sent.id() + ":draft-receipts:" + draft.number();
+        Await.until("the warehouse told about the draft receipt", java.time.Duration.ofSeconds(20),
+                () -> jdbc.queryForObject("SELECT count(*) FROM notification.user_notification WHERE recipient_id = ? "
+                        + "AND dedupe_key = ?", Long.class, holder, dedupe) == 1L);
+        assertThat(jdbc.queryForObject("SELECT category FROM notification.user_notification WHERE recipient_id = ? "
+                + "AND dedupe_key = ?", String.class, holder, dedupe)).isEqualTo("PRODUCTION_ORDER_DRAFT_RECEIPT");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notification.user_notification WHERE recipient_id = ? "
+                + "AND category = 'PRODUCTION_ORDER_DRAFT_RECEIPT'", Long.class, bystander))
+                .as("someone without the permission is not told").isZero();
+        assertThat(reread(sent.id()).status()).as("still open: the draft receipt held the stop back")
+                .isEqualTo(ProductionOrderStatus.SENT);
+    }
+
+    @Test
     @DisplayName("03 edge cases: a draft receipt keeps the production order from being cancelled or closed")
     void draftReceiptHoldsTheProductionOrderOpen() {
         UUID orderId = confirmedOrderAtA();
@@ -808,7 +852,13 @@ class ProductionReceiptIntegrationTest {
         ProductionOrder current = reread(sent.id());
         assertThatThrownBy(() -> productionOrders.cancel(current.id(), current.version(), "Customer cancelled",
                 coordinator)).satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRODUCTION_ORDER_HAS_DRAFT_RECEIPTS))
-                .hasMessageContaining(draft.number());
+                .hasMessageContaining(draft.number())
+                .satisfies(e -> {
+                    // UNH-DRAFT-RCPT: the person reads the receipt's number and what to do (Vietnamese, from the bundle).
+                    com.stockflow.common.error.BusinessException refused = (com.stockflow.common.error.BusinessException) e;
+                    assertThat(refused.messageKey()).isEqualTo("refusal.productionOrder.draftReceipts");
+                    assertThat(refused.messageArguments()).containsExactly(current.code(), draft.number());
+                });
         assertThat(ErrorCode.PRODUCTION_ORDER_HAS_DRAFT_RECEIPTS.httpStatus()).isEqualTo(409);
         receipts.cancel(draft.id());
         assertThat(registration(draft.id())).isEqualTo("CANCELLED");

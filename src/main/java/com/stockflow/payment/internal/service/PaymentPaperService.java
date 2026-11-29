@@ -233,9 +233,11 @@ public class PaymentPaperService {
         reductions.forEach(reduction -> shipments.add(reduction.shipmentId()));
         settled.forEach(settlement -> shipments.add(settlement.shipmentId()));
         Set<UUID> lost = lostAmong(shipments);
+        java.util.Map<UUID, String> cardCodes = shortageCardCodesOf(reductions, settled);
         for (CustomerLedgerQuery.Reduction reduction : reductions) {
             all.add(entry(reduction.day(), reduction.contractNumber(), t.getString(debtKey(reduction.kind(),
-                    lost.contains(reduction.shipmentId()))).formatted(reduction.orderNumber()), BigDecimal.ZERO,
+                    lost.contains(reduction.shipmentId()))).formatted(reduction.orderNumber())
+                    + cardNote(t, reduction.kind(), reduction.sourceId(), cardCodes), BigDecimal.ZERO,
                     reduction.amount()));
         }
         for (CustomerLedgerQuery.Receipt receipt : ledger.receipts(customerId)) {
@@ -268,7 +270,8 @@ public class PaymentPaperService {
                 }
             } else if (settlement.refundable().signum() > 0) {
                 all.add(entry(settlement.day(), settlement.contractNumber(), t.getString(debtKey(settlement.kind(),
-                        lost.contains(settlement.shipmentId()))).formatted(settlement.orderNumber()), BigDecimal.ZERO,
+                        lost.contains(settlement.shipmentId()))).formatted(settlement.orderNumber())
+                        + cardNote(t, settlement.kind(), settlement.sourceId(), cardCodes), BigDecimal.ZERO,
                         settlement.refundable()));
             }
         }
@@ -313,6 +316,25 @@ public class PaymentPaperService {
             case "REMAINDER_CLOSED" -> "payment-papers.debt.closed";
             default -> "payment-papers.debt.reduced";
         };
+    }
+
+    /**
+     * UNH-R3-1129: a reduction made by "Giảm số thùng" keeps the generic words of a closure of the rest, and its note names
+     * the shortage card that asked for it - "(theo thẻ thiếu thùng TT-…)". Only a closure of the rest (the kind such a
+     * reduction is settled as) can be one; any other source has no card.
+     */
+    private static String cardNote(ResourceBundle t, String kind, UUID sourceId, java.util.Map<UUID, String> cardCodes) {
+        String code = "REMAINDER_CLOSED".equals(kind) && sourceId != null ? cardCodes.get(sourceId) : null;
+        return code == null ? "" : " " + t.getString("payment-papers.debt.cardNote").formatted(code);
+    }
+
+    private java.util.Map<UUID, String> shortageCardCodesOf(List<CustomerLedgerQuery.Reduction> reductions,
+                                                           List<CustomerLedgerQuery.Settlement> settled) {
+        java.util.List<UUID> sources = new ArrayList<>();
+        reductions.stream().filter(r -> "REMAINDER_CLOSED".equals(r.kind())).forEach(r -> sources.add(r.sourceId()));
+        settled.stream().filter(s -> "REMAINDER_CLOSED".equals(s.kind())).forEach(s -> sources.add(s.sourceId()));
+        return sources.stream().anyMatch(java.util.Objects::nonNull) ? orders.shortageCardCodes(sources)
+                : java.util.Map.of();
     }
 
     /**

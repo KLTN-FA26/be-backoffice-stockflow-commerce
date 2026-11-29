@@ -22,6 +22,16 @@ public interface ShortageCardRepository {
 
     Optional<ShortageCard> find(UUID id);
 
+    /** The codes of the cards among {@code ids} (an id that is no card is left out), read in one query. */
+    java.util.Map<UUID, String> codesOf(java.util.Collection<UUID> ids);
+
+    /**
+     * The next card code of {@code day} (the Vietnam day it is sent), "TT-yyyyMMdd-NNNN" (UNH-CODE-1128): a per-day
+     * counter taken in its own transaction, as order and RMA numbers are - a card refused after taking one leaves a gap,
+     * never a duplicate.
+     */
+    String nextCode(java.time.LocalDate day);
+
     /** The card, locked {@code FOR UPDATE}. */
     Optional<ShortageCard> findForUpdate(UUID id);
 

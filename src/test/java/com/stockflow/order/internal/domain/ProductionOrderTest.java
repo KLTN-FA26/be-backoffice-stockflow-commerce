@@ -31,6 +31,8 @@ class ProductionOrderTest {
     private static final UUID LINE = UUID.randomUUID();
     private static final UUID LINE_A = UUID.randomUUID();
     private static final UUID LINE_B = UUID.randomUUID();
+    /** The order line of the lid line of {@code stored}. */
+    private static final UUID LINE_B_ORDER_LINE = UUID.randomUUID();
     private static final UUID RECEIVER = UUID.randomUUID();
 
     private static ProductionOrder drawn(boolean firstTime) {
@@ -239,8 +241,36 @@ class ProductionOrderTest {
                 null, null, null, null,
                 List.of(new ProductionOrder.Line(LINE_A, LINE, "CUP-12OZ-ACME", 8, 50, UUID.randomUUID(),
                                 "a".repeat(64), null, 0),
-                        new ProductionOrder.Line(LINE_B, UUID.randomUUID(), "LID-12OZ-ACME", 2, 50, UUID.randomUUID(),
+                        new ProductionOrder.Line(LINE_B, LINE_B_ORDER_LINE, "LID-12OZ-ACME", 2, 50, UUID.randomUUID(),
                                 "b".repeat(64), null, 0)), 4L);
+    }
+
+    @Test
+    @DisplayName("UNH-R2-SENT: only a draft's cartons come off its lines - a line left with none leaves it, an order left "
+            + "with no line is refused (cancel it); sent or later nothing changes")
+    void reduceCartonsOfADraftOnly() {
+        ProductionOrder draft = stored(ProductionOrderStatus.DRAFT, false);
+        draft.reduceCartons(Map.of(LINE, 3));
+        assertThat(draft.lines()).as("3 of 8 cartons dropped").extracting(ProductionOrder.Line::cartons)
+                .containsExactly(5, 2);
+        ProductionOrder order = stored(ProductionOrderStatus.DRAFT, false);
+        order.reduceCartons(Map.of(LINE, 8));
+        assertThat(order.lines()).as("a line left with nothing leaves").extracting(ProductionOrder.Line::sku)
+                .containsExactly("LID-12OZ-ACME");
+        assertThatThrownBy(() -> stored(ProductionOrderStatus.DRAFT, false)
+                .reduceCartons(Map.of(LINE, 8, LINE_B_ORDER_LINE, 2)))
+                .as("nothing left: cancel it instead").extracting(ProductionOrderTest::code)
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThatThrownBy(() -> stored(ProductionOrderStatus.DRAFT, false).reduceCartons(Map.of(LINE, 9)))
+                .as("more than it makes").extracting(ProductionOrderTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        for (ProductionOrderStatus later : EnumSet.of(ProductionOrderStatus.SENT, ProductionOrderStatus.ACCEPTED,
+                ProductionOrderStatus.SAMPLE_PENDING, ProductionOrderStatus.IN_PRODUCTION,
+                ProductionOrderStatus.PARTIALLY_RECEIVED, ProductionOrderStatus.CLOSED)) {
+            assertThatThrownBy(() -> stored(later, false).reduceCartons(Map.of(LINE, 1)))
+                    .as("%s: not lowered", later).extracting(ProductionOrderTest::code)
+                    .isEqualTo(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID);
+            assertThat(stored(later, false).lowerable()).isFalse();
+        }
     }
 
     @Test

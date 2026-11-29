@@ -63,6 +63,7 @@ public class ShortageCardMessages {
     public ObjectNode payload(ShortageCards.Card card) {
         ObjectNode payload = json.createObjectNode();
         payload.put("cardId", card.cardId().toString());
+        payload.put("code", card.code());
         payload.put("orderId", card.orderId().toString());
         payload.put("orderNumber", card.orderNumber());
         payload.put("status", card.status().name());
@@ -119,6 +120,7 @@ public class ShortageCardMessages {
         payload.put("executedAt", card.executedAt() == null ? null : card.executedAt().toString());
         payload.put("executionStarted", card.executionStarted());
         payload.put("partialCheckDone", card.partialCheckDone());
+        payload.put("reduceCancelsOrder", card.reduceCancelsOrder());
         payload.put("endedReason", card.endedReason() == null ? null : card.endedReason().name());
         return payload;
     }

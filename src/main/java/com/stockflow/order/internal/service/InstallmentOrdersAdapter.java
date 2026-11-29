@@ -31,12 +31,15 @@ class InstallmentOrdersAdapter implements InstallmentOrders {
     private final OrderRepository orders;
     private final DeliveryBatchService batches;
     private final com.stockflow.order.internal.repository.OrderHistoryNotes notes;
+    private final com.stockflow.order.internal.domain.ShortageCardRepository cards;
 
     InstallmentOrdersAdapter(OrderRepository orders, DeliveryBatchService batches,
-                             com.stockflow.order.internal.repository.OrderHistoryNotes notes) {
+                             com.stockflow.order.internal.repository.OrderHistoryNotes notes,
+                             com.stockflow.order.internal.domain.ShortageCardRepository cards) {
         this.orders = orders;
         this.batches = batches;
         this.notes = notes;
+        this.cards = cards;
     }
 
     @Override
@@ -82,6 +85,13 @@ class InstallmentOrdersAdapter implements InstallmentOrders {
     @Transactional(readOnly = true)
     public java.util.Set<UUID> lostShipments(java.util.Collection<UUID> shipmentIds) {
         return notes.lostShipments(shipmentIds);
+    }
+
+    /** UNH-R3-1129: the codes of the shortage cards among the sources of settlements. */
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, String> shortageCardCodes(java.util.Collection<UUID> sourceIds) {
+        return cards.codesOf(sourceIds.stream().filter(Objects::nonNull).distinct().toList());
     }
 
     /**
