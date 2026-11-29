@@ -70,6 +70,10 @@ public interface DeliveryBatchRecords {
     record Window(LocalDate start, LocalDate end) {
     }
 
+    /** A delivery batch's number in its order's schedule and its window in force, as a list shows them beside it. */
+    record BatchWindow(int seq, LocalDate windowStart, LocalDate windowEnd) {
+    }
+
     /**
      * The window of {@code batch} in force (17 BR-28): the latest move of it, or the one the contract was signed with.
      * What every reader of a batch's dates goes by - the handover's gate, the production order's default needed-by date

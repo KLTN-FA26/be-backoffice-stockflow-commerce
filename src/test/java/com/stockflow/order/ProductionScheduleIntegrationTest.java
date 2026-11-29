@@ -13,6 +13,8 @@ import com.stockflow.common.storage.FileUpload;
 import com.stockflow.common.storage.IncomingFiles;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.DelayAlertType;
+import com.stockflow.order.internal.domain.DeliveryBatchRecords;
+import com.stockflow.order.internal.domain.WindowChangeReason;
 import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderLine;
 import com.stockflow.order.internal.domain.OrderNumber;
@@ -22,6 +24,7 @@ import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionScheduleQuery.AlertView;
 import com.stockflow.order.internal.service.DelayAlertService;
 import com.stockflow.order.internal.service.ProducerService;
+import com.stockflow.order.internal.service.ProductionOrderLabels;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.ProductionScheduleService;
 import com.stockflow.order.internal.service.ProductionScheduleService.Entry;
@@ -46,6 +49,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.mockito.Mockito;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayInputStream;
@@ -120,6 +125,11 @@ class ProductionScheduleIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired ApplicationContext context;
     @MockitoBean JavaMailSenderImpl mail;
+    // As in ProductionOrderIntegrationTest, so both still share one context: #523 counts the label reads.
+    @MockitoSpyBean com.stockflow.customer.api.CustomerService customerService;
+    @MockitoSpyBean com.stockflow.design.api.SkuDesigns skuDesigns;
+    @Autowired ProductionOrderLabels labels;
+    @Autowired DeliveryBatchRecords batchRecords;
 
     private CurrentUser sales;
     private UUID coordinator;
@@ -817,6 +827,148 @@ class ProductionScheduleIntegrationTest {
     }
 
     /** Every listener of the events naming {@code id} has finished, so none of them races what the test does next. */
+    // ---- #523: what a planner draws up, the window in force, the list's delay flags --------------------------------
+
+    @Test
+    @DisplayName("#523: a short batch says whose it is, what is printed, and how its shortage was counted; names are "
+            + "read once for the whole answer")
+    void shortBatchDetails() {
+        UUID orderId = confirmedOrder(this::twoBatches, a);
+        UUID otherOrder = confirmedOrder(oneBatchIn(28), a);
+        String[] contact = tx.execute(st -> {
+            Order order = orderRepository.findById(new com.stockflow.order.internal.domain.OrderId(orderId))
+                    .orElseThrow();
+            return new String[] {order.contactName(), order.shippingAddress() == null ? null
+                    : order.shippingAddress().provinceName()};
+        });
+        int[] reads = readsOnThisThread();
+
+        ProductionScheduleService.Schedule found = scheduleOf(null, a.id(), null, null, false);
+
+        assertThat(reads).as("customer-label reads, design reads").containsExactly(1, 1);
+        assertThat(shortOf(found, otherOrder)).as("a second order on the page costs no more reads").hasSize(1);
+        com.stockflow.customer.api.CustomerLabel customer = customerService.labels(List.of(customerId))
+                .get(customerId);
+        com.stockflow.design.api.SkuDesign design = skuDesigns.ofSkus(List.of(sku.sku())).get(sku.sku());
+        ShortBatch first = shortOf(found, orderId).getFirst();
+        assertThat(first.customerName()).isEqualTo("Schedule Test Co");
+        assertThat(first.customerCode()).isEqualTo(customer.code());
+        assertThat(first.contactName()).isEqualTo(contact[0]);
+        assertThat(first.shippingProvince()).isEqualTo(contact[1]);
+        assertThat(first.lines()).singleElement().satisfies(line -> {
+            assertThat(line.productName()).isEqualTo("Printed cup");
+            assertThat(design).isNotNull();
+            assertThat(line.designName()).isEqualTo(design.name()).isNotBlank();
+            assertThat(line.unitsPerCarton()).isEqualTo(PER_CARTON);
+            assertThat(line.neededCartons()).isEqualTo(12);
+            assertThat(line.heldCartons()).as("nothing in stock").isZero();
+            assertThat(line.arrivingCartons()).isZero();
+            assertThat(line.cartons()).isEqualTo(12);
+            assertThat(line.units()).isEqualTo(12 * PER_CARTON);
+        });
+
+        ProductionOrder forFirst = drawUp(orderId, 1);
+        Entry entry = scheduleOf(producer.id(), a.id(), null, null, false).productionOrders().stream()
+                .filter(e -> e.production().productionOrderId().equals(forFirst.id())).findFirst().orElseThrow();
+        assertThat(entry.customerName()).isEqualTo("Schedule Test Co");
+        assertThat(entry.customerCode()).isEqualTo(customer.code());
+        assertThat(entry.production().kind()).isEqualTo(com.stockflow.order.internal.domain.ProductionOrderKind.STANDARD);
+        assertThat(entry.production().sampleApprovalRequired()).isEqualTo(forFirst.sampleApprovalRequired());
+
+        ProductionOrder forSecond = drawUp(orderId, 2);
+        reads = readsOnThisThread();
+        ProductionOrderLabels.Labels names = labels.of(List.of(forFirst, forSecond), null);
+        assertThat(reads).as("customer-label reads, design reads").containsExactly(1, 1);
+        assertThat(names.productName(sku.sku())).isEqualTo("Printed cup");
+        assertThat(names.design(sku.sku()).name()).isEqualTo(design.name());
+        assertThat(names.batch(forFirst.deliveryBatchId()))
+                .isEqualTo(new DeliveryBatchRecords.BatchWindow(1, today.plusDays(21), today.plusDays(23)));
+    }
+
+    @Test
+    @DisplayName("#523 item 5: the schedule shows and filters on a batch's window in force, not the window signed")
+    void windowInForce() {
+        UUID orderId = confirmedOrder(this::twoBatches, a);
+        UUID second = batchId(orderId, 2);
+        // Moved as DeliveryBatchService records a move with a file as the customer's consent.
+        tx.executeWithoutResult(s -> batchRecords.recordWindowChange(orderId, new DeliveryBatchRecords.WindowChange(
+                Identifiers.newId(), second, today.plusDays(35), today.plusDays(37), today.plusDays(45),
+                today.plusDays(47), WindowChangeReason.CUSTOMER_REQUEST, "The customer asked by e-mail",
+                "test/consent.pdf", "consent.pdf", null, sales.userId(), Instant.now())));
+
+        assertThat(shortOf(scheduleOf(null, a.id(), null, null, false), orderId))
+                .extracting(ShortBatch::seq, ShortBatch::windowStart, ShortBatch::windowEnd)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(1, today.plusDays(21), today.plusDays(23)),
+                        org.assertj.core.groups.Tuple.tuple(2, today.plusDays(45), today.plusDays(47)));
+        assertThat(shortOf(scheduleOf(null, a.id(), today.plusDays(30), today.plusDays(40), false), orderId))
+                .as("the window signed is no longer in the range").isEmpty();
+        assertThat(shortOf(scheduleOf(null, a.id(), today.plusDays(44), today.plusDays(46), false), orderId))
+                .as("the window in force is").extracting(ShortBatch::seq).containsExactly(2);
+
+        ProductionOrder forSecond = drawUp(orderId, 2);
+        assertThat(forSecond.needByDate()).isEqualTo(today.plusDays(45));
+        Entry entry = scheduleOf(producer.id(), a.id(), null, null, false).productionOrders().stream()
+                .filter(e -> e.production().productionOrderId().equals(forSecond.id())).findFirst().orElseThrow();
+        assertThat(entry.production().windowStart()).as("the same day as its need-by day")
+                .isEqualTo(entry.production().needByDate());
+        assertThat(entry.production().windowEnd()).isEqualTo(today.plusDays(47));
+        assertThat(labels.of(List.of(forSecond), null).batch(second))
+                .isEqualTo(new DeliveryBatchRecords.BatchWindow(2, today.plusDays(45), today.plusDays(47)));
+    }
+
+    @Test
+    @DisplayName("#523 item 4: the production order list filters on open delay flags in the database, paged, and "
+            + "carries the flags")
+    void listWithAlertsOnly() {
+        UUID orderId = confirmedOrder(line -> List.of(
+                new SalesContracts.Batch(today.plusDays(21), today.plusDays(23),
+                        List.of(new SalesContracts.BatchLine(line, 7))),
+                new SalesContracts.Batch(today.plusDays(28), today.plusDays(30),
+                        List.of(new SalesContracts.BatchLine(line, 7))),
+                new SalesContracts.Batch(today.plusDays(35), today.plusDays(37),
+                        List.of(new SalesContracts.BatchLine(line, 6)))), a);
+        List<UUID> late = new java.util.ArrayList<>();
+        for (int seq = 1; seq <= 2; seq++) {
+            ProductionOrder draft = drawUp(orderId, seq);
+            sql("UPDATE ordering.production_order SET need_by_date = ? WHERE id = ?", today.minusDays(1), draft.id());
+            late.add(sent(productionOrders.detail(draft.id()).order()).id());
+        }
+        ProductionOrder onTime = drawUp(orderId, 3);
+        alerts.recompute(orderId);
+
+        assertThat(productionOrders.list(null, null, null, orderId, false, 0, 10, null).totalElements()).isEqualTo(3);
+        var page0 = productionOrders.list(null, null, null, orderId, true, 0, 1, null);
+        var page1 = productionOrders.list(null, null, null, orderId, true, 1, 1, null);
+        assertThat(page0.totalElements()).as("counted by the database, not on the page").isEqualTo(2);
+        assertThat(page0.items()).hasSize(1);
+        assertThat(page1.items()).hasSize(1);
+        assertThat(java.util.stream.Stream.concat(page0.items().stream(), page1.items().stream())
+                .map(ProductionOrder::id)).containsExactlyInAnyOrderElementsOf(late).doesNotContain(onTime.id());
+
+        ProductionOrderLabels.Labels names = labels.of(page0.items(), null);
+        assertThat(names.flags(page0.items().getFirst().id())).extracting(com.stockflow.order.internal.domain.DelayAlert::type)
+                .contains(DelayAlertType.PRODUCTION_LATE);
+        assertThat(labels.of(List.of(onTime), null).flags(onTime.id())).isEmpty();
+    }
+
+    /**
+     * Counts the customer-label and design reads made on the test's thread from now on, as ThreadStatements counts
+     * statements: listeners after commit read them on other threads too.
+     */
+    private int[] readsOnThisThread() {
+        int[] reads = new int[2];
+        Thread test = Thread.currentThread();
+        Mockito.doAnswer(call -> {
+            reads[0] += Thread.currentThread() == test ? 1 : 0;
+            return call.callRealMethod();
+        }).when(customerService).labels(Mockito.any());
+        Mockito.doAnswer(call -> {
+            reads[1] += Thread.currentThread() == test ? 1 : 0;
+            return call.callRealMethod();
+        }).when(skuDesigns).ofSkus(Mockito.any());
+        return reads;
+    }
+
     private void awaitListeners(UUID id) {
         await().atMost(WAIT).until(() -> jdbc.queryForObject("""
                 SELECT count(*) FROM event_publication WHERE serialized_event LIKE ? AND completion_date IS NULL""",

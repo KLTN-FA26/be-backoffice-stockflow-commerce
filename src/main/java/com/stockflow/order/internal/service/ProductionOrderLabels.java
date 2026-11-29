@@ -2,10 +2,15 @@ package com.stockflow.order.internal.service;
 
 import com.stockflow.customer.api.CustomerLabel;
 import com.stockflow.customer.api.CustomerService;
+import com.stockflow.design.api.SkuDesign;
+import com.stockflow.design.api.SkuDesigns;
 import com.stockflow.identity.api.IdentityService;
+import com.stockflow.order.internal.domain.DelayAlert;
+import com.stockflow.order.internal.domain.DeliveryBatchRecords.BatchWindow;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import com.stockflow.order.internal.repository.ProductionOrderReferences;
+import com.stockflow.product.api.CustomerSkus;
 import com.stockflow.warehouse.api.WarehouseService;
 import com.stockflow.warehouse.api.WarehouseView;
 import org.springframework.stereotype.Service;
@@ -13,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,8 +29,10 @@ import java.util.function.Function;
 /**
  * The names a production order shows beside its ids (A13): its sales order's number, its customer, its producer, its
  * receiving warehouse and the people who drew it up, approved or sent it and moved its status. Without them the screen
- * showed eight characters of each id, or needed the order, customer, warehouse and user permissions to say more. Five
- * reads for a whole page, whatever its size - never one per production order.
+ * showed eight characters of each id, or needed the order, customer, warehouse and user permissions to say more. With
+ * them what tells a planner what is made (#523): each line's product name, design and preview, the delivery batch's
+ * number and window in force, and the open delay flags the production schedule shows. A fixed number of reads for a
+ * whole page, whatever its size - never one per production order.
  */
 @Service
 @Transactional(readOnly = true)
@@ -34,21 +42,31 @@ public class ProductionOrderLabels {
     private final CustomerService customers;
     private final WarehouseService warehouses;
     private final IdentityService identities;
+    private final SkuDesigns designs;
+    private final CustomerSkus customerSkus;
+    private final DelayAlertService alerts;
 
     ProductionOrderLabels(ProductionOrderReferences references, CustomerService customers, WarehouseService warehouses,
-                          IdentityService identities) {
+                          IdentityService identities, SkuDesigns designs, CustomerSkus customerSkus,
+                          DelayAlertService alerts) {
         this.references = references;
         this.customers = customers;
         this.warehouses = warehouses;
         this.identities = identities;
+        this.designs = designs;
+        this.customerSkus = customerSkus;
+        this.alerts = alerts;
     }
 
     /** What was found for a page of production orders; every lookup answers null for an id it does not know. */
     public record Labels(Map<UUID, String> orderNumbers, Map<UUID, CustomerLabel> customerLabels,
                          Map<UUID, String> producerNames, Map<UUID, WarehouseView> warehouseViews,
-                         Map<UUID, String> people) {
+                         Map<UUID, String> people, Map<String, SkuDesign> designs,
+                         Map<String, String> productNames, Map<UUID, BatchWindow> batches,
+                         Map<UUID, List<DelayAlert>> flags) {
 
-        public static final Labels NONE = new Labels(Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+        public static final Labels NONE = new Labels(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of(), Map.of(), Map.of());
 
         public String orderNumber(UUID id) {
             return get(orderNumbers, id);
@@ -70,7 +88,27 @@ public class ProductionOrderLabels {
             return get(people, id);
         }
 
-        private static <T> T get(Map<UUID, T> map, UUID id) {
+        /** The design of a line's SKU; null for a SKU that is not a customer's own, or whose design is gone. */
+        public SkuDesign design(String sku) {
+            return sku == null || designs == null ? null : designs.get(sku);
+        }
+
+        /** The name of a line's SKU, a customer's own; null for any other SKU. */
+        public String productName(String sku) {
+            return sku == null || productNames == null ? null : productNames.get(sku);
+        }
+
+        public BatchWindow batch(UUID deliveryBatchId) {
+            return get(batches, deliveryBatchId);
+        }
+
+        /** Its open delay flags: its own, and its batch's DELIVERY_LATE; empty when none. */
+        public List<DelayAlert> flags(UUID productionOrderId) {
+            List<DelayAlert> found = get(flags, productionOrderId);
+            return found == null ? List.of() : found;
+        }
+
+        private static <K, T> T get(Map<K, T> map, K id) {
             return id == null || map == null ? null : map.get(id);
         }
     }
@@ -90,11 +128,22 @@ public class ProductionOrderLabels {
             history.forEach(h -> people.add(h.by()));
         }
         people.remove(null);
+        List<String> skus = orders.stream().flatMap(p -> p.lines().stream()).map(ProductionOrder.Line::sku)
+                .filter(Objects::nonNull).distinct().toList();
+        Map<String, String> productNames = new LinkedHashMap<>();
+        if (!skus.isEmpty()) {
+            customerSkus.findAll(skus).forEach((sku, own) -> productNames.put(sku, own.name()));
+        }
+        Map<UUID, UUID> batchOf = new LinkedHashMap<>();
+        orders.forEach(p -> batchOf.put(p.id(), p.deliveryBatchId()));
         return new Labels(references.orderNumbers(ids(orders, ProductionOrder::salesOrderId)),
                 customers.labels(ids(orders, ProductionOrder::customerId)),
                 references.producerNames(ids(orders, ProductionOrder::producerId)),
                 warehouses.findWarehouses(ids(orders, ProductionOrder::receivingWarehouseId)),
-                people.isEmpty() ? Map.of() : identities.displayNames(people));
+                people.isEmpty() ? Map.of() : identities.displayNames(people),
+                skus.isEmpty() ? Map.of() : designs.ofSkus(skus), productNames,
+                references.batchWindows(ids(orders, ProductionOrder::deliveryBatchId)),
+                alerts.flagsOfProductionOrders(batchOf));
     }
 
     private static List<UUID> ids(Collection<ProductionOrder> orders, Function<ProductionOrder, UUID> id) {

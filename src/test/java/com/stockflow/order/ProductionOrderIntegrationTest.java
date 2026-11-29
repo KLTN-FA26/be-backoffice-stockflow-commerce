@@ -48,6 +48,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayInputStream;
@@ -133,6 +134,9 @@ class ProductionOrderIntegrationTest {
     @Autowired EntityManager entityManager;
     @Autowired TransactionTemplate tx;
     @MockitoBean JavaMailSenderImpl mail;
+    // Spied as ProductionScheduleIntegrationTest spies them (#523 counts the label reads), so both share one context.
+    @MockitoSpyBean com.stockflow.customer.api.CustomerService customerService;
+    @MockitoSpyBean com.stockflow.design.api.SkuDesigns skuDesigns;
 
     private CurrentUser sales;
     private UUID coordinator;

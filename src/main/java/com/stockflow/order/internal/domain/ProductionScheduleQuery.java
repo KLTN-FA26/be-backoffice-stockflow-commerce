@@ -18,7 +18,8 @@ public interface ProductionScheduleQuery {
                                String producerCode, String producerName, UUID salesOrderId, String orderNumber,
                                UUID customerId, UUID deliveryBatchId, int batchSeq, LocalDate windowStart,
                                LocalDate windowEnd, UUID receivingWarehouseId, LocalDate needByDate,
-                               LocalDate expectedCompletionDate, int cartons, int receivedCartons) {
+                               LocalDate expectedCompletionDate, int cartons, int receivedCartons,
+                               boolean sampleApprovalRequired, ProductionOrderKind kind) {
     }
 
     /** A sales order whose batches the schedule or the sweep looks at. */
@@ -40,6 +41,13 @@ public interface ProductionScheduleQuery {
      */
     List<ScheduledProduction> openProductionOrders(UUID producerId, UUID warehouseId, LocalDate from, LocalDate to,
                                                    Collection<UUID> warehouses, boolean alertsOnly, int limit);
+
+    /**
+     * The production orders carrying an open alert of their own or a DELIVERY_LATE on their batch - the rule of
+     * {@link #openProductionOrders}' {@code alertsOnly}, for the production order list's. Few: an alert is open only
+     * while its condition holds.
+     */
+    java.util.Set<UUID> productionOrdersWithOpenAlerts();
 
     /** The expected completion day of each production order of the sales order that has one (17 §4.3 step 8). */
     Map<UUID, LocalDate> expectedCompletionDates(UUID salesOrderId);
