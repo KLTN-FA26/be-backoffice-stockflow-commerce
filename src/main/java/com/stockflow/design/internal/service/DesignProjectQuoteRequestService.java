@@ -523,8 +523,23 @@ public class DesignProjectQuoteRequestService {
     /** The sales staff's list, the newest first, of every customer or one, in any status or {@code status}. */
     @Transactional(readOnly = true)
     public Page<ProjectQuoteRequestView> list(UUID customerId, QuoteRequestStatus status, Pageable page) {
+        return list(customerId, status, null, null, page);
+    }
+
+    /**
+     * The same, of the customers {@code customerIds} when it is not null (role screens Q-4: those the caller owns or
+     * covers today) and, {@code ready} not null, of requests whose every design is APPROVED (true, the
+     * {@code approvedCount == lineCount} the list shows) or not (false). An empty {@code customerIds} answers an empty
+     * page without a read.
+     */
+    @Transactional(readOnly = true)
+    public Page<ProjectQuoteRequestView> list(UUID customerId, QuoteRequestStatus status,
+                                              java.util.Set<UUID> customerIds, Boolean ready, Pageable page) {
+        if (customerIds != null && customerIds.isEmpty()) {
+            return Page.empty(page);
+        }
         Page<DesignProjectQuoteRequestJpaEntity> found = requests.findAll(
-                DesignProjectQuoteRequestJpaRepository.listed(customerId, status),
+                DesignProjectQuoteRequestJpaRepository.listed(customerId, status, customerIds, ready),
                 Pages.of(page.getPageNumber(), page.getPageSize(),
                         Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"))));
         return new PageImpl<>(views(found.getContent()), found.getPageable(), found.getTotalElements());

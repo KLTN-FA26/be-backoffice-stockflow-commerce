@@ -14,6 +14,7 @@ import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.ScopeGuards;
 import com.stockflow.customer.api.CustomerSearch;
 import com.stockflow.customer.api.CustomerService;
+import com.stockflow.customer.api.SalesReach;
 import com.stockflow.payment.internal.controller.dto.InstallmentResponse;
 import com.stockflow.payment.internal.controller.dto.InstallmentTransferResponse;
 import com.stockflow.payment.internal.controller.dto.OrderInstallmentsResponse;
@@ -57,11 +58,15 @@ class InstallmentController {
     private final InstallmentService installments;
     private final CustomerService customers;
     private final CustomerSearch customerSearch;
+    /** Role screens Q-9: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
+    private final SalesReach reach;
 
-    InstallmentController(InstallmentService installments, CustomerService customers, CustomerSearch customerSearch) {
+    InstallmentController(InstallmentService installments, CustomerService customers, CustomerSearch customerSearch,
+                          SalesReach reach) {
         this.installments = installments;
         this.customers = customers;
         this.customerSearch = customerSearch;
+        this.reach = reach;
     }
 
     @GetMapping
@@ -71,7 +76,9 @@ class InstallmentController {
             + "whether they are overdue (the aged-receivables reading: overdue is a flag worked out from the due day, "
             + "not a status: status=OVERDUE is refused with 400 INSTALLMENT_OVERDUE_IS_A_FLAG) and whether they are "
             + "owing: owing=true keeps what is due and still owed - the milestone came and it is DUE or PARTIALLY_PAID, "
-            + "fee items and overdue ones included; owing=false or absent filters nothing")
+            + "fee items and overdue ones included; owing=false or absent filters nothing; responsibleToMe=true keeps "
+            + "the customers the caller owns or covers today (none for a caller who answers for no customer, a manager "
+            + "included)")
     @RequiresPermission(resource = PaymentResources.INSTALLMENTS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<InstallmentResponse>> list(
             @RequestParam(required = false) UUID customerId,
@@ -90,6 +97,7 @@ class InstallmentController {
                     + "rows show: amount less paid and reduced, 0 once cancelled. For the bank transfer page's "
                     + "installments that could match a transfer; combine with owing=true for those due")
             @RequestParam(required = false) BigDecimal outstanding,
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size,
             @RequestParam(required = false) String sort,
@@ -97,8 +105,10 @@ class InstallmentController {
         // Customers hold payment-installments:READ for /me; this list is every customer's.
         ScopeGuards.requireBackOffice(user);
         LocalDate today = installments.today();
+        // Role screens Q-9, QUYET-DINH B4: "mine" is whom the caller answers for today, worked out per request.
         var found = installments.installments(customerId, CustomerSearchTerms.idsMatching(customerSearch, search),
-                search, orderId, status, milestone, dueBefore, reached, overdue, owing, outstanding, page,
+                search, orderId, status, milestone, dueBefore, reached, overdue, owing, outstanding,
+                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null, page,
                 size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
         // One query for the names of the whole page - not one per row.
         var labels = customers.labels(found.items().stream().map(i -> i.customerId()).toList());

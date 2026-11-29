@@ -1,9 +1,12 @@
 package com.stockflow.design.internal.repository;
 
 import com.stockflow.common.persistence.BaseJpaRepository;
+import com.stockflow.design.internal.domain.DesignStatus;
 import com.stockflow.design.internal.domain.QuoteRequestStatus;
+import com.stockflow.design.internal.entity.DesignDraftJpaEntity;
 import com.stockflow.design.internal.entity.DesignProjectJpaEntity;
 import com.stockflow.design.internal.entity.DesignProjectQuoteRequestJpaEntity;
+import com.stockflow.design.internal.entity.DesignProjectQuoteRequestLineJpaEntity;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.criteria.Predicate;
 import java.util.ArrayList;
@@ -60,6 +63,20 @@ public interface DesignProjectQuoteRequestJpaRepository extends BaseJpaRepositor
      * PostgreSQL could not infer, and the page's count is taken after the filter.
      */
     static Specification<DesignProjectQuoteRequestJpaEntity> listed(UUID customerId, QuoteRequestStatus status) {
+        return listed(customerId, status, null, null);
+    }
+
+    /**
+     * The same, also kept to the projects of one of {@code customerIds} when it is not null (role screens Q-4: the
+     * customers the caller answers for, ids from {@code customer :: api} matched in this schema; never empty: a caller
+     * who answers for no customer is answered without a read, and an empty set is refused here) and, {@code ready} not
+     * null, to the requests every design of which is APPROVED (true: {@code approvedCount ==
+     * lineCount}, Sales can quote it now) or not (false: one still waits for its design). Read from the designs as
+     * they are now, as the list reads its {@code approvedCount}.
+     */
+    static Specification<DesignProjectQuoteRequestJpaEntity> listed(UUID customerId, QuoteRequestStatus status,
+                                                                    java.util.Collection<UUID> customerIds,
+                                                                    Boolean ready) {
         return (root, query, cb) -> {
             List<Predicate> where = new ArrayList<>();
             if (status != null) {
@@ -70,6 +87,26 @@ public interface DesignProjectQuoteRequestJpaRepository extends BaseJpaRepositor
                 var project = projects.from(DesignProjectJpaEntity.class);
                 projects.select(project.get("id")).where(cb.equal(project.get("customerId"), customerId));
                 where.add(root.get("projectId").in(projects));
+            }
+            if (customerIds != null) {
+                if (customerIds.isEmpty()) {
+                    throw new IllegalArgumentException(
+                            "No customer to list: a caller who answers for none is answered without a read");
+                }
+                var projects = query.subquery(UUID.class);
+                var project = projects.from(DesignProjectJpaEntity.class);
+                projects.select(project.get("id")).where(project.get("customerId").in(customerIds));
+                where.add(root.get("projectId").in(projects));
+            }
+            if (ready != null) {
+                // A line whose design is not approved: none means every line is (approvedCount == lineCount).
+                var waiting = query.subquery(Integer.class);
+                var line = waiting.from(DesignProjectQuoteRequestLineJpaEntity.class);
+                var design = waiting.from(DesignDraftJpaEntity.class);
+                waiting.select(cb.literal(1)).where(cb.equal(line.get("requestId"), root.get("id")),
+                        cb.equal(line.get("draftId"), design.get("id")),
+                        cb.notEqual(design.get("status"), DesignStatus.APPROVED));
+                where.add(ready ? cb.not(cb.exists(waiting)) : cb.exists(waiting));
             }
             return cb.and(where.toArray(Predicate[]::new));
         };

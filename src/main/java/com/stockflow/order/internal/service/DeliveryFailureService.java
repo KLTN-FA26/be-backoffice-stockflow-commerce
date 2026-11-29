@@ -541,7 +541,33 @@ public class DeliveryFailureService {
      */
     @Transactional(readOnly = true)
     public List<CaseView> list(DeliveryFailureCase.Status status, Set<UUID> warehouses, int limit) {
-        return cases.list(status, warehouses, Math.max(1, Math.min(limit, 200))).stream().map(this::view).toList();
+        return list(status, warehouses, null, limit);
+    }
+
+    /**
+     * The same, of the cases of orders of one of {@code customers} when it is not null (role screens Q-6: the customers
+     * the caller owns or covers today); empty: none, without a read.
+     */
+    @Transactional(readOnly = true)
+    public List<CaseView> list(DeliveryFailureCase.Status status, Set<UUID> warehouses, Set<UUID> customers,
+                               int limit) {
+        if (customers != null && customers.isEmpty()) {
+            return List.of();
+        }
+        return cases.list(status, warehouses, customers, Math.max(1, Math.min(limit, 200))).stream().map(this::view)
+                .toList();
+    }
+
+    /**
+     * How many cases {@link #list(DeliveryFailureCase.Status, Set, Set, int)} keeps under the same filters, without
+     * its cap (role screens Q-7): a work-queue tile counts what the capped list cannot.
+     */
+    @Transactional(readOnly = true)
+    public long count(DeliveryFailureCase.Status status, Set<UUID> warehouses, Set<UUID> customers) {
+        if (customers != null && customers.isEmpty()) {
+            return 0;
+        }
+        return cases.count(status, warehouses, customers);
     }
 
     // ------------------------------------------------------------------ helpers

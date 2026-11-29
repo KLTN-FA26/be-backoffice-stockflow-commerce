@@ -37,6 +37,18 @@ public interface DesignQuoteRequestJpaRepository extends BaseJpaRepository<Desig
      * binds no parameter, whose type PostgreSQL could not infer.
      */
     static Specification<DesignQuoteRequestJpaEntity> listed(UUID customerId, QuoteRequestStatus status) {
+        return listed(customerId, status, null, null);
+    }
+
+    /**
+     * The same, also kept to the designs of one of {@code customerIds} when it is not null (role screens Q-3: the
+     * customers the caller answers for, ids from {@code customer :: api} matched in this schema; never empty: a caller
+     * who answers for no customer is answered without a read, and an empty set is refused here) and, {@code ready} not
+     * null, to the requests whose design is APPROVED (true: Sales can quote it now) or not yet
+     * (false: it waits for its design).
+     */
+    static Specification<DesignQuoteRequestJpaEntity> listed(UUID customerId, QuoteRequestStatus status,
+                                                             java.util.Collection<UUID> customerIds, Boolean ready) {
         return (root, query, cb) -> {
             List<Predicate> where = new ArrayList<>();
             if (status != null) {
@@ -47,6 +59,24 @@ public interface DesignQuoteRequestJpaRepository extends BaseJpaRepository<Desig
                 var design = designs.from(DesignDraftJpaEntity.class);
                 designs.select(design.get("id")).where(cb.equal(design.get("customerId"), customerId));
                 where.add(root.get("draftId").in(designs));
+            }
+            if (customerIds != null) {
+                if (customerIds.isEmpty()) {
+                    throw new IllegalArgumentException(
+                            "No customer to list: a caller who answers for none is answered without a read");
+                }
+                var designs = query.subquery(UUID.class);
+                var design = designs.from(DesignDraftJpaEntity.class);
+                designs.select(design.get("id")).where(design.get("customerId").in(customerIds));
+                where.add(root.get("draftId").in(designs));
+            }
+            if (ready != null) {
+                var approved = query.subquery(UUID.class);
+                var design = approved.from(DesignDraftJpaEntity.class);
+                approved.select(design.get("id")).where(cb.equal(design.get("status"),
+                        com.stockflow.design.internal.domain.DesignStatus.APPROVED));
+                Predicate isApproved = root.get("draftId").in(approved);
+                where.add(ready ? isApproved : cb.not(isApproved));
             }
             return cb.and(where.toArray(Predicate[]::new));
         };

@@ -71,7 +71,7 @@ class OrderActorNamesTest {
         UUID customerId = UUID.randomUUID();
         UUID decidedBy = UUID.randomUUID();
         DeliveryFailureService failures = mock(DeliveryFailureService.class);
-        when(failures.list(any(), any(), anyInt())).thenReturn(List.of(
+        when(failures.list(any(), any(), any(), anyInt())).thenReturn(List.of(
                 view(warehouseId, customerId, decidedBy), view(warehouseId, customerId, null)));
         IdentityService identities = mock(IdentityService.class);
         when(identities.displayNames(any())).thenReturn(Map.of(decidedBy, "Tran Decider"));
@@ -84,7 +84,8 @@ class OrderActorNamesTest {
 
         List<DeliveryFailureCaseResponse> cases = new DeliveryFailureController(failures,
                 mock(OrderWarehouseVisibility.class), identities, customers, warehouses,
-                mock(com.stockflow.order.internal.service.OrderOperations.class)).list(null, 50, sales).data();
+                mock(com.stockflow.order.internal.service.OrderOperations.class),
+                mock(com.stockflow.customer.api.SalesReach.class)).list(null, 50, false, sales).data();
 
         assertThat(cases).hasSize(2).allSatisfy(c -> {
             assertThat(c.customerName()).isEqualTo("Cong ty A");

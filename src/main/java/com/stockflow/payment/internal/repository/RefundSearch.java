@@ -17,5 +17,15 @@ public interface RefundSearch {
      * Orders with something refundable, most recently settled first; {@code outstanding} true keeps the ones not yet
      * refunded in full, false those refunded in full, null all of them.
      */
-    Page<OrderRefund> orderRefunds(UUID customerId, Boolean outstanding, Pageable pageable);
+    default Page<OrderRefund> orderRefunds(UUID customerId, Boolean outstanding, Pageable pageable) {
+        return orderRefunds(customerId, null, outstanding, pageable);
+    }
+
+    /**
+     * The same, of the orders of one of {@code customerIds} when it is not null (role screens Q-10: the customers the
+     * caller answers for, ids from {@code customer :: api} matched in this schema). Never empty: a caller who answers
+     * for no customer is answered without a read.
+     */
+    Page<OrderRefund> orderRefunds(UUID customerId, java.util.Collection<UUID> customerIds, Boolean outstanding,
+                                   Pageable pageable);
 }

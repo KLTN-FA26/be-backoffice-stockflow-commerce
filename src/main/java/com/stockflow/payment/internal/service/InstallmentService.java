@@ -488,14 +488,33 @@ public class InstallmentService {
                                                   InstallmentMilestone milestone, LocalDate dueBefore, Boolean reached,
                                                   Boolean overdue, Boolean owing, BigDecimal outstanding, int page,
                                                   int size, String sort) {
+        return installments(customerId, customerIds, term, orderId, status, milestone, dueBefore, reached, overdue,
+                owing, outstanding, null, page, size, sort);
+    }
+
+    /**
+     * The same, of the customers {@code responsibleTo} only when it is not null (role screens Q-9: those the caller owns
+     * or covers today, QUYET-DINH B4). Empty answers an empty page without a read: a caller who answers for no customer
+     * is never shown every installment.
+     */
+    @Transactional(readOnly = true)
+    public PageResponse<Installment> installments(UUID customerId, java.util.Collection<UUID> customerIds,
+                                                  String term, UUID orderId, InstallmentStatus status,
+                                                  InstallmentMilestone milestone, LocalDate dueBefore, Boolean reached,
+                                                  Boolean overdue, Boolean owing, BigDecimal outstanding,
+                                                  java.util.Set<UUID> responsibleTo, int page, int size, String sort) {
         if (status == InstallmentStatus.OVERDUE) {
             throw new BusinessException(ErrorCode.INSTALLMENT_OVERDUE_IS_A_FLAG,
                     "OVERDUE is not an installment status any more; filter with overdue=true")
                     .localized("refusal.payment.overdueIsAFlag");
         }
+        var pageable = Pages.of(page, size, SORT.parse(sort));
+        if (responsibleTo != null && responsibleTo.isEmpty()) {
+            return PageResponse.empty(page, size);
+        }
         return Pages.toResponse(search.installments(new InstallmentSearch.InstallmentFilter(customerId, orderId, status,
                 milestone, dueBefore, reached, overdue, overdue == null ? null : today(), null, customerIds, owing,
-                null, term, outstanding), Pages.of(page, size, SORT.parse(sort))));
+                null, term, outstanding, responsibleTo), pageable));
     }
 
     /**

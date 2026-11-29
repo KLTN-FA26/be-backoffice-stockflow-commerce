@@ -224,6 +224,10 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     private static Specification<QuoteJpaEntity> spec(Criteria criteria) {
         return Specification
                 .<QuoteJpaEntity>allOf(Specs.eq("customerId", criteria.customerId()))
+                // Specs.in: null is any customer (never empty: Criteria refuses it).
+                .and(Specs.in("customerId", criteria.customerIds()))
+                .and(criteria.validUntilBefore() == null ? null : (root, query, cb) ->
+                        cb.lessThan(root.<Instant>get("validUntil"), criteria.validUntilBefore()))
                 .and(Specs.contains("quoteNumber", criteria.number()))
                 .and(criteria.statuses() == null || criteria.statuses().isEmpty()
                         ? null : statusAt(criteria.statuses(), criteria.now()))

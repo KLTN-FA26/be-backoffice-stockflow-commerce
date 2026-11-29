@@ -85,9 +85,23 @@ public interface SalesContracts {
      * @param salesOwnerId the Sales owner recorded on the contract; the caller's own when {@code mine}
      * @param signByBefore SENT contracts whose signing deadline is before this day
      * @param search       a part of the contract's or the order's number, or of the buyer's name
+     * @param customerIds  only the contracts of these customers' orders (role screens Q-2, {@code responsibleToMe}: the
+     *                     customers the caller owns or covers today, QUYET-DINH B4 - unlike {@code salesOwnerId}, the
+     *                     owner recorded when the contract was drawn up, 14 BR-26); null is any customer, empty is
+     *                     none and reads nothing
      */
     record ContractQuery(Set<String> statuses, UUID salesOwnerId, LocalDate signByBefore, String termsReview,
-                         String search, int page, int size) { }
+                         String search, int page, int size, Set<UUID> customerIds) {
+
+        public ContractQuery {
+            customerIds = customerIds == null ? null : Set.copyOf(customerIds);
+        }
+
+        public ContractQuery(Set<String> statuses, UUID salesOwnerId, LocalDate signByBefore, String termsReview,
+                             String search, int page, int size) {
+            this(statuses, salesOwnerId, signByBefore, termsReview, search, page, size, null);
+        }
+    }
 
     /** A row of the contract list. */
     record ContractRow(UUID orderId, UUID contractId, String contractNumber, String orderNumber, UUID customerId,

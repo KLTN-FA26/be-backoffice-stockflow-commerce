@@ -46,30 +46,41 @@ class CancellationRequestController {
     private final com.stockflow.identity.api.IdentityService identities;
     /** 17 BR-32: decisions on requests, recorded as done on the owner's behalf when someone else makes them. */
     private final com.stockflow.order.internal.service.OrderOperations operations;
+    /** Role screens Q-5: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
+    private final com.stockflow.customer.api.SalesReach reach;
 
     CancellationRequestController(CancellationRequestService requests,
                                   com.stockflow.order.internal.service.CancellationQueue queue,
                                   com.stockflow.identity.api.IdentityService identities,
-                                  com.stockflow.order.internal.service.OrderOperations operations) {
+                                  com.stockflow.order.internal.service.OrderOperations operations,
+                                  com.stockflow.customer.api.SalesReach reach) {
         this.operations = operations;
+        this.reach = reach;
         this.requests = requests;
         this.queue = queue;
         this.identities = identities;
     }
 
     @GetMapping("/cancellation-requests")
-    @Operation(summary = "Cancellation requests, newest first; status=PENDING is the queue to decide")
+    @Operation(summary = "Cancellation requests, newest first; status=PENDING is the queue to decide. customerId: the "
+            + "requests on that customer's orders; responsibleToMe=true: on the orders of the customers the caller owns "
+            + "or covers today (empty for a caller who answers for none, a manager included)")
     @RequiresPermission(resource = OrderResources.ORDER_CANCELLATIONS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<CancellationRequestResponse>> list(
             @RequestParam(required = false) CancellationRequestStatus status,
             @RequestParam(required = false) UUID orderId,
+            @RequestParam(required = false) UUID customerId,
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size,
             @RequestParam(required = false) String sort,
             @AuthenticatedUser CurrentUser user) {
         // Every customer's requests: the back office's, whatever a portal account was granted.
         ScopeGuards.requireBackOffice(user);
-        var found = requests.list(status, orderId, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
+        // Role screens Q-5, QUYET-DINH B4: "mine" is whom the caller answers for today, worked out per request.
+        var found = requests.list(status, orderId, customerId,
+                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null, page,
+                size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
         var facts = queue.of(found.items());
         var names = namesOf(found.items());
         return ApiResponse.ok(found.map(r -> toResponse(r, facts.get(r.orderId()), names)));

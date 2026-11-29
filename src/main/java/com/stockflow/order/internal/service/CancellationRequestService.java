@@ -57,7 +57,22 @@ public class CancellationRequestService {
     @Transactional(readOnly = true)
     public PageResponse<CancellationRequest> list(CancellationRequestStatus status, UUID orderId, int page, int size,
                                                   String sort) {
-        return Pages.toResponse(search.search(status, orderId, Pages.of(page, size, SORT.parse(sort))));
+        return list(status, orderId, null, null, page, size, sort);
+    }
+
+    /**
+     * The same, of the orders of {@code customerId} (null: any) and of one of {@code customerIds} (role screens Q-5:
+     * the customers the caller owns or covers today; null: any). Empty answers an empty page without a read: a caller
+     * who answers for no customer is never shown every request.
+     */
+    @Transactional(readOnly = true)
+    public PageResponse<CancellationRequest> list(CancellationRequestStatus status, UUID orderId, UUID customerId,
+                                                  java.util.Set<UUID> customerIds, int page, int size, String sort) {
+        var pageable = Pages.of(page, size, SORT.parse(sort));
+        if (customerIds != null && customerIds.isEmpty()) {
+            return PageResponse.empty(page, size);
+        }
+        return Pages.toResponse(search.search(status, orderId, customerId, customerIds, pageable));
     }
 
     /**
