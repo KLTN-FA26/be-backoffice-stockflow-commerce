@@ -71,6 +71,7 @@ public final class ShortageCard {
     private Instant chosenAt;
     private String customerNote;
     private Instant executionStartedAt;
+    private Instant partialCheckCompletedAt;
     private UUID executedBy;
     private Instant executedAt;
     private ShortageCardEnd endedReason;
@@ -83,8 +84,8 @@ public final class ShortageCard {
                         List<Line> lines, List<ShortageCards.Option> options, LocalDate expectedDeliveryDate,
                         DateSource expectedDateSource, String salesNote, UUID sentBy, Instant sentAt,
                         ShortageOption chosenOption, UUID chosenBy, Instant chosenAt, String customerNote,
-                        Instant executionStartedAt, UUID executedBy, Instant executedAt, ShortageCardEnd endedReason,
-                        UUID supersededBy, UUID chatMessageId, long version) {
+                        Instant executionStartedAt, Instant partialCheckCompletedAt, UUID executedBy, Instant executedAt,
+                        ShortageCardEnd endedReason, UUID supersededBy, UUID chatMessageId, long version) {
         this.id = Objects.requireNonNull(id, "id");
         this.orderId = Objects.requireNonNull(orderId, "orderId");
         this.deliveryBatchId = Objects.requireNonNull(deliveryBatchId, "deliveryBatchId");
@@ -102,6 +103,7 @@ public final class ShortageCard {
         this.chosenAt = chosenAt;
         this.customerNote = customerNote;
         this.executionStartedAt = executionStartedAt;
+        this.partialCheckCompletedAt = partialCheckCompletedAt;
         this.executedBy = executedBy;
         this.executedAt = executedAt;
         this.endedReason = endedReason;
@@ -132,7 +134,7 @@ public final class ShortageCard {
         }
         return new ShortageCard(id, orderId, deliveryBatchId, customerId, ShortageCardStatus.SENT, lines, options,
                 expectedDeliveryDate, expectedDateSource, note, sentBy, now, null, null, null, null, null, null, null,
-                null, null, null, 0L);
+                null, null, null, null, 0L);
     }
 
     /**
@@ -176,6 +178,21 @@ public final class ShortageCard {
         if (executionStartedAt == null) {
             this.executionStartedAt = now;
         }
+    }
+
+    /**
+     * The warehouse completed the check of the cartons that can go (SHIP_PART_CLOSE_REST, UNH-CR-1129): from here the rest
+     * of the order may be closed - before it, the cartons of this batch still being checked would be closed with it. Only
+     * once the execution started; recorded once, a repeat changes nothing.
+     *
+     * @return whether this recorded it
+     */
+    public boolean partialCheckCompleted(Instant now) {
+        if (executionStartedAt == null || partialCheckCompletedAt != null || !status.live()) {
+            return false;
+        }
+        this.partialCheckCompletedAt = Objects.requireNonNull(now, "now");
+        return true;
     }
 
     /** Sales carried the chosen option out: ANSWERED to EXECUTED. */
@@ -250,6 +267,7 @@ public final class ShortageCard {
     public Instant chosenAt() { return chosenAt; }
     public String customerNote() { return customerNote; }
     public Instant executionStartedAt() { return executionStartedAt; }
+    public Instant partialCheckCompletedAt() { return partialCheckCompletedAt; }
     public UUID executedBy() { return executedBy; }
     public Instant executedAt() { return executedAt; }
     public ShortageCardEnd endedReason() { return endedReason; }
