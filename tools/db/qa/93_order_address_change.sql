@@ -7,7 +7,8 @@
 --
 -- HOP-DONG-API-2 AC (V20270131000310): a change after signing carries a note, exactly one evidence and the surcharge
 -- before VAT; one before signing carries neither evidence nor surcharge; a surcharge above 0 has its VAT as the
--- shipping fee line's (rate and tax, round(surcharge x rate / 100)) and its fee item, and nothing else has either.
+-- shipping fee line's (rate and tax, round(surcharge x rate / 100)) and its fee item, and nothing else has either; an
+-- ADDRESS_CHANGE_FEE installment is, at commit, the surcharge + VAT of a change of its own order.
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
@@ -167,6 +168,45 @@ SELECT pg_temp.expect_ok('AC32 1 000 000 at the reduced 8%: 80 000',
                     pg_temp.fee_item()));
 SELECT pg_temp.expect_fail('AC33 a consented change rewritten', $q$
     UPDATE ordering.order_address_change SET surcharge = 0 WHERE id = md5('qa93:c31')::uuid $q$);
+
+\echo '--- the fee item is the surcharge with its VAT of an address change of its order (payment.check_address_change_fee_item)'
+-- An order of a signed contract of the demo seed with no fee item yet; its fee item and its change are written with
+-- triggers on, so the commit-time check runs (SET CONSTRAINTS ALL IMMEDIATE in the helpers).
+SELECT i.order_id AS fee_ord, i.contract_id AS fee_con, i.customer_id AS fee_cust, i.order_number AS fee_ord_number,
+       i.contract_number AS fee_con_number, i.currency AS fee_cur
+  FROM payment.installment i
+  JOIN ordering.sales_contract c ON c.id = i.contract_id AND c.status = 'SIGNED'
+ WHERE NOT EXISTS (SELECT 1 FROM payment.installment f WHERE f.contract_id = i.contract_id AND f.seq > 20)
+ ORDER BY i.order_id LIMIT 1 \gset
+CREATE TEMP TABLE qa93fee (stmt TEXT);
+INSERT INTO qa93fee VALUES (format($q$
+    INSERT INTO payment.installment (id, contract_id, contract_installment_id, order_id, customer_id, contract_number,
+        order_number, seq, name, milestone, amount, paid_amount, currency, due_days, reached_at, due_date, status)
+    VALUES (md5('qa93:fee')::uuid, %L, NULL, %L, %L, %L, %L, 21, 'Address change fee', 'ADDRESS_CHANGE_FEE',
+            @amount@, 0, %L, 0, NOW(), CURRENT_DATE, 'DUE')$q$, :'fee_con', :'fee_ord', :'fee_cust', :'fee_con_number',
+    :'fee_ord_number', :'fee_cur'));
+-- The fee item for amount, then - unless change_order is NULL - the change of that order naming it,
+-- 1 000 000 before VAT at 10%.
+CREATE FUNCTION pg_temp.fee_and_change(amount TEXT, change_order UUID) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT replace((SELECT stmt FROM qa93fee), '@amount@', amount) || CASE WHEN change_order IS NULL THEN '' ELSE
+        format($f$;
+        INSERT INTO ordering.order_address_change (id, order_id, order_status, new_recipient_name, new_phone,
+            new_line1, new_ward_code, new_ward_name, new_province_code, new_province_name, new_country_code,
+            changed_by, changed_at, contract_signed, note, evidence_message_id, surcharge, surcharge_tax_rate,
+            surcharge_tax_amount, fee_installment_id)
+        VALUES (md5('qa93:feechange')::uuid, %L, 'CONFIRMED', 'Kho C', '0901111222', '5 Pasteur', '26737', 'Da Kao',
+                '79', 'Ho Chi Minh', 'VN', md5('demo:user:editor')::uuid, NOW(), TRUE, 'Khach dong y', %L, 1000000,
+                10, 100000, md5('qa93:fee')::uuid)$f$, change_order, pg_temp.message()) END
+$$;
+
+SELECT pg_temp.expect_fail('AC35 a fee item no address change names',
+    pg_temp.fee_and_change('1100000', NULL));
+SELECT pg_temp.expect_fail('AC36 a fee item for other than surcharge + VAT (1 100 001 for 1 000 000 + 100 000)',
+    pg_temp.fee_and_change('1100001', :'fee_ord'));
+SELECT pg_temp.expect_fail('AC37 a fee item named by a change of another order',
+    pg_temp.fee_and_change('1100000', md5('qa93:o')::uuid));
+SELECT pg_temp.expect_ok('AC38 the fee item of 1 100 000 named by its order''s change of 1 000 000 + 100 000',
+    pg_temp.fee_and_change('1100000', :'fee_ord'));
 
 ROLLBACK;
 \echo 'PASS 93_order_address_change'
