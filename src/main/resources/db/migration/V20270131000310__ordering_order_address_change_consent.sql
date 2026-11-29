@@ -7,10 +7,12 @@
 --   contract_signed       the order's contract was signed when the address changed: the change is an amendment of
 --                         the contract (Điều 12.2, BLDS Điều 403) and goes on its appendix. False for a DRAFT order's
 --                         change, which changes nothing signed - and for every row written before this file.
---   note                  Sales' account of what was agreed; required once signed, optional before.
+--   note                  Sales' account of what was agreed; required once signed, optional before. A NULL
+--                         note is no note: btrim(NULL) <> '' is NULL, which a CHECK lets through, hence coalesce.
 --   evidence_file_key     the customer's consent: a file (key and its name together) or a chat message of theirs,
 --   evidence_file_name    exactly one of them once signed, neither before.
---   evidence_message_id   no FK: the message is chat's, and the service checks it is the order's customer's own.
+--   evidence_message_id   a message of chat's (FK, as the window move's); the service checks it is the order's
+--                         customer's own, in their conversation about the order or about none.
 --   surcharge             what the change costs the customer, before VAT, whole VND, 0 for nothing; required once
 --                         signed, absent before.
 --   surcharge_tax_rate    its VAT, as the order taxes its shipping fee line: the STANDARD class (D31) at the rate of the
@@ -37,7 +39,8 @@ ALTER TABLE ordering.order_address_change
     ADD COLUMN surcharge_tax_amount numeric(19,4) NULL,
     ADD COLUMN fee_installment_id   uuid          NULL,
     ADD CONSTRAINT ck_order_address_change_consent
-        CHECK (NOT contract_signed OR (btrim(note) <> '' AND num_nonnulls(evidence_file_key, evidence_message_id) = 1
+        CHECK (NOT contract_signed OR (coalesce(btrim(note), '') <> ''
+                                       AND num_nonnulls(evidence_file_key, evidence_message_id) = 1
                                        AND surcharge IS NOT NULL)),
     ADD CONSTRAINT ck_order_address_change_unsigned
         CHECK (contract_signed OR (evidence_file_key IS NULL AND evidence_message_id IS NULL AND surcharge IS NULL)),
@@ -54,7 +57,10 @@ ALTER TABLE ordering.order_address_change
     ADD CONSTRAINT ck_order_address_change_fee
         CHECK ((fee_installment_id IS NOT NULL) = (coalesce(surcharge, 0) > 0)),
     ADD CONSTRAINT fk_order_address_change_fee_installment
-        FOREIGN KEY (fee_installment_id) REFERENCES payment.installment (id);
+        FOREIGN KEY (fee_installment_id) REFERENCES payment.installment (id),
+    -- Cross-schema references are real FKs (ADR-0007), as fk_delivery_batch_window_change_message is.
+    ADD CONSTRAINT fk_order_address_change_message
+        FOREIGN KEY (evidence_message_id) REFERENCES chat.message (id) ON DELETE RESTRICT;
 
 CREATE FUNCTION payment.check_address_change_fee_item() RETURNS TRIGGER
     LANGUAGE plpgsql AS

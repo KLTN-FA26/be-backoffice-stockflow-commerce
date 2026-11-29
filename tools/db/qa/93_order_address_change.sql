@@ -99,65 +99,71 @@ CREATE FUNCTION pg_temp.consent(key TEXT, signed BOOLEAN, note TEXT, file_key TE
                 '79', 'Ho Chi Minh', 'VN', md5('demo:user:editor')::uuid, NOW(), %L, %L, %L, %L, %L, %L, %L, %L, %L)$f$,
         key, signed, note, file_key, file_name, message, surcharge, rate, tax, fee)
 $$;
+-- A message of the demo chat: the FK to chat.message holds; whose it is, the service checks.
+CREATE FUNCTION pg_temp.message() RETURNS UUID LANGUAGE sql AS $$
+    SELECT id FROM chat.message ORDER BY id LIMIT 1
+$$;
 CREATE FUNCTION pg_temp.fee_item() RETURNS UUID LANGUAGE sql AS $$
     SELECT id FROM payment.installment ORDER BY id LIMIT 1
 $$;
 
 SELECT pg_temp.expect_fail('AC11 signed without a note',
-    pg_temp.consent('qa93:x11', TRUE, NULL, NULL, NULL, gen_random_uuid(), 0, NULL, NULL, NULL));
+    pg_temp.consent('qa93:x11', TRUE, NULL, NULL, NULL, pg_temp.message(), 0, NULL, NULL, NULL));
 SELECT pg_temp.expect_fail('AC12 signed with a blank note',
-    pg_temp.consent('qa93:x12', TRUE, '   ', NULL, NULL, gen_random_uuid(), 0, NULL, NULL, NULL));
+    pg_temp.consent('qa93:x12', TRUE, '   ', NULL, NULL, pg_temp.message(), 0, NULL, NULL, NULL));
 SELECT pg_temp.expect_fail('AC13 signed without evidence',
     pg_temp.consent('qa93:x13', TRUE, 'Khach dong y', NULL, NULL, NULL, 0, NULL, NULL, NULL));
 SELECT pg_temp.expect_fail('AC14 signed with a file and a message both',
-    pg_temp.consent('qa93:x14', TRUE, 'Khach dong y', 'evidence/x.pdf', 'x.pdf', gen_random_uuid(), 0, NULL, NULL,
+    pg_temp.consent('qa93:x14', TRUE, 'Khach dong y', 'evidence/x.pdf', 'x.pdf', pg_temp.message(), 0, NULL, NULL,
                     NULL));
 SELECT pg_temp.expect_fail('AC15 signed without the surcharge (0 is a surcharge, absent is not)',
-    pg_temp.consent('qa93:x15', TRUE, 'Khach dong y', NULL, NULL, gen_random_uuid(), NULL, NULL, NULL, NULL));
+    pg_temp.consent('qa93:x15', TRUE, 'Khach dong y', NULL, NULL, pg_temp.message(), NULL, NULL, NULL, NULL));
 SELECT pg_temp.expect_fail('AC16 before signing with evidence',
-    pg_temp.consent('qa93:x16', FALSE, NULL, NULL, NULL, gen_random_uuid(), NULL, NULL, NULL, NULL));
+    pg_temp.consent('qa93:x16', FALSE, NULL, NULL, NULL, pg_temp.message(), NULL, NULL, NULL, NULL));
 SELECT pg_temp.expect_fail('AC17 before signing with a surcharge',
     pg_temp.consent('qa93:x17', FALSE, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL));
 SELECT pg_temp.expect_fail('AC18 an evidence file without its name',
     pg_temp.consent('qa93:x18', TRUE, 'Khach dong y', 'evidence/x.pdf', NULL, NULL, 0, NULL, NULL, NULL));
 SELECT pg_temp.expect_fail('AC19 a negative surcharge',
-    pg_temp.consent('qa93:x19', TRUE, 'Khach dong y', NULL, NULL, gen_random_uuid(), -1000, NULL, NULL, NULL));
+    pg_temp.consent('qa93:x19', TRUE, 'Khach dong y', NULL, NULL, pg_temp.message(), -1000, NULL, NULL, NULL));
 SELECT pg_temp.expect_fail('AC20 a surcharge with a fraction of a dong',
-    pg_temp.consent('qa93:x20', TRUE, 'Khach dong y', NULL, NULL, gen_random_uuid(), 1000.5, 10, 100,
+    pg_temp.consent('qa93:x20', TRUE, 'Khach dong y', NULL, NULL, pg_temp.message(), 1000.5, 10, 100,
                     pg_temp.fee_item()));
 SELECT pg_temp.expect_ok('AC21 signed, consent by message, no surcharge: no rate, no tax, no fee item',
-    pg_temp.consent('qa93:c21', TRUE, 'Khach dong y qua chat', NULL, NULL, gen_random_uuid(), 0, NULL, NULL, NULL));
+    pg_temp.consent('qa93:c21', TRUE, 'Khach dong y qua chat', NULL, NULL, pg_temp.message(), 0, NULL, NULL, NULL));
 SELECT pg_temp.expect_ok('AC22 before signing, a note and nothing else',
     pg_temp.consent('qa93:c22', FALSE, 'Sai phuong', NULL, NULL, NULL, NULL, NULL, NULL, NULL));
 
 \echo '--- the surcharge is taxed as the shipping fee line, and a fee item collects it (V20270131000310)'
 SELECT pg_temp.expect_fail('AC23 a tax rate without a surcharge',
-    pg_temp.consent('qa93:x23', TRUE, 'Khach dong y', NULL, NULL, gen_random_uuid(), 0, 10, 0, NULL));
+    pg_temp.consent('qa93:x23', TRUE, 'Khach dong y', NULL, NULL, pg_temp.message(), 0, 10, 0, NULL));
 SELECT pg_temp.expect_fail('AC24 a rate without its tax',
-    pg_temp.consent('qa93:x24', TRUE, 'Khach dong y', NULL, NULL, gen_random_uuid(), 1000000, 10, NULL,
+    pg_temp.consent('qa93:x24', TRUE, 'Khach dong y', NULL, NULL, pg_temp.message(), 1000000, 10, NULL,
                     pg_temp.fee_item()));
 SELECT pg_temp.expect_fail('AC25 a tax that is not round(surcharge x rate / 100)',
-    pg_temp.consent('qa93:x25', TRUE, 'Khach dong y', NULL, NULL, gen_random_uuid(), 1000005, 10, 100000,
+    pg_temp.consent('qa93:x25', TRUE, 'Khach dong y', NULL, NULL, pg_temp.message(), 1000005, 10, 100000,
                     pg_temp.fee_item()));
 SELECT pg_temp.expect_fail('AC26 a surcharge above 0 without its rate',
-    pg_temp.consent('qa93:x26', TRUE, 'Khach dong y', NULL, NULL, gen_random_uuid(), 1000000, NULL, NULL,
+    pg_temp.consent('qa93:x26', TRUE, 'Khach dong y', NULL, NULL, pg_temp.message(), 1000000, NULL, NULL,
                     pg_temp.fee_item()));
 SELECT pg_temp.expect_fail('AC27 a rate of 100 or more',
-    pg_temp.consent('qa93:x27', TRUE, 'Khach dong y', NULL, NULL, gen_random_uuid(), 1000000, 100, 1000000,
+    pg_temp.consent('qa93:x27', TRUE, 'Khach dong y', NULL, NULL, pg_temp.message(), 1000000, 100, 1000000,
                     pg_temp.fee_item()));
 SELECT pg_temp.expect_fail('AC28 a surcharge above 0 without its fee item',
-    pg_temp.consent('qa93:x28', TRUE, 'Khach dong y', NULL, NULL, gen_random_uuid(), 1000000, 10, 100000, NULL));
+    pg_temp.consent('qa93:x28', TRUE, 'Khach dong y', NULL, NULL, pg_temp.message(), 1000000, 10, 100000, NULL));
 SELECT pg_temp.expect_fail('AC29 a fee item for no surcharge',
-    pg_temp.consent('qa93:x29', TRUE, 'Khach dong y', NULL, NULL, gen_random_uuid(), 0, NULL, NULL,
+    pg_temp.consent('qa93:x29', TRUE, 'Khach dong y', NULL, NULL, pg_temp.message(), 0, NULL, NULL,
                     pg_temp.fee_item()));
 SELECT pg_temp.expect_fail('AC30 a fee item that is no installment',
-    pg_temp.consent('qa93:x30', TRUE, 'Khach dong y', NULL, NULL, gen_random_uuid(), 1000000, 10, 100000,
+    pg_temp.consent('qa93:x30', TRUE, 'Khach dong y', NULL, NULL, pg_temp.message(), 1000000, 10, 100000,
                     gen_random_uuid()));
+SELECT pg_temp.expect_fail('AC34 consent by a message that is no chat message',
+    pg_temp.consent('qa93:x34', TRUE, 'Khach dong y', NULL, NULL, gen_random_uuid(), 0, NULL, NULL, NULL));
 SELECT pg_temp.expect_ok('AC31 1 000 005 before VAT at 10%: 100 001 of VAT, half up, with its fee item',
     pg_temp.consent('qa93:c31', TRUE, 'Khach dong y bang van ban', 'evidence/c31.pdf', 'c31.pdf', NULL, 1000005, 10,
                     100001, pg_temp.fee_item()));
 SELECT pg_temp.expect_ok('AC32 1 000 000 at the reduced 8%: 80 000',
-    pg_temp.consent('qa93:c32', TRUE, 'Khach dong y', NULL, NULL, gen_random_uuid(), 1000000, 8, 80000,
+    pg_temp.consent('qa93:c32', TRUE, 'Khach dong y', NULL, NULL, pg_temp.message(), 1000000, 8, 80000,
                     pg_temp.fee_item()));
 SELECT pg_temp.expect_fail('AC33 a consented change rewritten', $q$
     UPDATE ordering.order_address_change SET surcharge = 0 WHERE id = md5('qa93:c31')::uuid $q$);
