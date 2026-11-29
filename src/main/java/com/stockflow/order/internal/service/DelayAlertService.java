@@ -12,6 +12,7 @@ import com.stockflow.order.internal.domain.DelayAlertEvaluator;
 import com.stockflow.order.internal.domain.DelayAlertRepository;
 import com.stockflow.order.internal.domain.DelayAlertType;
 import com.stockflow.order.internal.domain.DeliveryBatch;
+import com.stockflow.order.internal.domain.DeliveryBatchRecords;
 import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderLine;
@@ -113,13 +114,15 @@ public class DelayAlertService {
     private final ProductionOrderService productionOrderService;
     private final SalesContractRepository contracts;
     private final ProductionLeadTime leadTime;
+    private final DeliveryBatchRecords batchRecords;
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
     DelayAlertService(DelayAlertRepository alerts, ProductionScheduleQuery query, OrderRepository orders,
                       ProductionOrderRepository productionOrders, ProductionOrderService productionOrderService,
                       SalesContractRepository contracts, ProductionLeadTime leadTime,
-                      ApplicationEventPublisher events, Clock clock) {
+                      DeliveryBatchRecords batchRecords, ApplicationEventPublisher events, Clock clock) {
+        this.batchRecords = batchRecords;
         this.alerts = alerts;
         this.query = query;
         this.orders = orders;
@@ -156,8 +159,10 @@ public class DelayAlertService {
         }
         List<ProductionOrder> production = productionOrders.ofSalesOrder(salesOrderId);
         Map<UUID, LocalDate> expected = query.expectedCompletionDates(salesOrderId);
+        // The windows in force (17 BR-28): a card or Sales moved them, and the contract keeps the ones it was signed with.
         List<DeliveryBatch> schedule = order.paidByContract()
-                ? contracts.findLiveByOrderId(salesOrderId).map(SalesContract::schedule).orElse(List.of())
+                ? contracts.findLiveByOrderId(salesOrderId).map(SalesContract::schedule).orElse(List.of()).stream()
+                        .map(signed -> inForce(salesOrderId, signed)).toList()
                 : List.of();
         boolean shortageFollowed = followed(SHORTAGE_FOLLOWED, order.status(), order.statusBeforeHold())
                 && !schedule.isEmpty();
@@ -182,6 +187,12 @@ public class DelayAlertService {
                 .collect(Collectors.toMap(ProductionOrder::id, p -> p));
         Map<UUID, DeliveryBatch> batchById = schedule.stream().collect(Collectors.toMap(DeliveryBatch::id, b -> b));
         return new Applying(salesOrderId, order, productionById, batchById, expected, open, holding).run();
+    }
+
+    /** {@code signed} with the window in force instead of the signed one: what late, and when it starts, is counted by. */
+    private DeliveryBatch inForce(UUID salesOrderId, DeliveryBatch signed) {
+        DeliveryBatchRecords.Window window = batchRecords.windowInForce(salesOrderId, signed);
+        return new DeliveryBatch(signed.id(), signed.seq(), window.start(), window.end(), signed.lines());
     }
 
     /** Writes what the evaluator decided and announces each alert this recompute was the one to open. */
