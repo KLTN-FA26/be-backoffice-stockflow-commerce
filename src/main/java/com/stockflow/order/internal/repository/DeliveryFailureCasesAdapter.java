@@ -143,12 +143,47 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
     }
 
     @Override
-    public List<DeliveryFailureCase> list(DeliveryFailureCase.Status status, Collection<UUID> warehouses, int limit) {
-        if (warehouses != null && warehouses.isEmpty()) {
+    public List<DeliveryFailureCase> list(DeliveryFailureCase.Status status, Collection<UUID> warehouses,
+                                          Collection<UUID> customers, int limit) {
+        if (keepsNone(warehouses, customers)) {
             return List.of();
         }
-        StringBuilder where = new StringBuilder("WHERE TRUE");
         Map<String, Object> parameters = new LinkedHashMap<>();
+        String where = where(status, warehouses, customers, parameters);
+        return query(where + " ORDER BY c.opened_at DESC, c.id DESC", parameters, limit);
+    }
+
+    @Override
+    public long count(DeliveryFailureCase.Status status, Collection<UUID> warehouses, Collection<UUID> customers) {
+        if (keepsNone(warehouses, customers)) {
+            return 0;
+        }
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        var select = entityManager.createNativeQuery("SELECT count(*) FROM ordering.delivery_failure_case c "
+                + where(status, warehouses, customers, parameters));
+        parameters.forEach(select::setParameter);
+        return ((Number) select.getSingleResult()).longValue();
+    }
+
+    /**
+     * Warehouses given and empty keep no case: nothing is read, and never every case. Customers given and empty are
+     * refused: the service answers that caller without a read.
+     */
+    private static boolean keepsNone(Collection<UUID> warehouses, Collection<UUID> customers) {
+        if (customers != null && customers.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "No customer to list: a caller who answers for none is answered without a read");
+        }
+        return warehouses != null && warehouses.isEmpty();
+    }
+
+    /**
+     * The list's and the count's one filter, so the tile's count is the length of the list it opens. The customer is
+     * the order's, read by a subquery in this schema.
+     */
+    private static String where(DeliveryFailureCase.Status status, Collection<UUID> warehouses,
+                                Collection<UUID> customers, Map<String, Object> parameters) {
+        StringBuilder where = new StringBuilder("WHERE TRUE");
         if (status != null) {
             where.append(" AND c.status = :status");
             parameters.put("status", status.name());
@@ -157,7 +192,12 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             where.append(" AND c.warehouse_id IN (:warehouses)");
             parameters.put("warehouses", List.copyOf(warehouses));
         }
-        return query(where.append(" ORDER BY c.opened_at DESC, c.id DESC").toString(), parameters, limit);
+        if (customers != null) {
+            where.append(" AND c.order_id IN (SELECT o.id FROM ordering.customer_order o"
+                    + " WHERE o.customer_id IN (:customers))");
+            parameters.put("customers", List.copyOf(customers));
+        }
+        return where.toString();
     }
 
     @Override

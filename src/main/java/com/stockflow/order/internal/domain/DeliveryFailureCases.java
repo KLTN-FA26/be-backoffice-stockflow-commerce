@@ -41,7 +41,26 @@ public interface DeliveryFailureCases {
      * the cases whose goods came back to one of them - empty keeps none (a caller limited to warehouses and assigned
      * none sees nothing, never everything).
      */
-    List<DeliveryFailureCase> list(DeliveryFailureCase.Status status, Collection<UUID> warehouses, int limit);
+    default List<DeliveryFailureCase> list(DeliveryFailureCase.Status status, Collection<UUID> warehouses, int limit) {
+        return list(status, warehouses, null, limit);
+    }
+
+    /**
+     * The same, also kept to the cases of orders of one of {@code customers} when it is not null (role screens Q-6: the
+     * customers the caller answers for). The order's customer is read in this schema; the ids come from
+     * {@code customer :: api}, whose schema is not joined.
+     *
+     * @throws IllegalArgumentException for an empty {@code customers}: a caller who answers for no customer is
+     *         answered without a read
+     */
+    List<DeliveryFailureCase> list(DeliveryFailureCase.Status status, Collection<UUID> warehouses,
+                                   Collection<UUID> customers, int limit);
+
+    /**
+     * How many cases {@link #list(DeliveryFailureCase.Status, Collection, Collection, int)} keeps under the same
+     * filters, with no limit (role screens Q-7: the tile's count, where the list is capped).
+     */
+    long count(DeliveryFailureCase.Status status, Collection<UUID> warehouses, Collection<UUID> customers);
 
     /**
      * The orders with a case that still wants its goods held - OPEN, or to be delivered again and not released yet -
