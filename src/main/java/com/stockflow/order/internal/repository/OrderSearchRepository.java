@@ -26,7 +26,14 @@ public interface OrderSearchRepository {
      * @param placedBefore exclusive; null for no upper bound
      */
     record Criteria(String search, List<OrderStatus> statuses, UUID customerId,
-                    Instant placedFrom, Instant placedBefore, java.util.Set<UUID> warehouseIds) {
+                    Instant placedFrom, Instant placedBefore, java.util.Set<UUID> warehouseIds,
+                    Boolean companyBorneFee) {
+
+        /** Whoever bears the orders' fees. */
+        public Criteria(String search, List<OrderStatus> statuses, UUID customerId, Instant placedFrom,
+                        Instant placedBefore, java.util.Set<UUID> warehouseIds) {
+            this(search, statuses, customerId, placedFrom, placedBefore, warehouseIds, null);
+        }
 
         /** No warehouse limit. */
         public Criteria(String search, List<OrderStatus> statuses, UUID customerId, Instant placedFrom,
@@ -83,4 +90,11 @@ public interface OrderSearchRepository {
      * empty set without touching the database.
      */
     java.util.Set<UUID> withShipments(Collection<UUID> orderIds);
+
+    /**
+     * Who bore each of these orders' fees (HOP-DONG-API-2 §C7, D50), in one query: its cancellation's bearer and what the
+     * company bore - its cancellation fee and its closures' fees. Every id asked is a key; an order with no fee the
+     * company bore answers zero. Empty input gives an empty map without touching the database.
+     */
+    Map<UUID, com.stockflow.order.api.FeeBearer.OfOrder> feeBearers(Collection<UUID> orderIds);
 }

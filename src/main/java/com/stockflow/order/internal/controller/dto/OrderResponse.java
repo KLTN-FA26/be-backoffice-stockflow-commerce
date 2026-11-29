@@ -175,8 +175,76 @@ public record OrderResponse(
         @Schema(description = "Audit bo-17: what of outstandingAmount is past its due day on the business day of "
                 + "today, every milestone included; overdue is worked out from the due day, there is no OVERDUE "
                 + "status. 0 when nothing is overdue. " + PAYMENT_FIGURES)
-        BigDecimal overdueAmount
+        BigDecimal overdueAmount,
+
+        @Schema(description = "HOP-DONG-API-2 §C7 (D50): what the company bore of the order's fees - its cancellation "
+                + "fee and its closures' fees borne by the company, whole; 0 for none. Set for staff on the back-office "
+                + "list, GET /orders/{orderId} and the answers of the cancellation and the closure of the rest; null "
+                + "elsewhere, and always null for a customer")
+        BigDecimal companyBorneFee
 ) {
+
+    /** Without what the company bore: every answer before HOP-DONG-API-2 §C7. */
+    public OrderResponse(UUID orderId, String orderNumber, UUID customerId, String customerName, String customerCode,
+                         String status, BigDecimal totalAmount, String currency, List<Line> lines, Instant placedAt,
+                         String createdBy, Instant lastModifiedAt, String lastModifiedBy, String contactName,
+                         String contactEmail, String contactPhone, Address shippingAddress, Address billingAddress,
+                         UUID warehouseId, Instant releasedAt, Cancellation cancellation, String holdReason,
+                         String statusBeforeHold, String holdReasonPublic, String holdNote, Instant packedAt,
+                         Instant firstLabeledAt, Instant shippedAt, Instant deliveredAt, String deliveryFailureReason,
+                         Instant completedAt, Instant closedAt, BigDecimal effectiveTotal,
+                         BigDecimal amountDueBeforeHandover, List<Shipment> shipments, Boolean allowPartialShipment,
+                         Boolean printLinesReady, BigDecimal netAmount, BigDecimal taxAmount, List<Fee> fees,
+                         UUID sourceQuoteId, String sourceQuoteNumber, Instant refundedAt,
+                         SettlementReadiness settlementReadiness, Long version, String warehouseCode,
+                         String warehouseName, BigDecimal paidAmount, BigDecimal outstandingAmount,
+                         BigDecimal overdueAmount) {
+        this(orderId, orderNumber, customerId, customerName, customerCode, status, totalAmount, currency, lines,
+                placedAt, createdBy, lastModifiedAt, lastModifiedBy, contactName, contactEmail, contactPhone,
+                shippingAddress, billingAddress, warehouseId, releasedAt, cancellation, holdReason, statusBeforeHold,
+                holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt, deliveryFailureReason,
+                completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments, allowPartialShipment,
+                printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber, refundedAt,
+                settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
+                overdueAmount, null);
+    }
+
+    /**
+     * This response as the customer reads it when the company bore its cancellation's fee (HOP-DONG-API-2 §C7): the
+     * agreed amount, its reason and detail are the company's cost and never reach the customer.
+     */
+    public OrderResponse withoutCompanyBorneCancellationFee() {
+        if (cancellation == null) {
+            return this;
+        }
+        return new OrderResponse(orderId, orderNumber, customerId, customerName, customerCode, status, totalAmount,
+                currency, lines, placedAt, createdBy, lastModifiedAt, lastModifiedBy, contactName, contactEmail,
+                contactPhone, shippingAddress, billingAddress, warehouseId, releasedAt,
+                new Cancellation(cancellation.reasonCode(), cancellation.reason(), cancellation.retainedAmount(), null,
+                        null, null, null), holdReason, statusBeforeHold, holdReasonPublic, holdNote, packedAt,
+                firstLabeledAt, shippedAt, deliveredAt, deliveryFailureReason, completedAt, closedAt, effectiveTotal,
+                amountDueBeforeHandover, shipments, allowPartialShipment, printLinesReady, netAmount, taxAmount, fees,
+                sourceQuoteId, sourceQuoteNumber, refundedAt, settlementReadiness, version, warehouseCode,
+                warehouseName, paidAmount, outstandingAmount, overdueAmount, null);
+    }
+
+    /**
+     * This response with who bore the order's fees (HOP-DONG-API-2 §C7): the cancellation's bearer and what the company
+     * bore. The back office's view only.
+     */
+    public OrderResponse withFeeBearers(String cancellationFeeBearer, BigDecimal borne) {
+        Cancellation withBearer = cancellation == null ? null : new Cancellation(cancellation.reasonCode(),
+                cancellation.reason(), cancellation.retainedAmount(), cancellation.feeReason(),
+                cancellation.feeDetail(), cancellation.feeAmount(), cancellationFeeBearer);
+        return new OrderResponse(orderId, orderNumber, customerId, customerName, customerCode, status, totalAmount,
+                currency, lines, placedAt, createdBy, lastModifiedAt, lastModifiedBy, contactName, contactEmail,
+                contactPhone, shippingAddress, billingAddress, warehouseId, releasedAt, withBearer, holdReason,
+                statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
+                deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
+                allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
+                refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
+                overdueAmount, borne);
+    }
 
     /** When the three payment figures are set, and why they are null otherwise. */
     static final String PAYMENT_FIGURES = "Set on the back-office order list only, for a caller who also reads "
@@ -218,7 +286,8 @@ public record OrderResponse(
                 statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
-                refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paid, outstanding, overdue);
+                refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paid, outstanding, overdue,
+                companyBorneFee);
     }
 
     /** Without the version: what was answered before WF-05 Q-12. */
@@ -252,7 +321,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount);
+                overdueAmount, companyBorneFee);
     }
 
     /** This response naming its warehouse: {@code code} and {@code name} of {@code warehouseId}, or nulls. */
@@ -263,7 +332,8 @@ public record OrderResponse(
                 statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
-                refundedAt, settlementReadiness, version, code, name, paidAmount, outstandingAmount, overdueAmount);
+                refundedAt, settlementReadiness, version, code, name, paidAmount, outstandingAmount, overdueAmount,
+                companyBorneFee);
     }
 
     /**
@@ -302,7 +372,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refunded, readiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount);
+                overdueAmount, companyBorneFee);
     }
 
     /** With the quote it came from, without F-1's facts. */
@@ -375,7 +445,17 @@ public record OrderResponse(
             @Schema(description = "Why an agreed amount was kept (decision Q2)") String feeReason,
             @Schema(description = "What was agreed") String feeDetail,
             @Schema(description = "The agreed amount; above retainedAmount the rest is owed as a receivable")
-            BigDecimal feeAmount) {
+            BigDecimal feeAmount,
+            @Schema(description = "Who bears the fee (D46, D50): CUSTOMER or COMPANY - the company's cost, the customer "
+                    + "refunded as if no fee was kept. Staff only, where companyBorneFee is set; null for no fee, for a "
+                    + "fee recorded before the bearer was, and elsewhere", allowableValues = {"CUSTOMER", "COMPANY"})
+            String feeBearer) {
+
+        /** Without who bears the fee. */
+        public Cancellation(String reasonCode, String reason, BigDecimal retainedAmount, String feeReason,
+                            String feeDetail, BigDecimal feeAmount) {
+            this(reasonCode, reason, retainedAmount, feeReason, feeDetail, feeAmount, null);
+        }
     }
 
     public record Address(String recipientName, String phone, String line1, String line2,

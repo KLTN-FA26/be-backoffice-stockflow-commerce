@@ -70,6 +70,7 @@ final class OrderPersistenceMapper {
         order.restoreCancellation(entity.getCancellationReasonCode(), entity.getCancellationRetainedAmount());
         order.restoreCancellationFee(entity.getCancellationFeeAmount(), entity.getCancellationFeeReason(),
                 entity.getCancellationFeeDetail());
+        order.restoreCancellationFeeBearer(entity.getCancellationFeeBearer());
         order.restoreFulfilmentFacts(entity.getPrintingStartedAt(), entity.getPackedAt());
         order.restoreGoodsLeft(entity.getGoodsLeftAt());
         order.restoreContractSigned(entity.getContractSignedAt());
@@ -125,6 +126,7 @@ final class OrderPersistenceMapper {
         entity.applyCancellation(order.cancellationReasonCode(), order.cancellationRetainedAmount());
         entity.applyCancellationFee(order.cancellationFeeAmount(), order.cancellationFeeReason(),
                 order.cancellationFeeDetail());
+        entity.applyCancellationFeeBearer(order.cancellationFeeBearer());
         entity.applyFulfilmentFacts(order.printingStartedAt(), order.packedAt());
         entity.applyGoodsLeft(order.goodsLeftAt());
         entity.applyContractSigned(order.contractSignedAt());

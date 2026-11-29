@@ -301,8 +301,57 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
                 .and(statusIn(criteria.statuses()))
                 .and(placedBetween(criteria.placedFrom(), criteria.placedBefore()))
                 .and(matches(criteria.search()))
-                .and(inWarehouses(criteria.warehouseIds()));
+                .and(inWarehouses(criteria.warehouseIds()))
+                .and(companyBorneFee(criteria.companyBorneFee()));
         return jpa.findAll(spec, pageable).map(OrderPersistenceMapper::toListSummary);
+    }
+
+    /**
+     * HOP-DONG-API-2 §C7, D50: orders with a cancellation or closure fee the company bears (true), or without one
+     * (false); null: no filter. Served by the partial indexes {@code ix_customer_order_company_fee} and
+     * {@code ix_order_remainder_closure_company_fee}. The negation is spelt out: a NULL bearer is no company's, and
+     * "not (bearer = COMPANY)" would drop those rows as unknown.
+     */
+    private static Specification<OrderJpaEntity> companyBorneFee(Boolean wanted) {
+        if (wanted == null) {
+            return null;
+        }
+        return (root, query, cb) -> {
+            var closures = query.subquery(Integer.class);
+            var closure = closures.from(com.stockflow.order.internal.entity.OrderRemainderClosureJpaEntity.class);
+            closures.select(cb.literal(1)).where(cb.equal(closure.get("orderId"), root.get("id")),
+                    cb.equal(closure.get("feeBearer"), com.stockflow.order.api.FeeBearer.COMPANY));
+            var bearer = root.<com.stockflow.order.api.FeeBearer>get("cancellationFeeBearer");
+            if (wanted) {
+                return cb.or(cb.equal(bearer, com.stockflow.order.api.FeeBearer.COMPANY), cb.exists(closures));
+            }
+            return cb.and(cb.or(cb.isNull(bearer), cb.notEqual(bearer, com.stockflow.order.api.FeeBearer.COMPANY)),
+                    cb.not(cb.exists(closures)));
+        };
+    }
+
+    @Override
+    public Map<UUID, com.stockflow.order.api.FeeBearer.OfOrder> feeBearers(Collection<UUID> orderIds) {
+        if (orderIds.isEmpty()) {
+            return Map.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT o.id, o.cancellation_fee_bearer,
+                               CASE WHEN o.cancellation_fee_bearer = 'COMPANY' THEN o.cancellation_fee_amount
+                                    ELSE 0 END
+                               + COALESCE((SELECT SUM(c.fee_amount) FROM ordering.order_remainder_closure c
+                                            WHERE c.order_id = o.id AND c.fee_bearer = 'COMPANY'), 0)
+                          FROM ordering.customer_order o
+                         WHERE o.id = ANY(CAST(:orders AS uuid[]))""")
+                .setParameter("orders", IdLists.uuidArray(new java.util.HashSet<>(orderIds)))
+                .getResultList();
+        Map<UUID, com.stockflow.order.api.FeeBearer.OfOrder> bearers = new HashMap<>();
+        orderIds.forEach(id -> bearers.put(id, com.stockflow.order.api.FeeBearer.OfOrder.NONE));
+        rows.forEach(r -> bearers.put((UUID) r[0], new com.stockflow.order.api.FeeBearer.OfOrder(
+                r[1] == null ? null : com.stockflow.order.api.FeeBearer.valueOf((String) r[1]),
+                ((java.math.BigDecimal) r[2]).setScale(0, java.math.RoundingMode.UNNECESSARY))));
+        return bearers;
     }
 
     /**

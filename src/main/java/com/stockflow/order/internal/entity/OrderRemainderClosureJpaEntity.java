@@ -26,6 +26,12 @@ public class OrderRemainderClosureJpaEntity extends BaseEntity {
     /** WF-05 Q-19 edge: the shipping fee payment waived with this closure; 0 when none (V20261217000400). */
     @Column(name = "shipping_fee_waived", nullable = false, updatable = false, precision = 19, scale = 4)
     private java.math.BigDecimal shippingFeeWaived = java.math.BigDecimal.ZERO;
+    /** D46, D50: the amount agreed for the goods made that this closure kept, and who bears it (V20270131000210). */
+    @Column(name = "fee_amount", updatable = false, precision = 19, scale = 4)
+    private java.math.BigDecimal feeAmount;
+    @jakarta.persistence.Enumerated(jakarta.persistence.EnumType.STRING)
+    @Column(name = "fee_bearer", updatable = false, length = 16)
+    private com.stockflow.order.api.FeeBearer feeBearer;
 
     protected OrderRemainderClosureJpaEntity() {
     }
@@ -48,6 +54,19 @@ public class OrderRemainderClosureJpaEntity extends BaseEntity {
         this.shippingFeeWaived = shippingFeeWaived == null ? java.math.BigDecimal.ZERO : shippingFeeWaived;
     }
 
+    /**
+     * As above, with the fee the closure kept and who bears it (HOP-DONG-API-2 §C7); a null fee for none - the
+     * bearer is then dropped ({@code ck_order_remainder_closure_fee}).
+     */
+    public OrderRemainderClosureJpaEntity(UUID id, UUID orderId, UUID closureId, String reasonCode, String note,
+                                          UUID closedBy, Instant closedAt, java.math.BigDecimal shippingFeeWaived,
+                                          java.math.BigDecimal feeAmount, com.stockflow.order.api.FeeBearer feeBearer) {
+        this(id, orderId, closureId, reasonCode, note, closedBy, closedAt, shippingFeeWaived);
+        boolean kept = feeAmount != null && feeAmount.signum() > 0;
+        this.feeAmount = kept ? feeAmount : null;
+        this.feeBearer = kept ? (feeBearer == null ? com.stockflow.order.api.FeeBearer.CUSTOMER : feeBearer) : null;
+    }
+
     public UUID getOrderId() { return orderId; }
     public UUID getClosureId() { return closureId; }
     public String getReasonCode() { return reasonCode; }
@@ -55,4 +74,6 @@ public class OrderRemainderClosureJpaEntity extends BaseEntity {
     public UUID getClosedBy() { return closedBy; }
     public Instant getClosedAt() { return closedAt; }
     public java.math.BigDecimal getShippingFeeWaived() { return shippingFeeWaived; }
+    public java.math.BigDecimal getFeeAmount() { return feeAmount; }
+    public com.stockflow.order.api.FeeBearer getFeeBearer() { return feeBearer; }
 }

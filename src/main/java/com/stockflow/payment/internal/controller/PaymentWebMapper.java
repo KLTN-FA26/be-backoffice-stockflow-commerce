@@ -115,7 +115,10 @@ final class PaymentWebMapper {
                             s.kind().name(), s.collected(), s.closed(), s.reduced(), s.surplus(), s.fee(),
                             terms.percent(), forCustomer ? null : terms.reason(), forCustomer ? null : terms.detail(),
                             s.feeCovered(), s.refundable(), s.feeOwed(), s.feeItemId(), s.settledAt(), s.shipmentId(),
-                            s.shippingFeeWaived(), s.carriedToFee());
+                            s.shippingFeeWaived(), s.carriedToFee(),
+                            // HOP-DONG-API-2 §C7: who bears it, and what the company bore, are the back office's.
+                            forCustomer || s.feeBearer() == null ? null : s.feeBearer().name(),
+                            forCustomer ? java.math.BigDecimal.ZERO : s.companyFeeAmount());
                 }).toList(), d.records().stream()
                 .filter(r -> !forCustomer
                         || r.status() == com.stockflow.payment.internal.domain.RefundRecord.Status.RECORDED)

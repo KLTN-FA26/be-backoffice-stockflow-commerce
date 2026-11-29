@@ -48,22 +48,48 @@ public final class OrderSettlement {
     public enum Kind { ORDER_CANCELLED, REMAINDER_CLOSED, GOODS_RETURNED, SHIPMENT_RETURNED }
 
     /**
+     * Who bears a cancellation or closure fee (17 §4.8 steps 30, 33; D46, D50): the customer, out of the money collected
+     * and on a fee item for the shortfall, or the company - which then is its cost, and the customer pays nothing.
+     */
+    public enum FeeBearer { CUSTOMER, COMPANY }
+
+    /**
      * The fee kept (17 §4.8 step 30): a share of the money collected, or an amount agreed with the customer with its
      * reason (at most 500 characters) and detail (at most 2,000) - never both - or none.
+     *
+     * <p>Since the fee bearer (HOP-DONG-API-2 §C7, D46, D50), an agreed amount the company bears instead: the settlement
+     * keeps nothing of the customer's money for it - no fee item, everything collected above the goods refundable, as
+     * with no fee - and records the amount ({@code companyAmount}), its reason and detail as the company's cost. A
+     * share is always the customer's. {@code bearer} is null for no fee, and for a fee settled before the bearer was
+     * recorded (it was the customer's).</p>
      */
-    public record Fee(BigDecimal percent, BigDecimal amount, String reason, String detail) {
+    public record Fee(BigDecimal percent, BigDecimal amount, String reason, String detail, FeeBearer bearer,
+                      BigDecimal companyAmount) {
 
         public static Fee none() {
             return new Fee(null, null, null, null);
         }
 
+        /** The customer's fee, or none: a share, or an agreed amount with its reason and detail. */
+        public Fee(BigDecimal percent, BigDecimal amount, String reason, String detail) {
+            this(percent, amount, reason, detail, percent != null || amount != null ? FeeBearer.CUSTOMER : null,
+                    BigDecimal.ZERO);
+        }
+
+        /** An agreed amount the company bears (D50): its reason and detail kept, nothing asked of the customer. */
+        public static Fee borneByCompany(BigDecimal amount, String reason, String detail) {
+            return new Fee(null, null, reason, detail, FeeBearer.COMPANY, amount);
+        }
+
         /**
          * @throws BusinessException {@code VALIDATION_FAILED} for a share outside (0, 100], an amount not a positive
-         *         whole dong, an amount without its reason and detail, or both a share and an amount
+         *         whole dong, an amount without its reason and detail, both a share and an amount, or a company-borne fee
+         *         that is a share or no positive whole amount
          */
         public Fee {
             reason = reason == null || reason.isBlank() ? null : reason.strip();
             detail = detail == null || detail.isBlank() ? null : detail.strip();
+            companyAmount = companyAmount == null ? BigDecimal.ZERO : companyAmount;
             if (percent != null && amount != null) {
                 throw invalid("Keep a percentage or an agreed amount, not both", "refusal.settlement.feeBoth");
             }
@@ -75,28 +101,48 @@ public final class OrderSettlement {
             if (amount != null && (amount.signum() <= 0 || amount.stripTrailingZeros().scale() > 0)) {
                 throw invalid("The agreed amount is more than zero, in whole dong", "refusal.settlement.feeAmount");
             }
-            if (amount != null && (reason == null || reason.length() > 500 || detail == null
-                    || detail.length() > 2000)) {
+            if (bearer == FeeBearer.COMPANY && (percent != null || amount != null || companyAmount.signum() <= 0
+                    || companyAmount.stripTrailingZeros().scale() > 0)) {
+                // HOP-DONG-API-2 §C7: the company bears an agreed amount, not a share; the customer keeps no fee then.
+                throw invalid("The company bears an agreed amount, more than zero in whole dong, not a share",
+                        "refusal.settlement.feeAmount");
+            }
+            if (bearer != FeeBearer.COMPANY && companyAmount.signum() != 0) {
+                throw new IllegalArgumentException("Only a fee the company bears has a company amount");
+            }
+            if (bearer == FeeBearer.CUSTOMER && percent == null && amount == null) {
+                throw new IllegalArgumentException("A fee the customer bears is a share or an agreed amount");
+            }
+            boolean agreed = amount != null || bearer == FeeBearer.COMPANY;
+            if (agreed && (reason == null || reason.length() > 500 || detail == null || detail.length() > 2000)) {
                 throw invalid("An agreed amount needs its reason (at most 500 characters) and its detail (at most "
                         + "2000)", "refusal.settlement.feeReason", 500, 2000);
             }
-            if (amount == null && (reason != null || detail != null)) {
+            if (!agreed && (reason != null || detail != null)) {
                 throw invalid("A reason and a detail go with an agreed amount",
                         "refusal.settlement.feeReasonWithoutAmount");
             }
         }
 
         boolean any() {
-            return percent != null || amount != null;
+            return percent != null || amount != null || bearer == FeeBearer.COMPANY;
         }
 
-        /** The fee on {@code collected}: the agreed amount, or the share rounded to the dong (half up). */
+        /**
+         * The fee on {@code collected} the customer pays: the agreed amount, or the share rounded to the dong (half
+         * up); nothing for a fee the company bears.
+         */
         BigDecimal on(BigDecimal collected) {
             if (amount != null) {
                 return amount.setScale(0, RoundingMode.UNNECESSARY);
             }
             return percent == null ? BigDecimal.ZERO
                     : collected.multiply(percent).divide(HUNDRED, 0, RoundingMode.HALF_UP);
+        }
+
+        /** The agreed amount, whoever bears it; null for a share or none. */
+        BigDecimal agreedAmount() {
+            return amount != null ? amount : bearer == FeeBearer.COMPANY ? companyAmount : null;
         }
     }
 
@@ -340,7 +386,7 @@ public final class OrderSettlement {
         if (terms.percent() != null) {
             throw invalid("Closing the rest keeps an agreed amount, not a share", "refusal.settlement.closureShare");
         }
-        if (terms.amount() != null && terms.amount().compareTo(closed) > 0) {
+        if (terms.agreedAmount() != null && terms.agreedAmount().compareTo(closed) > 0) {
             throw invalid("The agreed amount is at most the value of the goods closed, %s"
                     .formatted(closed.toPlainString()), "refusal.settlement.closureAmountAbove", closed);
         }
@@ -748,6 +794,10 @@ public final class OrderSettlement {
     public BigDecimal surplus() { return surplus; }
     public BigDecimal fee() { return fee; }
     public Fee feeTerms() { return feeTerms; }
+    /** Who bears the fee (HOP-DONG-API-2 §C7); null for none, and for a fee settled before the bearer was recorded. */
+    public FeeBearer feeBearer() { return feeTerms.bearer(); }
+    /** The agreed amount the company bears (D50) - its cost, no part of {@link #fee}; zero for none. */
+    public BigDecimal companyFeeAmount() { return feeTerms.companyAmount(); }
     public BigDecimal feeCovered() { return feeCovered; }
     public BigDecimal refundable() { return refundable; }
     public BigDecimal feeOwed() { return feeOwed; }
