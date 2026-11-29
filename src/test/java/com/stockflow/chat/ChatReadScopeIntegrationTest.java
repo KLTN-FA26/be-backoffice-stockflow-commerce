@@ -215,10 +215,12 @@ class ChatReadScopeIntegrationTest {
         }
         assertThat(rows.count("SELECT count(*) FROM chat.message WHERE conversation_id IN (?, ?)", active, ended))
                 .as("nothing posted").isEqualTo(messagesBefore);
-        // The one refusal a conversation nobody has keeps (role screens §C-C C-4): case 18, naming the owner.
+        // Q1: a queued conversation of a customer another salesperson owns is 404 too - case 18's 409 would name the
+        // owner of a conversation the caller may not know exists.
         UUID queued = rows.queued(alice);
-        as(Role.SALES_STAFF, otherSales, post(STAFF + "/" + queued + "/claim")).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CUSTOMER_UNASSIGNED_CLAIM_ONLY"));
+        String claimed = body(notFound(as(Role.SALES_STAFF, otherSales, post(STAFF + "/" + queued + "/claim"))));
+        assertThat(claimed).doesNotContain(owner.toString()).doesNotContain("CUSTOMER_UNASSIGNED_CLAIM_ONLY");
+        assertThat(rows.statusOf(queued)).as("the refused claim took nothing").isEqualTo("QUEUED");
         // The agent in charge still answers.
         reply(owner, active, "Em day a");
     }
