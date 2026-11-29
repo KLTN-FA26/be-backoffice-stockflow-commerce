@@ -62,7 +62,10 @@ public class OrderSettlementService {
         }
         OrderSettlement.Fee fee = new OrderSettlement.Fee(command.feePercent(), command.feeAmount(),
                 command.feeReason(), command.feeDetail(), command.feeBearer());
-        OrderSettlement.Outcome outcome = OrderSettlement.cancel(ofOrder, fee, command.cancelledBy(),
+        // What an earlier settlement (a card's reduction of the cartons) made refundable is not refundable again (BR-14).
+        java.math.BigDecimal refundableBefore = settlements.ofOrder(command.orderId()).stream()
+                .map(OrderSettlement::refundable).reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+        OrderSettlement.Outcome outcome = OrderSettlement.cancel(ofOrder, fee, refundableBefore, command.cancelledBy(),
                 command.cancelledAt(), day(command.cancelledAt()));
         OrderSettlement settlement = save(outcome);
         log.info("Order {} cancelled: {} installment(s) cancelled; {} {} collected, fee {} ({} of it owed, {} borne by the "

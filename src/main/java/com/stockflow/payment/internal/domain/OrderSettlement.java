@@ -260,9 +260,23 @@ public final class OrderSettlement {
      * @param ofOrder the order's installments, locked by the caller; at least one
      */
     public static Outcome cancel(List<Installment> ofOrder, Fee fee, UUID by, Instant at, LocalDate day) {
+        return cancel(ofOrder, fee, null, by, at, day);
+    }
+
+    /**
+     * As {@link #cancel(List, Fee, UUID, Instant, LocalDate)}, knowing what the order's earlier settlements already made
+     * refundable ({@code refundableBefore}; a card's "Giảm số thùng" before the cancellation): that money is not
+     * refundable again (15 BR-14 - what the settlements make refundable never exceeds what was collected). The fee is
+     * still worked out on all that was collected and paid first from the money left; only the surplus is lower by what
+     * was already refundable. Null: nothing before, the whole collected as before.
+     */
+    public static Outcome cancel(List<Installment> ofOrder, Fee fee, BigDecimal refundableBefore, UUID by, Instant at,
+                                 LocalDate day) {
         Installment first = contractRow(ofOrder);
         Fee terms = fee == null ? Fee.none() : fee;
         BigDecimal collected = collected(ofOrder);
+        BigDecimal surplus = refundableBefore == null ? collected
+                : collected.subtract(refundableBefore).max(BigDecimal.ZERO);
         List<Installment> changed = new ArrayList<>();
         for (Installment installment : ofOrder) {
             if (installment.cancel(at)) {
@@ -271,7 +285,7 @@ public final class OrderSettlement {
         }
         BigDecimal amount = terms.chargedOn(collected);
         return settle(first, ofOrder, Kind.ORDER_CANCELLED, first.orderId(), collected, BigDecimal.ZERO, List.of(),
-                collected, amount, terms, by, at, day, "Cancellation fee", changed);
+                surplus, amount, terms, by, at, day, "Cancellation fee", changed);
     }
 
     /**

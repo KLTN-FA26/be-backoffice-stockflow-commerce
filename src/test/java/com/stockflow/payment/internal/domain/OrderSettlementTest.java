@@ -101,6 +101,36 @@ class OrderSettlementTest {
         }
 
         @Test
+        @DisplayName("BR-14 - after a card's reduction made part refundable: only the rest of what was collected is "
+                + "refundable, with or without a share kept; never more than collected in all")
+        void whatAnEarlierSettlementMadeRefundableIsNotRefundedAgain() {
+            BigDecimal before = dong(300_000);
+
+            OrderSettlement none = OrderSettlement.cancel(plan(924_000, 300_000), OrderSettlement.Fee.none(), before,
+                    STAFF, AT, DAY).settlement();
+            assertThat(none.collected()).isEqualByComparingTo(dong(1_224_000));
+            assertThat(none.surplus()).isEqualByComparingTo(dong(924_000));
+            assertThat(none.refundable()).isEqualByComparingTo(dong(924_000));
+            assertThat(none.refundable().add(before)).as("in all, exactly what was collected")
+                    .isEqualByComparingTo(none.collected());
+
+            // 10% of what was collected (122,400) is paid first from the money left; fee logic as without the reduction.
+            OrderSettlement shared = OrderSettlement.cancel(plan(924_000, 300_000), share("10"), before, STAFF, AT, DAY)
+                    .settlement();
+            assertThat(shared.fee()).isEqualByComparingTo(dong(122_400));
+            assertThat(shared.feeCovered()).isEqualByComparingTo(dong(122_400));
+            assertThat(shared.refundable()).isEqualByComparingTo(dong(801_600));
+            assertThat(shared.feeOwed()).isEqualByComparingTo(BigDecimal.ZERO);
+            assertThat(shared.refundable().add(shared.feeCovered()).add(before)).isEqualByComparingTo(shared.collected());
+
+            // All of it already refundable: nothing more to refund, and never below zero.
+            OrderSettlement nothingLeft = OrderSettlement.cancel(plan(924_000, 300_000), OrderSettlement.Fee.none(),
+                    dong(2_000_000), STAFF, AT, DAY).settlement();
+            assertThat(nothingLeft.surplus()).isEqualByComparingTo(BigDecimal.ZERO);
+            assertThat(nothingLeft.refundable()).isEqualByComparingTo(BigDecimal.ZERO);
+        }
+
+        @Test
         @DisplayName("paid more than the fee: the money collected pays the share first, the rest is refunded")
         void paidMoreThanTheFee() {
             OrderSettlement s = OrderSettlement.cancel(plan(924_000, 616_000), share("10"), STAFF, AT, DAY)

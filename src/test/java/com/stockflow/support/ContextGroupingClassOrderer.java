@@ -81,7 +81,7 @@ public class ContextGroupingClassOrderer implements ClassOrderer {
     }
 
     /** The class's context cache key, or empty for a class that does not use the Spring TestContext framework. */
-    private static Optional<Object> contextKey(Class<?> testClass) {
+    static Optional<Object> contextKey(Class<?> testClass) {
         if (!usesSpring(testClass)) return Optional.empty();
         try {
             MergedContextConfiguration configuration =
