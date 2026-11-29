@@ -223,7 +223,7 @@ class StockPackageRepositoryAdapter implements StockPackageRepository {
 
     @Override
     public List<HoldDetail> findHolds(Collection<UUID> reservationIds) {
-        // Chunked: JPQL binds one parameter per id and the driver takes 32,767 at most; a caller may ask about every
+        // Chunked: JPQL binds one parameter per id and the driver takes 65,535 at most; a caller may ask about every
         // hold of every order in progress at once (review N-4).
         List<HoldDetail> found = new java.util.ArrayList<>();
         for (List<UUID> chunk : IdLists.chunks(reservationIds)) {

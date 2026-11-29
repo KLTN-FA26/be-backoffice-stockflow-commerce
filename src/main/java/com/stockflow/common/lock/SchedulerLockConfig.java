@@ -3,6 +3,7 @@ package com.stockflow.common.lock;
 import net.javacrumbs.shedlock.core.LockProvider;
 import net.javacrumbs.shedlock.provider.jdbctemplate.JdbcTemplateLockProvider;
 import net.javacrumbs.shedlock.spring.annotation.EnableSchedulerLock;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -64,13 +65,22 @@ import javax.sql.DataSource;
 @EnableSchedulerLock(defaultLockAtMostFor = "PT30M")
 public class SchedulerLockConfig {
 
+    /**
+     * The store's provider, behind {@link FallbackLockProvider}: a job with a {@link SchedulerLockFallback} learns when
+     * its lock was lost to the store rather than to another instance. Whether anyone holds a lock is read with the
+     * same clock ShedLock writes {@code lock_until} with ({@code usingDbTime()}).
+     */
     @Bean
-    public LockProvider lockProvider(DataSource dataSource) {
-        return new JdbcTemplateLockProvider(
+    public LockProvider lockProvider(DataSource dataSource, ObjectProvider<SchedulerLockFallback> fallbacks) {
+        JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+        LockProvider store = new JdbcTemplateLockProvider(
                 JdbcTemplateLockProvider.Configuration.builder()
-                        .withJdbcTemplate(new JdbcTemplate(dataSource))
+                        .withJdbcTemplate(jdbc)
                         .withTableName("platform.shedlock")
                         .usingDbTime()
                         .build());
+        return new FallbackLockProvider(store, () -> fallbacks.orderedStream().toList(),
+                name -> Boolean.TRUE.equals(jdbc.queryForObject("select exists (select 1 from platform.shedlock"
+                        + " where name = ? and lock_until > timezone('utc', current_timestamp))", Boolean.class, name)));
     }
 }

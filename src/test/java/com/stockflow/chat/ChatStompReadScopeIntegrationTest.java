@@ -117,6 +117,7 @@ class ChatStompReadScopeIntegrationTest {
     @Autowired SimpMessagingTemplate messaging;
     @Autowired SocketRevocations revocations;
     @Autowired JdbcTemplate jdbc;
+    @Autowired StaffSocketSessions registry;
 
     private final List<StompSession> sessions = new ArrayList<>();
     private SecuredMvc http;
@@ -465,6 +466,55 @@ class ChatStompReadScopeIntegrationTest {
     }
 
     @Test
+    @DisplayName("R2-1: subscribing to a conversation and leaving it more times than a socket may keep subscriptions "
+            + "leaves the socket up, and the registry holds what it still follows")
+    void subscribeUnsubscribeCyclesKeepTheRegistryBounded() throws Exception {
+        Portal bob = rows.portal();
+        UUID queued = rows.openThroughTheRouter(bob);
+        Socket others = connect(otherSales, Role.SALES_STAFF);
+        Frames queue = live(others, USER_QUEUE);
+
+        for (int i = 0; i < StaffSocketSessions.MAX_SUBSCRIPTIONS + 20; i++) {
+            live(others, staffTopic(queued)).unsubscribe();
+        }
+
+        // Each UNSUBSCRIBE came after its SUBSCRIBE was live, so the registry lets it go; at most a straggler or two
+        // whose UNSUBSCRIBE overtook the last handler of its SUBSCRIBE may stay, as the registry must keep those.
+        Await.until("the registry forgets the topic the socket left", ChatScopeRows.WAIT,
+                () -> kept(otherSales).size() <= 3);
+        quiet(others, queue, USER_QUEUE);
+        assertThat(others.closed()).as("never past the cap").isFalse();
+        assertThat(kept(otherSales)).contains(USER_QUEUE);
+    }
+
+    @Test
+    @DisplayName("R2-1: a salesperson who left a conversation's topic keeps the socket when its customer gets an owner; "
+            + "one still following it loses it")
+    void aNarrowingDoesNotCloseASocketForATopicItLeft() throws Exception {
+        Portal bob = rows.portal();
+        UUID queued = rows.openThroughTheRouter(bob);
+        Socket left = connect(otherSales, Role.SALES_STAFF);
+        Frames queue = live(left, USER_QUEUE);
+        live(left, staffTopic(queued)).unsubscribe();
+        Await.until("the registry forgets the topic the socket left", ChatScopeRows.WAIT,
+                () -> !kept(otherSales).contains(staffTopic(queued)));
+        Socket following = connect(rows.staff("SALES_STAFF"), Role.SALES_STAFF);
+        live(following, staffTopic(queued));
+
+        rows.own(bob, owner);
+
+        assertThat(following.awaitClose().getCode()).isEqualTo(StaffSocketSessions.ACCESS_CHANGED.getCode());
+        quiet(left, queue, USER_QUEUE);
+        assertThat(left.closed()).as("judged for nothing it still follows").isFalse();
+    }
+
+    /** The destinations the registry keeps for the sockets of {@code user}. */
+    private List<String> kept(UUID user) {
+        return registry.subscriptionsWhere(subscription -> user.toString().equals(subscription.principal().getName()))
+                .stream().map(StaffSocketSessions.Subscription::destination).toList();
+    }
+
+    @Test
     @DisplayName("N-3: a logout closes the sockets of that sign-in session (4001) - their subscriptions are judged "
             + "again and the session is no longer live; a socket of the account's other session stays")
     void aLogoutClosesTheSocketsOfThatSessionOnly() throws Exception {
@@ -710,7 +760,7 @@ class ChatStompReadScopeIntegrationTest {
             if (id != null) {
                 headers.setId(id);
             }
-            session.subscribe(headers, frames);
+            frames.subscription = session.subscribe(headers, frames);
             return frames;
         }
 
@@ -765,6 +815,7 @@ class ChatStompReadScopeIntegrationTest {
 
         private final List<JsonNode> mine = new CopyOnWriteArrayList<>();
         private final List<JsonNode> socket;
+        private StompSession.Subscription subscription;
 
         Frames(List<JsonNode> socket) {
             this.socket = socket;
@@ -795,6 +846,11 @@ class ChatStompReadScopeIntegrationTest {
                 TimeUnit.MILLISECONDS.sleep(20);
             }
             throw new AssertionError("no such frame arrived; got " + all());
+        }
+
+        /** Sends the UNSUBSCRIBE of this subscription. */
+        void unsubscribe() {
+            subscription.unsubscribe();
         }
 
         /** Whether probe {@code id} arrived within {@code millis}. */

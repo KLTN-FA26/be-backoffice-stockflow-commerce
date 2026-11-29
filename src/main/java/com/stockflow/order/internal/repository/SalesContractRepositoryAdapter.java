@@ -60,7 +60,7 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
         if (orderIds.isEmpty()) {
             return Map.of();
         }
-        // Chunked: JPQL, and the restore's IN (:ids), bind one parameter per id; the driver takes 32,767 (review N-4).
+        // Chunked: JPQL, and the restore's IN (:ids), bind one parameter per id; the driver takes 65,535 (review N-4).
         Map<UUID, SalesContract> byOrder = new HashMap<>();
         for (List<UUID> chunk : IdLists.chunks(new java.util.LinkedHashSet<>(orderIds))) {
             restore(jpa.findLiveByOrderIds(chunk)).forEach(c -> byOrder.put(c.orderId(), c));
