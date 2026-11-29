@@ -36,7 +36,7 @@ class ArchitectureTest {
      *
      * <p>A domain model that imports Spring or JPA cannot be unit-tested without a container, and
      * within a year the business rules have quietly migrated into services because "the entity is
-     * awkward to construct". Keeping the domain plain makes {@code StockItemTest} run in
+     * awkward to construct". Keeping the domain plain makes {@code StockPackageTest} run in
      * milliseconds, which is what keeps people writing those tests.</p>
      */
     @Test
@@ -311,13 +311,17 @@ class ArchitectureTest {
      * <p>One exception, by name: {@code CertificateValidity}, because the JDK's X.509 API
      * ({@code X509Certificate.getNotBefore/getNotAfter}) answers only with {@code Date} and has no
      * {@code java.time} form. That class turns them into {@code Instant}s where it reads them and
-     * hands nothing else a {@code Date}; checking an e-invoice's signing certificate needs it.
+     * hands nothing else a {@code Date}; checking an e-invoice's signing certificate needs it. The second, by the same
+     * reasoning: {@code CertificateDates} in the contract signing package, where BouncyCastle's certificate builder and
+     * CMS signing-time attribute, like the JDK's certificate, speak {@code Date} only.
      */
     @Test
     void onlyJavaTimeIsUsed() {
         ArchRule rule = noClasses()
                 .that().doNotHaveFullyQualifiedName(
                         "com.stockflow.invoicing.internal.service.CertificateValidity")
+                .and().doNotHaveFullyQualifiedName(
+                        "com.stockflow.order.internal.service.signing.CertificateDates")
                 .should().dependOnClassesThat()
                 .haveFullyQualifiedName("java.util.Date")
                 .because("java.time is the only date API used here");
@@ -384,7 +388,7 @@ class ArchitectureTest {
      * entity inside a record — every caller now depends on that internal type too. The module
      * boundary still <i>looks</i> intact: {@code ModularityTest} sees {@code order} importing only
      * {@code inventory.api}, which is allowed, and says nothing. But {@code order} can now reach a
-     * {@code StockItem} through the returned object and call behaviour on it outside a transaction
+     * {@code StockPackage} through the returned object and call behaviour on it outside a transaction
      * and outside the invariants.</p>
      *
      * <p>That is the exact leak the whole api/internal split exists to prevent, and it is the one
@@ -414,6 +418,78 @@ class ArchitectureTest {
                 .should().beAnnotatedWith(jakarta.persistence.Entity.class)
                 .because("an entity in the API makes a table column part of a cross-module contract");
         rule.allowEmptyShould(true).check(CLASSES);
+    }
+
+    /**
+     * {@code RunAs} builds an authorization that no request carried (ADR-0016). Every caller is one more way to act for
+     * someone without them, so each is added here on purpose, reviewed as such: the assistant's watch, and the work
+     * queue's morning digest ({@code WorkQueueDigestJob}), which reads each user's queue as that user - so a warehouse
+     * manager is told about their warehouses only - posts one inbox message of section titles and counts, and asks no
+     * model.
+     */
+    @Test
+    void onlyTheAssistantsWatchActsForAUser() {
+        ArchRule rule = noClasses()
+                .that().haveNameNotMatching("com\\.stockflow\\.assistant\\.internal\\.service\\.AssistantWatch(\\$.*)?")
+                .and().haveNameNotMatching(
+                        "com\\.stockflow\\.assistant\\.internal\\.service\\.WorkQueueDigestJob(\\$.*)?")
+                .and().haveNameNotMatching("com\\.stockflow\\.common\\.security\\.RunAs(\\$.*)?")
+                // A personal token's request is authenticated with the same authorization (ADR-0017); the chain
+                // that builds the provider only hands RunAs over.
+                .and().doNotHaveFullyQualifiedName("com.stockflow.common.security.PersonalTokenAuthenticationProvider")
+                .and().doNotHaveFullyQualifiedName("com.stockflow.common.security.ResourceServerSecurityConfig")
+                .should().dependOnClassesThat()
+                .haveNameMatching("com\\.stockflow\\.common\\.security\\.RunAs(\\$.*)?")
+                .because("acting for a user outside a request is reviewed per caller (ADR-0016, ADR-0017)");
+        rule.check(CLASSES);
+    }
+
+    /**
+     * An authorization is built in two places only: from a request's token, and by {@code RunAs}. A third would be a
+     * way round both, and is reviewed as one (ADR-0008, ADR-0016).
+     */
+    @Test
+    void onlyTheConverterAndRunAsBuildAnAuthorization() {
+        ArchRule rule = noClasses()
+                .that().haveNameNotMatching("com\\.stockflow\\.common\\.security\\.RunAs(\\$.*)?")
+                .and().doNotHaveFullyQualifiedName(
+                        "com.stockflow.common.security.StockflowJwtAuthenticationConverter")
+                .and().doNotHaveFullyQualifiedName("com.stockflow.common.security.StockflowAuthenticationToken")
+                .should().callConstructorWhere(com.tngtech.archunit.core.domain.JavaCall.Predicates.target(
+                        com.tngtech.archunit.core.domain.properties.HasOwner.Predicates.With.owner(
+                                com.tngtech.archunit.base.DescribedPredicate.describe("StockflowAuthenticationToken",
+                                        owner -> owner.getName().equals(
+                                                "com.stockflow.common.security.StockflowAuthenticationToken")))))
+                .because("an authorization comes from a request's token or from RunAs, nowhere else");
+        rule.check(CLASSES);
+    }
+
+    /** A proactive question is not counted against its user's daily limit: only the watch asks one. */
+    @Test
+    void onlyTheWatchAsksProactively() {
+        ArchRule rule = noClasses()
+                .that().haveNameNotMatching("com\\.stockflow\\.assistant\\.internal\\.service\\.AssistantWatch(\\$.*)?")
+                .should().callMethodWhere(com.tngtech.archunit.core.domain.JavaCall.Predicates.target(
+                        com.tngtech.archunit.base.DescribedPredicate.describe("AssistantService.askProactively",
+                                target -> target.getOwner().getName().equals(
+                                        "com.stockflow.assistant.internal.service.AssistantService")
+                                        && target.getName().equals("askProactively"))))
+                .because("the watch's question bypasses the user's daily limit (design §9.1)");
+        rule.check(CLASSES);
+    }
+
+    /** The watch acts for any user it is given: only its job gives it users, and only the retention job tidies it. */
+    @Test
+    void onlyItsJobsUseTheWatch() {
+        ArchRule rule = noClasses()
+                .that().haveNameNotMatching(
+                        "com\\.stockflow\\.assistant\\.internal\\.service\\.Assistant(Watch|WatchJob|RetentionJob)(\\$.*)?")
+                .and().doNotHaveFullyQualifiedName(
+                        "com.stockflow.assistant.internal.service.AssistantWatchProperties")
+                .should().dependOnClassesThat()
+                .haveNameMatching("com\\.stockflow\\.assistant\\.internal\\.service\\.AssistantWatch(\\$.*)?")
+                .because("the watch acts for whichever user it is handed (ADR-0016)");
+        rule.check(CLASSES);
     }
 
     /** Field injection makes dependencies invisible and objects impossible to construct in a test. */

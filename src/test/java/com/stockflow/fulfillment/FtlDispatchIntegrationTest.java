@@ -416,9 +416,16 @@ class FtlDispatchIntegrationTest {
         book(v2, ghtk, "51C-222.22");
 
         // Vehicle 1 arrives: loading - the plan is locked (BR-14), its booking no longer cancelled.
-        assertThat(data(dispatch(post(LOADS + "/" + v1 + "/loading-start")).andExpect(status().isOk()))
-                .path("status").asText()).isEqualTo("LOADING");
+        JsonNode loading = data(dispatch(post(LOADS + "/" + v1 + "/loading-start")).andExpect(status().isOk()));
+        assertThat(loading.path("status").asText()).isEqualTo("LOADING");
+        // Who started loading and who booked are named, and the warehouse by code: the screen shows no UUID.
+        assertThat(loading.path("loadingStartedByName").asText()).isEqualTo("test-" + dispatcher);
+        assertThat(loading.path("bookedByName").asText()).isEqualTo("test-" + dispatcher);
+        assertThat(loading.path("warehouseCode").asText()).isEqualTo(jdbc.queryForObject(
+                "SELECT prefix FROM warehouse.warehouse WHERE id = ?", String.class, HCM));
         JsonNode now = data(dispatch(get(PLANS + "/" + plan.path("loadPlanId").asText())).andExpect(status().isOk()));
+        assertThat(now.path("warehouseName").asText()).isEqualTo(jdbc.queryForObject(
+                "SELECT name FROM warehouse.warehouse WHERE id = ?", String.class, HCM));
         dispatch(body(post(PLANS + "/" + plan.path("loadPlanId").asText() + "/reopening"), "{\"expectedVersion\":"
                 + now.path("version").asLong() + ",\"reason\":\"x\"}")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_LOADING_STARTED"));
@@ -440,6 +447,10 @@ class FtlDispatchIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("LOAD_NOT_FULLY_LOADED")));
         assertThat(notWhole.path("message").asText()).contains(mine.getFirst());
         scanOnto(v1, mine.getFirst()).andExpect(status().isOk());
+        assertThat(load(v1).path("shipments").get(0).path("packages")).anySatisfy(p -> {
+            assertThat(p.path("labelCode").asText()).isEqualTo(mine.getFirst());
+            assertThat(p.path("loadedByName").asText()).as("who scanned it on").isEqualTo("test-" + dispatcher);
+        });
 
         // The per-vehicle manifest: only this vehicle's parcels.
         JsonNode manifest = data(dispatch(get(LOADS + "/" + v1 + "/manifest")).andExpect(status().isOk()));
@@ -488,6 +499,7 @@ class FtlDispatchIntegrationTest {
         assertThat(rows.path("items")).singleElement().satisfies(r -> {
             assertThat(r.path("loadPlanCode").asText()).isEqualTo(plan.path("code").asText());
             assertThat(r.path("vehicleSeq").asInt()).isEqualTo(1);
+            assertThat(r.path("warehouseName").asText()).isEqualTo(now.path("warehouseName").asText());
         });
     }
 
@@ -658,9 +670,12 @@ class FtlDispatchIntegrationTest {
                 .MockMvcRequestBuilders.multipart(LOADS + "/" + loadId + "/waybill-files").file(file))
                 .andExpect(status().isCreated()));
         assertThat(kept.path("fileName").asText()).isEqualTo("van-don.pdf");
+        assertThat(kept.path("uploadedByName").asText()).isEqualTo("test-" + dispatcher);
         assertThat(data(dispatch(get(LOADS + "/" + loadId + "/waybill-files")).andExpect(status().isOk())))
-                .singleElement().satisfies(f -> assertThat(f.path("fileId").asText())
-                        .isEqualTo(kept.path("fileId").asText()));
+                .singleElement().satisfies(f -> {
+                    assertThat(f.path("fileId").asText()).isEqualTo(kept.path("fileId").asText());
+                    assertThat(f.path("uploadedByName").asText()).isEqualTo("test-" + dispatcher);
+                });
         // The file is found and the link asked of the store; the local store of the tests signs none (MinIO's
         // integration tests cover signing), so it answers STORAGE_ERROR rather than a link.
         dispatch(get(LOADS + "/" + loadId + "/waybill-files/" + kept.path("fileId").asText() + "/download-url"))
@@ -784,10 +799,16 @@ class FtlDispatchIntegrationTest {
                 .satisfies(f -> assertThat(f.path("contentType").asText()).isEqualTo("text/csv"));
         assertThat(data(dispatch(get(LOADS + "/" + second.path("loadId").asText() + "/waybill-files"))
                 .andExpect(status().isOk()))).isEmpty();
-        assertThat(data(dispatch(get(BASE + "/waybill-imports/" + importId)).andExpect(status().isOk()))
-                .path("lines")).hasSize(4);
-        assertThat(data(dispatch(get(BASE + "/waybill-imports")).andExpect(status().isOk())).path("items")
-                .findValuesAsText("importId")).contains(importId);
+        JsonNode importRead = data(dispatch(get(BASE + "/waybill-imports/" + importId)).andExpect(status().isOk()));
+        assertThat(importRead.path("lines")).hasSize(4);
+        assertThat(importRead.path("uploadedByName").asText()).isEqualTo("test-" + dispatcher);
+        JsonNode importRows = data(dispatch(get(BASE + "/waybill-imports")).andExpect(status().isOk())).path("items");
+        assertThat(importRows.findValuesAsText("importId")).contains(importId);
+        importRows.forEach(r -> {
+            if (r.path("importId").asText().equals(importId)) {
+                assertThat(r.path("uploadedByName").asText()).isEqualTo("test-" + dispatcher);
+            }
+        });
         as(dispatcherElsewhere, "WAREHOUSE_STAFF", get(BASE + "/waybill-imports/" + importId))
                 .andExpect(status().isNotFound());
 
@@ -990,11 +1011,32 @@ class FtlDispatchIntegrationTest {
                 .CarrierBookingGateway.CarrierCallFailed(true, "SERVICE_NOT_VALID_AT_PICKUP",
                 "406 SERVICE_NOT_VALID_AT_PICKUP: not served at the pickup"));
         dispatch(body(post(LOADS + "/" + loadId + "/booking"), book)).andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.errorCode").value("CARRIER_BOOKING_FAILED"));
+                .andExpect(jsonPath("$.errorCode").value("CARRIER_BOOKING_FAILED"))
+                // S17-2: a code the bundles know is answered as what to do and who does it, not as the carrier's words.
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.allOf(
+                        org.hamcrest.Matchers.containsString("Quản lý kho"),
+                        org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("SERVICE_NOT_VALID")))))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("carrier"))
+                .andExpect(jsonPath("$.fieldErrors[0].code").value("SERVICE_NOT_VALID_AT_PICKUP"))
+                .andExpect(jsonPath("$.fieldErrors[0].message").value(org.hamcrest.Matchers.allOf(
+                        org.hamcrest.Matchers.containsString("Quản lý kho"),
+                        org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("SERVICE_NOT_VALID")))));
         assertThat(load(loadId).path("status").asText()).isEqualTo("PLANNED");
         assertThat(load(loadId).path("carrierBooking").path("status").asText()).isEqualTo("FAILED");
+        // What the load shows is the advice; what is stored, for the record, is the carrier's refusal as it came.
         assertThat(load(loadId).path("carrierBooking").path("lastError").asText())
-                .contains("SERVICE_NOT_VALID_AT_PICKUP");
+                .contains("Quản lý kho").doesNotContain("SERVICE_NOT_VALID_AT_PICKUP");
+        assertThat(jdbc.queryForObject("SELECT last_error FROM fulfillment.carrier_booking WHERE load_id = ?::uuid",
+                String.class, loadId)).contains("SERVICE_NOT_VALID_AT_PICKUP");
+        // A code the bundles do not know keeps the carrier's own words, as before.
+        org.mockito.Mockito.reset(carrierGateway);
+        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any())).thenThrow(new com.stockflow.fulfillment.internal.service
+                .CarrierBookingGateway.CarrierCallFailed(true, "BRAND_NEW_CODE", "400 BRAND_NEW_CODE: something new"));
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), book)).andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.fieldErrors[0].message").value("400 BRAND_NEW_CODE: something new"));
+        assertThat(load(loadId).path("carrierBooking").path("lastError").asText())
+                .isEqualTo("400 BRAND_NEW_CODE: something new");
 
         // The carrier takes it: asked with nothing open, the order id is the waybill number.
         java.util.concurrent.atomic.AtomicReference<Boolean> inTransaction = new java.util.concurrent.atomic
@@ -2160,8 +2202,12 @@ class FtlDispatchIntegrationTest {
                 .MockMvcRequestBuilders.multipart(BASE + "/shipments/" + shipment + "/pod-files").file(pod))
                 .andExpect(status().isCreated()));
         assertThat(kept.path("shipmentId").asText()).isEqualTo(shipment.toString());
+        assertThat(kept.path("uploadedByName").asText()).isEqualTo("test-" + manager);
         assertThat(data(dispatch(get(BASE + "/shipments/" + shipment + "/pod-files")).andExpect(status().isOk())))
-                .singleElement().satisfies(f -> assertThat(f.path("fileName").asText()).isEqualTo("bien-ban.pdf"));
+                .singleElement().satisfies(f -> {
+                    assertThat(f.path("fileName").asText()).isEqualTo("bien-ban.pdf");
+                    assertThat(f.path("uploadedByName").asText()).isEqualTo("test-" + manager);
+                });
     }
 
     @Test
@@ -3092,7 +3138,8 @@ class FtlDispatchIntegrationTest {
         // WF4-BE3-HOLD: the order is held at the removal and the station refuses its cartons until Sales decides.
         assertHeldForTheRemovedCarton(order);
         CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/carton-labels", null)
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PACK_STATE_CONFLICT"));
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PACK_ORDER_ON_HOLD"))
+                .andExpect(jsonPath("$.details.holdReason").value("INVENTORY"));
         salesResolvesTheInventoryHold(order);
         CartonStationSupport.labelAll(this::packer, task);
 
@@ -3133,6 +3180,58 @@ class FtlDispatchIntegrationTest {
      * WF4-BE3-HOLD (owner, 2026-11-15): the removal of a carton at the check station puts the order on INVENTORY hold at
      * once, as a short pick report does; the check station refuses the order's cartons while it is held.
      */
+    @Test
+    @DisplayName("WF4-F2 (08 §4.2 step 4; owner decision 2026-11-28): Sales allowing partial shipment lifts the INVENTORY "
+            + "hold a carton removed at the check station put on the order - by itself, with a history entry - and the "
+            + "station then labels and completes in part; start and scan worked while it was held")
+    void allowingPartialShipmentLiftsTheRemovedCartonHold() throws Exception {
+        OrderSummary order = ftlOrder(2);
+        allowPartial(order, false);
+        UUID task = picked(order);
+        CartonStationSupport.startAndScanAll(this::packer, jdbc, task);
+        List<String> lpns = CartonStationSupport.pickedLpns(jdbc, task);
+        CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/cartons/" + lpns.get(1) + "/removal",
+                "{\"note\":\"móp góc\"}").andExpect(status().isOk());
+        assertHeldForTheRemovedCarton(order);
+        assertRemovalInHistory(order, lpns.get(1), false);
+        // WF4-K2: a held order is still listed, with its reason, and its session says why labelling waits.
+        packer(get(BASE + "/tasks/" + task + "/packing-session"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.holdReason").value("INVENTORY"));
+
+        sales(put(ORDERS + "/" + order.orderId() + "/partial-shipment").contentType("application/json")
+                .content("{\"allowed\":true,\"note\":\"Khách đồng ý giao trước phần đã kiểm\"}"))
+                .andExpect(status().isOk());
+
+        // After the commit, in the listener's own transaction.
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(20)).untilAsserted(() ->
+                assertThat(orders.findById(order.orderId()).orElseThrow().status()).isNotEqualTo(OrderStatus.ON_HOLD));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.order_status_history WHERE order_id = ? "
+                + "AND reason LIKE 'HOLD_RESOLVED_INVENTORY%'", Long.class, order.orderId())).isEqualTo(1L);
+        CartonStationSupport.labelAll(this::packer, task);
+        JsonNode done = CartonStationSupport.completeOnly(this::packer, json, task,
+                "{\"partial\":true,\"note\":\"1 thùng móp, giao sau\"}");
+        assertThat(done.path("shipmentId").asText()).isNotBlank();
+        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+    }
+
+    /** WF4-F2C: the order's history (staff) lists the removed carton, and says whether the order goes on in part. */
+    private void assertRemovalInHistory(OrderSummary order, String lpn, boolean continuesPartial) throws Exception {
+        JsonNode entries = data(sales(get(ORDERS + "/" + order.orderId() + "/history")).andExpect(status().isOk()));
+        assertThat(entries).filteredOn(e -> "CARTON_REMOVAL".equals(e.path("type").asText())).singleElement()
+                .satisfies(e -> {
+                    assertThat(e.path("cartonLpn").asText()).isEqualTo(lpn);
+                    assertThat(e.path("cartonRemovalReason").asText()).isEqualTo("DAMAGED");
+                    assertThat(e.path("continuesPartial").asBoolean()).isEqualTo(continuesPartial);
+                    assertThat(e.path("actorId").asText()).isNotBlank();
+                });
+    }
+
+    /** WF4-F2B: partial shipment was allowed before the removal, so the order is not held and the station goes on. */
+    private void assertNotHeldForTheRemovedCarton(OrderSummary order) {
+        assertThat(orders.findById(order.orderId()).orElseThrow().status()).as("not held at the removal")
+                .isNotEqualTo(OrderStatus.ON_HOLD);
+    }
+
     private void assertHeldForTheRemovedCarton(OrderSummary order) throws Exception {
         OrderSummary held = orders.findById(order.orderId()).orElseThrow();
         assertThat(held.status()).as("held at the removal").isEqualTo(OrderStatus.ON_HOLD);
@@ -3218,7 +3317,7 @@ class FtlDispatchIntegrationTest {
         assertThat(batchHolds(order)).as("17 §5.5: the batch no longer counts the removed carton - it lacks it again")
                 .isEqualTo(1);
         assertLineCover(order, 1, 1);
-        salesResolvesTheInventoryHold(order);
+        assertNotHeldForTheRemovedCarton(order);
         CartonStationSupport.labelAll(this::packer, task);
         UUID part = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task,
                 "{\"partial\":true,\"note\":\"1 thùng móp, giao sau\"}").path("shipmentId").asText());
@@ -3304,33 +3403,31 @@ class FtlDispatchIntegrationTest {
     }
 
     @Test
-    @DisplayName("BE-3 (07 §4.4 step 11): no whole carton to replace a removed one - 409 INSUFFICIENT_STOCK, the order "
-            + "held INVENTORY for Sales to decide, the batch short of it; stock arrives, the reallocation succeeds, the "
-            + "order resumes PARTIALLY_FULFILLED and the replacement ships: SHIPPED")
-    void removedCartonWithoutStockHoldsTheOrder() throws Exception {
+    @DisplayName("BE-3 (07 §4.4 step 11; WF4-F2B 2026-11-28): partial shipment is allowed, so a removed carton that "
+            + "no whole carton replaces (409 INSUFFICIENT_STOCK) does not hold the order - it stays PARTIALLY_FULFILLED, "
+            + "the batch short of it; stock arrives, the reallocation succeeds and the replacement ships: SHIPPED")
+    void removedCartonWithoutStockDoesNotHoldAPartialOrder() throws Exception {
         OrderSummary order = ftlOrder(2);
         Object[] x = removedAndPartShipped(order);
         UUID task = (UUID) x[0];
         UUID removed = (UUID) x[1];
         String damaged = (String) x[2];
 
+        assertRemovalInHistory(order, damaged, true);
         reallocate(task, removed).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("INSUFFICIENT_STOCK"));
-        OrderSummary held = orders.findById(order.orderId()).orElseThrow();
-        assertThat(held.status()).isEqualTo(OrderStatus.ON_HOLD);
-        assertThat(held.lifecycle().holdReason()).isEqualTo(HoldReason.INVENTORY);
+        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
         assertThat(batchHolds(order)).as("nothing allocated; the batch still lacks the carton").isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.pick_line WHERE pick_id = ?", Integer.class,
                 task)).isEqualTo(2);
-        // Refused again: still held, once.
+        // Refused again: still not held.
         reallocate(task, removed).andExpect(status().isConflict());
-        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
+        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
 
-        // The goods arrive (a production order's receipt, say): the reallocation now replaces it, and the hold resolves.
+        // The goods arrive (a production order's receipt, say): the reallocation now replaces it.
         CustomerSkuRows.stock(jdbc, tx, cupOf(DemoData.CUSTOMER_ID).sku(), 2);
         assertThat(data(reallocate(task, removed).andExpect(status().isOk()))).hasSize(1);
-        assertThat(orders.findById(order.orderId()).orElseThrow().status())
-                .as("back where it was before the hold").isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
 
         replacementShipped(order, task, damaged);
     }
@@ -3543,6 +3640,15 @@ class FtlDispatchIntegrationTest {
         List<String> queued = new ArrayList<>();
         queue.forEach(row -> queued.add(row.path("taskId").asText()));
         assertThat(queued).as("the held order's reopened check is in the station's queue").contains(task.toString());
+        // The queue names the task by number and its warehouse by name, so the station shows no UUID.
+        queue.forEach(row -> {
+            if (row.path("taskId").asText().equals(task.toString())) {
+                assertThat(row.path("taskNumber").asText()).isEqualTo(jdbc.queryForObject(
+                        "SELECT task_number FROM fulfillment.pick WHERE id = ?", String.class, task));
+                assertThat(row.path("warehouseName").asText()).isEqualTo(jdbc.queryForObject(
+                        "SELECT name FROM warehouse.warehouse WHERE id = ?", String.class, HCM));
+            }
+        });
         // The removed cartons wait in the put-back queue (their lines still PICKED); only the replacements are scanned.
         List<String> replacements = jdbc.queryForList("SELECT lpn FROM fulfillment.pick_line WHERE pick_id = ? AND "
                 + "replaces_line_id IS NOT NULL AND status = 'PICKED'", String.class, task);
@@ -3616,7 +3722,7 @@ class FtlDispatchIntegrationTest {
         List<String> lpns = CartonStationSupport.pickedLpns(jdbc, task);
         CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/cartons/" + lpns.get(1) + "/removal",
                 "{\"note\":\"móp góc\"}").andExpect(status().isOk());
-        salesResolvesTheInventoryHold(order);
+        assertNotHeldForTheRemovedCarton(order);
         CartonStationSupport.labelAll(this::packer, task);
         UUID shipment = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task,
                 "{\"partial\":true,\"note\":\"1 thùng móp, giao sau\"}").path("shipmentId").asText());
@@ -4145,7 +4251,7 @@ class FtlDispatchIntegrationTest {
     }
 
     private long heldForCase(UUID caseId) {
-        return jdbc.queryForObject("SELECT COALESCE(SUM(r.quantity), 0) FROM ordering.delivery_failure_case_hold h "
+        return jdbc.queryForObject("SELECT COALESCE(SUM(r.cartons * r.units_per_carton), 0) FROM ordering.delivery_failure_case_hold h "
                 + "JOIN inventory.stock_reservation r ON r.id = h.reservation_id WHERE h.case_id = ? "
                 + "AND r.status = 'HELD'", Long.class, caseId);
     }
@@ -4174,7 +4280,7 @@ class FtlDispatchIntegrationTest {
 
     /** The units held for the order (its holds, those of its delivery failure cases included). */
     private long heldForOrder(UUID orderId) {
-        return jdbc.queryForObject("SELECT COALESCE(SUM(quantity), 0) FROM inventory.stock_reservation "
+        return jdbc.queryForObject("SELECT COALESCE(SUM(cartons * units_per_carton), 0) FROM inventory.stock_reservation "
                 + "WHERE order_id = ? AND status = 'HELD'", Long.class, orderId);
     }
 
@@ -4826,11 +4932,11 @@ class FtlDispatchIntegrationTest {
         String contract = jdbc.queryForObject("SELECT contract_number FROM ordering.sales_contract WHERE order_id = ? "
                 + "AND status <> 'CANCELLED'", String.class, order.orderId());
         assertThat(lpns).isNotEmpty();
-        // Each SKU carried is printed with its catalogue name (the variant's), looked up through product :: api.
+        // Each SKU carried is printed with its name (the customer's SKU's), looked up through product :: api.
         Map<String, Object> skuNamed = jdbc.queryForMap("""
-                SELECT DISTINCT l.sku, v.name FROM fulfillment.package p
+                SELECT DISTINCT l.sku, c.name FROM fulfillment.package p
                   JOIN fulfillment.pick_line l ON l.id = p.pick_line_id
-                  JOIN product.variants v ON v.sku = l.sku
+                  JOIN product.customer_skus c ON c.sku = l.sku
                  WHERE p.shipment_id = ?""", shipment);
 
         // At dispatch, no vehicle yet: the same form, the vehicle and the handover dotted lines.

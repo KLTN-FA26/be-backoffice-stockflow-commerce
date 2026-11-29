@@ -25,6 +25,12 @@ public final class OrderResources {
     public static final String HOLDS = "sales-order-holds";
 
     /**
+     * The customer module's resource, declared there ({@code SalesWorkloadResourceDeclaration}, V20270128000140): the
+     * Sales Managers' workload board, served by this module because most of its figures are orders' documents.
+     */
+    public static final String SALES_WORKLOAD = "sales-workload";
+
+    /**
      * Reading an order's delivery schedule (17 §4.5, BR-29): the batches, the window in force, what is held and released.
      * Its own resource, not {@code sales-contracts:READ}, which opens the contract itself: the warehouse manager releases
      * batch by batch and must see the schedule without seeing the contract (WF4 BE-13). Held by everyone who read the
@@ -54,10 +60,30 @@ public final class OrderResources {
     public static final String QUOTE_CONVERSIONS = "sales-quote-conversions";
 
     /**
+     * Approving or rejecting the prices of a quote held for approval (kltn-docs 14 BR-10 as changed on 2026-11-26): the
+     * Sales Manager's. Its own resource: neither editing quotes ({@code sales-quotes:UPDATE}, Sales') nor the customer's
+     * answer ({@code sales-quotes:APPROVE}, the portal's) stands for it. Seeded by V20261230000200.
+     */
+    public static final String QUOTE_PRICE_APPROVALS = "sales-quote-price-approvals";
+
+    /**
      * 4B-4 (kltn-docs 14 §4.3): the sales contract of an order - Sales draws it up, edits, sends and records it signed
      * (APPROVE); accounting and the Sales Manager read it. Seeded by V20261108002200.
      */
     public static final String SALES_CONTRACTS = "sales-contracts";
+
+    /**
+     * Approving or rejecting the non-standard terms of a draft contract before it is sent (QĐ-4 of the contract e-signing
+     * plan, 2026-11-28): the Sales Manager's. Its own resource: Sales draw the contract up ({@code sales-contracts:UPDATE})
+     * and may not approve their own deviations. Seeded by V20270129000110.
+     */
+    public static final String SALES_CONTRACT_TERMS = "sales-contract-terms";
+
+    /**
+     * Signing a contract for the company once the customer has signed (QĐ-2): the Sales Manager's and the System Admin's,
+     * never the account that drew the contract up or sent it. Seeded by V20270129000110, with the signing machinery.
+     */
+    public static final String SALES_CONTRACT_SIGNATURES = "sales-contract-signatures";
 
     /**
      * PACK-PARTIAL (lead's decision 2026-10-21): Sales decides whether an order may ship in parts. Its own resource,

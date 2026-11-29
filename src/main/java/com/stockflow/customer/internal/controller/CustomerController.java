@@ -14,6 +14,7 @@ import com.stockflow.common.security.ScopeGuards;
 import com.stockflow.customer.api.ChangeCustomerStatusCommand;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.customer.api.CustomerStatusEntry;
+import com.stockflow.customer.api.CustomerSummary;
 import com.stockflow.customer.api.ListCustomersQuery;
 import com.stockflow.customer.api.UpdateCustomerCommand;
 import com.stockflow.customer.internal.controller.dto.ChangeCustomerStatusRequest;
@@ -30,6 +31,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -41,11 +43,14 @@ class CustomerController {
 
     private final CustomerService customers;
     private final com.stockflow.customer.internal.service.CustomerLegalProfileService legalProfiles;
+    private final com.stockflow.customer.internal.service.SalesOwnerViews owners;
 
     CustomerController(CustomerService customers,
-                       com.stockflow.customer.internal.service.CustomerLegalProfileService legalProfiles) {
+                       com.stockflow.customer.internal.service.CustomerLegalProfileService legalProfiles,
+                       com.stockflow.customer.internal.service.SalesOwnerViews owners) {
         this.customers = customers;
         this.legalProfiles = legalProfiles;
+        this.owners = owners;
     }
 
     @GetMapping("/me")
@@ -54,6 +59,23 @@ class CustomerController {
         return customers.findByUserId(user.userId()).map(CustomerWebMapper::toMaskedResponse)
                 .map(ApiResponse::ok)
                 .orElseThrow(() -> new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND));
+    }
+
+    /**
+     * The signed-in customer's own delivery addresses, the same answer as {@code GET /{customerId}/addresses} for their
+     * own id: the customer resolved from the sign-in, never from the request, so the storefront need not read
+     * {@code /me} first only to learn its id. Read with {@code customer-addresses:READ}, the grant the storefront
+     * already reads its addresses with; 404 {@code CUSTOMER_NOT_FOUND} for an account with no customer record.
+     */
+    @GetMapping("/me/addresses")
+    @io.swagger.v3.oas.annotations.Operation(summary = "The signed-in customer's own delivery addresses")
+    @RequiresPermission(resource = CustomerResources.ADDRESSES, action = Action.READ)
+    public ApiResponse<List<com.stockflow.customer.internal.controller.dto.CustomerAddressResponse>> myAddresses(
+            @AuthenticatedUser CurrentUser user) {
+        var own = customers.findByUserId(user.userId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND));
+        return ApiResponse.ok(customers.listAddresses(own.customerId(), user.userId(), false).stream()
+                .map(CustomerWebMapper::toResponse).toList());
     }
 
     /**
@@ -99,11 +121,38 @@ class CustomerController {
             @RequestParam(name = "q", required = false) String search,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String sort,
-            @RequestParam(required = false) UUID segmentId) {
+            @RequestParam(required = false) UUID segmentId,
+            @RequestParam(required = false) UUID salesOwnerId,
+            @RequestParam(required = false) Boolean mine,
+            @RequestParam(required = false) String salesOwnerState,
+            @RequestParam(required = false) Boolean taxCodeMissing) {
         requireStaff(user);
+        // Sales-owner plan BR-S11: "my customers" is the caller's own; the contract's other filters as given.
         var query = new ListCustomersQuery(page, size == null ? Pages.DEFAULT_PAGE_SIZE : size,
-                search, status, sort, segmentId);
-        return ApiResponse.ok(customers.list(query).map(CustomerWebMapper::toMaskedResponse));
+                search, status, sort, segmentId, Boolean.TRUE.equals(mine) ? user.userId() : salesOwnerId,
+                ownerState(salesOwnerState), taxCodeMissing);
+        var found = customers.list(query);
+        var columns = owners.columns(found.items().stream()
+                .map(com.stockflow.customer.api.CustomerSummary::customerId).toList());
+        // The province is an address fact: only a caller who may read addresses is told it, so this list shows no more
+        // than GET /customers/{id}/addresses would (customer-addresses:READ).
+        Map<UUID, String> provinces = user.can(CustomerResources.ADDRESSES, Action.READ) && !found.items().isEmpty()
+                ? customers.defaultShippingProvinceNames(found.items().stream()
+                        .map(CustomerSummary::customerId).toList())
+                : Map.of();
+        return ApiResponse.ok(found.map(summary -> CustomerWebMapper.toListRow(summary,
+                columns.get(summary.customerId()), provinces.get(summary.customerId()))));
+    }
+
+    private static com.stockflow.customer.api.SalesOwnerState ownerState(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return com.stockflow.customer.api.SalesOwnerState.valueOf(value.strip());
+        } catch (IllegalArgumentException unknown) {
+            throw new BusinessException(ErrorCode.UNSUPPORTED_PARAMETER, "Unknown sales owner state " + value);
+        }
     }
 
     @GetMapping("/{customerId}")
@@ -111,7 +160,10 @@ class CustomerController {
     public ApiResponse<CustomerResponse> findOne(@PathVariable UUID customerId,
                                                  @AuthenticatedUser CurrentUser user) {
         requireStaff(user);
-        return customers.findById(customerId).map(CustomerWebMapper::toResponse).map(ApiResponse::ok)
+        return customers.findById(customerId)
+                .map(summary -> CustomerWebMapper.toResponse(summary, owners.columns(List.of(customerId))
+                        .get(customerId)))
+                .map(ApiResponse::ok)
                 .orElseThrow(() -> new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND));
     }
 

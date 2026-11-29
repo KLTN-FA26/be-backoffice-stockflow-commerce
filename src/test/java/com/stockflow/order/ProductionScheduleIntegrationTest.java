@@ -138,6 +138,11 @@ class ProductionScheduleIntegrationTest {
         UUID salesUser = tx.execute(s -> ReferenceRows.user(entityManager));
         sales = new CurrentUser(salesUser, "sales-" + salesUser, Set.of(Role.SALES_STAFF), Set.of(), DataScope.ALL,
                 Set.of(), Set.of());
+        // Strict mode (14 BR-25) never blocks a manager: the drafting account draws contracts whoever owns the customer.
+        sql("""
+                INSERT INTO identity.user_role (id, user_id, role_id, version, created_at)
+                SELECT ?, ?, r.id, 0, NOW() FROM identity.app_role r WHERE r.code = 'SALES_MANAGER'""",
+                Identifiers.newId(), salesUser);
         coordinator = tx.execute(s -> ReferenceRows.user(entityManager));
         manager = tx.execute(s -> ReferenceRows.user(entityManager));
         customerId = Identifiers.newId();
@@ -209,18 +214,17 @@ class ProductionScheduleIntegrationTest {
             UUID variant = Identifiers.newId();
             String code = product.sku() + "-C" + variant.toString().substring(24, 28).toUpperCase(Locale.ROOT);
             jdbc.update("""
-                    INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature,
-                        position, version, created_at, owner_customer_id, design_snapshot_id, source_variant_id)
-                    VALUES (?, ?, ?, 'Printed cup', 'ACTIVE', FALSE, ?, 1, 0, NOW(), ?, ?, ?)""",
-                    variant, product.productId(), code, "OWNED-SKU:" + code, customerId, design.snapshotId(),
-                    product.variantId());
-            UUID item = jdbc.queryForObject("SELECT id FROM inventory.inventory_items WHERE sku = ?", UUID.class, code);
+                    INSERT INTO product.customer_skus (id, product_id, variant_id, customer_id, design_snapshot_id, sku,
+                        name, status, version, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'Printed cup', 'ACTIVE', 0, NOW())""",
+                    variant, product.productId(), product.variantId(), customerId, design.snapshotId(), code);
+            // The order of the SKU made its inventory item (owner decision Q5); the test stocks or receives it.
+            UUID item = com.stockflow.support.CartonRows.item(jdbc, code);
             UUID carton = Identifiers.newId();
             jdbc.update("""
-                    INSERT INTO inventory.uom_conversions (id, inventory_item_id, unit_of_measure, factor, is_base,
-                        weight_kg, length_cm, width_cm, height_cm, active, version, created_at,
-                        default_shipping)
-                    VALUES (?, ?, 'CARTON', ?, FALSE, 4.2, 60, 40, 35, TRUE, 0, NOW(), TRUE)""",
+                    INSERT INTO inventory.uom_conversions (id, variant_id, unit_of_measure, factor,
+                        weight_kg, length_cm, width_cm, height_cm, active, version, created_at)
+                    VALUES (?, (select variant_id from inventory.inventory_items where id = ?), 'CARTON', ?, 4.2, 60, 40, 35, TRUE, 0, NOW())""",
                     carton, item, PER_CARTON);
             return new IssuedSku(code, design.snapshotId(), design.checksum(), carton);
         });
@@ -496,6 +500,8 @@ class ProductionScheduleIntegrationTest {
     void poNeededOpensAndClosesItself() {
         UUID coordinatorUser = staff("PRODUCTION_COORDINATOR", null);
         UUID salesUser = staff("SALES_STAFF", null);
+        // 17 BR-30 (2026-11-28): of Sales, the customer's owner is told.
+        new com.stockflow.support.SalesOwners(context).own(customerId, salesUser);
         UUID managerOfA = staff("WAREHOUSE_MANAGER", a);
 
         UUID later = confirmedOrder(oneBatchIn(15), a);
@@ -594,6 +600,8 @@ class ProductionScheduleIntegrationTest {
     void deliveryLateAndTheNightlySweep() throws Exception {
         UUID coordinatorUser = staff("PRODUCTION_COORDINATOR", null);
         UUID salesUser = staff("SALES_STAFF", null);
+        // 17 BR-30 (2026-11-28): of Sales, the customer's owner is told.
+        new com.stockflow.support.SalesOwners(context).own(customerId, salesUser);
         UUID managerOfA = staff("WAREHOUSE_MANAGER", a);
         UUID managerOfB = staff("WAREHOUSE_MANAGER", b);
 
@@ -770,6 +778,8 @@ class ProductionScheduleIntegrationTest {
             + "no recompute asked for")
     void theOrdersWritesAreTriggers() {
         UUID salesUser = staff("SALES_STAFF", null);
+        // 17 BR-30 (2026-11-28): of Sales, the customer's owner is told.
+        new com.stockflow.support.SalesOwners(context).own(customerId, salesUser);
         UUID orderId = confirmedOrder(oneBatchIn(10), a);
         UUID batch = batchId(orderId, 1);
 

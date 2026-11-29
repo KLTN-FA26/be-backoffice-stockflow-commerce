@@ -38,10 +38,17 @@ class OrderCompletionHoldController {
 
     private final OrderCompletionHolds holds;
     private final OrderWarehouseVisibility visibility;
+    private final com.stockflow.identity.api.IdentityService identities;
+    /** 17 BR-32: holding and releasing completion, recorded as done on the owner's behalf when someone else does it. */
+    private final com.stockflow.order.internal.service.OrderOperations operations;
 
-    OrderCompletionHoldController(OrderCompletionHolds holds, OrderWarehouseVisibility visibility) {
+    OrderCompletionHoldController(OrderCompletionHolds holds, OrderWarehouseVisibility visibility,
+                                  com.stockflow.identity.api.IdentityService identities,
+                                  com.stockflow.order.internal.service.OrderOperations operations) {
+        this.operations = operations;
         this.holds = holds;
         this.visibility = visibility;
+        this.identities = identities;
     }
 
     @GetMapping
@@ -52,7 +59,7 @@ class OrderCompletionHoldController {
         ScopeGuards.requireBackOffice(user);
         // BR-SEC-002: a warehouse manager reads the holds of orders of their warehouses only.
         visibility.requireVisible(orderId, user);
-        return ApiResponse.ok(holds.current(orderId).map(OrderCompletionHoldController::toResponse).orElse(null));
+        return ApiResponse.ok(holds.current(orderId).map(this::toResponse).orElse(null));
     }
 
     @PostMapping
@@ -65,7 +72,7 @@ class OrderCompletionHoldController {
                                                     @Valid @RequestBody CompletionHoldRequest request,
                                                     @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(toResponse(holds.hold(orderId, request.reasonCode(), request.note(), user.userId())));
+        return ApiResponse.ok(toResponse(operations.holdCompletion(orderId, request.reasonCode(), request.note(), user.userId())));
     }
 
     @PostMapping("/release")
@@ -76,11 +83,16 @@ class OrderCompletionHoldController {
                                                        @Valid @RequestBody ReleaseCompletionHoldRequest request,
                                                        @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(toResponse(holds.release(orderId, request.note(), user.userId())));
+        return ApiResponse.ok(toResponse(operations.releaseCompletionHold(orderId, request.note(), user.userId())));
     }
 
-    private static CompletionHoldResponse toResponse(OrderCompletionHolds.CompletionHold hold) {
+    /** With who held and who released it, named in one lookup. */
+    private CompletionHoldResponse toResponse(OrderCompletionHolds.CompletionHold hold) {
+        java.util.Map<UUID, String> names = identities.displayNames(java.util.stream.Stream.of(hold.heldBy(),
+                hold.releasedBy()).filter(java.util.Objects::nonNull).toList());
         return new CompletionHoldResponse(hold.id(), hold.orderId(), hold.reason().name(), hold.note(), hold.heldAt(),
-                hold.heldBy(), hold.releasedAt(), hold.releasedBy(), hold.releaseNote());
+                hold.heldBy(), hold.releasedAt(), hold.releasedBy(), hold.releaseNote(),
+                hold.heldBy() == null ? null : names.get(hold.heldBy()),
+                hold.releasedBy() == null ? null : names.get(hold.releasedBy()));
     }
 }

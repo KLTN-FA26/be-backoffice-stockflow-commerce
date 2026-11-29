@@ -21,6 +21,7 @@ import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RecordedEvents;
 import com.stockflow.support.ReferenceRows;
+import com.stockflow.support.SalesOwners;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -88,6 +89,7 @@ class QuoteIntegrationTest {
     @Autowired CustomerPriceService prices;
     @Autowired com.stockflow.order.internal.service.OrderReleases releases;
     @Autowired com.stockflow.order.internal.service.SalesContracts contracts;
+    @Autowired org.springframework.context.ApplicationContext context;
     /** Sales notices are captured, never sent: no SMTP server is reached from a test. */
     @MockitoBean JavaMailSenderImpl mail;   // the concrete type: the actuator's mail health check needs it
 
@@ -104,6 +106,10 @@ class QuoteIntegrationTest {
         sales = staff(Role.SALES_STAFF);
         UUID portalUser = tx.execute(s -> ReferenceRows.user(entityManager));
         customerId = customerWithPortal(portalUser);
+        // The customer's owner hears what the customer does (00 §6 as changed on 2026-11-28): the test's salesperson.
+        SalesOwners owners = new SalesOwners(context);
+        owners.grant(sales.userId(), "SALES_STAFF");
+        owners.own(customerId, sales.userId());
         // The orders converted here hold the customer's own SKU: this test's own, with stock in HCM.
         sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, PER_CARTON).sku();
         CustomerSkuRows.stock(jdbc, tx, sku, 1000);
@@ -285,7 +291,9 @@ class QuoteIntegrationTest {
     @Test
     @DisplayName("below the list's first tier: Sales quotes the actual quantity at the agreed price, the customer accepts the latest revision, one order, no production before payment")
     void belowTheListTierSalesQuotesTheActualQuantity() throws Exception {
-        // The customer's own price starts at 10 cartons. The customer wants 4.
+        // The customer's own price starts at 10 cartons, and there is no standard price behind the SKU (13 BR-04). The
+        // customer wants 4.
+        CustomerSkuRows.withoutStandardPrice(jdbc, tx, sku);
         prices.create(customerId, sku, List.of(new CustomerPriceService.TierInput(10, new BigDecimal("2000"))), null);
 
         // A quote line left to the own price is refused rather than priced at the 10-carton tier.
@@ -308,7 +316,12 @@ class QuoteIntegrationTest {
             assertThat(line.proposedLineTotal()).as("4 cartons x 10 x 2,300").isEqualByComparingTo("92000");
         });
         assertThat(draft.proposedTotal()).isEqualByComparingTo("92000");
-        Quotes.QuoteView first = quotes.send(sales, draft.id(), draft.version());
+        // 4 cartons is below where the customer's own price starts, and no standard price stands behind the SKU: the
+        // break has no reference, so the Sales Manager approves it before the customer sees it (14 BR-10).
+        Quotes.QuoteView waiting = quotes.send(sales, draft.id(), draft.version());
+        assertThat(waiting.priceReviewPending()).isTrue();
+        CurrentUser manager = staff(Role.SALES_MANAGER);
+        Quotes.QuoteView first = quotes.approvePrice(manager, waiting.id(), waiting.version(), null);
 
         // Only this customer answers.
         assertThatThrownBy(() -> quotes.accept(sales, first.id(), new Quotes.Acceptance(first.version(), Map.of())))
@@ -369,7 +382,8 @@ class QuoteIntegrationTest {
                 });
         assertThat(quotes.get(sales, first.id()).status()).as("Sales still see their draft")
                 .isEqualTo(QuoteStatus.DRAFT);
-        Quotes.QuoteView second = quotes.send(sales, first.id(), edited.version());
+        Quotes.QuoteView secondWaiting = quotes.send(sales, first.id(), edited.version());
+        Quotes.QuoteView second = quotes.approvePrice(manager, first.id(), secondWaiting.version(), null);
         assertThat(second.revision()).isEqualTo(2);
         assertThatThrownBy(() -> quotes.accept(portal, first.id(), new Quotes.Acceptance(firstVersion, Map.of())))
                 .as("the revision-1 version").extracting(QuoteIntegrationTest::code)
@@ -445,8 +459,9 @@ class QuoteIntegrationTest {
     }
 
     @Test
-    @DisplayName("N1: the Sales account of a quote is disabled - the customer's answer goes to the active Sales team to take over")
-    void aDisabledSalesAccountHandsTheCustomerToTheActiveSalesTeam() throws Exception {
+    @DisplayName("D6, case 8 (replaces N1): the owner's account is disabled - the customer's answer goes to the Sales "
+            + "Managers, marked 'cần phân công', never to the other salespeople")
+    void aDisabledOwnerHandsTheCustomerToTheManagers() throws Exception {
         Quotes.QuoteView sent = sentQuote();
         CurrentUser colleague = staff(Role.SALES_STAFF);
         tx.executeWithoutResult(s -> {
@@ -463,10 +478,11 @@ class QuoteIntegrationTest {
         });
         String disabled = emailOf(sales);
         verify(mail, timeout(15_000).atLeastOnce()).send(argThat((SimpleMailMessage m) -> m.getTo() != null
-                && java.util.Arrays.asList(m.getTo()).contains(emailOf(colleague))
                 && !java.util.Arrays.asList(m.getTo()).contains(disabled)
-                && m.getSubject().startsWith("[Cần tiếp nhận]") && m.getText().contains(sent.quoteNumber())));
-        // Telling the team changes no access: the colleague answers nothing for the customer.
+                && m.getSubject().startsWith("[Cần phân công]") && m.getText().contains(sent.quoteNumber())));
+        verify(mail, org.mockito.Mockito.never()).send(argThat((SimpleMailMessage m) -> m.getTo() != null
+                && java.util.Arrays.asList(m.getTo()).contains(emailOf(colleague))));
+        // Telling the managers changes no access: the colleague answers nothing for the customer.
         assertThatThrownBy(() -> quotes.accept(colleague, sent.id(), new Quotes.Acceptance(sent.version(), Map.of())))
                 .isInstanceOf(BusinessException.class);
     }
@@ -699,6 +715,105 @@ class QuoteIntegrationTest {
     }
 
     @Test
+    @DisplayName("Q5 (2026-11-26): converting an accepted quote opens the inventory item of its SKU, packed as the SKU's "
+            + "catalogue variant; converting again or ordering the SKU again opens no second one; a SKU never ordered "
+            + "has none")
+    void convertingAQuoteOpensTheInventoryItemOfItsSku() {
+        // Never produced, so no earlier order made an item: the design approval issued the SKU and nothing else.
+        CustomerSkuRows.Issued fresh = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, PER_CARTON, "EXEMPT",
+                false);
+        CustomerSkuRows.Issued neverOrdered = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, PER_CARTON,
+                "EXEMPT", false);
+        assertThat(itemsOf(fresh.sku())).as("an approved design issues no item").isZero();
+
+        UUID orderId = convertedOrderOf(fresh.sku());
+        assertThat(itemsOf(fresh.sku())).as("the order made the item").isOne();
+        UUID item = jdbc.queryForObject("SELECT id FROM inventory.inventory_items WHERE sku = ?", UUID.class,
+                fresh.sku());
+        assertThat(jdbc.queryForObject("SELECT variant_id FROM inventory.inventory_items WHERE sku = ?", UUID.class,
+                fresh.sku())).as("packed in the variant its design was drawn on (Q1)").isEqualTo(fresh.sourceVariantId());
+        assertThat(jdbc.queryForObject("SELECT sku FROM ordering.order_line WHERE order_id = ?", String.class, orderId))
+                .isEqualTo(fresh.sku());
+
+        UUID reorder = convertedOrderOf(fresh.sku());
+        assertThat(reorder).as("a second quote, a second order").isNotEqualTo(orderId);
+        assertThat(itemsOf(fresh.sku())).as("one item per SKU, whatever orders name it").isOne();
+        assertThat(jdbc.queryForObject("SELECT id FROM inventory.inventory_items WHERE sku = ?", UUID.class,
+                fresh.sku())).isEqualTo(item);
+        assertThat(itemsOf(neverOrdered.sku())).as("a SKU no order named has no item").isZero();
+    }
+
+    @Test
+    @DisplayName("a blocked blank stops its customers' SKUs at send, accept and convert (SOURCE_VARIANT_NOT_ACTIVE); "
+            + "activated again they sell, the SKU never touched")
+    void aBlockedBlankStopsItsCustomersSkusAtEveryStep() {
+        CustomerSkuRows.Issued issued = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, PER_CARTON);
+        Instant validUntil = Instant.now().plus(Duration.ofDays(7));
+        List<Quotes.Line> lines = List.of(new Quotes.Line(issued.sku(), 3,
+                List.of(new Quotes.Tier(2, new BigDecimal("3000")))));
+        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+                new Quotes.Draft(validUntil, null, lines, null, List.of())));
+
+        blank(issued, "BLOCKED");
+        assertBlankRefused(() -> quotes.send(sales, drafted.id(), drafted.version()));
+        blank(issued, "ACTIVE");
+        Quotes.QuoteView sent = quotes.send(sales, drafted.id(), drafted.version());
+
+        blank(issued, "BLOCKED");
+        long seen = quotes.get(portal, sent.id()).version();
+        assertBlankRefused(() -> quotes.accept(portal, sent.id(), new Quotes.Acceptance(seen, Map.of())));
+        blank(issued, "ACTIVE");
+        Quotes.QuoteView accepted = quotes.accept(portal, sent.id(), new Quotes.Acceptance(
+                quotes.get(portal, sent.id()).version(), Map.of()));
+
+        blank(issued, "BLOCKED");
+        assertBlankRefused(() -> quotes.convert(sales, accepted.id(),
+                new Quotes.Conversion(accepted.version(), null, null)));
+        blank(issued, "ACTIVE");
+        assertThat(quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(), null, null))
+                .convertedOrder().orderId()).isNotNull();
+        assertThat(jdbc.queryForObject("SELECT status FROM product.customer_skus WHERE sku = ?", String.class,
+                issued.sku())).as("blocking the blank never touched the customer's SKU").isEqualTo("ACTIVE");
+    }
+
+    /** The status of the catalogue variant {@code issued} is drawn on, as blocking or activating it leaves it. */
+    private void blank(CustomerSkuRows.Issued issued, String status) {
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = ? WHERE id = ?", status,
+                issued.sourceVariantId()));
+    }
+
+    private static void assertBlankRefused(org.assertj.core.api.ThrowableAssert.ThrowingCallable step) {
+        assertThatThrownBy(step).isInstanceOfSatisfying(BusinessException.class, e -> {
+            assertThat(e.errorCode()).isEqualTo(ErrorCode.SKU_NOT_SELLABLE);
+            assertThat(e.fieldErrors()).extracting(com.stockflow.common.api.FieldError::code)
+                    .containsExactly("SOURCE_VARIANT_NOT_ACTIVE");
+        });
+    }
+
+    /** Drafted (its plate fee priced), sent, accepted as offered and converted: the DRAFT order of {@code sku}. */
+    private UUID convertedOrderOf(String sku) {
+        Instant validUntil = Instant.now().plus(Duration.ofDays(7));
+        List<Quotes.Line> lines = List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(2, new BigDecimal("3000")))));
+        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+                new Quotes.Draft(validUntil, null, lines, null, List.of())));
+        Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), new Quotes.Draft(validUntil,
+                null, lines, null, drafted.fees().stream()
+                .map(fee -> new Quotes.Fee(fee.kind(), fee.sku(), new BigDecimal("500000"))).toList()));
+        Quotes.QuoteView sent = quotes.send(sales, drafted.id(), priced.version());
+        Quotes.QuoteView accepted = quotes.accept(portal, sent.id(), new Quotes.Acceptance(
+                quotes.get(portal, sent.id()).version(), Map.of()));
+        UUID orderId = quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(), null, null))
+                .convertedOrder().orderId();
+        assertThat(quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(), null, null))
+                .convertedOrder().orderId()).as("converting again returns the same order").isEqualTo(orderId);
+        return orderId;
+    }
+
+    private long itemsOf(String sku) {
+        return jdbc.queryForObject("SELECT count(*) FROM inventory.inventory_items WHERE sku = ?", Long.class, sku);
+    }
+
+    @Test
     @DisplayName("4B-2, 14 BR-08: the carton spec changed after acceptance (the unit retired, a new one declared) - the "
             + "accepted quote still converts at the cartons and pieces it fixed; a new draft takes the new spec")
     void aCartonSpecChangedAfterAcceptanceDoesNotMoveTheQuote() {
@@ -706,14 +821,15 @@ class QuoteIntegrationTest {
         Quotes.QuoteView accepted = quotes.accept(portal, sent.id(), new Quotes.Acceptance(
                 quotes.get(portal, sent.id()).version(), Map.of()));
         tx.executeWithoutResult(s -> {
-            jdbc.update("UPDATE inventory.uom_conversions SET active = FALSE, default_shipping = FALSE "
-                    + "WHERE unit_of_measure = 'CARTON' AND inventory_item_id = (SELECT id FROM inventory.inventory_items "
+            // The carton is the SKU's catalogue variant's (Q1); the SKU itself may have no item yet (Q5).
+            jdbc.update("UPDATE inventory.uom_conversions SET active = FALSE "
+                    + "WHERE unit_of_measure = 'CARTON' AND variant_id = (SELECT variant_id FROM product.customer_skus "
                     + "WHERE sku = ?)", sku);
             jdbc.update("""
-                    INSERT INTO inventory.uom_conversions (id, inventory_item_id, unit_of_measure, factor, is_base,
-                        active, version, created_at, default_shipping)
-                    SELECT ?, i.id, 'CARTON20', 20, FALSE, TRUE, 0, NOW(), TRUE FROM inventory.inventory_items i
-                     WHERE i.sku = ?""", Identifiers.newId(), sku);
+                    INSERT INTO inventory.uom_conversions (id, variant_id, unit_of_measure, factor,
+                        active, version, created_at)
+                    SELECT ?, c.variant_id, 'CARTON20', 20, TRUE, 0, NOW() FROM product.customer_skus c
+                     WHERE c.sku = ?""", Identifiers.newId(), sku);
         });
 
         UUID orderId = quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(), null, null))
@@ -733,7 +849,7 @@ class QuoteIntegrationTest {
             + "revised onto the customer's SKU; a cancelled one shows the customer the offer it was sent, from the "
             + "history written before 4B-2")
     void aQuoteDraftedOnBlanksIsKeptToReadAndRevisedOntoSkus() {
-        UUID snapshot = jdbc.queryForObject("SELECT design_snapshot_id FROM product.variants WHERE sku = ?", UUID.class,
+        UUID snapshot = jdbc.queryForObject("SELECT design_snapshot_id FROM product.customer_skus WHERE sku = ?", UUID.class,
                 sku);
         UUID draftId = Identifiers.newId();
         UUID cancelledId = Identifiers.newId();

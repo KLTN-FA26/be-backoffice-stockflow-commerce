@@ -11,10 +11,12 @@ import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.order.internal.controller.dto.QuoteRequests;
 import com.stockflow.order.internal.controller.dto.QuoteResponse;
 import com.stockflow.order.internal.controller.dto.QuoteRowResponse;
+import com.stockflow.order.internal.controller.dto.QuoteStatusCountsResponse;
 import com.stockflow.order.internal.domain.QuoteStatus;
 import com.stockflow.order.internal.service.QuoteDocumentService;
 import com.stockflow.order.internal.service.Quotes;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.http.ContentDisposition;
@@ -88,9 +90,36 @@ class QuoteController {
             @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size,
+            @Parameter(description = "PENDING: only drafts waiting for the Sales Manager to approve their prices "
+                    + "(14 BR-10); ignored for a portal customer")
+            @RequestParam(name = "priceReview", required = false) String priceReview,
             @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(quotes.list(user, new Quotes.Criteria(customerId, statuses, search, page,
-                size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort)).map(QuoteWebMapper::toResponse));
+                size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort, "PENDING".equalsIgnoreCase(priceReview)))
+                .map(QuoteWebMapper::toResponse));
+    }
+
+    @GetMapping("/status-counts")
+    @Operation(summary = "How many quotes the list holds under each status, for its status tabs, and how many drafts "
+            + "wait for their prices to be approved",
+            description = "The same filters, permission and visibility as GET /api/v1/quotes - a portal customer counts "
+                    + "only their own quotes, once sent - in one grouped statement. Statuses are counted as the list "
+                    + "shows them (a SENT quote past its validity is EXPIRED).")
+    @RequiresPermission(resource = OrderResources.QUOTES, action = Action.READ)
+    public ApiResponse<QuoteStatusCountsResponse> statusCounts(
+            @Parameter(description = "Count only these statuses, as the list's status filter; omitted counts every one")
+            @RequestParam(name = "status", required = false) List<QuoteStatus> statuses,
+            @Parameter(description = "Only this customer's quotes, as the list; ignored for a portal customer, held to "
+                    + "their own")
+            @RequestParam(required = false) UUID customerId,
+            @Parameter(description = "Part of the quote number, as the list's search")
+            @RequestParam(required = false) String search,
+            @Parameter(description = "PENDING: count only drafts waiting for the Sales Manager to approve their prices, "
+                    + "as the list; ignored for a portal customer")
+            @RequestParam(name = "priceReview", required = false) String priceReview,
+            @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.statusCounts(user, new Quotes.Criteria(customerId,
+                statuses, search, 0, Pages.DEFAULT_PAGE_SIZE, null, "PENDING".equalsIgnoreCase(priceReview)))));
     }
 
     @GetMapping("/{quoteId}")
@@ -125,11 +154,43 @@ class QuoteController {
     }
 
     @PostMapping("/{quoteId}/sending")
-    @Operation(summary = "DRAFT -> SENT: the customer sees it on the portal")
+    @Operation(summary = "DRAFT -> SENT: the customer sees it on the portal. A quote with a price break more than the "
+            + "threshold below its reference (the customer's own price, else the variant's standard price), or with none, "
+            + "stays a DRAFT waiting for the Sales Manager instead: priceReviewPending says which (14 BR-10)")
     @RequiresPermission(resource = OrderResources.QUOTES, action = Action.UPDATE)
     public ApiResponse<QuoteResponse> send(@PathVariable UUID quoteId, @Valid @RequestBody QuoteRequests.Version request,
                                            @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.send(user, quoteId, request.version())));
+    }
+
+    @PostMapping("/{quoteId}/price-approval")
+    @Operation(summary = "14 BR-10: the Sales Manager approves the prices of a quote waiting for approval; it is sent at "
+            + "once. Not by whoever sent it for approval (403 QUOTE_PRICE_REVIEW_SELF)")
+    @RequiresPermission(resource = OrderResources.QUOTE_PRICE_APPROVALS, action = Action.APPROVE)
+    public ApiResponse<QuoteResponse> approvePrice(@PathVariable UUID quoteId,
+                                                   @Valid @RequestBody QuoteRequests.PriceApproval request,
+                                                   @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.approvePrice(user, quoteId, request.version(),
+                request.note())));
+    }
+
+    @PostMapping("/{quoteId}/price-rejection")
+    @Operation(summary = "14 BR-10: the Sales Manager rejects the prices, saying why; the draft goes back to Sales")
+    @RequiresPermission(resource = OrderResources.QUOTE_PRICE_APPROVALS, action = Action.APPROVE)
+    public ApiResponse<QuoteResponse> rejectPrice(@PathVariable UUID quoteId,
+                                                  @Valid @RequestBody QuoteRequests.PriceRejection request,
+                                                  @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.rejectPrice(user, quoteId, request.version(),
+                request.reason())));
+    }
+
+    @PostMapping("/{quoteId}/price-review-withdrawal")
+    @Operation(summary = "14 BR-10: Sales takes back a quote waiting for its prices to be approved, to change it")
+    @RequiresPermission(resource = OrderResources.QUOTES, action = Action.UPDATE)
+    public ApiResponse<QuoteResponse> withdrawPriceReview(@PathVariable UUID quoteId,
+                                                          @Valid @RequestBody QuoteRequests.Version request,
+                                                          @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.withdrawPriceReview(user, quoteId, request.version())));
     }
 
     @PostMapping("/{quoteId}/acceptance")

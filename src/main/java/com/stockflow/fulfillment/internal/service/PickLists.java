@@ -90,31 +90,33 @@ public interface PickLists {
      * @throws com.stockflow.common.error.BusinessException {@code NOT_FOUND}; {@code OUT_OF_DATA_SCOPE};
      *         {@code PICK_LINE_NOT_OPEN} unless SHORT or removed at the check station and not replaced yet;
      *         {@code PICK_TASK_STATE_CONFLICT} for a removed carton of a task whose check is complete or cancelled;
-     *         {@code INSUFFICIENT_STOCK} when whole cartons cannot cover it - and then nothing changes and the order
-     *         stays ON_HOLD (a removed carton's order is held then: {@link #holdForUnreplacedCarton});
+     *         {@code INSUFFICIENT_STOCK} when whole cartons cannot cover it - and then nothing changes, and the
+     *         order is not put on hold again (WF4-F3);
      *         {@code PICK_HOLD_NOT_IN_CARTON} should an allocation still land on no carton (a guard), likewise changing
      *         nothing
      */
     List<PickLineView> reallocateShort(UUID taskId, UUID lineId, CurrentUser actor);
 
     /**
-     * 07 §4.4 step 11 for a carton removed at the check station: no whole carton of the warehouse can replace it, so the
-     * order is held {@code INVENTORY} - Sales decides with the customer (wait for production, fewer cartons, deliver in
-     * part and close the rest, cancel), and a later reallocation resumes it. Called in a transaction of its own after a
-     * reallocation refused {@code INSUFFICIENT_STOCK} (which rolled its own back). An order on hold already, a line
-     * whose carton was not removed, or one replaced since, changes nothing. Locks the pick, then the order.
-     */
-    void holdForUnreplacedCarton(UUID taskId, UUID lineId, CurrentUser actor);
-
-    /**
      * A carton was removed at the check station (kltn-docs 08 §4.2 step 4): its line lacks it, handled as a short pick
      * (07 §4.4 step 9), so the order is held {@code INVENTORY} at once - as a picker's short report holds it - and the
      * warehouse manager reallocates the line ({@link #reallocateShort}), which resumes the order when stock replaces the
-     * carton; when none does, {@link #holdForUnreplacedCarton} keeps it held. In the caller's transaction (the
+     * carton; when none does, the order simply stays as it is. In the caller's transaction (the
      * removal's), which already holds the pick's lock; then the order's. An order on hold already, a line whose carton
      * was not removed, or one replaced since, changes nothing.
      */
     void holdForRemovedCarton(UUID taskId, UUID lineId, CurrentUser actor);
+
+    /**
+     * Sales allowed the order to ship in parts (kltn-docs 17 §4.5, 08 §4.2 step 4; owner decision WF4-F2, 2026-11-28): an
+     * order held {@code INVENTORY} only because a carton was removed at the check station - no short pick, no shipment
+     * cancelled before dispatch, no other hold reason - waits for nothing else, so the hold is resolved back to where it
+     * was, with a history entry, and the check goes on (the part short is then completed as a partial, 08 BR-01). Any
+     * other hold, or an order not on hold, changes nothing. Locks every task of the order, then the order.
+     *
+     * @return whether the hold was lifted
+     */
+    boolean liftHoldForRemovedCartons(UUID orderId, UUID by);
 
     /**
      * The warehouse manager cancelled shipment {@code shipmentCode} before dispatch (kltn-docs 09 §5.1; owner decision
@@ -217,10 +219,14 @@ public interface PickLists {
      *                   onto a bin
      * @param overflowLocationCodes the warehouse's usable OVERFLOW areas, when no bin of it takes the carton (07 BR-12);
      *                   empty while one does
+     * @param taskNumber the task's human number {@code PK-yyyyMMdd-nnnn}
+     * @param warehouseCode the code (prefix) of {@code warehouseId}; null only if the warehouse is unknown
+     * @param warehouseName the name of {@code warehouseId}; null only if the warehouse is unknown
      */
     record PutBackRow(UUID taskId, String orderNumber, UUID warehouseId, UUID lineId, String sku, String lotNumber,
                       String lpn, int pickedQty, String fromLocationCode, Instant pickedAt, boolean quarantine,
-                      List<String> overflowLocationCodes) {
+                      List<String> overflowLocationCodes, String taskNumber, String warehouseCode,
+                      String warehouseName) {
         public PutBackRow {
             overflowLocationCodes = overflowLocationCodes == null ? List.of() : List.copyOf(overflowLocationCodes);
         }
@@ -228,7 +234,7 @@ public interface PickLists {
         PutBackRow(UUID taskId, String orderNumber, UUID warehouseId, UUID lineId, String sku, String lotNumber,
                    String lpn, int pickedQty, String fromLocationCode, Instant pickedAt) {
             this(taskId, orderNumber, warehouseId, lineId, sku, lotNumber, lpn, pickedQty, fromLocationCode, pickedAt,
-                    false, List.of());
+                    false, List.of(), null, null, null);
         }
     }
 }

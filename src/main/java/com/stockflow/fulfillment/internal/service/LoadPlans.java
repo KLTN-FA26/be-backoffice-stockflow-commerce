@@ -23,25 +23,38 @@ public interface LoadPlans {
      * A parcel as planning shows it: sizes in whole mm (measured cm rounded up), its place ({@code vehicleSeq}) or why
      * it has none ({@code unplacedReason}). {@code partName} is its SKU, {@code orderLineId} the order line it holds
      * (null when it holds none or several): the line the dispatcher ticks as filler cargo (RTM-LPGROUP). {@code fill}:
-     * filler cargo of a PRIORITY_FILL plan.
+     * filler cargo of a PRIORITY_FILL plan. {@code productName}: what the SKU(s) of {@code partName} are called (the
+     * variant name, joined by " + " as the SKUs are); null when the parcel holds no order line or a name is unknown.
+     * {@code lpn}: the carton's LPN (kltn-docs 08 BR-02), the code the screens and the loading sheet show first;
+     * {@code labelCode} stays as the small secondary code (null if none).
      */
     record ParcelView(UUID packageId, String labelCode, UUID shipmentId, String shipmentCode, String partName,
                       int lengthMm, int widthMm, int heightMm, BigDecimal weightKg, boolean rotatable,
-                      Integer vehicleSeq, String unplacedReason, UUID orderLineId, boolean fill) { }
+                      Integer vehicleSeq, String unplacedReason, UUID orderLineId, boolean fill,
+                      String productName, String lpn) { }
 
     /**
      * A full-truckload shipment waiting for dispatch with the parcels no live plan holds (LP-5: chosen whole).
      * {@code packagesInOtherPlans} counts its parcels another plan holds (only after a plan left some behind).
-     * {@code sourceType} is always ORDER: transfers between warehouses were removed.
+     * {@code sourceType} is always ORDER: transfers between warehouses were removed. {@code customerName} is the
+     * customer's registered name and {@code deliveryProvinceName} the province of the order's delivery address, so a
+     * dispatcher tells the shipments apart without opening each order; both are what the delivery note of the same
+     * shipment already shows, and null when the order or its address is not known.
      */
     record CandidateShipment(UUID shipmentId, String code, UUID orderId, String orderNumber,
                              boolean allowPartialShipment, Instant readyAt, int packageCount, int packagesInOtherPlans,
-                             BigDecimal weightKg, long volumeMm3, List<ParcelView> packages, String sourceType) { }
+                             BigDecimal weightKg, long volumeMm3, List<ParcelView> packages, String sourceType,
+                             String customerName, String deliveryProvinceName) { }
 
-    /** {@code shipmentCount}: the shipments of the plan; {@code sourceType} is always ORDER. */
+    /**
+     * {@code shipmentCount}: the shipments of the plan; {@code sourceType} is always ORDER. {@code warehouseCode} and
+     * {@code warehouseName} name {@code warehouseId}, so the list needs neither the warehouse list nor
+     * {@code warehouse-warehouses:READ}; null only if the warehouse is unknown.
+     */
     record PlanRow(UUID loadPlanId, String code, UUID warehouseId, String status, String selectionMode,
                    int shipmentCount, int packageCount, int vehicleCount, int unplacedCount, Instant createdAt,
-                   Instant calculatedAt, Instant confirmedAt, long version, String sourceType) { }
+                   Instant calculatedAt, Instant confirmedAt, long version, String sourceType, String warehouseCode,
+                   String warehouseName) { }
 
     record VehicleTypeChoice(UUID vehicleTypeId, String code, String name, String kind, int availableCount,
                              String status) { }
@@ -57,11 +70,14 @@ public interface LoadPlans {
                           long usedVolumeMm3, BigDecimal usedWeightKg, BigDecimal volumeFillPct,
                           BigDecimal weightFillPct, LoadRef load, boolean needsRecalculation) { }
 
-    record Acknowledgement(Instant at, UUID by, String note) { }
+    /** {@code byName}: the display name of {@code by}, who accepted the unplaced parcels; null if unknown. */
+    record Acknowledgement(Instant at, UUID by, String note, String byName) { }
 
     /**
      * {@code controlledCancelled}: the plan, or a vehicle of it, was once called off under control (SCRUM-474
      * UNLOAD-REOPEN): it counts as "loading started" for good - neither reopened nor cancelled the plain way.
+     * {@code warehouseCode} and {@code warehouseName} name {@code warehouseId} (null only if the warehouse is unknown).
+     * A plan has no destination warehouse: transfers between warehouses were removed by the rescope.
      */
     record PlanDetail(UUID loadPlanId, String code, UUID warehouseId, String sourceType, String selectionMode,
                       String status, String note, List<VehicleTypeChoice> vehicleTypes,
@@ -70,7 +86,8 @@ public interface LoadPlans {
                       Instant calculatedAt, Map<String, Object> solverMeta, Instant confirmedAt, Instant reopenedAt,
                       String reopenReason, Instant dispatchedAt, Instant cancelledAt, String cancelReason,
                       Instant createdAt, long version, String cancelReasonCode,
-                      List<PendingUnload> pendingUnloads, boolean controlledCancelled) { }
+                      List<PendingUnload> pendingUnloads, boolean controlledCancelled, String warehouseCode,
+                      String warehouseName) { }
 
     /**
      * A parcel still to be scanned off a vehicle of this plan that was called off after loading started (SCRUM-474

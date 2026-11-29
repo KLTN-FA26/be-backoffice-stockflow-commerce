@@ -50,7 +50,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     }
 
     /**
-     * Takes the row lock <i>before</i> loading, as {@code StockItemRepositoryAdapter} does. Loading first and
+     * Takes the row lock <i>before</i> loading, as {@code StockPackageRepositoryAdapter} does. Loading first and
      * locking with {@code refresh(PESSIMISTIC_WRITE)} fails under contention: the waiting caller holds the
      * version it read before the winner committed, and Hibernate's versioned lock refuses it with an
      * optimistic-lock error instead of letting it see the winner's result — two concurrent conversions
@@ -93,11 +93,13 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     @Override
     public Quote save(Quote quote) {
         QuoteJpaEntity entity = jpa.findByIdWithLines(quote.id()).orElseGet(() ->
-                new QuoteJpaEntity(quote.id(), quote.quoteNumber(), quote.requestId(), quote.customerId()));
+                new QuoteJpaEntity(quote.id(), quote.quoteNumber(), quote.requestId(), quote.customerId(),
+                        quote.salesOwnerId()));
         Quote.Offer offer = quote.offer();
         entity.apply(quote.status(), quote.revision(), offer.validUntil(), offer.terms(), quote.sentAt(), quote.sentBy(), quote.respondedAt(),
                 quote.respondedBy(), quote.customerFeedback(), quote.cancellationReason(), quote.convertedOrderId(),
                 quote.convertedAt(), offer.requestedDeliveryDate());
+        entity.priceReview(quote.priceReviewPending());
         Map<UUID, QuoteLineJpaEntity> existing = entity.getLines().stream()
                 .collect(Collectors.toMap(QuoteLineJpaEntity::getId, Function.identity()));
         // A revised draft may drop lines: they go (orphan removal), the others are written in place.
@@ -186,7 +188,41 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
 
     @Override
     public Page<Row> search(Criteria criteria, Pageable pageable) {
-        Specification<QuoteJpaEntity> spec = Specification
+        return jpa.findAll(spec(criteria), pageable).map(QuoteRepositoryAdapter::toRow);
+    }
+
+    /**
+     * One statement grouped by the stored status, over the very {@link #spec} the list pages through, so a tab never
+     * counts what its list does not show. The expiry and the revision being written are counted beside the status
+     * rather than grouped by, as conditional counts: the service reads each status as the list reads its rows.
+     */
+    @Override
+    public List<StatusCount> statusCounts(Criteria criteria) {
+        org.hibernate.query.criteria.HibernateCriteriaBuilder cb =
+                (org.hibernate.query.criteria.HibernateCriteriaBuilder) entityManager.getCriteriaBuilder();
+        jakarta.persistence.criteria.CriteriaQuery<Object[]> query = cb.createQuery(Object[].class);
+        jakarta.persistence.criteria.Root<QuoteJpaEntity> root = query.from(QuoteJpaEntity.class);
+        jakarta.persistence.criteria.Predicate where = spec(criteria).toPredicate(root, query, cb);
+        jakarta.persistence.criteria.Path<QuoteStatus> status = root.get("status");
+        jakarta.persistence.criteria.Path<UUID> id = root.get("id");
+        query.multiselect(status, cb.count(id),
+                        cb.count(cb.<UUID>selectCase().when(cb.and(cb.equal(status, QuoteStatus.SENT),
+                                cb.lessThanOrEqualTo(root.<Instant>get("validUntil"), criteria.now())), id)),
+                        cb.count(cb.<UUID>selectCase().when(cb.isNotNull(root.get("sentAt")), id)),
+                        cb.count(cb.<UUID>selectCase().when(cb.equal(root.get("priceReview"), "PENDING"), id)))
+                .groupBy(status);
+        if (where != null) {
+            query.where(where);
+        }
+        return entityManager.createQuery(query).getResultList().stream()
+                .map(r -> new StatusCount((QuoteStatus) r[0], ((Number) r[1]).longValue(), ((Number) r[2]).longValue(),
+                        ((Number) r[3]).longValue(), ((Number) r[4]).longValue()))
+                .toList();
+    }
+
+    /** What the list searches: {@link Criteria} as a specification, shared by the page and the counts. */
+    private static Specification<QuoteJpaEntity> spec(Criteria criteria) {
+        return Specification
                 .<QuoteJpaEntity>allOf(Specs.eq("customerId", criteria.customerId()))
                 .and(Specs.contains("quoteNumber", criteria.number()))
                 .and(criteria.statuses() == null || criteria.statuses().isEmpty()
@@ -198,8 +234,10 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                                 // (Quote#seenByCustomer).
                                 (root, query, cb) -> cb.and(root.get("status").in(QuoteStatus.CANCELLED,
                                         QuoteStatus.DRAFT), cb.isNotNull(root.get("sentAt"))))
-                        : null);
-        return jpa.findAll(spec, pageable).map(QuoteRepositoryAdapter::toRow);
+                        : null)
+                // 14 BR-10: the Sales Manager's queue - drafts waiting for their prices to be approved.
+                .and(criteria.priceReviewPendingOnly()
+                        ? (root, query, cb) -> cb.equal(root.get("priceReview"), "PENDING") : null);
     }
 
     /**
@@ -287,6 +325,21 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     }
 
     @Override
+    public Map<UUID, ConvertedOrderRef> convertedOrders(java.util.Collection<UUID> orderIds) {
+        if (orderIds == null || orderIds.isEmpty()) {
+            return Map.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT id, order_number, status FROM ordering.customer_order WHERE id IN (:orders)""")
+                .setParameter("orders", List.copyOf(new java.util.HashSet<>(orderIds)))
+                .getResultList();
+        Map<UUID, ConvertedOrderRef> orders = new java.util.HashMap<>();
+        rows.forEach(r -> orders.put((UUID) r[0], new ConvertedOrderRef((UUID) r[0], (String) r[1], (String) r[2])));
+        return orders;
+    }
+
+    @Override
     public Optional<UUID> quoteConvertedInto(UUID orderId) {
         @SuppressWarnings("unchecked")
         List<UUID> ids = entityManager.createNativeQuery("""
@@ -304,13 +357,13 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
         }
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
-                        SELECT request_id, id, quote_number, sent_at FROM ordering.quote
+                        SELECT request_id, id, quote_number, sent_at, status::text FROM ordering.quote
                          WHERE request_id IN (:requests)""")
                 .setParameter("requests", List.copyOf(requestIds))
                 .getResultList();
         // sent_at is cleared by nothing: a quote reopened for a revision keeps it (Quote#revisingSentQuote).
         return rows.stream().map(r -> new ByRequest((UUID) r[0], (UUID) r[1], (String) r[2],
-                r[3] == null ? null : toInstant(r[3]))).toList();
+                r[3] == null ? null : toInstant(r[3]), (String) r[4])).toList();
     }
 
     private static Instant toInstant(Object value) {
@@ -325,7 +378,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     private static Row toRow(QuoteJpaEntity e) {
         return new Row(e.getId(), e.getQuoteNumber(), e.getCustomerId(), e.getStatus(), e.getRevision(),
                 e.getValidUntil(), e.getSentAt(), e.getConvertedOrderId(), e.getCreatedAt(),
-                e.getCreatedBy(), e.getVersion());
+                e.getCreatedBy(), e.getVersion(), e.isPriceReviewPending());
     }
 
     static Quote toDomain(QuoteJpaEntity e) {
@@ -340,7 +393,8 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
         return Quote.restore(e.getId(), e.getQuoteNumber(), e.getRequestId(), e.getCustomerId(), e.getStatus(),
                 e.getRevision(), new Quote.Offer(e.getValidUntil(), e.getTerms(), e.getRequestedDeliveryDate(), lines, fees),
                 e.getSentAt(), e.getSentBy(), e.getRespondedAt(), e.getRespondedBy(), e.getCustomerFeedback(),
-                e.getCancellationReason(), e.getConvertedOrderId(), e.getConvertedAt());
+                e.getCancellationReason(), e.getConvertedOrderId(), e.getConvertedAt(), e.isPriceReviewPending(),
+                e.getSalesOwnerId());
     }
 
     private static QuoteLine toDomain(QuoteLineJpaEntity l) {

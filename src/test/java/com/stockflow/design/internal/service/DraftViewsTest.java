@@ -6,6 +6,9 @@ import com.stockflow.design.internal.domain.DesignStatus;
 import com.stockflow.design.internal.entity.DesignDraftJpaEntity;
 import com.stockflow.design.internal.repository.DesignArtifactJpaRepository;
 import com.stockflow.design.internal.repository.DesignDocumentJpaRepository;
+import com.stockflow.design.internal.repository.DesignProjectJpaRepository;
+import com.stockflow.design.internal.entity.DesignProjectJpaEntity;
+import com.stockflow.identity.api.IdentityService;
 import com.stockflow.design.internal.repository.DesignSnapshotJpaRepository;
 import com.stockflow.product.api.CustomerSku;
 import com.stockflow.product.api.CustomerSkus;
@@ -42,8 +45,10 @@ class DraftViewsTest {
     private final CustomerService customers = mock(CustomerService.class);
     private final com.stockflow.inventory.api.UomConversionService units =
             mock(com.stockflow.inventory.api.UomConversionService.class);
+    private final DesignProjectJpaRepository projects = mock(DesignProjectJpaRepository.class);
+    private final IdentityService identities = mock(IdentityService.class);
     private final DraftViews views = new DraftViews(products, documents, mock(DesignArtifactJpaRepository.class),
-            mock(FileTransfers.class), snapshots, customerSkus, customers, units);
+            mock(FileTransfers.class), snapshots, customerSkus, customers, units, projects, identities);
 
     private static DesignDraftJpaEntity design(UUID customer, UUID product, DesignStatus status) {
         return new DesignDraftJpaEntity(UUID.randomUUID(), customer, product, "Ly", null, status);
@@ -57,6 +62,9 @@ class DraftViewsTest {
         DesignDraftJpaEntity cup = design(customer, product, DesignStatus.APPROVED);
         DesignDraftJpaEntity mug = design(customer, product, DesignStatus.APPROVED);
         DesignDraftJpaEntity draft = design(other, product, DesignStatus.DRAFT);
+        // The cup is drawn on a variant with a carton of 1,000, the mug on one with no carton; the draft on none yet.
+        cup.drawOn(UUID.randomUUID(), "LY12-TRANG", UUID.randomUUID(), "T1");
+        mug.drawOn(UUID.randomUUID(), "LY12-KRAFT", UUID.randomUUID(), "T2");
         UUID cupSnapshot = UUID.randomUUID();
         UUID mugSnapshot = UUID.randomUUID();
         when(products.findById(product)).thenReturn(Optional.empty());
@@ -66,15 +74,15 @@ class DraftViewsTest {
         when(customerSkus.ofSnapshots(anyCollection())).thenReturn(Map.of(
                 cupSnapshot, sku(cupSnapshot, "LY12-0101-001"), mugSnapshot, sku(mugSnapshot, "LY12-0101-002")));
         when(customers.fullNames(anyCollection())).thenReturn(Map.of(customer, "Quán A", other, "Quán B"));
-        // R5-13: the cup's SKU has one carton of 1,000; the mug's has only its base unit, so no carton.
+        // R5-13: the carton is the variant's (owner decision Q1): the cup's variant has one of 1,000, the mug's none.
         when(units.conversionsOf(anyCollection())).thenReturn(Map.of(
-                "LY12-0101-001", List.of(unit("LY12-0101-001", "CTN", 1000)),
-                "LY12-0101-002", List.<com.stockflow.inventory.api.UomConversion>of()));
+                "LY12-TRANG", List.of(unit("LY12-TRANG", "CTN", 1000)),
+                "LY12-KRAFT", List.<com.stockflow.inventory.api.UomConversion>of()));
 
         var shown = views.of(List.of(cup, mug, draft));
 
         assertThat(shown).extracting(DesignWorkflowService.DraftView::unitsPerCarton)
-                .as("an approved design reads its own SKU's carton; one without a carton, or on no variant, none")
+                .as("a design reads its variant's carton, approved or not; one without a carton, or on no variant, none")
                 .containsExactly(1000, null, null);
         verify(units, times(1)).conversionsOf(anyCollection());
 
@@ -108,6 +116,51 @@ class DraftViewsTest {
         verify(customerSkus, never()).ofSnapshots(anyCollection());
     }
 
+    @Test
+    void aPageNamesItsProjectsAndReviewersInOneReadEach() {
+        UUID product = UUID.randomUUID();
+        UUID customer = UUID.randomUUID();
+        UUID reviewer = UUID.randomUUID();
+        DesignProjectJpaEntity project = new DesignProjectJpaEntity(customer, UUID.randomUUID(), "Tết 2027", null);
+        DesignDraftJpaEntity returned = design(customer, product, DesignStatus.DRAFT);
+        returned.joinProject(project.getId());
+        returned.returnToDraft(reviewer, "Logo bị mờ", java.time.Instant.now());
+        DesignDraftJpaEntity alsoInIt = design(customer, product, DesignStatus.DRAFT);
+        alsoInIt.joinProject(project.getId());
+        DesignDraftJpaEntity alone = design(customer, product, DesignStatus.DRAFT);
+        when(products.findById(product)).thenReturn(Optional.empty());
+        when(documents.savedAt(any())).thenReturn(List.of());
+        when(customers.fullNames(anyCollection())).thenReturn(Map.of());
+        when(projects.findAllById(any())).thenReturn(List.of(project));
+        when(identities.displayNames(anyCollection())).thenReturn(Map.of(reviewer, "Trần Điều Phối"));
+
+        var shown = views.of(List.of(returned, alsoInIt, alone));
+
+        assertThat(shown).extracting(DesignWorkflowService.DraftView::projectName)
+                .containsExactly("Tết 2027", "Tết 2027", null);
+        assertThat(shown).extracting(DesignWorkflowService.DraftView::projectStatus)
+                .containsExactly("ACTIVE", "ACTIVE", null);
+        assertThat(shown).extracting(DesignWorkflowService.DraftView::reviewedByName)
+                .containsExactly("Trần Điều Phối", null, null);
+        verify(projects, times(1)).findAllById(any());
+        verify(identities, times(1)).displayNames(anyCollection());
+    }
+
+    @Test
+    void aPageInNoProjectAndNeverReviewedReadsNeither() {
+        UUID product = UUID.randomUUID();
+        when(products.findById(product)).thenReturn(Optional.empty());
+        when(documents.savedAt(any())).thenReturn(List.of());
+        when(customers.fullNames(anyCollection())).thenReturn(Map.of());
+
+        var shown = views.of(design(UUID.randomUUID(), product, DesignStatus.DRAFT));
+
+        assertThat(shown.projectName()).isNull();
+        assertThat(shown.reviewedByName()).isNull();
+        verify(projects, never()).findAllById(any());
+        verify(identities, never()).displayNames(anyCollection());
+    }
+
     private static com.stockflow.inventory.api.UomConversion unit(String sku, String code, int factor) {
         return new com.stockflow.inventory.api.UomConversion(UUID.randomUUID(), sku, code, factor, null, null,
                 null, null, true, 0);
@@ -115,6 +168,6 @@ class DraftViewsTest {
 
     private static CustomerSku sku(UUID snapshot, String code) {
         return new CustomerSku(UUID.randomUUID(), UUID.randomUUID(), code, "Ly", UUID.randomUUID(), snapshot,
-                "LY12", "ACTIVE");
+                UUID.randomUUID(), "LY12", "ACTIVE");
     }
 }

@@ -96,6 +96,11 @@ services:
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
       DB_POOL_MAX: ${DB_POOL_MAX:-10}
+      # Request threads, once requests run on platform threads (spring.threads.virtual.enabled false): Tomcat's
+      # default is 200, each with its own stack outside the heap, and this container has about 100 MB to spare.
+      # 50 is five times the database pool on a 2-core machine; a burst beyond it waits in Tomcat's accept queue
+      # instead of failing. Ignored while virtual threads are on.
+      SERVER_TOMCAT_THREADS_MAX: ${TOMCAT_THREADS_MAX:-50}
       REDIS_HOST: redis
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       # The application validates its own tokens against the keys it publishes itself.
@@ -150,6 +155,14 @@ services:
       # Seals carriers' API keys and webhook secrets in the database (openssl rand -base64 32). Blank: they cannot be
       # saved until it is set. Keep it with the database backups: without it the sealed secrets cannot be read.
       STOCKFLOW_SECRETS_KEY: ${STOCKFLOW_SECRETS_KEY:-}
+      # Contract e-signing. The secret is required (openssl rand -base64 48, at least 32 characters): it seals the
+      # generated test signing key and hashes customers' one-time codes, and the application refuses to start without
+      # it outside the local and test profiles. The keystore and the verification address are optional: with no
+      # keystore a test certificate is generated into the database.
+      CONTRACT_SIGNING_KEYSTORE: ${CONTRACT_SIGNING_KEYSTORE:-}
+      CONTRACT_SIGNING_KEYSTORE_PASSWORD: ${CONTRACT_SIGNING_KEYSTORE_PASSWORD:-}
+      CONTRACT_SIGNING_SECRET: ${CONTRACT_SIGNING_SECRET:?set CONTRACT_SIGNING_SECRET in .env - openssl rand -base64 48}
+      CONTRACT_VERIFICATION_BASE_URL: ${CONTRACT_VERIFICATION_BASE_URL:-}
       # Links a producer opens without signing in (4A-3: its production order slip and print files). Every link
       # starts with the public base URL; blank makes none and the mail says the coordinator sends the files. With a
       # base URL the APPLICATION refuses to start without the HMAC key (openssl rand -base64 32) - not compose: a
@@ -174,6 +187,14 @@ services:
       EINVOICE_SEPAY_CLIENT_ID: ${EINVOICE_SEPAY_CLIENT_ID:-}
       EINVOICE_SEPAY_CLIENT_SECRET: ${EINVOICE_SEPAY_CLIENT_SECRET:-}
       EINVOICE_SEPAY_PROVIDER_ACCOUNT_ID: ${EINVOICE_SEPAY_PROVIDER_ACCOUNT_ID:-}
+      # Bank feed, SePay (part C; .env.example). Off unless BANK_FEED_ENABLED=true; a blank account follows
+      # COMPANY_BANK_ACCOUNT_NUMBER.
+      BANK_FEED_ENABLED: ${BANK_FEED_ENABLED:-false}
+      BANK_FEED_WEBHOOK_HMAC_SECRET: ${BANK_FEED_WEBHOOK_HMAC_SECRET:-}
+      BANK_FEED_WEBHOOK_API_KEY: ${BANK_FEED_WEBHOOK_API_KEY:-}
+      BANK_FEED_ACCOUNT_NUMBER: ${BANK_FEED_ACCOUNT_NUMBER:-${COMPANY_BANK_ACCOUNT_NUMBER:-}}
+      BANK_FEED_API_TOKEN: ${BANK_FEED_API_TOKEN:-}
+      BANK_FEED_API_BASE_URL: ${BANK_FEED_API_BASE_URL:-https://userapi.sepay.vn/v2}
       TRACE_SAMPLING: ${TRACE_SAMPLING:-1.0}
       # B2B onboarding (SCRUM-429): the portal page an invitation links to. Without it Sales cannot create a customer
       # (503 PORTAL_INVITATION_UNAVAILABLE) and, with self-registration gone, nobody can. Required, never guessed.
@@ -213,11 +234,17 @@ services:
       # the limit rather than the image's 75%: at 1.4 GB the remaining 25% is too little for
       # metaspace (Hibernate, Modulith and the AWS SDK load a lot of classes), the code cache and
       # thread stacks, and the container would be OOM-killed with the heap itself only half full.
+      # Flight Recorder runs all the time (about 1-2% CPU, a few tens of MB of native memory): the last 6 hours, at
+      # most 200 MB, so the next hang names the frame that blocked (jdk.VirtualThreadPinned, thread dumps, locks).
+      # Kept in /tmp, which the image's unprivileged user can always write: a path the JVM cannot write makes it
+      # refuse to start, and a rollback would inherit the same JAVA_OPTS. /tmp lives as long as the container, so
+      # read it before the container is recreated - deploy/README.md, "When the application hangs".
       JAVA_OPTS: >-
         -XX:MaxRAMPercentage=60.0
         -XX:MaxMetaspaceSize=256m
         -XX:ReservedCodeCacheSize=128m
         -XX:+ExitOnOutOfMemoryError
+        -XX:StartFlightRecording=name=continuous,settings=default,disk=true,maxage=6h,maxsize=200m,dumponexit=true,filename=/tmp/stockflow.jfr
         -Djava.security.egd=file:/dev/./urandom
         -Duser.timezone=UTC
     volumes:
