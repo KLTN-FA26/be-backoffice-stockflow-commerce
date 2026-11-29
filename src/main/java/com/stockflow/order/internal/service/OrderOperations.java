@@ -143,8 +143,7 @@ public class OrderOperations {
     /** G3-2: {@link OrderService#closeRemainder}. */
     public OrderSummary closeRemainder(UUID orderId, CancellationReasonCode reasonCode, String note,
                                        CancellationFee fee, UUID by) {
-        shortageExecutions.requireCheckDoneBeforeClosingRest(orderId);
-        OrderSummary order = orders.closeRemainder(orderId, reasonCode, note, fee, by);
+        OrderSummary order = shortageExecutions.closeRemainderWhenChecked(orderId, reasonCode, note, fee, by);
         onBehalf.record(orderId, by, OnBehalfAction.CLOSE_REMAINDER);
         return order;
     }
