@@ -100,7 +100,7 @@ class DesignQuoteRequestController {
     @GetMapping("/design-quote-requests")
     @Operation(summary = "Customers' quote requests on their designs, the newest first. ready=true: the design is "
             + "APPROVED (Sales can quote it), false: it is not yet; responsibleToMe=true: the customers the caller owns "
-            + "or covers today (none for a caller who answers for no customer, a manager included)")
+            + "or covers today (none for a caller who owns or covers no customer)")
     @RequiresPermission(resource = DesignResources.QUOTE_REQUESTS, action = Action.READ)
     public ApiResponse<PageResponse<DesignQuoteRequestResponse>> list(
             @RequestParam(required = false) UUID customerId, @RequestParam(required = false) QuoteRequestStatus status,

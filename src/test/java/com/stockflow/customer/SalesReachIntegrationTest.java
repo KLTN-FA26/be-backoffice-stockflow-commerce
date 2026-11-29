@@ -157,7 +157,8 @@ class SalesReachIntegrationTest {
     }
 
     @Test
-    @DisplayName("A manager (customer-sales-owners:UPDATE) acts for every customer and answers for none in particular")
+    @DisplayName("A manager (customer-sales-owners:UPDATE) acts for every customer; one who owns or covers none answers "
+            + "for none in particular")
     void aManagerReachesEveryCustomer() {
         UUID manager = people.account("SALES_MANAGER");
         UUID customer = customerOwnedBy(people.salesperson());
@@ -171,6 +172,35 @@ class SalesReachIntegrationTest {
         assertThat(all.responsible()).isEmpty();
         assertThat(all.mayActFor(customer)).isTrue();
         assertThat(all.mayActFor(null)).isFalse();
+    }
+
+    /**
+     * Review BN-3 (QUYET-DINH B4, B7): a user holding SALES_STAFF and SALES_MANAGER may be made an owner or a cover; their
+     * "mine" is then their own customers, not nothing, while they still act for every customer.
+     */
+    @Test
+    @DisplayName("A salesperson who is also a manager owns and covers their customers: responsible is theirs, and they "
+            + "still act for every customer; no customer is listed as unowned")
+    void aManagerWhoAlsoSellsHasAMine() {
+        UUID sellingManager = people.salesperson();
+        people.grant(sellingManager, "SALES_MANAGER");
+        UUID absent = people.salesperson();
+        UUID mine = customerOwnedBy(sellingManager);
+        UUID coveredOne = customerOwnedBy(absent);
+        UUID someoneElses = customerOwnedBy(people.salesperson());
+        UUID nobodys = customer();
+        people.cover(absent, sellingManager, today());
+
+        Reach theirs = reach.reachOf(sellingManager, today());
+
+        assertThat(theirs.everyCustomer()).isTrue();
+        assertThat(theirs.owned()).containsExactly(mine);
+        assertThat(theirs.covered()).containsExactly(coveredOne);
+        assertThat(theirs.unowned()).isEmpty();
+        assertThat(theirs.responsible()).containsExactlyInAnyOrder(mine, coveredOne);
+        assertThat(theirs.mayActFor(someoneElses)).isTrue();
+        assertThat(theirs.mayActFor(nobodys)).isTrue();
+        assertThat(ownership.mayActFor(sellingManager, someoneElses, today())).isTrue();
     }
 
     @Test
@@ -233,7 +263,7 @@ class SalesReachIntegrationTest {
     }
 
     @Test
-    @DisplayName("At most five statements whatever the number of customers; one for a manager")
+    @DisplayName("At most five statements whatever the number of customers, for a manager too")
     void fiveStatementsAtMost() {
         UUID owner = people.salesperson();
         UUID standIn = people.salesperson();
@@ -256,7 +286,8 @@ class SalesReachIntegrationTest {
 
         assertThat(forTheStandIn).as("permission, owners, covers, accounts, customers").isLessThanOrEqualTo(5);
         assertThat(forTheOwner).isLessThanOrEqualTo(5);
-        assertThat(forTheManager).as("the manager's permission alone").isEqualTo(1);
+        assertThat(forTheManager).as("a manager's own and covered customers are worked out too (BN-3)")
+                .isLessThanOrEqualTo(5);
     }
 
     // ---------------------------------------------------------------------------------------------------------------

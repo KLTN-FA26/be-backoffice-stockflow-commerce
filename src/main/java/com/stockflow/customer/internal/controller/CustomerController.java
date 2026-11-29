@@ -120,8 +120,9 @@ class CustomerController {
      * the caller (sales-owner plan BR-S11, unchanged); {@code responsibleToMe} - those the caller answers for today,
      * owned or covered (QUYET-DINH B4, {@link SalesReach.Reach#responsible()}); {@code coveredByMe} - only those the caller
      * stands in for, which wins when both are set (role screens K-1). The reach is worked out per request, never cached:
-     * a reassignment shows on the next call. A manager answers for nobody in particular, so {@code responsibleToMe}
-     * gives them an empty page, as does any empty set - without a query.
+     * a reassignment shows on the next call. A manager who owns or covers no customer answers for nobody in
+     * particular, so {@code responsibleToMe} gives them an empty page, as does any empty set - without a query; one who
+     * also works as a salesperson gets their own customers (review BN-3).
      */
     @GetMapping
     @RequiresPermission(resource = CustomerResources.CUSTOMERS, action = Action.READ)

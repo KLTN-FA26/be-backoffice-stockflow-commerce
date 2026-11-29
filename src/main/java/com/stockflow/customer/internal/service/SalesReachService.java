@@ -24,8 +24,8 @@ import java.util.UUID;
  * from the same sources: the manager's permission first, then the customer's stored owner, whether that owner still
  * works as a salesperson (ACTIVE, SALES_STAFF: findings C2, C3), and the owner's cover in force.
  *
- * <p>Five statements whatever the number of customers, and none of them crosses a schema: the manager's permission;
- * the owners some customer is ASSIGNED to; the owners {@code userId} covers for; which of those accounts work today;
+ * <p>Five statements whatever the number of customers, for a manager too, and none of them crosses a schema: the
+ * manager's permission; the owners some customer is ASSIGNED to; the owners {@code userId} covers for; which of those accounts work today;
  * and the owner of every customer that is unowned or belongs to an owner named so far. Nothing is cached (QUYET-DINH
  * A5): a reassignment must take effect on the next request, not when a cache expires.</p>
  */
@@ -51,9 +51,10 @@ public class SalesReachService implements SalesReach {
         if (userId == null) {
             return new Reach(null, on, false, Set.of(), Set.of(), Set.of());
         }
-        if (salesStaff.holdsPermission(userId, SalesOwnershipService.MANAGES_OWNERS)) {
-            return new Reach(userId, on, true, Set.of(), Set.of(), Set.of());
-        }
+        // A manager acts for every customer, but still owns or covers the customers assigned to them while they also
+        // work as a salesperson (review BN-3): the sets are worked out for them as for anyone, only unowned is left
+        // empty, as every customer is theirs to act for anyway.
+        boolean everyCustomer = salesStaff.holdsPermission(userId, SalesOwnershipService.MANAGES_OWNERS);
         Set<UUID> owners = customers.assignedOwnerIds();
         Set<UUID> coveredFor = covers.coveredOwners(userId, on);
 
@@ -85,6 +86,6 @@ public class SalesReachService implements SalesReach {
             // Otherwise an owner who works and is not covered by userId: not theirs. Only a customer assigned to such
             // an owner between the two reads reaches here.
         });
-        return new Reach(userId, on, false, owned, covered, unowned);
+        return new Reach(userId, on, everyCustomer, owned, covered, everyCustomer ? Set.of() : unowned);
     }
 }

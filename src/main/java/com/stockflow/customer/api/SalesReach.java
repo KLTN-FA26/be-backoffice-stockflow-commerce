@@ -28,8 +28,10 @@ public interface SalesReach {
      * @param userId        who asked; null for nobody, who acts for no customer
      * @param day           the business day it was worked out for
      * @param everyCustomer a holder of {@code customer-sales-owners:UPDATE} (a Sales Manager, an administrator), who
-     *                      acts for every customer; the three sets are then empty, as listing every customer would be
-     *                      pointless
+     *                      acts for every customer; {@code unowned} is then empty, as listing every customer would be
+     *                      pointless, but {@code owned} and {@code covered} are still filled: a manager who is also
+     *                      a working salesperson, owning or covering customers, has a "mine" like any other (QUYET-DINH
+     *                      B4, B7; review BN-3)
      * @param owned         the customers ASSIGNED to {@code userId} while {@code userId} is an active Sales agent
      * @param covered       the customers ASSIGNED to an active Sales agent whose cover in force names {@code userId}
      * @param unowned       the customers with no working owner: not ASSIGNED, or ASSIGNED to an owner who is no
@@ -42,21 +44,25 @@ public interface SalesReach {
             owned = owned == null ? Set.of() : Set.copyOf(owned);
             covered = covered == null ? Set.of() : Set.copyOf(covered);
             unowned = unowned == null ? Set.of() : Set.copyOf(unowned);
-            if (everyCustomer && !(owned.isEmpty() && covered.isEmpty() && unowned.isEmpty())) {
-                throw new IllegalArgumentException("A reach over every customer lists none");
+            if (everyCustomer && !unowned.isEmpty()) {
+                throw new IllegalArgumentException("A reach over every customer lists no unowned customer");
             }
         }
 
         /**
          * owned ∪ covered — "mine" of every work queue and filter (QUYET-DINH B4): the customers this person answers
-         * for today, not those anyone may pick up. Empty when {@link #everyCustomer}: a manager answers for none in
-         * particular.
+         * for today, not those anyone may pick up. The same for a manager ({@link #everyCustomer}): one who owns or
+         * covers no customer answers for none in particular, and gets an empty set; one who also works as a
+         * salesperson gets their own customers (B7: holding several roles shows every item).
          */
         public Set<UUID> responsible() {
             return union(owned, covered, Set.of());
         }
 
-        /** owned ∪ covered ∪ unowned. Empty, and not to be used, when {@link #everyCustomer}. */
+        /**
+         * owned ∪ covered ∪ unowned. Not every customer a manager acts for when {@link #everyCustomer}: ask that first,
+         * as every list does.
+         */
         public Set<UUID> actingFor() {
             return union(owned, covered, unowned);
         }
