@@ -10,6 +10,7 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.ScopeGuards;
+import com.stockflow.order.internal.domain.DeliveryBatchRecords;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderKind;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
@@ -18,6 +19,7 @@ import com.stockflow.order.internal.service.ProductionOrderLabels;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.WarehouseCapacityService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -153,7 +155,21 @@ class ProductionOrderController {
     @Schema(name = "ProductionOrderLine")
     record LineResponse(UUID id, UUID orderLineId, String sku, int cartons, int unitsPerCarton, int totalUnits,
                         UUID designSnapshotId, String printFileChecksum, String packingRequirements,
-                        int receivedCartons) {
+                        int receivedCartons,
+                        @Schema(description = "The customer's own SKU's name; null for any other SKU")
+                        String productName,
+                        @Schema(description = "The design printed on it; null when it has none")
+                        String designName,
+                        @Schema(description = "A short-lived link to the design's preview image; null when none")
+                        String previewUrl) {
+
+        static LineResponse of(ProductionOrder.Line l, ProductionOrderLabels.Labels labels) {
+            com.stockflow.design.api.SkuDesign design = labels.design(l.sku());
+            return new LineResponse(l.id(), l.orderLineId(), l.sku(), l.cartons(), l.unitsPerCarton(), l.totalUnits(),
+                    l.designSnapshotId(), l.printFileChecksum(), l.packingRequirements(), l.receivedCartons(),
+                    labels.productName(l.sku()), design == null ? null : design.name(),
+                    design == null ? null : design.previewUrl());
+        }
     }
 
     /** One change of status. */
@@ -223,7 +239,15 @@ class ProductionOrderController {
                                            + "when approvedBy is null or unknown")
                                    String approvedByName,
                                    @Schema(description = "Who sent it; null when sentBy is null or unknown")
-                                   String sentByName) {
+                                   String sentByName,
+                                   @Schema(description = "Its delivery batch's number in the order's schedule")
+                                   Integer deliveryBatchSeq,
+                                   @Schema(description = "Its delivery batch's window in force (17 BR-28): its latest "
+                                           + "move, else the window signed")
+                                   LocalDate windowStart, LocalDate windowEnd,
+                                   @Schema(description = "Its open delay flags, as the production schedule shows them: "
+                                           + "its own (AT_RISK, PRODUCTION_LATE) and its batch's DELIVERY_LATE")
+                                   List<ProductionScheduleController.FlagResponse> alerts) {
 
         static ProductionOrderResponse of(ProductionOrder p, List<ProductionOrderRepository.HistoryEntry> history,
                                           WarehouseCapacityService.ProductionOrderCapacity capacity) {
@@ -235,6 +259,7 @@ class ProductionOrderController {
                                           ProductionOrderLabels.Labels labels) {
             com.stockflow.customer.api.CustomerLabel customer = labels.customer(p.customerId());
             com.stockflow.warehouse.api.WarehouseView warehouse = labels.warehouse(p.receivingWarehouseId());
+            DeliveryBatchRecords.BatchWindow batch = labels.batch(p.deliveryBatchId());
             return new ProductionOrderResponse(p.id(), p.code(), p.salesOrderId(), p.deliveryBatchId(),
                     p.customerId(), p.producerId(), p.receivingWarehouseId(), p.needByDate(), p.status(),
                     p.sampleApprovalRequired(), p.sampleRequiredByDefault(), p.sampleWaiverReason(),
@@ -244,15 +269,16 @@ class ProductionOrderController {
                     p.kind(), p.replacement().map(ProductionOrder.Replacement::replacesId).orElse(null),
                     p.replacement().map(r -> r.writeOffs().stream().map(ProductionOrder.WriteOff::adjustmentId)
                             .toList()).orElse(List.of()), true, capacity,
-                    p.lines().stream().map(l -> new LineResponse(l.id(), l.orderLineId(), l.sku(), l.cartons(),
-                            l.unitsPerCarton(), l.totalUnits(), l.designSnapshotId(), l.printFileChecksum(),
-                            l.packingRequirements(), l.receivedCartons())).toList(),
+                    p.lines().stream().map(l -> LineResponse.of(l, labels)).toList(),
                     history == null ? null : history.stream().map(h -> new HistoryResponse(h.from(), h.to(),
                             h.reason(), h.by(), h.at(), labels.person(h.by()))).toList(),
                     p.version(), labels.orderNumber(p.salesOrderId()), customer == null ? null : customer.name(),
                     customer == null ? null : customer.code(), labels.producer(p.producerId()),
                     warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),
-                    labels.person(p.drawnUpBy()), labels.person(p.approvedBy()), labels.person(p.sentBy()));
+                    labels.person(p.drawnUpBy()), labels.person(p.approvedBy()), labels.person(p.sentBy()),
+                    batch == null ? null : batch.seq(), batch == null ? null : batch.windowStart(),
+                    batch == null ? null : batch.windowEnd(), ProductionScheduleController.FlagResponse.ofAlerts(
+                            labels.flags(p.id())));
         }
     }
 
@@ -276,21 +302,25 @@ class ProductionOrderController {
     }
 
     @GetMapping
-    @Operation(summary = "Production orders, latest first; filter by receiving warehouse, status, producer and sales "
-            + "order. A warehouse-bound caller sees those received at their warehouses")
+    @Operation(summary = "Production orders, latest first; filter by receiving warehouse, status, producer, sales "
+            + "order and only those with an open delay flag. A warehouse-bound caller sees those received at their "
+            + "warehouses")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<ProductionOrderResponse>> list(
             @RequestParam(required = false) UUID warehouseId,
             @RequestParam(required = false) ProductionOrderStatus status,
             @RequestParam(required = false) UUID producerId,
             @RequestParam(required = false) UUID salesOrderId,
+            @Parameter(description = "Only those carrying an open delay flag of their own or a DELIVERY_LATE on their "
+                    + "batch - the production schedule's rule")
+            @RequestParam(defaultValue = "false") boolean alertsOnly,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size,
             @RequestParam(required = false) String sort,
             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        PageResponse<ProductionOrder> found = productionOrders.list(warehouseId, status, producerId, salesOrderId, page,
-                size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
+        PageResponse<ProductionOrder> found = productionOrders.list(warehouseId, status, producerId, salesOrderId,
+                alertsOnly, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
         // One board per warehouse on the page, not one per production order.
         Map<UUID, WarehouseCapacityService.ProductionOrderCapacity> capacities = capacity.ofProductionOrders(
                 found.items());
