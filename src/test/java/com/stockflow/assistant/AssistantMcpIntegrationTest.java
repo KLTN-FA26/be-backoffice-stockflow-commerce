@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -63,6 +64,7 @@ class AssistantMcpIntegrationTest {
     @Autowired MockMvc mockMvc;
     @MockitoBean JwtDecoder decoder;
     @Autowired JdbcTemplate jdbc;
+    @Autowired StringRedisTemplate redis;
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired ObjectMapper json;
@@ -75,8 +77,8 @@ class AssistantMcpIntegrationTest {
     void setUp() {
         http = new SecuredMvc(mockMvc, decoder);
         // Opt-in (V20270120001100): the roles these cases sign in with, as an administrator would grant them.
-        RoleGrants.grant(jdbc, tx, "assistant-mcp:CREATE", "SALES_STAFF", "SYSTEM_ADMIN", "WAREHOUSE_MANAGER",
-                "WAREHOUSE_STAFF");
+        RoleGrants.grant(jdbc, tx, redis, "assistant-mcp:CREATE", "SALES_STAFF", "SYSTEM_ADMIN",
+                "WAREHOUSE_MANAGER", "WAREHOUSE_STAFF");
         // One whole carton of 10 at an HCM bin: stock is LPN cartons only since the rescope.
         AssistantStock stock = new AssistantStock(jdbc, tx, entityManager);
         sku = stock.sku("MCP-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT));
