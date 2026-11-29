@@ -107,14 +107,51 @@ public class DeliveryBatchService {
      *
      * @param contractWindowStart the window the contract was signed with; {@code windowStart} is the one in force
      * @param late                DELIVERY_LATE (§4.12): its window ended and not every unit of it was handed over
+     * @param deliveredAt         when it was delivered in full ({@link #deliveredBatches}): the moment an installment
+     *                            after delivery tied to it counts from; null while it is not (HOP-DONG-API-2 §C6 BS1)
+     * @param payment             what still holds its handover back (BS1); the back office's schedule only, null on
+     *                            every other reading and for an order not paid by contract
      */
     public record BatchView(UUID batchId, int seq, LocalDate contractWindowStart, LocalDate contractWindowEnd,
                             LocalDate windowStart, LocalDate windowEnd, BatchState state, boolean late,
-                            Instant releasedAt, List<BatchLine> lines, List<WindowChangeView> windowChanges) {
+                            Instant releasedAt, List<BatchLine> lines, List<WindowChangeView> windowChanges,
+                            Instant deliveredAt, BatchPayment payment) {
+    }
+
+    /**
+     * HOP-DONG-API-2 §C6 BS1: what must be paid before a batch's goods leave (15 BR-08), as the handover checks it.
+     *
+     * @param dueBeforeHandover exactly {@code PaymentService.dueBeforeHandover} of the batch
+     * @param blocksHandover    {@code dueBeforeHandover} above zero while the batch still has goods to hand over (not
+     *                          DELIVERED nor CLOSED)
+     * @param installments      the unpaid installments on signing, and before delivery of this batch or of none
+     */
+    public record BatchPayment(java.math.BigDecimal dueBeforeHandover, String currency, boolean blocksHandover,
+                               List<com.stockflow.payment.api.HandoverBlocks.BlockingInstallment> installments) {
     }
 
     /** The order's delivery schedule in force. */
     public record Schedule(UUID orderId, String orderNumber, String contractNumber, List<BatchView> batches) {
+    }
+
+    /**
+     * HOP-DONG-API-2 §C6 BS2: the schedule as the customer reads it - the windows, states and deliveries of their
+     * batches, and what each carries; not the cartons held for it, which is the warehouse's affair
+     * ({@code DeliverySchedules}), nor what holds its handover back, which is Sales' to collect.
+     */
+    public record CustomerSchedule(UUID orderId, String orderNumber, String contractNumber,
+                                   List<CustomerBatchView> batches) {
+    }
+
+    /** A batch of the customer's schedule: {@link BatchView} without the cartons held and the payment. */
+    public record CustomerBatchView(UUID batchId, int seq, LocalDate contractWindowStart, LocalDate contractWindowEnd,
+                                    LocalDate windowStart, LocalDate windowEnd, BatchState state, boolean late,
+                                    Instant deliveredAt, Instant releasedAt, List<CustomerBatchLine> lines,
+                                    List<WindowChangeView> windowChanges) {
+    }
+
+    /** A line of a customer's batch: what it carries. */
+    public record CustomerBatchLine(UUID orderLineId, String sku, int cartons) {
     }
 
     /** What Sales sends to move a window: exactly one of {@code evidenceUploadId} and {@code evidenceMessageId}. */
@@ -127,6 +164,7 @@ public class DeliveryBatchService {
     private final DeliveryBatchRecords records;
     private final com.stockflow.order.internal.domain.ProductionOrderRepository productionOrders;
     private final ConsentMessages consentMessages;
+    private final com.stockflow.payment.api.HandoverBlocks handoverBlocks;
     private final com.stockflow.identity.api.IdentityService identities;
     private final ShippingWarehouseService shippingWarehouses;
     private final FileTransfers files;
@@ -139,8 +177,10 @@ public class DeliveryBatchService {
                          TransactionTemplate tx, Clock clock,
                          com.stockflow.order.internal.domain.ProductionOrderRepository productionOrders,
                          ConsentMessages consentMessages,
-                         com.stockflow.identity.api.IdentityService identities) {
+                         com.stockflow.identity.api.IdentityService identities,
+                         com.stockflow.payment.api.HandoverBlocks handoverBlocks) {
         this.identities = identities;
+        this.handoverBlocks = handoverBlocks;
         this.consentMessages = consentMessages;
         this.productionOrders = productionOrders;
         this.orders = orders;
@@ -167,6 +207,21 @@ public class DeliveryBatchService {
     public Schedule scheduleOfCustomer(UUID customerId, UUID orderId) {
         return scheduleOf(orders.findById(new OrderId(orderId)).filter(o -> customerId.equals(o.customerId()))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order " + orderId)), false);
+    }
+
+    /**
+     * HOP-DONG-API-2 §C6 BS2: {@link #scheduleOfCustomer} in the customer's own shape - no cartons held, no payment.
+     * Another customer's order, or none, is not found.
+     */
+    @Transactional(readOnly = true)
+    public CustomerSchedule customerSchedule(UUID customerId, UUID orderId) {
+        Schedule schedule = scheduleOfCustomer(customerId, orderId);
+        return new CustomerSchedule(schedule.orderId(), schedule.orderNumber(), schedule.contractNumber(),
+                schedule.batches().stream().map(b -> new CustomerBatchView(b.batchId(), b.seq(),
+                        b.contractWindowStart(), b.contractWindowEnd(), b.windowStart(), b.windowEnd(), b.state(),
+                        b.late(), b.deliveredAt(), b.releasedAt(), b.lines().stream()
+                        .map(l -> new CustomerBatchLine(l.orderLineId(), l.sku(), l.cartons())).toList(),
+                        b.windowChanges())).toList());
     }
 
     /**
@@ -216,7 +271,10 @@ public class DeliveryBatchService {
                 records.windowChangesOf(orderId), staffNames);
     }
 
-    /** The schedule worked out from what was read of the order; reads only the names a staff view shows. */
+    /**
+     * The schedule worked out from what was read of the order; reads only the names a staff view shows, and - for that
+     * view - what holds each batch's handover back, in one call for the schedule (HOP-DONG-API-2 §C6 BS1).
+     */
     private Schedule scheduleOf(Order order, SalesContract contract, ShippingWarehouseService.Coverage coverage,
                                 List<DeliveryBatchRecords.Release> releasesOfOrder,
                                 List<DeliveryBatchRecords.WindowChange> changesOfOrder, boolean staffNames) {
@@ -233,6 +291,11 @@ public class DeliveryBatchService {
                 .flatMap(List::stream).map(DeliveryBatchRecords.WindowChange::evidenceMessageId)
                 .filter(java.util.Objects::nonNull).distinct().toList()) : Map.of();
         LocalDate today = BusinessCalendar.date(clock.instant());
+        Map<UUID, Instant> deliveredAt = deliveredBatches(order, contract);
+        Map<UUID, com.stockflow.payment.api.HandoverBlocks.HandoverBlock> blocks = staffNames
+                ? handoverBlocks.ofOrder(order.id().value(), contract.schedule().stream().map(DeliveryBatch::id)
+                        .toList())
+                : Map.of();
         List<BatchView> batches = new ArrayList<>();
         for (DeliveryBatch batch : sorted(contract)) {
             List<DeliveryBatchRecords.WindowChange> moved = changes.getOrDefault(batch.id(), List.of());
@@ -250,9 +313,14 @@ public class DeliveryBatchService {
             boolean late = end != null && today.isAfter(end) && handedOver < units
                     && state != BatchState.CLOSED;
             DeliveryBatchRecords.Release release = releases.get(batch.id());
+            var block = blocks.get(batch.id());
+            BatchPayment payment = block == null ? null : new BatchPayment(block.amountDue(), block.currency(),
+                    block.amountDue().signum() > 0 && state != BatchState.DELIVERED && state != BatchState.CLOSED,
+                    block.installments());
             batches.add(new BatchView(batch.id(), batch.seq(), batch.windowStart(), batch.windowEnd(), start, end,
                     state, late, release == null ? null : release.releasedAt(), batchLines,
-                    moved.stream().map(c -> staffNames ? view(c, movers, cited) : customerView(c)).toList()));
+                    moved.stream().map(c -> staffNames ? view(c, movers, cited) : customerView(c)).toList(),
+                    deliveredAt.get(batch.id()), payment));
         }
         return new Schedule(order.id().value(), order.orderNumber().value(), contract.contractNumber(), batches);
     }
@@ -338,7 +406,36 @@ public class DeliveryBatchService {
      */
     @Transactional(propagation = Propagation.SUPPORTS)
     public Map<UUID, Instant> deliveredBatches(Order order) {
-        SalesContract contract = signedContract(order).orElse(null);
+        return deliveredBatches(order, signedContract(order).orElse(null));
+    }
+
+    /**
+     * HOP-DONG-API-2 §C6 BS3: {@link #deliveredBatches} of several orders at once, for a page of installments - the
+     * orders and their contracts each read once for all ({@link #schedules}' way), every order then worked out by the
+     * same rule. An order without a signed contract has no batch delivered.
+     */
+    @Transactional(readOnly = true)
+    public Map<UUID, Instant> deliveredBatchesOfOrders(java.util.Collection<UUID> orderIds) {
+        if (orderIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, SalesContract> signed = new HashMap<>();
+        contracts.findLiveByOrderIds(orderIds).forEach((orderId, contract) -> {
+            if (contract.signedAt() != null) {
+                signed.put(orderId, contract);
+            }
+        });
+        Map<UUID, Instant> delivered = new HashMap<>();
+        if (signed.isEmpty()) {
+            return delivered;
+        }
+        for (Order order : orders.findAllForReading(signed.keySet())) {
+            delivered.putAll(deliveredBatches(order, signed.get(order.id().value())));
+        }
+        return delivered;
+    }
+
+    private static Map<UUID, Instant> deliveredBatches(Order order, SalesContract contract) {
         Map<UUID, Instant> delivered = new HashMap<>();
         if (contract == null) {
             return delivered;

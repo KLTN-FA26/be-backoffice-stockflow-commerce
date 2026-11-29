@@ -48,14 +48,18 @@ class CancellationRequestController {
     private final com.stockflow.order.internal.service.OrderOperations operations;
     /** Role screens Q-5: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
     private final com.stockflow.customer.api.SalesReach reach;
+    /** HOP-DONG-API-2 §C7: who bore the order's fees, on the approval's answer. */
+    private final com.stockflow.order.api.OrderService orders;
 
     CancellationRequestController(CancellationRequestService requests,
                                   com.stockflow.order.internal.service.CancellationQueue queue,
                                   com.stockflow.identity.api.IdentityService identities,
                                   com.stockflow.order.internal.service.OrderOperations operations,
-                                  com.stockflow.customer.api.SalesReach reach) {
+                                  com.stockflow.customer.api.SalesReach reach,
+                                  com.stockflow.order.api.OrderService orders) {
         this.operations = operations;
         this.reach = reach;
+        this.orders = orders;
         this.requests = requests;
         this.queue = queue;
         this.identities = identities;
@@ -92,10 +96,14 @@ class CancellationRequestController {
     public ApiResponse<OrderResponse> approve(@PathVariable UUID orderId, @PathVariable UUID requestId,
                                               @Valid @RequestBody(required = false) ApproveCancellationRequest request,
                                               @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(OrderWebMapper.toResponse(operations.approveCancellationRequest(orderId, requestId,
-                request == null ? null : request.retainedPercent(),
-                request == null ? null : OrderWebMapper.toFee(request.agreedFee()),
-                request == null ? null : request.note(), user.userId())));
+        // HOP-DONG-API-2 §C7: who bears the fee is required with a fee, and travels inside it (a share is the
+        // customer's); refused before anything is decided.
+        com.stockflow.order.api.CancellationFee fee = request == null ? null
+                : OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(), request.retainedPercent());
+        OrderResponse answer = OrderWebMapper.toResponse(operations.approveCancellationRequest(orderId, requestId,
+                request == null ? null : request.retainedPercent(), fee, request == null ? null : request.note(),
+                user.userId()));
+        return ApiResponse.ok(OrderWebMapper.withFeeBearers(answer, orders.feeBearers(java.util.List.of(orderId))));
     }
 
     @PostMapping("/{orderId}/cancellation-requests/{requestId}/rejection")

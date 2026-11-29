@@ -211,6 +211,11 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     @Column(name = "cancellation_fee_detail", length = 2000)
     private String cancellationFeeDetail;
 
+    /** V20270131000210 (D46, D50): who bears the cancellation's fee; null for none and before it was recorded. */
+    @jakarta.persistence.Enumerated(jakarta.persistence.EnumType.STRING)
+    @Column(name = "cancellation_fee_bearer", length = 16)
+    private com.stockflow.order.api.FeeBearer cancellationFeeBearer;
+
     /** V20261021000100 (G3-2): why it is on hold and where it goes back; the milestones. */
     @Enumerated(EnumType.STRING)
     @Column(name = "hold_reason", length = 24)
@@ -433,6 +438,12 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
         this.cancellationFeeAmount = amount;
         this.cancellationFeeReason = reason;
         this.cancellationFeeDetail = detail;
+    }
+
+    public com.stockflow.order.api.FeeBearer getCancellationFeeBearer() { return cancellationFeeBearer; }
+
+    public void applyCancellationFeeBearer(com.stockflow.order.api.FeeBearer bearer) {
+        this.cancellationFeeBearer = bearer;
     }
     public void applyLifecycle(com.stockflow.order.api.HoldReason holdReason, OrderStatus statusBeforeHold,
                                String holdNote, Instant shippedAt, Instant deliveredAt,

@@ -22,7 +22,8 @@ import java.util.UUID;
  *
  * <p>A cancellation fee the money collected did not cover is an installment too ({@link #openFee}, milestone
  * {@link InstallmentMilestone#CANCELLATION_FEE}): 15 §5.1 gives it the same lifecycle starting from DUE, so receipts,
- * the nightly overdue sweep and the credit check (BR-10) take it as they take any installment. It names no plan row.</p>
+ * the nightly overdue sweep and the credit check (BR-10) take it as they take any installment. It names no plan row.
+ * So does the surcharge of an address change after signing ({@link #openAddressChangeFee}).</p>
  *
  * <p>The status always says what the money and the milestone say ({@code ck_installment_status_facts}). Being overdue
  * is not a status but a flag worked out from the due day ({@link #overdue}; WF-05 fix plan, section 8): what the next
@@ -140,6 +141,36 @@ public final class Installment {
     public static Installment openFee(Installment ofContract, int seq, String name, BigDecimal owed, Instant at,
                                       LocalDate day) {
         return openFee(InstallmentMilestone.CANCELLATION_FEE, ofContract, seq, name, owed, at, day);
+    }
+
+    /**
+     * The address change surcharge's fee item (HOP-DONG-API-2 §C3.1): the surcharge agreed when the delivery address of
+     * the signed contract's order changed, with its VAT ({@code owed}), due at once by the day it is opened - as a
+     * cancellation fee item is, and numbered among the contract's fee items. Unlike one, a whole cancellation of the
+     * order cancels it while unpaid ({@link #cancel}).
+     *
+     * @param seq the contract's next free fee item number, {@link #FIRST_FEE_SEQ} to {@link #LAST_FEE_SEQ}
+     */
+    public static Installment openAddressChangeFee(Installment ofContract, int seq, String name, BigDecimal owed,
+                                                   Instant at, LocalDate day) {
+        return openFee(InstallmentMilestone.ADDRESS_CHANGE_FEE, ofContract, seq, name, owed, at, day);
+    }
+
+    /**
+     * The number the contract's next fee item takes: after its last fee item, {@link #FIRST_FEE_SEQ} for the first -
+     * whichever kind the earlier ones are, since they share the range ({@code uk_installment_seq}).
+     *
+     * @param ofContract the contract's installments, fee items included
+     * @throws IllegalStateException past {@link #LAST_FEE_SEQ}: the contract has no room for another fee item
+     */
+    public static int nextFeeSeq(java.util.List<Installment> ofContract) {
+        int seq = ofContract.stream().filter(Installment::isFeeItem).mapToInt(Installment::seq)
+                .max().orElse(FIRST_FEE_SEQ - 1) + 1;
+        if (seq > LAST_FEE_SEQ) {
+            throw new IllegalStateException("Contract %s has no room for another fee item".formatted(
+                    ofContract.isEmpty() ? "?" : ofContract.getFirst().contractNumber()));
+        }
+        return seq;
     }
 
     private static Installment openFee(InstallmentMilestone kind, Installment ofContract, int seq, String name,
@@ -308,12 +339,17 @@ public final class Installment {
     /**
      * Its order was cancelled (15 §4.6 step 18, BR-15): not paid in full, it is no longer owed. What it was paid stays
      * on it: the cancellation's settlement counts it as collected ({@link OrderSettlement#cancel}). A paid one stays
-     * PAID. A fee item is never cancelled: its order is cancelled or closed already, and the fee is what is still owed.
+     * PAID. A cancellation fee item (or a failed trip's) is never cancelled: its order is cancelled or closed already,
+     * and the fee is what is still owed. The address change surcharge is, as a row of the plan is
+     * ({@link InstallmentMilestone#followsCancellation}): a cancellation always precedes the first label, so no trip to
+     * the new address was made, and the surcharge follows the shipping fee line the cancellation stops collecting
+     * (HOP-DONG-API-2 §C3.1).
      *
      * @return whether it was cancelled now
      */
     public boolean cancel(Instant at) {
-        if (status == InstallmentStatus.PAID || status == InstallmentStatus.CANCELLED || isFeeItem()) {
+        if (status == InstallmentStatus.PAID || status == InstallmentStatus.CANCELLED
+                || !milestone.followsCancellation()) {
             return false;
         }
         this.status = InstallmentStatus.CANCELLED;
@@ -377,9 +413,11 @@ public final class Installment {
     }
 
     /**
-     * A fee item rather than a row of the contract's plan: a cancellation fee (15 §4.6 step 18), or - on rows written
-     * before WF-05 decision Q-19 removed it - the fee of a failed trip. Its money is the fee's alone - no settlement
-     * counts it as collected for goods, and it is never refunded.
+     * A fee item rather than a row of the contract's plan: a cancellation fee (15 §4.6 step 18), the address change
+     * surcharge (HOP-DONG-API-2 §C3.1), or - on rows written before WF-05 decision Q-19 removed it - the fee of a failed
+     * trip. Its money is the fee's alone - no settlement counts it as collected for goods, and it is never refunded -
+     * except the surcharge's on a whole cancellation, which counts it as collected
+     * ({@link InstallmentMilestone#followsCancellation}).
      */
     public boolean isFeeItem() {
         return milestone.feeItem();

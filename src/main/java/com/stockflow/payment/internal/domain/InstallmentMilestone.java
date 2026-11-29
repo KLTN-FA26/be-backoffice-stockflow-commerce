@@ -17,16 +17,35 @@ package com.stockflow.payment.internal.domain;
  * is not charged without a contract clause that says so (Luật Thương mại 2005 Điều 300-304). The value stays so the rows
  * already written still read, are paid and count as a fee item - never refunded, never lowered; the database checks
  * are unchanged.</p>
+ *
+ * <p>{@code ADDRESS_CHANGE_FEE} is the shipping surcharge agreed when the delivery address of a signed contract's order
+ * changed (HOP-DONG-API-2 §C3.1, QUYET-DINH C3): opened at once by {@code AddressChangeFeeService}, for the surcharge
+ * with its VAT. It is paid and counted as every fee item is - due at once, in the receivables and the credit exposure,
+ * never blocking a handover - with one difference: it is a price of carriage, as the order's shipping fee line is, not
+ * a fee the order owes whatever became of it. A whole cancellation, which always precedes the first label and so any
+ * trip to the new address, cancels what is unpaid of it and counts what was paid on it as collected
+ * ({@link #followsCancellation}); every other settlement leaves it owed (the fallback of §I (b), pending the owner).</p>
  */
 public enum InstallmentMilestone {
     ON_SIGNING,
     BEFORE_DELIVERY,
     AFTER_DELIVERY,
     CANCELLATION_FEE,
-    FAILED_TRIP_FEE;
+    FAILED_TRIP_FEE,
+    ADDRESS_CHANGE_FEE;
 
     /** A fee item rather than a row of the contract's plan ({@code ck_installment_fee_item}). */
     public boolean feeItem() {
-        return this == CANCELLATION_FEE || this == FAILED_TRIP_FEE;
+        return this == CANCELLATION_FEE || this == FAILED_TRIP_FEE || this == ADDRESS_CHANGE_FEE;
+    }
+
+    /**
+     * Whether a whole cancellation of the order cancels it while unpaid and counts what was paid on it as the money
+     * collected (15 §4.6 step 18, BR-15): every row of the plan, and the address change surcharge, which follows the
+     * shipping fee line a cancellation stops collecting. A cancellation fee item or a failed trip's never: the fee is
+     * what is still owed whatever became of the order ({@code ck_installment_fee_item}).
+     */
+    public boolean followsCancellation() {
+        return !feeItem() || this == ADDRESS_CHANGE_FEE;
     }
 }

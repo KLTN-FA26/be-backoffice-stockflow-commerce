@@ -37,6 +37,14 @@ public record AdminCancelOrderRequest(
 
         @Schema(description = "Instead of retainedPercent: an amount agreed with the customer (decision Q2)")
         @jakarta.validation.Valid
-        CancellationFeeRequest agreedFee
+        CancellationFeeRequest agreedFee,
+
+        @io.swagger.v3.oas.annotations.media.Schema(description = "Who bears the fee (D46, D50): CUSTOMER or "
+                + "COMPANY, no default - required whenever a fee is given (an agreedFee, or a retainedPercent above "
+                + "0): 400 CANCELLATION_FEE_BEARER_REQUIRED; given without a fee, or COMPANY with a retainedPercent: "
+                + "400 VALIDATION_FAILED. COMPANY: the customer pays nothing and is refunded as if no fee was kept; the "
+                + "agreed amount, reason and detail are kept as the company's cost",
+                allowableValues = {"CUSTOMER", "COMPANY"}, nullable = true)
+        com.stockflow.order.api.FeeBearer feeBearer
 ) {
 }

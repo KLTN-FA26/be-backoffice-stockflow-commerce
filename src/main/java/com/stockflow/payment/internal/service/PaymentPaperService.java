@@ -11,6 +11,7 @@ import com.stockflow.identity.api.IdentityService;
 import com.stockflow.payment.api.InstallmentOrders;
 import com.stockflow.payment.internal.domain.Installment;
 import com.stockflow.payment.internal.domain.InstallmentBook;
+import com.stockflow.payment.internal.domain.InstallmentMilestone;
 import com.stockflow.payment.internal.domain.OrderSettlement;
 import com.stockflow.payment.internal.domain.PaymentReceipt;
 import com.stockflow.payment.internal.domain.PaymentReceiptStatus;
@@ -251,8 +252,11 @@ public class PaymentPaperService {
                 // What the order's installments still charged when it was cancelled: every one reached - those the
                 // cancellation ended and those paid in full alike (audit r3 RAD-7) - less what reductions, entered
                 // above, took off them. The money paid on them stays credited: written off here, it becomes the
-                // customer's to have back, less the fee kept below, as the refund entered after settles.
-                BigDecimal charged = charges.stream().filter(charge -> !charge.feeItem()
+                // customer's to have back, less the fee kept below, as the refund entered after settles. The address
+                // change surcharge with them: the cancellation ends it and collects what was paid on it, as it does a
+                // row of the plan (HOP-DONG-API-2 §C3.1).
+                BigDecimal charged = charges.stream().filter(charge -> (!charge.feeItem()
+                                || InstallmentMilestone.ADDRESS_CHANGE_FEE.name().equals(charge.milestone()))
                                 && charge.orderNumber().equals(settlement.orderNumber()))
                         .map(charge -> charge.amount().subtract(charge.reduced()))
                         .reduce(BigDecimal.ZERO, BigDecimal::add);

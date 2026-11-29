@@ -33,12 +33,28 @@ import java.util.UUID;
  *                          still owes above the goods closed - its share of the fee lines - is carried onto the
  *                          closure's fee item, due from the closure's day (audit r3 LM-3): that installment's milestone
  *                          and its gate never come. Null when not known: nothing is carried, as before
+ * @param feeBearer         {@code CUSTOMER} or {@code COMPANY} when a fee is given (HOP-DONG-API-2 §C7, D46, D50); null
+ *                          for none
+ * @param companyFeeAmount  the agreed amount the company bears, whole dong, with {@code feeReason} and
+ *                          {@code feeDetail}: the closure settles as with no fee and records it as the company's cost;
+ *                          {@code feeAmount} is null then. Zero otherwise
  */
 public record SettleRemainderClosureCommand(UUID orderId, UUID closureId, BigDecimal closedAmount,
                                             BigDecimal feeAmount, String feeReason, String feeDetail, UUID closedBy,
                                             Instant closedAt, Set<UUID> handedOverBatches,
                                             SettleShipmentReturnCommand.ShippingFee shippingFee,
-                                            Set<UUID> deliveringBatches) {
+                                            Set<UUID> deliveringBatches, String feeBearer,
+                                            BigDecimal companyFeeAmount) {
+
+    /** A fee, if any, the customer bears - as every fee was before the bearer was recorded. */
+    public SettleRemainderClosureCommand(UUID orderId, UUID closureId, BigDecimal closedAmount, BigDecimal feeAmount,
+                                         String feeReason, String feeDetail, UUID closedBy, Instant closedAt,
+                                         Set<UUID> handedOverBatches,
+                                         SettleShipmentReturnCommand.ShippingFee shippingFee,
+                                         Set<UUID> deliveringBatches) {
+        this(orderId, closureId, closedAmount, feeAmount, feeReason, feeDetail, closedBy, closedAt, handedOverBatches,
+                shippingFee, deliveringBatches, feeAmount != null ? "CUSTOMER" : null, BigDecimal.ZERO);
+    }
 
     /**
      * Without the batches still delivering: nothing carried onto the fee item.
@@ -90,5 +106,6 @@ public record SettleRemainderClosureCommand(UUID orderId, UUID closureId, BigDec
         Objects.requireNonNull(shippingFee, "shippingFee (ShippingFee.NONE for an order without one)");
         handedOverBatches = handedOverBatches == null ? null : Set.copyOf(handedOverBatches);
         deliveringBatches = deliveringBatches == null ? null : Set.copyOf(deliveringBatches);
+        companyFeeAmount = companyFeeAmount == null ? BigDecimal.ZERO : companyFeeAmount;
     }
 }
