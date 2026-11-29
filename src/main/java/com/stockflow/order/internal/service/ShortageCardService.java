@@ -528,7 +528,8 @@ public class ShortageCardService implements ShortageCards {
                 c.missingCartons(), c.lines().stream().map(ShortageCardService::toLine).toList(), c.options(),
                 c.salesNote(), c.sentAt(),
                 c.chosenOption() == null ? null : new Chosen(c.chosenOption(), c.chosenAt(), c.customerNote()),
-                c.executedAt(), c.executionStartedAt() != null, c.partialCheckCompletedAt() != null, c.endedReason(),
+                c.executedAt(), c.executionStartedAt() != null, c.partialCheckCompletedAt() != null,
+                c.status().live() && order.dropLeavesNothingAndNothingWentOut(missingUnits(c.lines())), c.endedReason(),
                 c.chatMessageId());
     }
 

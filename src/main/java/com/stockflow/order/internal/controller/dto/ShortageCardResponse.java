@@ -21,13 +21,15 @@ import java.util.UUID;
  * @param version the version a choice must name; a stale one is refused 409
  * @param partialCheckDone ship-part-and-close-the-rest: the warehouse completed the check of the cartons that can go,
  *                         so the rest may be closed now (UNH-CR-1129)
+ * @param reduceCancelsOrder "Giảm số thùng" would drop every carton of the only batch with nothing handed over, so it
+ *                           cancels the order with no fee (UNH-R1-1129); the portal says so under that button
  */
 @Schema(name = "ShortageCard")
 public record ShortageCardResponse(UUID cardId, String code, UUID orderId, String orderNumber,
                                    ShortageCardStatus status, long version, Batch batch, int missingCartons,
                                    List<Line> lines, List<Option> options, String salesNote, Instant sentAt, Chosen chosen,
                                    Instant executedAt, boolean executionStarted,
-                                   boolean partialCheckDone, ShortageCardEnd endedReason) {
+                                   boolean partialCheckDone, boolean reduceCancelsOrder, ShortageCardEnd endedReason) {
 
     /** The batch the card is about: its window in force; {@code moved} when Sales moved it since signing. */
     public record Batch(int seq, LocalDate windowFrom, LocalDate windowTo, boolean moved) {
@@ -54,7 +56,7 @@ public record ShortageCardResponse(UUID cardId, String code, UUID orderId, Strin
                         l.availableCartons(), l.missingCartons(), l.unitsPerCarton())).toList(),
                 c.options().stream().map(ShortageCardResponse::option).toList(), c.salesNote(), c.sentAt(),
                 c.chosen() == null ? null : new Chosen(c.chosen().option(), c.chosen().at(), c.chosen().note()),
-                c.executedAt(), c.executionStarted(), c.partialCheckDone(), c.endedReason());
+                c.executedAt(), c.executionStarted(), c.partialCheckDone(), c.reduceCancelsOrder(), c.endedReason());
     }
 
     public static Option option(ShortageCards.Option o) {

@@ -10,8 +10,10 @@ import com.stockflow.common.security.Role;
 import com.stockflow.order.api.HoldReason;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
+import com.stockflow.order.internal.controller.dto.ShortageCardResponse;
 import com.stockflow.order.internal.service.OrderReleases;
 import com.stockflow.order.internal.service.ShippingWarehouseService;
+import com.stockflow.order.internal.service.ShortageCardService;
 import com.stockflow.support.Await;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
@@ -77,6 +79,7 @@ class ShortageCardReduceIntegrationTest {
     @MockitoBean JwtDecoder decoder;
     @Autowired OrderService orders;
     @Autowired ChatCardActions cardActions;
+    @Autowired ShortageCardService cards;
     @Autowired ShippingWarehouseService shippingWarehouses;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
@@ -224,7 +227,10 @@ class ShortageCardReduceIntegrationTest {
             + "manager is told; a second press is refused")
     void reduceDropsExactlyTheMissingCarton() throws Exception {
         Held held = heldForOneMissingCarton(4, 2);
-        UUID cardId = UUID.fromString(reduceChosen(held.orderId()).path("cardId").asText());
+        JsonNode payload = reduceChosen(held.orderId());
+        UUID cardId = UUID.fromString(payload.path("cardId").asText());
+        assertThat(payload.path("reduceCancelsOrder").asBoolean()).as("UNH-SF-HINT-1129: batches go on, a plain reduction")
+                .isFalse();
         BigDecimal shown = amountReduced(cardId);
         List<Integer> signedBefore = jdbc.queryForList("SELECT l.cartons FROM ordering.delivery_batch_line l "
                 + "JOIN ordering.delivery_batch b ON b.id = l.delivery_batch_id JOIN ordering.sales_contract c "
@@ -296,7 +302,11 @@ class ShortageCardReduceIntegrationTest {
             + "of the order, no fee, reason out of stock; what was collected is refundable; the card is carried out")
     void anOrderLeftWithNothingIsCancelledWithNoFee() throws Exception {
         Held held = heldForOneMissingCarton(1, 1);
-        UUID cardId = UUID.fromString(reduceChosen(held.orderId()).path("cardId").asText());
+        JsonNode payload = reduceChosen(held.orderId());
+        UUID cardId = UUID.fromString(payload.path("cardId").asText());
+        assertThat(payload.path("reduceCancelsOrder").asBoolean()).as("UNH-SF-HINT-1129: the card says so").isTrue();
+        assertThat(ShortageCardResponse.of(cards.liveCardOf(CUSTOMER, held.orderId()).orElseThrow())
+                .reduceCancelsOrder()).as("and so does the portal's live card").isTrue();
 
         as(sales(), "SALES_STAFF", post(reduce(held.orderId(), cardId)).contentType("application/json")
                 .content("{\"version\":" + version(cardId) + "}"))
