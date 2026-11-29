@@ -365,6 +365,43 @@ class ShortageCardExecutionIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("EXECUTED"));
     }
 
+    @Test
+    @DisplayName("order-level close-rest takes the order's lock BEFORE it looks at the card: a press that arrives while "
+            + "the order is locked waits, and judges the card as it is once the lock is free (UNH-CR-ORDER race)")
+    void orderLevelCloseRestChecksTheCardUnderTheOrderLock() throws Exception {
+        Held held = orderHeldForOneMissingCarton();
+        UUID cardId = cardChosen(held.orderId(), "SHIP_PART_CLOSE_REST");
+        as(sales(), "SALES_STAFF", post(execute(held.orderId(), cardId, "ship-part"))
+                .contentType("application/json").content("{\"version\":" + version(cardId) + "}"))
+                .andExpect(status().isOk());
+        java.util.concurrent.CompletableFuture<org.springframework.test.web.servlet.MvcResult> press;
+        press = tx.execute(st -> {
+                jdbc.queryForList("SELECT id FROM ordering.customer_order WHERE id = ? FOR UPDATE", held.orderId());
+                java.util.concurrent.CompletableFuture<org.springframework.test.web.servlet.MvcResult> pressed =
+                        java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                            try {
+                                return as(sales(), "SALES_STAFF", post("/api/v1/orders/" + held.orderId()
+                                        + "/remainder-closure").contentType("application/json")
+                                        .content("{\"reasonCode\":\"OUT_OF_STOCK\"}")).andReturn();
+                            } catch (Exception e) {
+                                throw new IllegalStateException(e);
+                            }
+                        });
+                try {
+                    Thread.sleep(1500);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                // Checked before the lock, the press would already be refused by now; checked under it, it still waits.
+                assertThat(pressed).isNotDone();
+                // The warehouse finishes the check while the order is locked.
+                jdbc.update("UPDATE ordering.shortage_card SET partial_check_completed_at = now() WHERE id = ?", cardId);
+                return pressed;
+        });
+        var result = press.get(30, java.util.concurrent.TimeUnit.SECONDS);
+        assertThat(result.getResponse().getContentAsString()).doesNotContain("SHORTAGE_CARD_STATE_CONFLICT");
+    }
+
     /** The picker picks every open line, completes picking, checks and labels the cartons, completes in part. */
     private void checkInPart(UUID task) throws Exception {
         tx.executeWithoutResult(st -> jdbc.update("""

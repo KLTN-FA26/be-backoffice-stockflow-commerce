@@ -193,15 +193,24 @@ public class ShortageCardExecutionService {
      * The order's own "Đóng phần còn lại" (outside the card; owner decision UNH-CR-ORDER, 29/11) is gated as the card's is
      * (UNH-CR-1129): while the live "ship part, close the rest" card of the order has started but the warehouse has not
      * finished checking the cartons that can go, the rest is not closed - they would be closed with it. The card is the
-     * only record of that check, so an order with no such card is not held back here. Read only: the closure takes the
-     * order's lock itself.
+     * only record of that check, so an order with no such card is not held back here. The check runs <b>under the order's
+     * lock</b>, taken in the order every other step of the flow takes them (pick tasks, then the order), and the closure
+     * follows in the same transaction: a "ship part" pressed at the same time waits for it, so the check cannot go stale.
      *
      * @throws BusinessException {@code SHORTAGE_CARD_STATE_CONFLICT} while a started card still waits for the check
      */
-    public void requireCheckDoneBeforeClosingRest(UUID orderId) {
+    public com.stockflow.order.api.OrderSummary closeRemainderWhenChecked(UUID orderId,
+            CancellationReasonCode reasonCode, String note, CancellationFee fee, UUID by) {
+        ShortPickLines warehouse = shortLines.getIfAvailable();
+        if (warehouse != null) {
+            warehouse.lockTasksOf(orderId);
+        }
+        orders.findByIdForUpdate(new OrderId(orderId))
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order with id " + orderId));
         cards.liveOf(orderId).stream()
                 .filter(c -> c.chosenOption() == ShortageOption.SHIP_PART_CLOSE_REST && c.executionStartedAt() != null)
                 .forEach(this::requireCheckDone);
+        return orderService.closeRemainder(orderId, reasonCode, note, fee, by);
     }
 
     /** UNH-CR-1129: the cartons of the batch that can go are still being checked - closing the rest now would close them too. */
