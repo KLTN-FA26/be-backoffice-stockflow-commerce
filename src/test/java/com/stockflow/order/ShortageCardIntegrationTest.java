@@ -92,6 +92,7 @@ class ShortageCardIntegrationTest {
     @Autowired OrderService orders;
     @Autowired OrderOperations operations;
     @Autowired ShortageCardService cards;
+    @Autowired com.stockflow.order.internal.domain.ShortageCardRepository cardRepository;
     @Autowired ChatCardActions cardActions;
     @Autowired PaymentService payments;
     @Autowired JdbcTemplate jdbc;
@@ -347,6 +348,9 @@ class ShortageCardIntegrationTest {
         UUID orderId = orderHeldForOneMissingCarton();
         ChatMessageView sent = sendAsSales(orderId, null, false);
         UUID cardId = cardIdOf(sent);
+        UUID notACard = UUID.randomUUID();
+        assertThat(cardRepository.codesOf(List.of(cardId, notACard)))
+                .as("one read names the cards among the ids, and only them").containsOnlyKeys(cardId);
         ShortageCards.Card chosen = cards.chooseOnOrder(CUSTOMER, CUSTOMER_ACCOUNT, orderId, cardId,
                 ShortageOption.WAIT_FOR_PRODUCTION, null, 0L);
         assertThat(chosen.status()).isEqualTo(ShortageCardStatus.ANSWERED);

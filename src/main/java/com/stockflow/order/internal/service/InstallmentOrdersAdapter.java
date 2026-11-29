@@ -91,11 +91,7 @@ class InstallmentOrdersAdapter implements InstallmentOrders {
     @Override
     @Transactional(readOnly = true)
     public java.util.Map<UUID, String> shortageCardCodes(java.util.Collection<UUID> sourceIds) {
-        java.util.Map<UUID, String> codes = new java.util.HashMap<>();
-        for (UUID id : sourceIds.stream().filter(Objects::nonNull).distinct().toList()) {
-            cards.find(id).ifPresent(card -> codes.put(id, card.code()));
-        }
-        return codes;
+        return cards.codesOf(sourceIds.stream().filter(Objects::nonNull).distinct().toList());
     }
 
     /**

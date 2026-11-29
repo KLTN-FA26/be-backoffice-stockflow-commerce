@@ -4,7 +4,6 @@ import com.stockflow.contracts.ShortageProductionOrdersAffected;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderKind;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
-import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.domain.ShortageCard;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,7 +26,8 @@ import java.util.UUID;
  *   <li>before mass printing (draft, sent, accepted, sample pending): the production order makes exactly the dropped
  *       cartons less - {@link ProductionOrderService#reduceCartons}; one left with nothing is cancelled as a cancellation
  *       stops it;</li>
- *   <li>from {@code IN_PRODUCTION} on: nothing is changed - the coordinator is told and decides.</li>
+ *   <li>from {@code IN_PRODUCTION} on, and any other open status (the legacy {@code PENDING_APPROVAL} rows): nothing is
+ *       changed - the coordinator is told and decides; such an order never fails the card.</li>
  * </ul>
  *
  * <p>Per order line of the card: when any production order already in production covers it, the line is left to the
@@ -42,9 +42,6 @@ import java.util.UUID;
 class ShortageProductionOrders {
 
     private static final Logger log = LoggerFactory.getLogger(ShortageProductionOrders.class);
-
-    private static final java.util.Set<ProductionOrderStatus> IN_PRODUCTION = java.util.EnumSet.of(
-            ProductionOrderStatus.IN_PRODUCTION, ProductionOrderStatus.PARTIALLY_RECEIVED);
 
     private final ProductionOrderRepository productionOrders;
     private final ProductionOrderService service;
@@ -79,7 +76,7 @@ class ShortageProductionOrders {
             if (covering.isEmpty()) {
                 continue;
             }
-            List<ProductionOrder> started = covering.stream().filter(p -> IN_PRODUCTION.contains(p.status())).toList();
+            List<ProductionOrder> started = covering.stream().filter(p -> !p.beforeMassPrinting()).toList();
             if (!started.isEmpty()) {
                 started.stream().filter(p -> !decide.contains(p)).forEach(decide::add);
                 continue;

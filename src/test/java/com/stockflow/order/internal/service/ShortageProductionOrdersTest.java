@@ -80,6 +80,19 @@ class ShortageProductionOrdersTest {
     }
 
     @Test
+    @DisplayName("a legacy PENDING_APPROVAL production order is left unchanged and told to the coordinators, never failing the card")
+    void aLegacyPendingApprovalOrderIsLeftToTheCoordinator() {
+        ProductionOrder legacy = production("PRD-20261129-0009", ProductionOrderStatus.PENDING_APPROVAL, BATCH, 5);
+        stored(legacy);
+
+        follower.follow(card(2), "SO-20261129-000001", WAREHOUSE, SALES);
+
+        verify(service, never()).reduceCartons(any(), any());
+        verify(service, never()).cancel(any(), anyLong(), anyString(), any());
+        assertThat(published().decideCodes()).containsExactly("PRD-20261129-0009");
+    }
+
+    @Test
     @DisplayName("before mass printing the production order makes exactly the dropped cartons less; the coordinators are told")
     void aSentProductionOrderIsLoweredByExactlyTheDroppedCartons() {
         ProductionOrder sent = production("PRD-20261129-0001", ProductionOrderStatus.SENT, BATCH, 5);
