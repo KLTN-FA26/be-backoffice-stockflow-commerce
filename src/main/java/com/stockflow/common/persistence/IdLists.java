@@ -8,7 +8,7 @@ import java.util.stream.Collectors;
 
 /**
  * An id list of any length, made safe for one SQL statement. PostgreSQL's JDBC driver refuses a statement with more
- * than 32,767 bind parameters, and {@code IN (:ids)} - JPQL or SQL alike - binds one parameter per id: a read over a
+ * than 65,535 bind parameters (the wire protocol counts them in an unsigned 16-bit field), and {@code IN (:ids)} - JPQL or SQL alike - binds one parameter per id: a read over a
  * list nothing bounds (every order in progress, every hold of them) fails outright past it, instead of getting slower
  * (review N-4). Two ways out:
  *

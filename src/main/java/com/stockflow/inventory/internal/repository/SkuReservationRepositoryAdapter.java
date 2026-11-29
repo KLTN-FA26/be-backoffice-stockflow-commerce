@@ -1,6 +1,7 @@
 package com.stockflow.inventory.internal.repository;
 
 import com.stockflow.common.domain.Sku;
+import com.stockflow.common.persistence.IdLists;
 import com.stockflow.inventory.internal.domain.ReservationId;
 import com.stockflow.inventory.internal.domain.SkuReservation;
 import com.stockflow.inventory.internal.domain.SkuReservationRepository;
@@ -128,10 +129,17 @@ class SkuReservationRepositoryAdapter implements SkuReservationRepository {
         return held;
     }
 
+    /**
+     * Chunked: {@code findSoft} is JPQL, which binds one parameter per id, and the driver takes 65,535 at most; a caller
+     * may ask about every hold of every order in progress at once (review N-4, R2-2).
+     */
     @Override
     public List<SkuReservation> findAll(Collection<UUID> reservationIds) {
-        return reservationIds.isEmpty() ? List.of()
-                : jpa.findSoft(reservationIds).stream().map(SkuReservationRepositoryAdapter::toDomain).toList();
+        List<SkuReservation> found = new ArrayList<>();
+        for (List<UUID> chunk : IdLists.chunks(reservationIds)) {
+            jpa.findSoft(chunk).forEach(entity -> found.add(toDomain(entity)));
+        }
+        return found;
     }
 
     @Override
