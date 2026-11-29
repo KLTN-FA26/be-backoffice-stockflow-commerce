@@ -44,7 +44,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -114,6 +116,8 @@ class PickListService implements PickLists {
     private final com.stockflow.fulfillment.internal.repository.ShipmentJpaRepository shipments;
     /** 07 §4.3 step 7: the top-up of a task opened before its order's release allocates what was held since. */
     private final com.stockflow.order.api.PrePicking prePicking;
+    /** The map's walk between bins: the route of a task's open lines (putaway's, issue #410). */
+    private final com.stockflow.warehouse.api.WalkingRoutes walkingRoutes;
 
     PickListService(PickJpaRepository picks, PickLineJpaRepository pickLines, OrderService orders,
                     InventoryService inventory, InventoryControlService itemControls, PickConsumption consumption,
@@ -121,7 +125,9 @@ class PickListService implements PickLists {
                     com.stockflow.fulfillment.internal.repository.PackJpaRepository packs,
                     com.stockflow.fulfillment.internal.repository.PackageJpaRepository packages,
                     com.stockflow.fulfillment.internal.repository.ShipmentJpaRepository shipments,
-                    com.stockflow.order.api.PrePicking prePicking) {
+                    com.stockflow.order.api.PrePicking prePicking,
+                    com.stockflow.warehouse.api.WalkingRoutes walkingRoutes) {
+        this.walkingRoutes = walkingRoutes;
         this.shipments = shipments;
         this.prePicking = prePicking;
         this.packs = packs;
@@ -253,6 +259,30 @@ class PickListService implements PickLists {
             var reason = removed.get(row.getId());
             return reason == null ? line : line.withRemoval(reason.name(), replaceable.contains(row.getId()));
         });
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<PickRouteStop> route(UUID taskId, CurrentUser actor) {
+        PickJpaEntity pick = picks.findById(taskId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        TaskAccess.requireVisible(pick, actor);
+        List<PickLineJpaEntity> stored = pickLines.findByPickIdOrderBySequenceNoAscIdAsc(taskId);
+        Map<String, List<UUID>> linesAt = new LinkedHashMap<>();
+        stored.stream().filter(line -> line.getStatus() == PickLineStatus.OPEN && line.getLocationCode() != null)
+                .forEach(line -> linesAt.computeIfAbsent(line.getLocationCode(), code -> new ArrayList<>())
+                        .add(line.getId()));
+        if (linesAt.isEmpty()) {
+            return List.of();
+        }
+        // Where the picker stands: the bin of the last carton taken, else the staging area a STAGING task fills.
+        String origin = stored.stream().filter(line -> line.getPickedAt() != null && line.getScannedLocationCode() != null)
+                .max(Comparator.comparing(PickLineJpaEntity::getPickedAt).thenComparing(PickLineJpaEntity::getId))
+                .map(PickLineJpaEntity::getScannedLocationCode)
+                .orElse(pick.getStagingLocationCode());
+        return walkingRoutes.route(pick.getWarehouseId(), origin, linesAt.keySet()).stream()
+                .map(stop -> new PickRouteStop(stop.sequence(), stop.locationCode(), stop.x(), stop.y(), stop.path(),
+                        linesAt.getOrDefault(stop.locationCode(), List.of())))
+                .toList();
     }
 
     /** The reason the check station removed each line's carton, for the lines among {@code lineIds} that were. */

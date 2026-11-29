@@ -188,6 +188,18 @@ class FulfillmentController {
     }
 
     /**
+     * Where the task's open lines are on the warehouse map, in walking order: nearest first from the bin of the last
+     * carton taken, each with the line to walk to it (putaway's route, issue #410). Advice only: any line may still
+     * be picked in any order. Same readers as the pick list.
+     */
+    @GetMapping("/tasks/{taskId}/route")
+    @RequiresPermission(resource = FulfillmentResources.PICK_LISTS, action = Action.READ)
+    public ApiResponse<List<com.stockflow.fulfillment.internal.controller.dto.PickRouteStopResponse>> pickRoute(
+            @PathVariable UUID taskId, @AuthenticatedUser CurrentUser actor) {
+        return ApiResponse.ok(pickLists.route(taskId, actor).stream().map(mapper::toResponse).toList());
+    }
+
+    /**
      * Confirms one line by scan (kltn-docs 07 §4.2 step 5): the bin, then the carton's LPN - only the line's own; a SKU,
      * a barcode or another carton is 409 {@code PICK_ITEM_MISMATCH} (BR-10). No quantity: the carton is taken whole
      * (BR-04). In the same transaction ({@code inventory :: consumption}, SCRUM-275): a DISPATCH task deducts the line's

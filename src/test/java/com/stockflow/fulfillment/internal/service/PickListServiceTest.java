@@ -74,9 +74,12 @@ class PickListServiceTest {
     private final com.stockflow.fulfillment.internal.repository.PackageJpaRepository packages =
             mock(com.stockflow.fulfillment.internal.repository.PackageJpaRepository.class);
     private final com.stockflow.order.api.PrePicking prePicking = mock(com.stockflow.order.api.PrePicking.class);
+    private final com.stockflow.warehouse.api.WalkingRoutes walkingRoutes =
+            mock(com.stockflow.warehouse.api.WalkingRoutes.class);
     private final PickListService service = new PickListService(picks, pickLines, orders, inventory, itemControls,
             consumption, warehouses, Clock.fixed(NOW, ZoneOffset.UTC), orderReservations, packs, packages,
-            mock(com.stockflow.fulfillment.internal.repository.ShipmentJpaRepository.class), prePicking);
+            mock(com.stockflow.fulfillment.internal.repository.ShipmentJpaRepository.class), prePicking,
+            walkingRoutes);
 
     private final UUID picker = UUID.randomUUID();
     private final CurrentUser actor = new CurrentUser(picker, "picker",
@@ -307,6 +310,62 @@ class PickListServiceTest {
         assertThat(picked.getStatus()).isEqualTo(PickLineStatus.PICKED);
         verify(pickLines).save(open);
         verify(pickLines, never()).save(picked);
+    }
+
+    @Nested
+    @DisplayName("the route of a task on the warehouse map (issue #410's walk, for picking)")
+    class Route {
+
+        private com.stockflow.warehouse.api.WalkingRoutes.Stop stop(int sequence, String code) {
+            return new com.stockflow.warehouse.api.WalkingRoutes.Stop(sequence, code, java.math.BigDecimal.ONE,
+                    java.math.BigDecimal.TEN, null);
+        }
+
+        @Test
+        @DisplayName("open lines only, one stop per bin, ordered from the bin of the last carton taken")
+        void fromTheLastCartonTaken() {
+            PickLineJpaEntity a1 = line("SKU-A", "HCM-A-01", 3, UUID.randomUUID());
+            PickLineJpaEntity a2 = line("SKU-B", "HCM-A-01", 3, UUID.randomUUID());
+            PickLineJpaEntity b = line("SKU-C", "HCM-B-01", 3, UUID.randomUUID());
+            line("SKU-D", "HCM-C-01", 3, UUID.randomUUID())
+                    .apply(3, PickLineStatus.PICKED, picker, NOW.minusSeconds(30), NOW, "HCM-C-01", "LPN-SKU-D", 0,
+                            null, null, null);
+            line("SKU-E", "HCM-D-01", 3, UUID.randomUUID())
+                    .apply(3, PickLineStatus.PICKED, picker, NOW, NOW, "HCM-D-01", "LPN-SKU-E", 0, null, null, null);
+            when(walkingRoutes.route(WAREHOUSE, "HCM-D-01", java.util.Set.of("HCM-A-01", "HCM-B-01")))
+                    .thenReturn(List.of(stop(1, "HCM-B-01"), stop(2, "HCM-A-01")));
+
+            var route = service.route(task.getId(), actor);
+
+            assertThat(route).extracting(PickLists.PickRouteStop::locationCode).containsExactly("HCM-B-01", "HCM-A-01");
+            assertThat(route.get(0).lineIds()).containsExactly(b.getId());
+            assertThat(route.get(1).lineIds()).containsExactly(a1.getId(), a2.getId());
+            assertThat(route.get(0).x()).isEqualByComparingTo("1");
+        }
+
+        @Test
+        @DisplayName("before any carton is taken the walk starts nowhere known; with nothing open there is no route")
+        void beforeAndAfter() {
+            PickLineJpaEntity open = line("SKU-A", "HCM-A-01", 3, UUID.randomUUID());
+            when(walkingRoutes.route(WAREHOUSE, null, java.util.Set.of("HCM-A-01")))
+                    .thenReturn(List.of(stop(1, "HCM-A-01")));
+            assertThat(service.route(task.getId(), actor)).singleElement()
+                    .satisfies(s -> assertThat(s.lineIds()).containsExactly(open.getId()));
+
+            open.apply(3, PickLineStatus.PICKED, picker, NOW, NOW, "HCM-A-01", "LPN-SKU-A", 0, null, null, null);
+            assertThat(service.route(task.getId(), actor)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("someone else's task is refused as the pick list refuses it")
+        void othersAreRefused() {
+            line("SKU-A", "HCM-A-01", 3, UUID.randomUUID());
+            CurrentUser other = new CurrentUser(UUID.randomUUID(), "other",
+                    java.util.Set.of(com.stockflow.common.security.Role.WAREHOUSE_STAFF), java.util.Set.of(),
+                    DataScope.ALL, java.util.Set.of(), java.util.Set.of());
+            assertThat(refusal(() -> service.route(task.getId(), other)).errorCode())
+                    .isEqualTo(refusal(() -> service.lines(task.getId(), 0, 20, other)).errorCode());
+        }
     }
 
     @Nested
