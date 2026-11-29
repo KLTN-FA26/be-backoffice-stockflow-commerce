@@ -261,8 +261,8 @@ class SettlementBookAdapter implements SettlementBook, RefundSearch {
     public Page<OrderRefund> orderRefunds(UUID customerId, java.util.Collection<UUID> customerIds, Boolean outstanding,
                                           Pageable pageable) {
         if (customerIds != null && customerIds.isEmpty()) {
-throw new IllegalArgumentException(
-        "No customer to list: a caller who answers for none is answered without a read");
+            throw new IllegalArgumentException(
+                    "No customer to list: a caller who answers for none is answered without a read");
         }
         String from = """
                   FROM (SELECT s.order_id, MAX(s.order_number) AS order_number, MAX(CAST(s.customer_id AS VARCHAR))
