@@ -27,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.ApplicationContext;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.http.MediaType;
@@ -35,7 +36,6 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 import java.math.BigDecimal;
@@ -59,6 +59,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * never shown to the customer.
  */
 @SecuredIntegrationTest
+// Contracts are signed with a scanned PDF, inspected as every upload is; no ClamAV runs in tests.
+@org.springframework.test.context.TestPropertySource(properties = "stockflow.upload-inspection.enabled=false")
 class CompanyBorneFeeIntegrationTest {
 
     private static final String ORDERS = "/api/v1/orders";
@@ -71,7 +73,7 @@ class CompanyBorneFeeIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired com.stockflow.inventory.api.InventoryService inventory;
-    @Autowired RequestMappingHandlerMapping mappings;
+    @Autowired @Qualifier("requestMappingHandlerMapping") RequestMappingHandlerMapping mappings;
 
     private SecuredMvc mvc;
     private ConfirmedOrders confirmedOrders;
@@ -266,7 +268,7 @@ class CompanyBorneFeeIntegrationTest {
     void theFeeBearerEndpointsNeedTheirPermissions() {
         Map<String, RequiresPermission> byKey = new HashMap<>();
         mappings.getHandlerMethods().forEach((info, handler) -> {
-            RequiresPermission rp = AnnotatedElementUtils.findMergedAnnotation(((HandlerMethod) handler).getMethod(),
+            RequiresPermission rp = AnnotatedElementUtils.findMergedAnnotation(handler.getMethod(),
                     RequiresPermission.class);
             String method = info.getMethodsCondition().getMethods().isEmpty() ? "GET"
                     : info.getMethodsCondition().getMethods().iterator().next().name();

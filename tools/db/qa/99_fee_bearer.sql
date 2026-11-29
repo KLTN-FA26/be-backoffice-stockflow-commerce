@@ -38,12 +38,13 @@ BEGIN
     RAISE NOTICE 'ok    %', label;
 END $$;
 
--- An order of a signed contract with installments and nothing settled yet, not cancelled.
+-- An order of a signed contract with installments and nothing settled yet, not cancelled and no carton labelled (it
+-- may still be cancelled, ck_order_labeled_not_cancelled).
 SELECT i.order_id AS ord, i.contract_id AS con, i.customer_id AS cust, i.order_number AS ord_number,
        i.contract_number AS con_number, i.currency AS cur
   FROM payment.installment i
   JOIN ordering.sales_contract c ON c.id = i.contract_id AND c.status = 'SIGNED'
-  JOIN ordering.customer_order o ON o.id = i.order_id AND o.status <> 'CANCELLED'
+  JOIN ordering.customer_order o ON o.id = i.order_id AND o.status <> 'CANCELLED' AND o.first_labeled_at IS NULL
  WHERE NOT EXISTS (SELECT 1 FROM payment.order_settlement s WHERE s.order_id = i.order_id)
  ORDER BY i.order_id LIMIT 1 \gset
 SELECT COALESCE(SUM(paid_amount), 0) AS plan_paid FROM payment.installment
@@ -72,7 +73,8 @@ SELECT pg_temp.expect_ok('FB04 a share the customer bears (no agreed amount on t
     UPDATE ordering.customer_order SET cancellation_fee_bearer = 'CUSTOMER' WHERE id = %L $q$, :'ord'));
 SELECT pg_temp.expect_ok('FB05 an agreed amount the company bears', format($q$
     UPDATE ordering.customer_order SET cancellation_fee_bearer = 'COMPANY', cancellation_fee_amount = 500000,
-           cancellation_fee_reason = 'In hong', cancellation_fee_detail = 'Cong ty chiu' WHERE id = %L $q$, :'ord'));
+           cancellation_fee_reason = 'In hong', cancellation_fee_detail = 'Cong ty chiu', printing_started_at = NOW()
+     WHERE id = %L $q$, :'ord'));
 
 \echo '--- each closure of the rest (ck_order_remainder_closure_fee)'
 CREATE TEMP TABLE qa99f_closure (stmt TEXT);
@@ -131,6 +133,10 @@ SELECT pg_temp.expect_fail_with('FB27 a reason with no fee of anyone''s',
     pg_temp.settlement('0', 'NULL', '''In hong''', 'NULL', '0'), 'ck_order_settlement_fee_terms');
 
 \echo '--- the rules of an agreed fee hold for the company''s (payment.check_order_settlement)'
+-- Back to an order cancelled before printing started, nothing agreed on it yet.
+UPDATE ordering.customer_order SET cancellation_fee_bearer = NULL, cancellation_fee_amount = NULL,
+       cancellation_fee_reason = NULL, cancellation_fee_detail = NULL, printing_started_at = NULL
+ WHERE id = :'ord';
 SET LOCAL session_replication_role = origin;
 SELECT pg_temp.expect_fail_with('FB30 a company-borne fee before mass printing started (17 BR-11)',
     pg_temp.settlement('0', 'NULL', '''In hong''', '''COMPANY''', '500000'), 'no fee before mass printing');

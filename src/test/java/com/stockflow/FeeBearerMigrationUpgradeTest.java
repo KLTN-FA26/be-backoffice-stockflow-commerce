@@ -32,9 +32,9 @@ class FeeBearerMigrationUpgradeTest {
 
     private static final String ORDER = "INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, "
             + "status, total_amount, currency, placed_at, created_at, cancellation_reason_code, cancellation_reason, "
-            + "cancellation_retained_amount, cancellation_fee_amount, cancellation_fee_reason, cancellation_fee_detail) "
-            + "VALUES (?::uuid, ?, ?::uuid, gen_random_uuid(), 'CANCELLED', 2000000, 'VND', NOW(), NOW(), "
-            + "'CUSTOMER_REQUEST', 'CUSTOMER_REQUEST', 0, ?, ?, ?)";
+            + "cancellation_retained_amount, cancellation_fee_amount, cancellation_fee_reason, cancellation_fee_detail, "
+            + "printing_started_at) VALUES (?::uuid, ?, ?::uuid, gen_random_uuid(), 'CANCELLED', 2000000, 'VND', NOW(), "
+            + "NOW(), 'CUSTOMER_REQUEST', 'CUSTOMER_REQUEST', 0, ?, ?, ?, NOW())";
     private static final String SETTLEMENT = "INSERT INTO payment.order_settlement (id, order_id, contract_id, "
             + "customer_id, order_number, contract_number, kind, source_id, currency, collected_amount, surplus_amount, "
             + "fee_amount, fee_percent, fee_reason, fee_detail, fee_covered_amount, refundable_amount, "

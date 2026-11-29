@@ -4639,8 +4639,10 @@ class FtlDispatchIntegrationTest {
     }
 
     private static String cancelKeeping(long fee) {
-        return "{\"note\":\"Khách không nhận lại hàng\",\"agreedFee\":{\"amount\":" + fee + ",\"reason\":"
-                + "\"Hàng đã in theo thiết kế\",\"detail\":\"Theo điều khoản hợp đồng, thống nhất với khách\"}}";
+        // HOP-DONG-API-2 §C7: who bears the fee is required with it (D46); here the customer, as before.
+        return "{\"note\":\"Khách không nhận lại hàng\",\"feeBearer\":\"CUSTOMER\",\"agreedFee\":{\"amount\":" + fee
+                + ",\"reason\":\"Hàng đã in theo thiết kế\",\"detail\":\"Theo điều khoản hợp đồng, thống nhất với "
+                + "khách\"}}";
     }
 
     @Test
