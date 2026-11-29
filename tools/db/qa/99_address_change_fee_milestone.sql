@@ -46,11 +46,13 @@ BEGIN
     RAISE NOTICE 'ok    %', label;
 END $$;
 
--- An order of a signed contract with installments, no fee item and nothing settled yet.
+-- An order of a signed contract with installments, no fee item and nothing settled yet, no carton labelled (it may
+-- still be cancelled, ck_order_labeled_not_cancelled).
 SELECT i.order_id AS ord, i.contract_id AS con, i.customer_id AS cust, i.order_number AS ord_number,
        i.contract_number AS con_number, i.currency AS cur
   FROM payment.installment i
   JOIN ordering.sales_contract c ON c.id = i.contract_id AND c.status = 'SIGNED'
+  JOIN ordering.customer_order o ON o.id = i.order_id AND o.first_labeled_at IS NULL
  WHERE NOT EXISTS (SELECT 1 FROM payment.order_settlement s WHERE s.order_id = i.order_id)
    AND NOT EXISTS (SELECT 1 FROM payment.installment f WHERE f.contract_id = i.contract_id AND f.seq > 20)
  ORDER BY i.order_id LIMIT 1 \gset
@@ -61,15 +63,16 @@ SELECT u.id AS some_user FROM identity.app_user u ORDER BY u.id LIMIT 1 \gset
 CREATE TEMP TABLE qa99a (stmt TEXT);
 INSERT INTO qa99a VALUES (format($q$
     INSERT INTO payment.installment (id, contract_id, contract_installment_id, order_id, customer_id, contract_number,
-        order_number, seq, name, milestone, delivery_batch_id, amount, paid_amount, currency, due_days, reached_at,
-        due_date, status)
-    VALUES (gen_random_uuid(), %L, @plan@, %L, %L, %L, %L, @seq@, 'Address change fee', @milestone@, @batch@, 110000,
-            0, %L, 0, @reached@, CURRENT_DATE, @status@)$q$, :'con', :'ord', :'cust', :'con_number', :'ord_number',
+        order_number, seq, name, milestone, delivery_batch_id, delivery_batch_seq, amount, paid_amount, currency,
+        due_days, reached_at, due_date, status)
+    VALUES (gen_random_uuid(), %L, @plan@, %L, %L, %L, %L, @seq@, 'Address change fee', @milestone@, @batch@,
+            @batchseq@, 110000, 0, %L, 0, @reached@, CURRENT_DATE, @status@)$q$, :'con', :'ord', :'cust', :'con_number', :'ord_number',
     :'cur'));
 CREATE FUNCTION pg_temp.fee_item(seq TEXT, plan TEXT, milestone TEXT, batch TEXT, reached TEXT, status TEXT)
     RETURNS TEXT LANGUAGE sql AS $$
-    SELECT replace(replace(replace(replace(replace(replace((SELECT stmt FROM qa99a), '@seq@', seq), '@plan@', plan),
-           '@milestone@', milestone), '@batch@', batch), '@reached@', reached), '@status@', status)
+    SELECT replace(replace(replace(replace(replace(replace(replace((SELECT stmt FROM qa99a), '@seq@', seq), '@plan@',
+           plan), '@milestone@', milestone), '@batchseq@', CASE WHEN batch = 'NULL' THEN 'NULL' ELSE '1' END),
+           '@batch@', batch), '@reached@', reached), '@status@', status)
 $$;
 
 \echo '--- the fee item (ck_installment_milestone, ck_installment_seq, ck_installment_fee_item)'
@@ -80,12 +83,14 @@ SELECT pg_temp.expect_fail_with('AC02 an address change fee item naming a plan r
     pg_temp.fee_item('21', 'gen_random_uuid()', '''ADDRESS_CHANGE_FEE''', 'NULL', 'NOW()', '''DUE'''),
     'ck_installment_fee_item');
 SELECT pg_temp.expect_fail_with('AC03 an address change fee item not due from the day it is opened',
-    pg_temp.fee_item('21', 'NULL', '''ADDRESS_CHANGE_FEE''', 'NULL', 'NULL', '''NOT_DUE'''), 'ck_installment_fee_item');
+    replace(pg_temp.fee_item('21', 'NULL', '''ADDRESS_CHANGE_FEE''', 'NULL', 'NULL', '''NOT_DUE'''),
+            'CURRENT_DATE', 'NULL'), 'ck_installment_fee_item');
 SELECT pg_temp.expect_fail_with('AC04 an address change fee item tied to a delivery batch',
     pg_temp.fee_item('21', 'NULL', '''ADDRESS_CHANGE_FEE''', 'gen_random_uuid()', 'NOW()', '''DUE'''),
     'ck_installment_fee_item');
 SELECT pg_temp.expect_fail_with('AC05 a milestone nobody knows',
-    pg_temp.fee_item('21', 'NULL', '''ADDRESS_FEE''', 'NULL', 'NOW()', '''DUE'''), 'ck_installment_milestone');
+    pg_temp.fee_item('5', 'gen_random_uuid()', '''ADDRESS_FEE''', 'NULL', 'NOW()', '''DUE'''),
+    'ck_installment_milestone');
 
 -- The fixtures: the surcharge's item (fee item 21, 110,000, 50,000 of it paid a moment ago by receipt R1), and a
 -- cancellation fee item 22 (DUE) - as a settlement and an address change would have left them.

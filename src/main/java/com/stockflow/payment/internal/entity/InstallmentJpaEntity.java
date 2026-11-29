@@ -45,7 +45,7 @@ public class InstallmentJpaEntity extends BaseEntity {
     private String name;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "milestone", nullable = false, updatable = false, length = 16)
+    @Column(name = "milestone", nullable = false, updatable = false, length = 32)
     private InstallmentMilestone milestone;
 
     @Column(name = "delivery_batch_id", updatable = false)

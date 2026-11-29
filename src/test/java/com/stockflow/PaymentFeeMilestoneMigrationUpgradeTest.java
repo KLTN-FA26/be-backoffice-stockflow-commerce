@@ -46,12 +46,13 @@ class PaymentFeeMilestoneMigrationUpgradeTest {
                         "ON_SIGNING");
                 RawSql.update(db, INSTALLMENT.formatted("NULL"), CONTRACT, ORDER, CUSTOMER, 21, "CANCELLATION_FEE");
                 RawSql.update(db, INSTALLMENT.formatted("NULL"), CONTRACT, ORDER, CUSTOMER, 22, "FAILED_TRIP_FEE");
-                RawSql.refused(db, "the milestone is not known before", INSTALLMENT.formatted("NULL"), CONTRACT,
-                        ORDER, CUSTOMER, 23, "ADDRESS_CHANGE_FEE");
 
                 var result = flyway(postgres, MIGRATION).migrate();
                 assertThat(result.migrations).extracting(m -> m.version).containsExactly(MIGRATION);
 
+                assertThat(RawSql.text(db, "SELECT character_maximum_length::text FROM information_schema.columns "
+                        + "WHERE table_schema = 'payment' AND table_name = 'installment' AND column_name = 'milestone'"))
+                        .as("ADDRESS_CHANGE_FEE is longer than the 16 the baseline gave").isEqualTo("32");
                 assertThat(RawSql.texts(db, "SELECT conname || ':' || convalidated FROM pg_constraint WHERE conname IN "
                         + "('ck_installment_milestone', 'ck_installment_seq', 'ck_installment_fee_item') ORDER BY 1"))
                         .containsExactly("ck_installment_fee_item:true", "ck_installment_milestone:true",

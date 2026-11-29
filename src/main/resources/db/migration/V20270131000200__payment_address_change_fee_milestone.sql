@@ -26,6 +26,9 @@
 -- Additive: every installment and settlement written before passes the rewritten rules as it is. No backfill.
 -- =============================================================================
 
+-- The name is longer than the column the baseline gave the milestone (16): widened, no row rewritten.
+ALTER TABLE payment.installment ALTER COLUMN milestone TYPE VARCHAR(32);
+
 ALTER TABLE payment.installment DROP CONSTRAINT ck_installment_milestone;
 ALTER TABLE payment.installment DROP CONSTRAINT ck_installment_seq;
 ALTER TABLE payment.installment DROP CONSTRAINT ck_installment_fee_item;
