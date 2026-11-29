@@ -14,6 +14,7 @@ import com.stockflow.common.websocket.StaffSocketSessions;
 import com.stockflow.contracts.SalesOwnerChangeReason;
 import com.stockflow.customer.api.AssignSalesOwnerCommand;
 import com.stockflow.customer.api.SalesOwnership;
+import com.stockflow.identity.api.IdentityService;
 import com.stockflow.identity.internal.service.StaffCoverService;
 import com.stockflow.support.Await;
 import com.stockflow.support.PostgresContainer;
@@ -441,6 +442,51 @@ class ChatStompReadScopeIntegrationTest {
     }
 
     @Test
+    @DisplayName("N-1: a SUBSCRIBE reusing a live subscription id - the topic of a conversation, then the user queue "
+            + "under the same id - is refused and the socket cut, so no subscription hides from the recheck and no "
+            + "later note of the conversation reaches it")
+    void aReusedSubscriptionIdIsRefusedAndTheSocketCut() throws Exception {
+        Portal bob = rows.portal();
+        UUID queued = rows.openThroughTheRouter(bob);
+        Socket others = connect(otherSales, Role.SALES_STAFF);
+        live(others, staffTopic(queued), "dup");
+        Socket owners = connect(owner, Role.SALES_STAFF);
+        Frames ownersStaff = live(owners, staffTopic(queued));
+
+        others.subscribe(USER_QUEUE, "dup");
+
+        assertThat(others.awaitRefusal()).as("the reused id is refused").isTrue();
+        others.awaitClose();
+        rows.own(bob, owner);
+        String note = "Sau id trung " + UUID.randomUUID();
+        note(owner, queued, note);
+        ownersStaff.await(frame -> note.equals(frame.path("data").path("body").asText(null)));
+        assertThat(others.all()).noneMatch(frame -> frame.toString().contains(note));
+    }
+
+    @Test
+    @DisplayName("N-3: a logout closes the sockets of that sign-in session (4001) - their subscriptions are judged "
+            + "again and the session is no longer live; a socket of the account's other session stays")
+    void aLogoutClosesTheSocketsOfThatSessionOnly() throws Exception {
+        Portal alice = owned(owner);
+        UUID conversation = rows.openThroughTheRouter(alice);
+        UUID signedOut = session(owner);
+        UUID kept = session(owner);
+        Socket leaving = connect(owner, TestTokens.bearer(decoder, owner, Map.of("sid", signedOut.toString()),
+                Role.SALES_STAFF.authority()));
+        live(leaving, staffTopic(conversation));
+        Socket staying = connect(owner, TestTokens.bearer(decoder, owner, Map.of("sid", kept.toString()),
+                Role.SALES_STAFF.authority()));
+        Frames stays = live(staying, staffTopic(conversation));
+
+        context.getBean(IdentityService.class).logout(owner, signedOut);
+
+        assertThat(leaving.awaitClose().getCode()).isEqualTo(StaffSocketSessions.ACCESS_CHANGED.getCode());
+        quiet(staying, stays, staffTopic(conversation));
+        assertThat(staying.closed()).as("the other session is still live").isFalse();
+    }
+
+    @Test
     @DisplayName("C-7: a socket is closed at its token's expiry with 4002 token-expired")
     void aSocketIsClosedAtItsTokensExpiry() throws Exception {
         Instant expiry = Instant.now().plusSeconds(3);
@@ -548,16 +594,30 @@ class ChatStompReadScopeIntegrationTest {
 
     /** Subscribes, and returns once the subscription is served: a probe published to it after the SUBSCRIBE arrived. */
     private Frames live(Socket socket, String destination) throws InterruptedException {
-        Frames frames = socket.subscribe(destination);
-        String id = UUID.randomUUID().toString();
+        return live(socket, destination, null);
+    }
+
+    /** {@link #live(Socket, String)} under the subscription id {@code id}; the client's own when null. */
+    private Frames live(Socket socket, String destination, String id) throws InterruptedException {
+        Frames frames = socket.subscribe(destination, id);
+        String probeId = UUID.randomUUID().toString();
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
         while (System.nanoTime() < until) {
-            publish(socket, destination, id);
-            if (frames.probed(id, 100)) {
+            publish(socket, destination, probeId);
+            if (frames.probed(probeId, 100)) {
                 return frames;
             }
         }
         throw new AssertionError("the subscription to " + destination + " never became live");
+    }
+
+    /** An active sign-in session of {@code user}, as signing in stores one; its id is a token's {@code sid}. */
+    private UUID session(UUID user) {
+        UUID id = UUID.randomUUID();
+        context.getBean(TransactionTemplate.class).executeWithoutResult(status -> jdbc.update(
+                "INSERT INTO identity.user_session (id, user_id, issued_at, expires_at, version, created_at)"
+                        + " VALUES (?, ?, NOW(), NOW() + INTERVAL '1 hour', 0, NOW())", id, user));
+        return id;
     }
 
     /**
@@ -639,8 +699,18 @@ class ChatStompReadScopeIntegrationTest {
         }
 
         Frames subscribe(String destination) {
+            return subscribe(destination, null);
+        }
+
+        /** Subscribes under the subscription id {@code id}; the client picks one when null. */
+        Frames subscribe(String destination, String id) {
             Frames frames = new Frames(seen);
-            session.subscribe(destination, frames);
+            StompHeaders headers = new StompHeaders();
+            headers.setDestination(destination);
+            if (id != null) {
+                headers.setId(id);
+            }
+            session.subscribe(headers, frames);
             return frames;
         }
 

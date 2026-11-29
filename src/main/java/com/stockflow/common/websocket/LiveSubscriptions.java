@@ -6,6 +6,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -58,8 +59,48 @@ public class LiveSubscriptions {
      * @return how many sockets were closed
      */
     public int recheck(Predicate<String> destinations, String reason) {
+        return recheckWhere(subscription -> destinations.test(subscription.destination()), reason);
+    }
+
+    /**
+     * {@link #recheck} of every live subscription of the sockets {@code userId} signed in, whatever the destination:
+     * their sign-in sessions ended (a logout, a role given or taken, a lock), and a socket whose own session ended is
+     * refused by the judgement and closed; one on a session still live stays.
+     */
+    public int recheckAccount(UUID userId, String reason) {
+        if (userId == null) {
+            return 0;
+        }
+        String account = userId.toString();
+        return recheckWhere(subscription -> account.equals(subscription.principal().getName()), reason);
+    }
+
+    /**
+     * Fails closed when the live subscriptions to {@code destinations} could not be judged (the access could not be
+     * read, review finding N-2): closes every socket holding one, without asking. Their clients reconnect and are
+     * judged at SUBSCRIBE; a judgement that did not happen must not leave a subscription it would have cut. In memory,
+     * no database. Never throws.
+     *
+     * @return how many sockets were closed
+     */
+    public int closeFollowing(Predicate<String> destinations, String reason) {
+        Set<String> following = new LinkedHashSet<>();
+        sockets.subscriptions(destinations).forEach(subscription -> following.add(subscription.sessionId()));
+        int closed = 0;
+        for (String sessionId : following) {
+            if (sockets.closeSession(sessionId, reason)) {
+                closed++;
+            }
+        }
+        if (closed > 0) {
+            log.warn("Access could not be judged ({}): closed {} socket(s) following it", reason, closed);
+        }
+        return closed;
+    }
+
+    private int recheckWhere(Predicate<StaffSocketSessions.Subscription> wanted, String reason) {
         Set<String> refused = new LinkedHashSet<>();
-        for (StaffSocketSessions.Subscription subscription : sockets.subscriptions(destinations)) {
+        for (StaffSocketSessions.Subscription subscription : sockets.subscriptionsWhere(wanted)) {
             if (refused.contains(subscription.sessionId())) {
                 continue;
             }

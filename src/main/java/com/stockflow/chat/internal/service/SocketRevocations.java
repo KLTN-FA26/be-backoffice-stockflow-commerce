@@ -8,6 +8,7 @@ import com.stockflow.common.websocket.StaffSocketSessions;
 import com.stockflow.contracts.CustomerSalesOwnerChanged;
 import com.stockflow.contracts.StaffAccountDeactivated;
 import com.stockflow.contracts.StaffAccountReactivated;
+import com.stockflow.contracts.SignInSessionsEnded;
 import com.stockflow.contracts.StaffCoverCancelled;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.slf4j.Logger;
@@ -55,14 +56,20 @@ import java.util.stream.Collectors;
  *       salesperson again, making its customers owned once more ({@link #on(StaffAccountReactivated)}): every
  *       conversation, at once;</li>
  *   <li>an account locked, disabled or no longer Sales ({@link #on(StaffAccountDeactivated)}): its sockets, all of
- *       them - its access ended altogether.</li>
+ *       them - its access ended altogether;</li>
+ *   <li>sign-in sessions of an account ended - a logout, a role given or taken, a password reset, a lock
+ *       ({@link #on(SignInSessionsEnded)}): every subscription of its sockets, judged with the socket's own session
+ *       (the judgement asks whether it is still live).</li>
  * </ul>
+ *
+ * <p>A judgement that cannot run - the access cannot be read - fails closed: the sockets following what it was about
+ * are closed unjudged (review finding N-2).</p>
  *
  * <p>Only a socket holding a subscription that is now refused is closed, and only once per judgement: a bulk transfer
  * of a salesperson's customers closes their socket at most once for the conversations they were following, and not
- * at all when they were following none. A grant removed from a role in the matrix announces nothing to the chat: those
- * subscriptions go at the next day rollover, or at their token's expiry ({@link StaffSocketSessions#TOKEN_EXPIRED}),
- * whichever comes first.</p>
+ * at all when they were following none. A grant removed from a <i>role</i> in the matrix (a permission unticked, not a
+ * role taken from a person) announces nothing and ends no session: those subscriptions go at the next day rollover,
+ * or at their token's expiry ({@link StaffSocketSessions#TOKEN_EXPIRED}), whichever comes first.</p>
  */
 @Component
 public class SocketRevocations {
@@ -111,6 +118,16 @@ public class SocketRevocations {
     @ApplicationModuleListener
     public void on(StaffAccountReactivated reactivated) {
         live.recheck(ChatTopics::isConversationTopic, "account " + reactivated.userId() + " works as Sales again");
+    }
+
+    /**
+     * Sign-in sessions of an account ended - a logout, "sign out the others", a password reset, a role given or taken,
+     * a lock (review finding N-3): every live subscription of its sockets is judged again, and the judgement asks
+     * whether the socket's own session is still live, so the sockets of an ended session go and one kept stays.
+     */
+    @ApplicationModuleListener
+    public void on(SignInSessionsEnded ended) {
+        live.recheckAccount(ended.userId(), "sessions of account " + ended.userId() + " ended");
     }
 
     /** An account stopped working (as a salesperson): every socket of it goes, whatever it followed. */
@@ -162,15 +179,28 @@ public class SocketRevocations {
         if (followed.isEmpty()) {
             return;
         }
-        Set<UUID> theirs = conversations.findAllById(followed).stream()
-                .filter(c -> c.customerId().equals(customerId)).map(Conversation::id).collect(Collectors.toSet());
+        Set<UUID> theirs;
+        try {
+            theirs = conversations.findAllById(followed).stream()
+                    .filter(c -> c.customerId().equals(customerId)).map(Conversation::id).collect(Collectors.toSet());
+        } catch (RuntimeException failed) {
+            // Which of them are the customer's cannot be told: every followed conversation is cut (N-2).
+            log.warn("Conversations of customer {} could not be read; failing closed", customerId, failed);
+            live.closeFollowing(ChatTopics::isConversationTopic, reason + " (not judged)");
+            return;
+        }
         if (!theirs.isEmpty()) {
             live.recheck(destination -> ChatTopics.conversationOf(destination).filter(theirs::contains).isPresent(),
                     reason);
         }
     }
 
-    /** Judges in a transaction of its own, only when someone follows one of the destinations; logs a failure. */
+    /**
+     * Judges in a transaction of its own, only when someone follows one of the destinations. When the judgement
+     * cannot run - no connection to be had, the transaction refused - it fails closed (review finding N-2): every
+     * socket following those destinations is closed and judged again when it subscribes. A dropped push costs a
+     * client a refetch; a dropped judgement would leave a reader who lost the conversation on it.
+     */
     private void run(Predicate<String> destinations, String reason) {
         if (live.destinations(destinations).isEmpty()) {
             return;
@@ -178,7 +208,8 @@ public class SocketRevocations {
         try {
             fresh.executeWithoutResult(status -> live.recheck(destinations, reason));
         } catch (RuntimeException failed) {
-            log.warn("Live chat subscriptions not judged again ({})", reason, failed);
+            log.warn("Live chat subscriptions could not be judged again ({}); failing closed", reason, failed);
+            live.closeFollowing(destinations, reason + " (not judged)");
         }
     }
 }

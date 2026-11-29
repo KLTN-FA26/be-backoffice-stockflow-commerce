@@ -473,7 +473,7 @@ class IdentityServiceImpl implements IdentityService {
     /** A token names the roles held at sign-in, so it must not outlive a change to them. Permission
      *  changes need no such step: they are resolved per request (ADR-0008). */
     private void endSessionsAfterRoleChange(UUID userId) {
-        sessions.revokeLive(userId, null, clock.instant(), SessionEndReason.ROLE_CHANGED);
+        endLiveSessions(userId, null, SessionEndReason.ROLE_CHANGED);
     }
 
     // ---- single-permission edits and custom roles (SCRUM-455) -------------------------------
@@ -772,9 +772,9 @@ class IdentityServiceImpl implements IdentityService {
                 before.name(), user.status().name(), why, actor.map(com.stockflow.common.security.CurrentUser::userId).orElse(null),
                 actor.map(com.stockflow.common.security.CurrentUser::username).orElse("system"), clock.instant()));
         if (change == UserStatusChange.LOCK) {
-            sessions.revokeLive(userId, null, clock.instant(), SessionEndReason.ACCOUNT_LOCKED);
+            endLiveSessions(userId, null, SessionEndReason.ACCOUNT_LOCKED);
         } else if (change == UserStatusChange.DISABLE) {
-            sessions.revokeLive(userId, null, clock.instant(), SessionEndReason.ACCOUNT_DISABLED);
+            endLiveSessions(userId, null, SessionEndReason.ACCOUNT_DISABLED);
         }
         publishActivityChange(userId, before, user.status(), actor.map(com.stockflow.common.security.CurrentUser::userId)
                 .orElse(null));
@@ -886,7 +886,7 @@ class IdentityServiceImpl implements IdentityService {
         User user = loadUser(userId);
         user.resetPassword(passwordEncoder.encode(password), clock.instant());
         userRepository.save(user);
-        int ended = sessions.revokeLive(userId, null, clock.instant(), SessionEndReason.PASSWORD_RESET);
+        int ended = endLiveSessions(userId, null, SessionEndReason.PASSWORD_RESET);
         // The sessions end here; credentials held elsewhere (personal MCP tokens) end with this event (ADR-0017).
         events.publishEvent(new CredentialsReset(userId, CredentialsReset.Cause.ADMINISTRATOR_RESET, clock.instant()));
         return new PasswordReset(temporary, ended);
@@ -1115,14 +1115,31 @@ class IdentityServiceImpl implements IdentityService {
         if (sessionId == null) {
             return;
         }
-        sessions.findByIdAndUserId(sessionId, userId)
-                .ifPresent(session -> session.revoke(clock.instant(), SessionEndReason.LOGOUT));
+        sessions.findByIdAndUserId(sessionId, userId).ifPresent(session -> {
+            session.revoke(clock.instant(), SessionEndReason.LOGOUT);
+            events.publishEvent(new com.stockflow.contracts.SignInSessionsEnded(userId, clock.instant()));
+        });
+    }
+
+    /**
+     * Ends the account's live sessions but {@code keep}, and says so ({@code SignInSessionsEnded}) when any ended: a
+     * REST request on one is refused by {@code SessionValidator}, but a socket opened with one is not a request - the
+     * chat closes it on the event (role screens §C-7).
+     *
+     * @return how many ended
+     */
+    private int endLiveSessions(UUID userId, UUID keep, SessionEndReason reason) {
+        int ended = sessions.revokeLive(userId, keep, clock.instant(), reason);
+        if (ended > 0) {
+            events.publishEvent(new com.stockflow.contracts.SignInSessionsEnded(userId, clock.instant()));
+        }
+        return ended;
     }
 
     @Override
     @Auditable(action = AuditAction.LOGOUT, resourceType = "user", resourceId = "#userId")
     public int logoutOtherSessions(UUID userId, UUID keepSessionId) {
-        return sessions.revokeLive(userId, keepSessionId, clock.instant(), SessionEndReason.LOGOUT_OTHERS);
+        return endLiveSessions(userId, keepSessionId, SessionEndReason.LOGOUT_OTHERS);
     }
 
     @Override
@@ -1174,8 +1191,7 @@ class IdentityServiceImpl implements IdentityService {
         // Signing out everywhere else covers the personal MCP tokens too (ADR-0017); a plain change keeps them.
         events.publishEvent(new CredentialsReset(command.userId(),
                 CredentialsReset.Cause.CHANGED_SIGNING_OUT_ELSEWHERE, clock.instant()));
-        return sessions.revokeLive(command.userId(), command.currentSessionId(), clock.instant(),
-                SessionEndReason.PASSWORD_CHANGED);
+        return endLiveSessions(command.userId(), command.currentSessionId(), SessionEndReason.PASSWORD_CHANGED);
     }
 
     @Override

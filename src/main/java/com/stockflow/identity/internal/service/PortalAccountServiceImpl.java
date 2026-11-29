@@ -22,6 +22,7 @@ import com.stockflow.identity.internal.repository.RoleJpaRepository;
 import com.stockflow.identity.internal.repository.UserRoleJpaRepository;
 import com.stockflow.identity.internal.repository.UserSessionJpaRepository;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -50,13 +51,15 @@ class PortalAccountServiceImpl implements PortalAccountService {
     private final RoleJpaRepository roles;
     private final UserSessionJpaRepository sessions;
     private final PasswordEncoder passwordEncoder;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
     private final Duration lifetime;
     private final Duration resendCooldown;
 
     PortalAccountServiceImpl(UserRepository users, PortalInvitationRepository invitations,
                              UserRoleJpaRepository userRoles, RoleJpaRepository roles,
-                             UserSessionJpaRepository sessions, PasswordEncoder passwordEncoder, Clock clock,
+                             UserSessionJpaRepository sessions, PasswordEncoder passwordEncoder,
+                             ApplicationEventPublisher events, Clock clock,
                              @Value("${stockflow.identity.portal-invitation.lifetime:PT72H}") Duration lifetime,
                              @Value("${stockflow.identity.portal-invitation.resend-cooldown:PT1M}") Duration resendCooldown) {
         if (lifetime.compareTo(Duration.ofMinutes(1)) < 0 || lifetime.compareTo(Duration.ofDays(30)) > 0) {
@@ -73,6 +76,7 @@ class PortalAccountServiceImpl implements PortalAccountService {
         this.roles = roles;
         this.sessions = sessions;
         this.passwordEncoder = passwordEncoder;
+        this.events = events;
         this.clock = clock;
         this.lifetime = lifetime;
         this.resendCooldown = resendCooldown;
@@ -168,7 +172,10 @@ class PortalAccountServiceImpl implements PortalAccountService {
             user.disable();
             users.save(user);
         }
-        sessions.revokeLive(userId, null, clock.instant(), SessionEndReason.ACCOUNT_DISABLED);
+        if (sessions.revokeLive(userId, null, clock.instant(), SessionEndReason.ACCOUNT_DISABLED) > 0) {
+            // A socket opened with one of them is no request SessionValidator sees: the chat closes it on this.
+            events.publishEvent(new com.stockflow.contracts.SignInSessionsEnded(userId, clock.instant()));
+        }
         return true;
     }
 
