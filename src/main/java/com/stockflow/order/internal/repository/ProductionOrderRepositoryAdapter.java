@@ -300,7 +300,8 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
 
     @Override
     public Page<ProductionOrder> search(UUID receivingWarehouseId, ProductionOrderStatus status, UUID producerId,
-                                        UUID salesOrderId, Collection<UUID> warehouses, Pageable pageable) {
+                                        UUID salesOrderId, Collection<UUID> warehouses, Collection<UUID> ids,
+                                        Pageable pageable) {
         Specification<ProductionOrderJpaEntity> spec = Specification
                 .<ProductionOrderJpaEntity>where(Specs.eq("receivingWarehouseId", receivingWarehouseId))
                 .and(Specs.eq("status", status))
@@ -308,7 +309,10 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
                 .and(Specs.eq("salesOrderId", salesOrderId))
                 .and(warehouses == null ? null : warehouses.isEmpty()
                         ? (root, query, cb) -> cb.disjunction()
-                        : (root, query, cb) -> root.get("receivingWarehouseId").in(warehouses));
+                        : (root, query, cb) -> root.get("receivingWarehouseId").in(warehouses))
+                .and(ids == null ? null : ids.isEmpty()
+                        ? (root, query, cb) -> cb.disjunction()
+                        : (root, query, cb) -> root.get("id").in(ids));
         Page<ProductionOrderJpaEntity> page = jpa.findAll(spec, pageable);
         List<ProductionOrder> restored = restore(page.getContent());
         return new org.springframework.data.domain.PageImpl<>(restored, pageable, page.getTotalElements());

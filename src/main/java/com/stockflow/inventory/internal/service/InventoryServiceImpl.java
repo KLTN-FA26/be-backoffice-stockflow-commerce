@@ -60,6 +60,7 @@ import java.util.UUID;
 import com.stockflow.inventory.internal.repository.InventoryPolicyRepository;
 import java.nio.charset.StandardCharsets;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The only implementation of {@link InventoryService}, and the module's transaction boundary.
@@ -769,6 +770,13 @@ class InventoryServiceImpl implements InventoryService {
         record Planned(SkuReservation from, int sequence, StockAllocator.AllocationLine line) { }
         List<Planned> planned = new ArrayList<>();
         Map<Sku, List<StockAllocator.Candidate>> pools = new LinkedHashMap<>();
+        // Every SKU's pool, then the stand points of all their bins in one read, before any carton is locked: the
+        // lock order does not change.
+        held.stream().map(SkuReservation::sku).distinct()
+                .forEach(sku -> pools.put(sku, pickableCandidates(sku, warehouse, null)));
+        Map<String, StockAllocator.Point> points = locations.standPoints(pools.values().stream()
+                .flatMap(List::stream).map(c -> c.location().code()).collect(Collectors.toSet()));
+        StockAllocator.Point here = null;
         int sequence = 0;
         // Cartons of one count are their own stock (ADR-0011): room is asked for per SKU and count.
         record Wanted(Sku sku, int unitsPerCarton) { }
@@ -792,7 +800,11 @@ class InventoryServiceImpl implements InventoryService {
             List<StockAllocator.Candidate> pool = pools.computeIfAbsent(reservation.sku(),
                     sku -> pickableCandidates(sku, warehouse, null));
             List<StockAllocator.AllocationLine> lines = plan(reservation.sku(), pool, reservation.cartons(),
-                    reservation.unitsPerCarton(), warehouse);
+                    reservation.unitsPerCarton(), warehouse, points, here);
+            // The next hold's cartons are chosen from where this one's walk ends: the order's cartons lie together.
+            for (StockAllocator.AllocationLine line : lines) {
+                here = points.getOrDefault(line.candidate().location().code(), here);
+            }
             for (StockAllocator.AllocationLine line : lines) {
                 planned.add(new Planned(reservation, sequence++, line));
             }
@@ -901,7 +913,12 @@ class InventoryServiceImpl implements InventoryService {
         // One carton for one carton, of the same count: the order's line was quoted in cartons of it (ADR-0011).
         List<StockAllocator.Candidate> pool = pickableCandidates(view.sku(), warehouse, view.id());
         requireRoomBesideHoldsAt(view.sku(), warehouse, shortHold.unitsPerCarton(), 1, 0, pool);
-        List<StockAllocator.AllocationLine> lines = plan(view.sku(), pool, 1, shortHold.unitsPerCarton(), warehouse);
+        // The replacement nearest the short carton within its day: the picker is standing there.
+        Map<String, StockAllocator.Point> points = locations.standPoints(Stream.concat(
+                pool.stream().map(c -> c.location().code()), Stream.of(view.location().code()))
+                .collect(Collectors.toSet()));
+        List<StockAllocator.AllocationLine> lines = plan(view.sku(), pool, 1, shortHold.unitsPerCarton(), warehouse,
+                points, points.get(view.location().code()));
         UUID origin = shortHold.allocatedFrom() != null ? shortHold.allocatedFrom() : shortHold.id().value();
 
         // The short hold's carton and the new ones, locked together in id order, each once.
@@ -1009,14 +1026,17 @@ class InventoryServiceImpl implements InventoryService {
     }
 
     /**
-     * Whole cartons of the hold's count through {@link StockAllocator}, FIFO; names the warehouse when short.
+     * Whole cartons of the hold's count through {@link StockAllocator}, FIFO by day and nearest within it; names the
+     * warehouse when short.
      * All or nothing for now: a warehouse with only k &lt; N cartons refuses (07 BR-03.4 holds the k and sends N − k to
      * a Production Order, but until the order can wait for them - {@code AWAITING_STOCK}, team plan 4A-6 - an order
      * released short would go to the floor with nothing tracking what it lacks).
      */
     private List<StockAllocator.AllocationLine> plan(Sku sku, List<StockAllocator.Candidate> pool, int cartons,
-                                                     int unitsPerCarton, String warehouse) {
-        StockAllocator.Plan plan = StockAllocator.plan(sku.code(), pool, cartons, unitsPerCarton);
+                                                     int unitsPerCarton, String warehouse,
+                                                     Map<String, StockAllocator.Point> points,
+                                                     StockAllocator.Point from) {
+        StockAllocator.Plan plan = StockAllocator.plan(sku.code(), pool, cartons, unitsPerCarton, points, from);
         if (plan.isShort()) {
             throw new BusinessException(ErrorCode.INSUFFICIENT_STOCK,
                     "Warehouse %s has whole cartons for %d pickable unit(s) of %s in %d carton(s) of %d; %d are needed"

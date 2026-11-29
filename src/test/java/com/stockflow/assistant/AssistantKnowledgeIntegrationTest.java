@@ -84,7 +84,9 @@ class AssistantKnowledgeIntegrationTest {
                 .extracting(KnowledgeChunk::anchor).contains("17 §4.10");
         assertThat(knowledge.search("bao thieu treo don kiem ke mu", 5)).extracting(KnowledgeChunk::anchor)
                 .contains("07 BR-09");
-        assertThat(knowledge.search("17 §4.10", 5)).first().extracting(KnowledgeChunk::anchor).isEqualTo("17 §4.10");
+        // A long section is cut into passages "17 §4.10", "17 §4.10 (2)", ...: any of them is the section.
+        assertThat(knowledge.search("17 §4.10", 5)).first().extracting(KnowledgeChunk::anchor).asString()
+                .matches("17 §4\\.10( \\(\\d+\\))?");
     }
 
     @Test

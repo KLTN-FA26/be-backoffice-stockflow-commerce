@@ -10,10 +10,8 @@ import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredMvc;
+import com.stockflow.support.ThreadStatements;
 import jakarta.persistence.EntityManager;
-import jakarta.persistence.EntityManagerFactory;
-import org.hibernate.SessionFactory;
-import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -49,7 +47,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({PostgresContainer.class, RedisContainer.class})
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {"stockflow.security.enabled=true", "stockflow.upload-inspection.enabled=false",
-        "stockflow.catalog.projection-retry-ms=3600000"})
+        "stockflow.catalog.projection-retry-ms=3600000", ThreadStatements.PROPERTY})
 class OrderListPaymentAmountsIntegrationTest {
 
     @Autowired MockMvc mvc;
@@ -58,7 +56,6 @@ class OrderListPaymentAmountsIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
-    @Autowired EntityManagerFactory entityManagerFactory;
 
     private UUID staff;
     private UUID customer;
@@ -176,23 +173,15 @@ class OrderListPaymentAmountsIntegrationTest {
     }
 
     /**
-     * Statements the list prepares for a page of {@code size}. The statistics are the session factory's, which other
-     * threads (listeners after commit) can add to: the least of a few runs is the request's own count.
+     * Statements the list prepares for a page of {@code size}, counted on the request's own thread
+     * ({@link ThreadStatements}): the SessionFactory's statistics also counted the application's work on other threads
+     * - the assistant's knowledge index after a snapshot sync, listeners after commit - and "the least of a few runs"
+     * did not take it out on CI (a page of one measured four statements more than a page of three).
      */
     private long statements(Role role, int size) throws Exception {
-        Statistics statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
         rows(role, size);
-        long least = Long.MAX_VALUE;
-        statistics.setStatisticsEnabled(true);
-        try {
-            for (int run = 0; run < 5; run++) {
-                statistics.clear();
-                rows(role, size);
-                least = Math.min(least, statistics.getPrepareStatementCount());
-            }
-        } finally {
-            statistics.setStatisticsEnabled(false);
-        }
-        return least;
+        ThreadStatements.reset();
+        rows(role, size);
+        return ThreadStatements.count();
     }
 }

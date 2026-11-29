@@ -30,6 +30,13 @@ class FulfillmentWebMapper {
         return new AssigneeResponse(assignee.userId(), assignee.displayName(), assignee.roles());
     }
 
+    com.stockflow.fulfillment.internal.controller.dto.PickRouteStopResponse toResponse(PickLists.PickRouteStop stop) {
+        return new com.stockflow.fulfillment.internal.controller.dto.PickRouteStopResponse(stop.sequence(),
+                stop.locationCode(), stop.x(), stop.y(), stop.path() == null ? null : stop.path().stream()
+                        .map(p -> new com.stockflow.fulfillment.internal.controller.dto.PickRouteStopResponse.Point(
+                                p.x(), p.y())).toList(), stop.lineIds());
+    }
+
     PickLineResponse toResponse(PickLists.PickLineView line) {
         return new PickLineResponse(line.lineId(), line.taskId(), line.sequenceNo(), line.orderLineId(), line.sku(),
                 line.barcode(), line.locationCode(), line.lotNumber(), line.allocatedQty(), line.pickedQty(),
