@@ -4,8 +4,11 @@ import com.stockflow.customer.api.CustomerPaymentSchedules;
 import com.stockflow.customer.api.DefaultPaymentSchedule;
 import com.stockflow.customer.api.PaymentMilestone;
 
+import com.stockflow.common.api.PageResponse;
+
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -40,9 +43,14 @@ public interface PaymentSchedules extends CustomerPaymentSchedules {
     record Line(String name, BigDecimal percent, PaymentMilestone milestone, Integer dueDays) { }
 
     /**
-     * @throws com.stockflow.common.error.BusinessException {@code CUSTOMER_NOT_FOUND}; {@code VALIDATION_FAILED};
-     *         {@code PAYMENT_SCHEDULE_NEEDS_CREDIT} for an AFTER_DELIVERY installment without the customer's approved
-     *         credit; {@code OPTIMISTIC_LOCK} when it changed since {@code expectedVersion}
+     * Saved by a non-approver - Sales, who propose (KE-HOACH §0 Q4) - only for a customer they may act for, checked
+     * under the customer's row lock (BR-S12 strict mode, as quotes and contracts): another salesperson's customer is not
+     * theirs to set terms for. An approver (accounting) sets any customer's.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code CUSTOMER_NOT_FOUND};
+     *         {@code CUSTOMER_OWNED_BY_OTHER_SALES}; {@code VALIDATION_FAILED}; {@code PAYMENT_SCHEDULE_NEEDS_CREDIT}
+     *         for an AFTER_DELIVERY installment without the customer's approved credit; {@code OPTIMISTIC_LOCK} when it
+     *         changed since {@code expectedVersion}
      */
     DefaultPaymentSchedule save(Save command);
 
@@ -55,4 +63,19 @@ public interface PaymentSchedules extends CustomerPaymentSchedules {
      *         {@code PAYMENT_SCHEDULE_NEEDS_CREDIT}; {@code OPTIMISTIC_LOCK}
      */
     DefaultPaymentSchedule approve(UUID customerId, long expectedVersion, UUID by);
+
+    /**
+     * A schedule in accounting's queue, with what the row shows of its customer.
+     *
+     * @param salesOwnerId the customer's stored owner (or the one who left it); null when unassigned
+     */
+    record QueueEntry(UUID customerId, String customerCode, String customerName, UUID salesOwnerId,
+                      DefaultPaymentSchedule schedule) { }
+
+    /**
+     * Accounting's queue (role screens S-3): the schedules awaiting approval ({@code awaitingApproval}) or the other
+     * configured ones, oldest {@code setAt} first, of {@code customerIds} only unless null - an empty set is an empty
+     * page without a query. A fixed number of statements whatever the page holds.
+     */
+    PageResponse<QueueEntry> queue(boolean awaitingApproval, Set<UUID> customerIds, int page, int size);
 }
