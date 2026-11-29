@@ -33,7 +33,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * SCRUM-474 TRIAL-FLOW (LP2-9): {@code POST /load-estimates/trial} through the real filter chain, permission aspect,
  * planner and database. It answers the viewer's layout with {@code trial: true}, persists nothing (no estimate row, no
  * audit entry, no event), is allowed by {@code fulfillment-load-estimates:CREATE} alone, applies the estimate's carton
- * cap and does not check the payload.
+ * cap and does not check the payload. The warehouse manager holds that code; Sales no longer do (V20270130000100).
  */
 @SecuredIntegrationTest
 class LoadEstimateTrialIntegrationTest {
@@ -48,14 +48,14 @@ class LoadEstimateTrialIntegrationTest {
     @Autowired ObjectMapper json;
 
     private SecuredMvc http;
-    private UUID coordinator;
+    private UUID manager;
     private UUID staff;
     private UUID container;
 
     @BeforeEach
     void setUp() {
         http = new SecuredMvc(mvc, decoder);
-        coordinator = user("SALES_STAFF");
+        manager = user("WAREHOUSE_MANAGER");
         staff = user("WAREHOUSE_STAFF");
         container = tx.execute(s -> vehicleType("ACTIVE", "26500"));
     }
@@ -113,13 +113,13 @@ class LoadEstimateTrialIntegrationTest {
     }
 
     @Test
-    @DisplayName("a coordinator loads a box list: the viewer's layout with trial=true, and nothing is persisted")
+    @DisplayName("a warehouse manager loads a box list: the viewer's layout with trial=true, and nothing is persisted")
     void trialLoadsAndPersistsNothing() throws Exception {
         long estimates = rows("fulfillment.load_estimate");
         long audits = rows("platform.audit_log");
         long events = rows("event_publication");
 
-        JsonNode answer = json.readTree(trial(Role.SALES_STAFF, coordinator,
+        JsonNode answer = json.readTree(trial(Role.WAREHOUSE_MANAGER, manager,
                 body(line(600, 400, 300, 40) + "," + line(500, 500, 500, 10), container))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.trial").value(true))
@@ -149,6 +149,9 @@ class LoadEstimateTrialIntegrationTest {
         trial(Role.WAREHOUSE_STAFF, staff, body(line(600, 400, 300, 1), container))
                 .andExpect(status().isForbidden());
         trial(Role.WAREHOUSE_STAFF, staff, body(line(600, 400, 300, 1))).andExpect(status().isForbidden());
+        // Sales lost the code with the role screens grants (V20270130000100): the estimate is warehouse work.
+        trial(Role.SALES_STAFF, user("SALES_STAFF"), body(line(600, 400, 300, 1), container))
+                .andExpect(status().isForbidden());
 
         assertThat(rows("fulfillment.load_estimate")).isEqualTo(estimates);
     }
@@ -156,10 +159,10 @@ class LoadEstimateTrialIntegrationTest {
     @Test
     @DisplayName("the carton cap of an estimate: 3 001 boxes is 422 LOAD_ESTIMATE_TOO_MANY_CARTONS")
     void cartonCapIsEnforced() throws Exception {
-        trial(Role.SALES_STAFF, coordinator, body(line(100, 100, 100, 3_001), container))
+        trial(Role.WAREHOUSE_MANAGER, manager, body(line(100, 100, 100, 3_001), container))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_ESTIMATE_TOO_MANY_CARTONS"));
-        trial(Role.SALES_STAFF, coordinator,
+        trial(Role.WAREHOUSE_MANAGER, manager,
                 body(line(100, 100, 100, 2_000) + "," + line(110, 100, 100, 1_001), container))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_ESTIMATE_TOO_MANY_CARTONS"));
@@ -168,21 +171,21 @@ class LoadEstimateTrialIntegrationTest {
     @Test
     @DisplayName("validation: no lines, a size or quantity that is not positive, an unknown mode: 400 with the field")
     void validationErrors() throws Exception {
-        trial(Role.SALES_STAFF, coordinator, "{\"lines\":[]}").andExpect(status().isBadRequest())
+        trial(Role.WAREHOUSE_MANAGER, manager, "{\"lines\":[]}").andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("lines"));
-        trial(Role.SALES_STAFF, coordinator, "{}").andExpect(status().isBadRequest())
+        trial(Role.WAREHOUSE_MANAGER, manager, "{}").andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
-        trial(Role.SALES_STAFF, coordinator, body(line(0, 400, 300, 1), container))
+        trial(Role.WAREHOUSE_MANAGER, manager, body(line(0, 400, 300, 1), container))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("lines[0].lengthMm"));
-        trial(Role.SALES_STAFF, coordinator, body(line(600, 400, 300, 0), container))
+        trial(Role.WAREHOUSE_MANAGER, manager, body(line(600, 400, 300, 0), container))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("lines[0].quantity"));
-        trial(Role.SALES_STAFF, coordinator, body(line(600, 100_001, 300, 1), container))
+        trial(Role.WAREHOUSE_MANAGER, manager, body(line(600, 100_001, 300, 1), container))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("lines[0].widthMm"));
-        trial(Role.SALES_STAFF, coordinator, """
+        trial(Role.WAREHOUSE_MANAGER, manager, """
                 {"lines":[%s],"selectionMode":"NOPE"}""".formatted(line(600, 400, 300, 1)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("selectionMode"));
@@ -192,10 +195,10 @@ class LoadEstimateTrialIntegrationTest {
     @DisplayName("an inactive vehicle type is 409, an unknown one 404, as for an estimate")
     void vehicleTypeErrors() throws Exception {
         UUID inactive = tx.execute(s -> vehicleType("INACTIVE", "26500"));
-        trial(Role.SALES_STAFF, coordinator, body(line(600, 400, 300, 1), inactive))
+        trial(Role.WAREHOUSE_MANAGER, manager, body(line(600, 400, 300, 1), inactive))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("VEHICLE_TYPE_INACTIVE"));
-        trial(Role.SALES_STAFF, coordinator, body(line(600, 400, 300, 1), UUID.randomUUID()))
+        trial(Role.WAREHOUSE_MANAGER, manager, body(line(600, 400, 300, 1), UUID.randomUUID()))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.errorCode").value("VEHICLE_TYPE_NOT_FOUND"));
     }
@@ -206,7 +209,7 @@ class LoadEstimateTrialIntegrationTest {
         // A 100 kg payload: 30 boxes weighing 300 kg in all, 10 kg each - only 10 load.
         UUID light = tx.execute(s -> vehicleType("ACTIVE", "100"));
 
-        JsonNode answer = json.readTree(trial(Role.SALES_STAFF, coordinator,
+        JsonNode answer = json.readTree(trial(Role.WAREHOUSE_MANAGER, manager,
                 body(line(600, 400, 300, 30, "300", false), light)).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString()).get("data");
         assertThat(answer.path("vehicles").get(0).path("boxes")).hasSize(10);
@@ -214,7 +217,7 @@ class LoadEstimateTrialIntegrationTest {
         assertThat(answer.path("unplaced").get(0).path("quantity").asInt()).isEqualTo(20);
 
         // A box longer than the vehicle is reported, not loaded.
-        JsonNode tooLong = json.readTree(trial(Role.SALES_STAFF, coordinator,
+        JsonNode tooLong = json.readTree(trial(Role.WAREHOUSE_MANAGER, manager,
                 body(line(13_000, 400, 300, 2), light)).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString()).get("data");
         assertThat(tooLong.path("vehicles")).isEmpty();
@@ -226,11 +229,11 @@ class LoadEstimateTrialIntegrationTest {
     @Test
     @DisplayName("a line without its total weight is 400 on lines[i].totalWeightKg")
     void weightIsRequired() throws Exception {
-        trial(Role.SALES_STAFF, coordinator, """
+        trial(Role.WAREHOUSE_MANAGER, manager, """
                 {"lines":[{"name":"Box","lengthMm":600,"widthMm":400,"heightMm":300,"quantity":1}]}""")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("lines[0].totalWeightKg"));
-        trial(Role.SALES_STAFF, coordinator, body(line(600, 400, 300, 1, "0", false), container))
+        trial(Role.WAREHOUSE_MANAGER, manager, body(line(600, 400, 300, 1, "0", false), container))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("lines[0].totalWeightKg"));
     }
@@ -241,12 +244,12 @@ class LoadEstimateTrialIntegrationTest {
         String lines = line(600, 400, 300, 10) + "," + line(500, 500, 500, 4, "4", true);
         for (String mode : List.of("SINGLE_TYPE", "FEWEST_VEHICLES", "KEEP_LINES", "PRIORITY_FILL",
                 "OVER_CAPACITY")) {
-            trial(Role.SALES_STAFF, coordinator, body(mode, lines, container))
+            trial(Role.WAREHOUSE_MANAGER, manager, body(mode, lines, container))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.selectionMode").value(mode))
                     .andExpect(jsonPath("$.data.meta.placedBoxes").value(14));
         }
-        trial(Role.SALES_STAFF, coordinator, body("MANUAL", lines, container))
+        trial(Role.WAREHOUSE_MANAGER, manager, body("MANUAL", lines, container))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("selectionMode"));
     }

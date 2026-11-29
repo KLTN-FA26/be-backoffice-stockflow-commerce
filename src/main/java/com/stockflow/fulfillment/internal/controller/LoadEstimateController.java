@@ -5,6 +5,7 @@ import com.stockflow.common.audit.AuditAction;
 import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.security.Action;
 import com.stockflow.common.security.RequiresPermission;
+import com.stockflow.fulfillment.internal.controller.dto.LoadEstimateOrderState;
 import com.stockflow.fulfillment.internal.controller.dto.LoadEstimateRequest;
 import com.stockflow.fulfillment.internal.controller.dto.LoadEstimateResponse;
 import com.stockflow.fulfillment.internal.controller.dto.TrialLoadEstimateRequest;
@@ -28,9 +29,12 @@ import java.util.UUID;
 /**
  * The advisory load estimate of full-truckload load planning (SCRUM-287 PR EST; design v2 §5, LP2-1): how an order's
  * remaining units would load before anything is packed - from confirmation (the release dialog) until it shipped. It never confirms a plan or books a vehicle. {@code
- * fulfillment-load-estimates:CREATE} to estimate, {@code :READ} to read one; every call is limited to the caller's
- * warehouses. {@code POST /trial} (LP2-9) loads a pasted box list the same way and stores nothing; it has no source, so no
- * warehouse to limit it by, and {@code :CREATE} alone allows it.
+ * fulfillment-load-estimates:CREATE} to estimate, {@code :READ} to read one - the warehouse manager's, no longer Sales'
+ * (role screens §5); every call is limited to the caller's warehouses. An order's estimate is read against the
+ * warehouse the order ships from now: the current estimate and the order state are scoped by the order's shipping
+ * warehouse, so the manager of the warehouse an order moved to is told "none" or "stale", never refused because of the
+ * old warehouse's estimate (W-4, W-5). {@code POST /trial} (LP2-9) loads a pasted box list the same way and stores
+ * nothing; it has no source, so no warehouse to limit it by, and {@code :CREATE} alone allows it.
  */
 @RestController
 @RequestMapping("/api/v1/fulfillment/load-estimates")
@@ -80,11 +84,24 @@ class LoadEstimateController {
     }
 
     @GetMapping
-    @Operation(summary = "The current load estimate of a source (sourceType ORDER); 404 LOAD_ESTIMATE_NOT_FOUND when "
-            + "it has none")
+    @Operation(summary = "The current load estimate of a source (sourceType ORDER) at the order's shipping warehouse; "
+            + "404 LOAD_ESTIMATE_NOT_FOUND when it has none there (an estimate of the warehouse the order shipped from "
+            + "before is not current, see /order-state); 403 OUT_OF_DATA_SCOPE when the order ships from a warehouse "
+            + "the caller is not assigned to")
     @RequiresPermission(resource = FulfillmentResources.LOAD_ESTIMATES, action = Action.READ)
     public ApiResponse<LoadEstimateResponse> current(@RequestParam LoadEstimates.SourceType sourceType,
                                                      @RequestParam UUID sourceId) {
         return ApiResponse.ok(mapper.toResponse(estimates.current(sourceType, sourceId)));
+    }
+
+    @GetMapping("/order-state")
+    @Operation(summary = "An order's load estimate at its shipping warehouse: current (or absent), and stale - the "
+            + "estimate of another warehouse a change of shipping warehouse left behind (code, name, when, by whom; no "
+            + "figures) - when there is no current one. 404 NOT_FOUND (unknown order), 409 "
+            + "LOAD_ESTIMATE_WAREHOUSE_NOT_CHOSEN, 403 OUT_OF_DATA_SCOPE when the order ships from a warehouse the "
+            + "caller is not assigned to")
+    @RequiresPermission(resource = FulfillmentResources.LOAD_ESTIMATES, action = Action.READ)
+    public ApiResponse<LoadEstimateOrderState> orderState(@RequestParam UUID orderId) {
+        return ApiResponse.ok(mapper.toResponse(estimates.orderState(orderId)));
     }
 }

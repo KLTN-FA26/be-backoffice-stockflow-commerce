@@ -19,12 +19,19 @@ import java.util.UUID;
 public interface LotTraceSearch {
 
     /**
-     * @param from inclusive; with {@code to}, a lot must have a ledger line in this window (inside {@code warehouses})
-     * @param to    exclusive
+     * @param from    inclusive; with {@code to}, a lot must have a ledger line in this window (inside {@code warehouses})
+     * @param to      exclusive
+     * @param orderId a lot must have an allocation of this order on one of its cartons, or a ledger line naming it,
+     *                inside {@code warehouses}; null for any order
      */
-    record Filter(String sku, String lotNumber, Set<String> warehouses, Instant from, Instant to) {
+    record Filter(String sku, String lotNumber, Set<String> warehouses, Instant from, Instant to, UUID orderId) {
         public Filter {
             warehouses = warehouses == null ? Set.of() : Set.copyOf(warehouses);
+        }
+
+        /** Without an order. */
+        public Filter(String sku, String lotNumber, Set<String> warehouses, Instant from, Instant to) {
+            this(sku, lotNumber, warehouses, from, to, null);
         }
     }
 

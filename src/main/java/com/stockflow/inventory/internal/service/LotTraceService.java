@@ -47,7 +47,7 @@ class LotTraceService implements LotTraces {
         LotTraceSearch.Filter filter = new LotTraceSearch.Filter(
                 query.sku() == null || query.sku().isBlank() ? null : new Sku(query.sku()).code(),
                 query.lotNumber() == null || query.lotNumber().isBlank() ? null : query.lotNumber().strip(),
-                scope, startOf(query.from(), query.to()), endOf(query.to()));
+                scope, startOf(query.from(), query.to()), endOf(query.to()), query.orderId());
         long total = search.countLots(filter);
         return PageResponse.of(total == 0 ? java.util.List.of() : search.lots(filter, page.getOffset(), page.getPageSize()),
                 page.getPageNumber(), page.getPageSize(), total);

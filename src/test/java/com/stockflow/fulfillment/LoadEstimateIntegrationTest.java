@@ -42,7 +42,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * database (design v2 §2-§5; LP2-1 to LP2-5, LP2-10). A released order with a pallet-unit SKU (the default shipping
  * unit, with a remainder carton), a table shipped one to a carton and an item whose carton is never declared: blocked
  * with 422 naming that item; once its carton is, estimated into the viewer's Layout contract, repeatably, superseding the
- * previous estimate. Who may estimate is decided by permission codes and the warehouse scope alone.
+ * previous estimate. Who may estimate is decided by permission codes and the warehouse scope alone: the warehouse
+ * manager of the order's warehouse (Sales lost {@code fulfillment-load-estimates:*} with V20270130000100).
  */
 @SecuredIntegrationTest
 class LoadEstimateIntegrationTest {
@@ -58,6 +59,7 @@ class LoadEstimateIntegrationTest {
     @Autowired ObjectMapper json;
 
     private SecuredMvc http;
+    /** A warehouse manager of HCM: who estimates the orders of these tests. */
     private UUID coordinator;
     private UUID manager;
     private UUID managerElsewhere;
@@ -75,7 +77,7 @@ class LoadEstimateIntegrationTest {
     @BeforeEach
     void setUp() {
         http = new SecuredMvc(mvc, decoder);
-        coordinator = user("SALES_STAFF");
+        coordinator = user("WAREHOUSE_MANAGER", HCM);
         manager = user("WAREHOUSE_MANAGER", HCM);
         UUID elsewhere = tx.execute(s -> otherWarehouse());
         managerElsewhere = user("WAREHOUSE_MANAGER", elsewhere);
@@ -220,7 +222,7 @@ class LoadEstimateIntegrationTest {
     @DisplayName("LP2-3: an item whose carton is never declared blocks only its line: estimated without it, listed "
             + "in missing")
     void missingPackagingBlocksOnlyThatLine() throws Exception {
-        JsonNode estimate = data(estimate(Role.SALES_STAFF, coordinator, body(order, "ORDER", container))
+        JsonNode estimate = data(estimate(Role.WAREHOUSE_MANAGER, coordinator, body(order, "ORDER", container))
                 .andExpect(status().isCreated()));
 
         assertThat(estimate.path("incomplete").asBoolean()).isTrue();
@@ -235,7 +237,7 @@ class LoadEstimateIntegrationTest {
                 .containsExactlyInAnyOrder(palletSku, tableSku);
         assertThat(estimate.path("vehicles").get(0).path("boxes")).hasSize(2 + 3);
         // Stored with the estimate: GET answers the same.
-        as(Role.SALES_STAFF, coordinator, get(BASE + "?sourceType=ORDER&sourceId=" + order))
+        as(Role.WAREHOUSE_MANAGER, coordinator, get(BASE + "?sourceType=ORDER&sourceId=" + order))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.incomplete").value(true))
                 .andExpect(jsonPath("$.data.missing[0].inventoryItemId").value(bareItem.toString()));
         assertThat(jdbc.queryForObject("SELECT incomplete FROM fulfillment.load_estimate WHERE source_id = ?",
@@ -251,7 +253,7 @@ class LoadEstimateIntegrationTest {
         tx.executeWithoutResult(s -> carton(weightless, "CTN", 1, null, "30", "20", "10"));
         UUID unmeasured = tx.execute(s -> order("READY_TO_FULFILL", Map.of(bareSku, 2, weightless, 1)));
 
-        estimate(Role.SALES_STAFF, coordinator, body(unmeasured, "ORDER", container))
+        estimate(Role.WAREHOUSE_MANAGER, coordinator, body(unmeasured, "ORDER", container))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_ESTIMATE_PACKAGING_MISSING"))
                 .andExpect(jsonPath("$.fieldErrors.length()").value(2))
@@ -294,7 +296,7 @@ class LoadEstimateIntegrationTest {
             jdbc.update("UPDATE ordering.order_line SET cancelled_quantity = 1 WHERE id = ?", lines.get(tableSku));
         });
 
-        JsonNode estimate = data(estimate(Role.SALES_STAFF, coordinator, body(partial, "ORDER", container))
+        JsonNode estimate = data(estimate(Role.WAREHOUSE_MANAGER, coordinator, body(partial, "ORDER", container))
                 .andExpect(status().isCreated()));
 
         Map<String, JsonNode> bySku = new HashMap<>();
@@ -316,7 +318,7 @@ class LoadEstimateIntegrationTest {
     void confirmedOrderNeedsItsTargetWarehouse() throws Exception {
         measureTheBareItem();
         UUID confirmed = tx.execute(s -> order("CONFIRMED", Map.of(palletSku, 30)));
-        estimate(Role.SALES_STAFF, coordinator, body(confirmed, "ORDER", container))
+        estimate(Role.WAREHOUSE_MANAGER, coordinator, body(confirmed, "ORDER", container))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_ESTIMATE_WAREHOUSE_NOT_CHOSEN"));
         estimate(Role.WAREHOUSE_MANAGER, manager, bodyFor(confirmed, "ORDER", HCM, container))
@@ -329,7 +331,7 @@ class LoadEstimateIntegrationTest {
         tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.customer_order SET shipping_warehouse_id = ?, "
                 + "shipping_warehouse_chosen_at = NOW(), shipping_warehouse_chosen_by = ? WHERE id = ?", HCM,
                 coordinator, confirmed));
-        estimate(Role.SALES_STAFF, coordinator, bodyFor(confirmed, "ORDER", UUID.randomUUID(), container))
+        estimate(Role.WAREHOUSE_MANAGER, coordinator, bodyFor(confirmed, "ORDER", UUID.randomUUID(), container))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors[0].code").value("WarehouseMismatch"));
         estimate(Role.WAREHOUSE_MANAGER, managerElsewhere, body(confirmed, "ORDER", container))
@@ -343,7 +345,7 @@ class LoadEstimateIntegrationTest {
                 .andExpect(status().isForbidden());
 
         // A released order keeps its own warehouse.
-        estimate(Role.SALES_STAFF, coordinator, bodyFor(order, "ORDER", UUID.randomUUID(), container))
+        estimate(Role.WAREHOUSE_MANAGER, coordinator, bodyFor(order, "ORDER", UUID.randomUUID(), container))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors[0].code").value("WarehouseMismatch"));
     }
@@ -362,7 +364,7 @@ class LoadEstimateIntegrationTest {
             java.util.concurrent.CompletableFuture<ResultActions> request = java.util.concurrent.CompletableFuture
                     .supplyAsync(() -> {
                         try {
-                            return estimate(Role.SALES_STAFF, coordinator, body(order, "ORDER", container));
+                            return estimate(Role.WAREHOUSE_MANAGER, coordinator, body(order, "ORDER", container));
                         } catch (Exception e) {
                             throw new IllegalStateException(e);
                         }
@@ -398,7 +400,7 @@ class LoadEstimateIntegrationTest {
     @DisplayName("pallet with a remainder, a table to a carton, a measured item: lines and the viewer's Layout")
     void estimatesIntoTheLayoutContract() throws Exception {
         measureTheBareItem();
-        JsonNode estimate = data(estimate(Role.SALES_STAFF, coordinator, body(order, "ORDER", container))
+        JsonNode estimate = data(estimate(Role.WAREHOUSE_MANAGER, coordinator, body(order, "ORDER", container))
                 .andExpect(status().isCreated()));
 
         assertThat(estimate.path("status").asText()).isEqualTo("CURRENT");
@@ -463,7 +465,7 @@ class LoadEstimateIntegrationTest {
         assertThat(meta.path("placedBoxes").asInt()).isEqualTo(7);
 
         // GET by id answers what the POST did.
-        JsonNode read = data(as(Role.SALES_STAFF, coordinator, get(BASE + "/" + estimate.path("id").asText()))
+        JsonNode read = data(as(Role.WAREHOUSE_MANAGER, coordinator, get(BASE + "/" + estimate.path("id").asText()))
                 .andExpect(status().isOk()));
         assertThat(read).isEqualTo(estimate);
     }
@@ -472,7 +474,7 @@ class LoadEstimateIntegrationTest {
     @DisplayName("the fixed seed: estimating again gives the same layout, and supersedes the earlier estimate")
     void repeatableAndSuperseding() throws Exception {
         measureTheBareItem();
-        JsonNode first = data(estimate(Role.SALES_STAFF, coordinator, body(order, "ORDER", container))
+        JsonNode first = data(estimate(Role.WAREHOUSE_MANAGER, coordinator, body(order, "ORDER", container))
                 .andExpect(status().isCreated()));
         JsonNode second = data(estimate(Role.WAREHOUSE_MANAGER, manager, body(order, "ORDER", container))
                 .andExpect(status().isCreated()));
@@ -481,9 +483,9 @@ class LoadEstimateIntegrationTest {
         assertThat(second.path("vehicles")).isEqualTo(first.path("vehicles"));
         assertThat(second.path("lines")).isEqualTo(first.path("lines"));
 
-        as(Role.SALES_STAFF, coordinator, get(BASE + "/" + first.path("id").asText()))
+        as(Role.WAREHOUSE_MANAGER, coordinator, get(BASE + "/" + first.path("id").asText()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SUPERSEDED"));
-        as(Role.SALES_STAFF, coordinator, get(BASE + "?sourceType=ORDER&sourceId=" + order))
+        as(Role.WAREHOUSE_MANAGER, coordinator, get(BASE + "?sourceType=ORDER&sourceId=" + order))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.id").value(second.path("id").asText()))
                 .andExpect(jsonPath("$.data.status").value("CURRENT"));
@@ -512,24 +514,24 @@ class LoadEstimateIntegrationTest {
         measureTheBareItem();
         for (String status : List.of("DRAFT", "PENDING_PAYMENT", "ON_HOLD", "SHIPPED")) {
             UUID refused = tx.execute(s -> order(status, Map.of(palletSku, 1)));
-            estimate(Role.SALES_STAFF, coordinator, bodyFor(refused, "ORDER", HCM, container))
+            estimate(Role.WAREHOUSE_MANAGER, coordinator, bodyFor(refused, "ORDER", HCM, container))
                     .andExpect(status().isConflict())
                     .andExpect(jsonPath("$.errorCode").value("LOAD_ESTIMATE_SOURCE_NOT_ELIGIBLE"));
         }
         UUID confirmed = tx.execute(s -> order("CONFIRMED", Map.of(palletSku, 1)));
         // Transfers between warehouses were removed: TRANSFER is no source type any more.
-        estimate(Role.SALES_STAFF, coordinator, body(UUID.randomUUID(), "TRANSFER", container))
+        estimate(Role.WAREHOUSE_MANAGER, coordinator, body(UUID.randomUUID(), "TRANSFER", container))
                 .andExpect(status().isBadRequest());
-        estimate(Role.SALES_STAFF, coordinator, body(UUID.randomUUID(), "ORDER", container))
+        estimate(Role.WAREHOUSE_MANAGER, coordinator, body(UUID.randomUUID(), "ORDER", container))
                 .andExpect(status().isNotFound());
         UUID retired = tx.execute(s -> vehicleType("INACTIVE"));
-        estimate(Role.SALES_STAFF, coordinator, body(order, "ORDER", retired))
+        estimate(Role.WAREHOUSE_MANAGER, coordinator, body(order, "ORDER", retired))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("VEHICLE_TYPE_INACTIVE"));
-        as(Role.SALES_STAFF, coordinator, get(BASE + "/" + UUID.randomUUID()))
+        as(Role.WAREHOUSE_MANAGER, coordinator, get(BASE + "/" + UUID.randomUUID()))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_ESTIMATE_NOT_FOUND"));
-        as(Role.SALES_STAFF, coordinator, get(BASE + "?sourceType=ORDER&sourceId=" + confirmed))
+        as(Role.WAREHOUSE_MANAGER, coordinator, get(BASE + "?sourceType=ORDER&sourceId=" + confirmed))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_ESTIMATE_NOT_FOUND"));
     }

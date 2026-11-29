@@ -1,5 +1,6 @@
 package com.stockflow.fulfillment.internal.controller;
 
+import com.stockflow.fulfillment.internal.controller.dto.LoadEstimateOrderState;
 import com.stockflow.fulfillment.internal.controller.dto.LoadEstimateRequest;
 import com.stockflow.fulfillment.internal.controller.dto.LoadEstimateResponse;
 import com.stockflow.fulfillment.internal.controller.dto.TrialLoadEstimateRequest;
@@ -25,6 +26,14 @@ class LoadEstimateWebMapper {
         return new LoadEstimateResponse(v.id(), v.sourceType().name(), v.sourceId(), v.warehouseId(), v.status(),
                 v.selectionMode().name(), v.vehicleTypeIds(), v.lines(), v.missing(), v.incomplete(), v.warnings(), v.vehicles(),
                 v.unplaced(), v.meta(), v.createdAt(), v.createdBy());
+    }
+
+    LoadEstimateOrderState toResponse(LoadEstimates.OrderEstimateState s) {
+        LoadEstimates.StaleEstimate stale = s.stale();
+        return new LoadEstimateOrderState(s.orderId(), s.shippingWarehouseId(),
+                s.current() == null ? null : toResponse(s.current()),
+                stale == null ? null : new LoadEstimateOrderState.StaleEstimate(stale.estimateId(), stale.warehouseId(),
+                        stale.warehouseCode(), stale.warehouseName(), stale.createdAt(), stale.createdBy()));
     }
 
     LoadEstimates.TrialEstimate toCommand(TrialLoadEstimateRequest r) {

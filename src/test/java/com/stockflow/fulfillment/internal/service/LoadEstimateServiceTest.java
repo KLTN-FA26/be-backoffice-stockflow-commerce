@@ -16,11 +16,13 @@ import com.stockflow.inventory.api.PackagingRequest;
 import com.stockflow.inventory.api.PackagingSpec;
 import com.stockflow.inventory.api.PackagingSpecResolver;
 import com.stockflow.inventory.api.RuleLevel;
+import com.stockflow.order.api.OrderHoldState;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderSummary;
 import com.stockflow.support.WithCurrentUser;
 import com.stockflow.warehouse.api.WarehouseService;
+import com.stockflow.warehouse.api.WarehouseView;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -42,15 +44,18 @@ import static com.stockflow.fulfillment.internal.service.FulfillmentFixtures.ref
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
  * Load estimates (kltn-docs 09 §4.2 and the design's LP2 rules): an estimate is read, planned outside any transaction
  * and stored under the order's lock, refused when the order changed meanwhile; a line without a size or weight blocks
- * only itself, and all lines blocked is a 422 naming the items to complete.
+ * only itself, and all lines blocked is a 422 naming the items to complete. An estimate belongs to the order's shipping
+ * warehouse (role screens W-3..W-6): read, stored and superseded against it.
  */
 class LoadEstimateServiceTest {
 
@@ -63,7 +68,7 @@ class LoadEstimateServiceTest {
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final LoadEstimateService service = new LoadEstimateService(estimates, vehicleTypes, orders,
-            packaging, inventory, json, transactions, Duration.ofSeconds(2), Duration.ofSeconds(12));
+            packaging, inventory, warehouses, json, transactions, Duration.ofSeconds(2), Duration.ofSeconds(12));
 
     private final UUID orderId = UUID.randomUUID();
     private final UUID lineId = UUID.randomUUID();
@@ -80,6 +85,7 @@ class LoadEstimateServiceTest {
         when(vehicleTypes.findById(truckId)).thenReturn(Optional.of(truck));
         when(orders.findById(orderId)).thenReturn(Optional.of(order(OrderStatus.READY_TO_FULFILL, WAREHOUSE, 10, 0, 0)));
         when(orders.lockedStatus(orderId)).thenReturn(Optional.of(OrderStatus.READY_TO_FULFILL));
+        when(orders.shippingWarehouseId(orderId)).thenReturn(Optional.of(WAREHOUSE));
         when(packaging.resolveAll(any())).thenAnswer(call -> {
             List<PackagingRequest> asked = call.getArgument(0);
             return asked.stream().map(r -> resolved(r.sku().code(), r.quantity(), 600, 400, 300, "2.5")).toList();
@@ -122,10 +128,12 @@ class LoadEstimateServiceTest {
     @Test
     @DisplayName("a solver budget that is not positive is refused at start-up")
     void budgetMustBePositive() {
-        assertThatThrownBy(() -> new LoadEstimateService(estimates, vehicleTypes, orders, packaging, inventory, json,
-                transactions, Duration.ZERO, Duration.ofSeconds(12))).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new LoadEstimateService(estimates, vehicleTypes, orders, packaging, inventory, json,
-                transactions, null, Duration.ofSeconds(12))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new LoadEstimateService(estimates, vehicleTypes, orders, packaging, inventory,
+                warehouses, json, transactions, Duration.ZERO, Duration.ofSeconds(12)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new LoadEstimateService(estimates, vehicleTypes, orders, packaging, inventory,
+                warehouses, json, transactions, null, Duration.ofSeconds(12)))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Nested
@@ -240,6 +248,7 @@ class LoadEstimateServiceTest {
         void confirmedOrderNeedsAWarehouse() {
             when(orders.findById(orderId)).thenReturn(Optional.of(order(OrderStatus.CONFIRMED, null, 10, 0, 0)));
             when(orders.lockedStatus(orderId)).thenReturn(Optional.of(OrderStatus.CONFIRMED));
+            when(orders.shippingWarehouseId(orderId)).thenReturn(Optional.empty());
             var source = List.of(new LoadEstimates.Source(LoadEstimates.SourceType.ORDER, orderId));
 
             assertThat(refusal(() -> service.create(new LoadEstimates.CreateEstimate(source, null, List.of(truckId),
@@ -431,6 +440,24 @@ class LoadEstimateServiceTest {
         }
 
         @Test
+        @DisplayName("B2: a CONFIRMED order whose shipping warehouse Sales changed while it was planned is refused "
+                + "under its row lock and nothing is saved: no CURRENT estimate of the old warehouse")
+        void shippingWarehouseChangedMeanwhile() {
+            when(orders.findById(orderId)).thenReturn(Optional.of(order(OrderStatus.CONFIRMED, null, 10, 0, 0)));
+            when(orders.lockedStatus(orderId)).thenReturn(Optional.of(OrderStatus.CONFIRMED));
+            // Read while planning: WAREHOUSE; read again under the order's lock: the warehouse Sales changed it to.
+            when(orders.shippingWarehouseId(orderId)).thenReturn(Optional.of(WAREHOUSE),
+                    Optional.of(OTHER_WAREHOUSE));
+
+            var thrown = refusal(() -> service.create(create()));
+
+            assertThat(thrown.errorCode()).isEqualTo(ErrorCode.LOAD_ESTIMATE_SOURCE_NOT_ELIGIBLE);
+            assertThat(thrown.getMessage()).contains("shipping warehouse changed");
+            verify(estimates, never()).saveAndFlush(any());
+            verify(estimates, never()).saveAllAndFlush(any());
+        }
+
+        @Test
         @DisplayName("a carton too big for every vehicle is unplaced, not an error")
         void oversizeCartonIsUnplaced() {
             org.mockito.Mockito.doReturn(List.of(resolved("CUP-12OZ", 10, 9000, 400, 300, "2.5"))).when(packaging).resolveAll(any());
@@ -466,6 +493,104 @@ class LoadEstimateServiceTest {
                     assertThat(refusal(() -> service.get(row.getId())).errorCode()).isEqualTo(ErrorCode.OUT_OF_DATA_SCOPE));
         }
 
+        private LoadEstimateJpaEntity rowAt(UUID warehouse) {
+            return new LoadEstimateJpaEntity(UUID.randomUUID(), "ORDER", orderId, warehouse,
+                    json.valueToTree(List.of(truckId)), "SINGLE_TYPE", json.createArrayNode(), json.createObjectNode(),
+                    json.createArrayNode(), json.createArrayNode());
+        }
+
+        @Test
+        @DisplayName("W-4: a CURRENT estimate of another warehouse is no current estimate (404), and the scope is the "
+                + "order's shipping warehouse: its manager is told 'none', the old warehouse's manager is refused")
+        void currentIsOfTheShippingWarehouse() {
+            LoadEstimateJpaEntity old = rowAt(OTHER_WAREHOUSE);
+            when(estimates.findBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT")).thenReturn(Optional.of(old));
+
+            assertThat(refusal(() -> service.current(LoadEstimates.SourceType.ORDER, orderId)).errorCode())
+                    .isEqualTo(ErrorCode.LOAD_ESTIMATE_NOT_FOUND);
+            WithCurrentUser.run(FulfillmentFixtures.userOf(WAREHOUSE), DataScope.WAREHOUSE, () ->
+                    assertThat(refusal(() -> service.current(LoadEstimates.SourceType.ORDER, orderId)).errorCode())
+                            .isEqualTo(ErrorCode.LOAD_ESTIMATE_NOT_FOUND));
+            WithCurrentUser.run(FulfillmentFixtures.userOf(OTHER_WAREHOUSE), DataScope.WAREHOUSE, () ->
+                    assertThat(refusal(() -> service.current(LoadEstimates.SourceType.ORDER, orderId)).errorCode())
+                            .isEqualTo(ErrorCode.OUT_OF_DATA_SCOPE));
+
+            when(orders.shippingWarehouseId(orderId)).thenReturn(Optional.empty());
+            assertThat(refusal(() -> service.current(LoadEstimates.SourceType.ORDER, orderId)).errorCode())
+                    .as("an unknown order, or one with no shipping warehouse, has none")
+                    .isEqualTo(ErrorCode.LOAD_ESTIMATE_NOT_FOUND);
+        }
+
+        @Test
+        @DisplayName("W-5: the order state names the current estimate of the shipping warehouse, else the newest "
+                + "estimate of another one as stale, with that warehouse's code and name and no figures")
+        void orderState() {
+            when(estimates.findBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT")).thenReturn(Optional.empty());
+            when(estimates.findFirstBySourceTypeAndSourceIdOrderByCreatedAtDescIdDesc("ORDER", orderId))
+                    .thenReturn(Optional.empty());
+            var none = service.orderState(orderId);
+            assertThat(none.shippingWarehouseId()).isEqualTo(WAREHOUSE);
+            assertThat(none.current()).isNull();
+            assertThat(none.stale()).isNull();
+
+            LoadEstimateJpaEntity old = rowAt(OTHER_WAREHOUSE);
+            old.supersede();
+            when(estimates.findFirstBySourceTypeAndSourceIdOrderByCreatedAtDescIdDesc("ORDER", orderId))
+                    .thenReturn(Optional.of(old));
+            when(warehouses.findWarehouse(OTHER_WAREHOUSE)).thenReturn(Optional.of(new WarehouseView(OTHER_WAREHOUSE,
+                    "HN", "North warehouse", "somewhere", true)));
+            var stale = service.orderState(orderId);
+            assertThat(stale.current()).isNull();
+            assertThat(stale.stale()).isEqualTo(new LoadEstimates.StaleEstimate(old.getId(), OTHER_WAREHOUSE, "HN",
+                    "North warehouse", old.getCreatedAt(), old.getCreatedBy()));
+
+            LoadEstimateJpaEntity mine = rowAt(WAREHOUSE);
+            mine.supersede();
+            when(estimates.findFirstBySourceTypeAndSourceIdOrderByCreatedAtDescIdDesc("ORDER", orderId))
+                    .thenReturn(Optional.of(mine));
+            assertThat(service.orderState(orderId).stale()).as("the newest is of the shipping warehouse: nothing "
+                    + "stale to name").isNull();
+
+            LoadEstimateJpaEntity current = rowAt(WAREHOUSE);
+            when(estimates.findBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT"))
+                    .thenReturn(Optional.of(current));
+            var withCurrent = service.orderState(orderId);
+            assertThat(withCurrent.current().id()).isEqualTo(current.getId());
+            assertThat(withCurrent.stale()).isNull();
+        }
+
+        @Test
+        @DisplayName("W-5: an unknown order is NOT_FOUND, one with no shipping warehouse "
+                + "LOAD_ESTIMATE_WAREHOUSE_NOT_CHOSEN, one shipping from another warehouse than the caller's "
+                + "OUT_OF_DATA_SCOPE")
+        void orderStateRefusals() {
+            WithCurrentUser.run(FulfillmentFixtures.userOf(OTHER_WAREHOUSE), DataScope.WAREHOUSE, () ->
+                    assertThat(refusal(() -> service.orderState(orderId)).errorCode())
+                            .isEqualTo(ErrorCode.OUT_OF_DATA_SCOPE));
+
+            when(orders.shippingWarehouseId(orderId)).thenReturn(Optional.empty());
+            when(orders.holdStates(List.of(orderId))).thenReturn(List.of(new OrderHoldState(orderId,
+                    OrderStatus.CONFIRMED, null)));
+            assertThat(refusal(() -> service.orderState(orderId)).errorCode())
+                    .isEqualTo(ErrorCode.LOAD_ESTIMATE_WAREHOUSE_NOT_CHOSEN);
+
+            when(orders.holdStates(List.of(orderId))).thenReturn(List.of());
+            assertThatThrownBy(() -> service.orderState(orderId)).isInstanceOf(NotFoundException.class);
+        }
+
+        @Test
+        @DisplayName("currentOfOrders reads every order's CURRENT row in one statement, and nothing for no order")
+        void currentOfOrders() {
+            LoadEstimateJpaEntity row = rowAt(OTHER_WAREHOUSE);
+            when(estimates.findAllBySourceTypeAndSourceIdInAndStatus("ORDER", java.util.Set.of(orderId), "CURRENT"))
+                    .thenReturn(List.of(row));
+
+            assertThat(service.currentOfOrders(List.of(orderId))).containsOnlyKeys(orderId)
+                    .allSatisfy((id, view) -> assertThat(view.warehouseId()).as("no scope, no warehouse filter: "
+                            + "the caller keeps its own warehouse's").isEqualTo(OTHER_WAREHOUSE));
+            assertThat(service.currentOfOrders(List.of())).isEmpty();
+        }
+
         @Test
         @DisplayName("the current estimate needs its source type and id, and exists")
         void current() {
@@ -481,6 +606,68 @@ class LoadEstimateServiceTest {
             LoadEstimateJpaEntity row = row();
             when(estimates.findBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT")).thenReturn(Optional.of(row));
             assertThat(service.current(LoadEstimates.SourceType.ORDER, orderId).id()).isEqualTo(row.getId());
+        }
+    }
+
+    @Nested
+    @DisplayName("a change of shipping warehouse (W-3)")
+    class WarehouseChange {
+
+        private LoadEstimateJpaEntity currentAt(UUID warehouse) {
+            return new LoadEstimateJpaEntity(UUID.randomUUID(), "ORDER", orderId, warehouse, json.createArrayNode(),
+                    "SINGLE_TYPE", json.createArrayNode(), json.createObjectNode(), json.createArrayNode(),
+                    json.createArrayNode());
+        }
+
+        @Test
+        @DisplayName("the source's advisory lock first, then every CURRENT estimate of another warehouse superseded")
+        void supersedesUnderTheSourceLock() {
+            LoadEstimateJpaEntity old = currentAt(OTHER_WAREHOUSE);
+            when(estimates.findAllBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT")).thenReturn(List.of(old));
+
+            assertThat(service.supersedeAwayFrom(orderId, WAREHOUSE)).isEqualTo(1);
+
+            assertThat(old.getStatus()).isEqualTo("SUPERSEDED");
+            var order = inOrder(estimates);
+            order.verify(estimates).lockSource("ORDER:" + orderId);
+            order.verify(estimates).findAllBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT");
+            order.verify(estimates).saveAll(List.of(old));
+        }
+
+        @Test
+        @DisplayName("an estimate already of the new warehouse is never superseded; a repeated event finds nothing")
+        void sparesTheNewWarehouse() {
+            LoadEstimateJpaEntity fresh = currentAt(WAREHOUSE);
+            when(estimates.findAllBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT")).thenReturn(List.of(fresh));
+
+            assertThat(service.supersedeAwayFrom(orderId, WAREHOUSE)).isZero();
+            assertThat(service.supersedeAwayFrom(orderId, WAREHOUSE)).isZero();
+
+            assertThat(fresh.getStatus()).isEqualTo("CURRENT");
+        }
+
+        @Test
+        @DisplayName("an event handled after the order moved back: the estimate of the warehouse it ships from now is "
+                + "spared too; that later change's own event supersedes the rest")
+        void sparesTheWarehouseItShipsFromNow() {
+            UUID third = UUID.randomUUID();
+            LoadEstimateJpaEntity now = currentAt(OTHER_WAREHOUSE);
+            when(orders.shippingWarehouseId(orderId)).thenReturn(Optional.of(OTHER_WAREHOUSE));
+            when(estimates.findAllBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT")).thenReturn(List.of(now));
+
+            assertThat(service.supersedeAwayFrom(orderId, third)).isZero();
+            assertThat(now.getStatus()).isEqualTo("CURRENT");
+        }
+
+        @Test
+        @DisplayName("nothing about the warehouse change reads the order's lock or the planner")
+        void touchesNothingElse() {
+            when(estimates.findAllBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT")).thenReturn(List.of());
+
+            service.supersedeAwayFrom(orderId, WAREHOUSE);
+
+            verify(orders, never()).lockedStatus(any());
+            verifyNoInteractions(packaging, vehicleTypes, inventory);
         }
     }
 

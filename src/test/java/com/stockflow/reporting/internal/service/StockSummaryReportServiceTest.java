@@ -1,10 +1,15 @@
 package com.stockflow.reporting.internal.service;
 
+import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.i18n.Messages;
+import com.stockflow.common.security.CurrentUser;
+import com.stockflow.common.security.DataScope;
+import com.stockflow.common.security.Role;
 import com.stockflow.customer.api.CustomerSummaries;
 import com.stockflow.customer.api.CustomerSummary;
+import com.stockflow.inventory.api.StockLedgerLines;
 import com.stockflow.inventory.api.StockLedgerTotals;
 import com.stockflow.inventory.api.StockMovementTotals;
 import com.stockflow.inventory.api.UomConversion;
@@ -12,6 +17,7 @@ import com.stockflow.inventory.api.UomConversionService;
 import com.stockflow.product.api.CustomerSku;
 import com.stockflow.product.api.CustomerSkus;
 import com.stockflow.reporting.internal.domain.StockSummaryLine;
+import com.stockflow.support.WithCurrentUser;
 import com.stockflow.warehouse.api.WarehouseService;
 import com.stockflow.warehouse.api.WarehouseView;
 import org.apache.poi.ss.usermodel.Row;
@@ -37,13 +43,17 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -61,6 +71,7 @@ class StockSummaryReportServiceTest {
     private final Map<UUID, CustomerSummary> customers = new HashMap<>();
     private CustomerSkus customerSkus;
     private WarehouseService warehouses;
+    private final StockLedgerLines ledgerLines = mock(StockLedgerLines.class);
     private StockSummaryReportService service;
 
     @BeforeEach
@@ -95,7 +106,7 @@ class StockSummaryReportServiceTest {
         customers.put(OWNER, new CustomerSummary(OWNER, null, "Công ty Ly Giấy", "a@example.com", null, "0312345678",
                 null, "ACTIVE", 0, Instant.EPOCH));
         CustomerSummaries summaries = ids -> pick(customers, ids);
-        service = new StockSummaryReportService(ledger, units, customerSkus, summaries, warehouses,
+        service = new StockSummaryReportService(ledger, ledgerLines, units, customerSkus, summaries, warehouses,
                 new Messages(source), CLOCK);
 
         totals.add(new StockMovementTotals("HCM", "CUP-A", 100, 500, 50, 50, 300, 0, 50, 0, 0, 350));
@@ -132,6 +143,41 @@ class StockSummaryReportServiceTest {
     private static StockSummaryReportService.Filter filter(UUID warehouse, UUID customer, String sku,
                                                            boolean includeZero) {
         return new StockSummaryReportService.Filter(null, null, warehouse, customer, sku, includeZero);
+    }
+
+    @Test
+    @DisplayName("R-1: a row's lines are read over the summary's days (the last 30 by default), for its warehouse and "
+            + "its SKU as the summary names it")
+    void linesOfARow() {
+        PageResponse<StockLedgerLines.Line> page = PageResponse.of(List.of(), 0, 20, 0);
+        when(ledgerLines.lines(HCM, "CUP-A", LocalDate.of(2026, 10, 17), LocalDate.of(2026, 11, 15), 0, 20))
+                .thenReturn(page);
+
+        assertThat(service.lines(HCM, " cup-a ", null, null, 0, 20)).isSameAs(page);
+    }
+
+    @Test
+    @DisplayName("R-1: the lines are refused as the summary is - a warehouse not the caller's (403), more than 366 days "
+            + "(400) - and need the row's warehouse and SKU; a page of more than 100 lines is refused, not cut")
+    void linesRefusals() {
+        CurrentUser elsewhere = new CurrentUser(UUID.randomUUID(), "kho", Set.of(Role.WAREHOUSE_MANAGER), Set.of(),
+                DataScope.WAREHOUSE, Set.of("DN"), Set.of(UUID.randomUUID()));
+        assertThat(code(catchThrowable(() -> WithCurrentUser.call(elsewhere, DataScope.WAREHOUSE,
+                () -> service.lines(HCM, "CUP-A", null, null, 0, 20))))).isEqualTo(ErrorCode.OUT_OF_DATA_SCOPE);
+        assertThat(code(catchThrowable(() -> service.lines(HCM, "CUP-A", LocalDate.of(2025, 1, 1),
+                LocalDate.of(2026, 11, 15), 0, 20)))).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(code(catchThrowable(() -> service.lines(null, "CUP-A", null, null, 0, 20))))
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(code(catchThrowable(() -> service.lines(HCM, " ", null, null, 0, 20))))
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(code(catchThrowable(() -> service.lines(HCM, "CUP-A", null, null, 0, 101))))
+                .isEqualTo(ErrorCode.UNSUPPORTED_PARAMETER);
+        verify(ledgerLines, never()).lines(any(), any(), any(), any(), anyInt(), anyInt());
+    }
+
+    private static ErrorCode code(Throwable thrown) {
+        assertThat(thrown).isInstanceOf(BusinessException.class);
+        return ((BusinessException) thrown).errorCode();
     }
 
     @Test

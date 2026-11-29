@@ -1,5 +1,6 @@
 package com.stockflow.reporting.internal.service;
 
+import com.stockflow.common.api.FieldError;
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.audit.AuditAction;
 import com.stockflow.common.audit.Auditable;
@@ -18,6 +19,7 @@ import com.stockflow.common.persistence.SortWhitelist;
 import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.customer.api.CustomerSummaries;
 import com.stockflow.customer.api.CustomerSummary;
+import com.stockflow.inventory.api.StockLedgerLines;
 import com.stockflow.inventory.api.StockLedgerTotals;
 import com.stockflow.inventory.api.StockMovementTotals;
 import com.stockflow.inventory.api.UomConversion;
@@ -63,6 +65,11 @@ import java.util.function.ToLongFunction;
  * <p>The period is business days (Asia/Ho_Chi_Minh), at most {@value ReportPeriod#MAX_DAYS} of them, the last 30 by
  * default ({@link ReportPeriod}). A caller limited to warehouses sees only theirs: a warehouse named outside them is a
  * 403, and without one the ledger read is cut down to theirs ({@code WarehouseScope}).</p>
+ *
+ * <p>A row drills down to its ledger lines ({@link #lines}, role screens R-1), read from {@link StockLedgerLines},
+ * which classifies a line exactly as the totals do: the lines of a row add up to its columns. The drill-down is the
+ * report's own read, under the report's permission, rather than the stock history ({@code /inventory/movements}),
+ * which the Sales Manager and the accountant who read the report do not hold.</p>
  */
 @Service
 @Transactional(readOnly = true)
@@ -85,7 +92,11 @@ public class StockSummaryReportService {
     public record StockSummary(LocalDate from, LocalDate to, PageResponse<StockSummaryLine> rows) {
     }
 
+    /** The largest page of ledger lines: a drawer beside the summary, not an export. */
+    static final int MAX_LINES_PAGE = 100;
+
     private final StockLedgerTotals ledger;
+    private final StockLedgerLines ledgerLines;
     private final UomConversionService units;
     private final CustomerSkus customerSkus;
     private final CustomerSummaries customers;
@@ -93,10 +104,11 @@ public class StockSummaryReportService {
     private final Messages messages;
     private final Clock clock;
 
-    StockSummaryReportService(StockLedgerTotals ledger, UomConversionService units, CustomerSkus customerSkus,
-                              CustomerSummaries customers, WarehouseService warehouses, Messages messages,
-                              Clock clock) {
+    StockSummaryReportService(StockLedgerTotals ledger, StockLedgerLines ledgerLines, UomConversionService units,
+                              CustomerSkus customerSkus, CustomerSummaries customers, WarehouseService warehouses,
+                              Messages messages, Clock clock) {
         this.ledger = ledger;
+        this.ledgerLines = ledgerLines;
         this.units = units;
         this.customerSkus = customerSkus;
         this.customers = customers;
@@ -119,6 +131,32 @@ public class StockSummaryReportService {
         int to = Math.min(from + pageable.getPageSize(), lines.size());
         return new StockSummary(report.period().from(), report.period().to(),
                 PageResponse.of(lines.subList(from, to), page, size, lines.size()));
+    }
+
+    /**
+     * The ledger lines of one row - one SKU in one warehouse - over the summary's period (same defaults, same limit),
+     * oldest first, each with the column it counts into.
+     *
+     * @throws BusinessException {@code VALIDATION_FAILED} for a missing warehouse or SKU, or a period over 366 days or
+     *                           inverted; {@code UNSUPPORTED_PARAMETER} for a bad page, or a size over
+     *                           {@value #MAX_LINES_PAGE}; {@code OUT_OF_DATA_SCOPE} for a warehouse not the caller's;
+     *                           {@code WAREHOUSE_NOT_FOUND}
+     */
+    public PageResponse<StockLedgerLines.Line> lines(UUID warehouseId, String sku, LocalDate from, LocalDate to,
+                                                     int page, int size) {
+        if (warehouseId == null || sku == null || sku.isBlank()) {
+            String field = warehouseId == null ? "warehouseId" : "sku";
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A row is one SKU in one warehouse: '" + field
+                    + "' is required", List.of(new FieldError(field, "is required", "NotNull")));
+        }
+        if (size > MAX_LINES_PAGE) {
+            throw new BusinessException(ErrorCode.UNSUPPORTED_PARAMETER,
+                    "Page size must not exceed %d, got %d".formatted(MAX_LINES_PAGE, size));
+        }
+        ReportPeriod period = ReportPeriod.of(from, to, BusinessCalendar.date(clock.instant()));
+        WarehouseScope.requireWarehouse(warehouseId);
+        return ledgerLines.lines(warehouseId, sku.strip().toUpperCase(Locale.ROOT), period.from(), period.to(), page,
+                size);
     }
 
     /**
