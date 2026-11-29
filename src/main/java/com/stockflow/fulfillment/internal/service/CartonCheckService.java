@@ -113,6 +113,7 @@ class CartonCheckService implements CartonChecks {
     /** A removed carton's line, for its hold; the hold then leaves its delivery batch (08 §4.2 step 4). */
     private final com.stockflow.fulfillment.internal.repository.PickLineJpaRepository pickLines;
     private final com.stockflow.order.api.OrderReservations orderReservations;
+    private final com.stockflow.order.api.CartonRemovals cartonRemovals;
     /** Holds the order for a removed carton, as a short pick report does. */
     private final PickLists pickLists;
     private final ForeignCartonReports foreignCartons;
@@ -127,8 +128,10 @@ class CartonCheckService implements CartonChecks {
                        LoadPlanReleases loadPlans, PlanVehicles planVehicles, LabelledCartons labelledCartons,
                        com.stockflow.fulfillment.internal.repository.PickLineJpaRepository pickLines,
                        com.stockflow.order.api.OrderReservations orderReservations, PickLists pickLists,
-                       ForeignCartonReports foreignCartons, PaymentDueReports paymentDueReports) {
+                       ForeignCartonReports foreignCartons, PaymentDueReports paymentDueReports,
+                       com.stockflow.order.api.CartonRemovals cartonRemovals) {
         this.paymentDueReports = paymentDueReports;
+        this.cartonRemovals = cartonRemovals;
         this.pickLists = pickLists;
         this.foreignCartons = foreignCartons;
         this.labelledCartons = labelledCartons;
@@ -174,7 +177,8 @@ class CartonCheckService implements CartonChecks {
         });
         // Oldest pick first: its cartons have waited longest at the dispatch area. Orders live in another module, so
         // the candidates - picked, not completed, in the caller's warehouses: a bounded working set - are read whole,
-        // asked about in one call, and paged here; an order on hold or out of reach is left out.
+        // asked about in one call, and paged here; an order out of reach is left out, one on hold is shown with its
+        // reason (WF4-K2: the queue never hides it, only labelling and completing are refused).
         List<PickJpaEntity> candidates = picks.findAll(Specification.allOf(filters),
                 PageRequest.of(0, QUEUE_WORKING_SET, Sort.by(Sort.Direction.ASC, "pickedAt", "id"))).getContent();
         Map<UUID, OrderHoldState> states = orders.holdStates(candidates.stream().map(PickJpaEntity::getOrderId)
@@ -186,6 +190,7 @@ class CartonCheckService implements CartonChecks {
                 .filter(pick -> states.get(pick.getOrderId()) != null
                         && (workable(states.get(pick.getOrderId()).status(),
                                 states.get(pick.getOrderId()).allowPartialShipment())
+                        || states.get(pick.getOrderId()).status() == OrderStatus.ON_HOLD
                         || replacing.contains(pick.getId())))
                 .toList();
         var pageable = Pages.of(page, size, Sort.by(Sort.Direction.ASC, "pickedAt", "id"));
@@ -207,15 +212,20 @@ class CartonCheckService implements CartonChecks {
         found.getContent().forEach(pick -> people.add(pick.getAssignedUserId()));
         packByPick.values().forEach(pack -> people.add(pack.getStartedBy()));
         Map<UUID, String> names = identities.displayNames(people.stream().filter(Objects::nonNull).distinct().toList());
+        Map<UUID, com.stockflow.warehouse.api.WarehouseView> warehouseById = warehouses.findWarehouses(
+                found.getContent().stream().map(PickJpaEntity::getWarehouseId).collect(Collectors.toSet()));
         return Pages.toResponse(found, pick -> {
             PackJpaEntity pack = packByPick.get(pick.getId());
+            var warehouse = warehouseById.get(pick.getWarehouseId());
             List<PackageJpaEntity> cartons = cartonsByPack.getOrDefault(pack.getId(), List.of());
             return new QueueRow(pick.getId(), pick.getOrderId(), pick.getOrderNumber(), pick.getWarehouseId(),
                     pack.getStatus().name(), pick.getPickedAt(), names.get(pick.getAssignedUserId()),
                     pack.getStartedBy(), names.get(pack.getStartedBy()), pack.getStartedAt(), cartons.size(),
                     (int) cartons.stream().filter(c -> c.getStatus() != PackageStatus.TO_CHECK).count(),
                     (int) cartons.stream().filter(c -> c.getStatus() == PackageStatus.LABELED).count(),
-                    shipmentsByPack.getOrDefault(pack.getId(), 0L).intValue());
+                    shipmentsByPack.getOrDefault(pack.getId(), 0L).intValue(), pick.getTaskNumber(),
+                    warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),
+                    replacing.contains(pick.getId()) ? null : holdReasonOf(states.get(pick.getOrderId())));
         });
     }
 
@@ -224,7 +234,7 @@ class CartonCheckService implements CartonChecks {
     @Override
     public Session start(UUID taskId, CurrentUser actor) {
         Context ctx = forWork(taskId);
-        requireWorkable(ctx);
+        requireWorkableOrHeld(ctx);
         CartonCheck check = load(ctx);
         if (check.start(actor.userId(), isManager(actor), clock.instant())) {
             log.info("Check of order {} started by {}", ctx.pick().getOrderNumber(), actor.userId());
@@ -246,7 +256,7 @@ class CartonCheckService implements CartonChecks {
     @Override
     public Session check(UUID taskId, String lpn, CurrentUser actor) {
         Context ctx = forWork(taskId);
-        requireWorkable(ctx);
+        requireWorkableOrHeld(ctx);
         CartonCheck check = load(ctx);
         check.requireWorkable(actor.userId(), isManager(actor));
         CartonCheck.Scan scan;
@@ -269,7 +279,7 @@ class CartonCheckService implements CartonChecks {
     @Override
     public Session label(UUID taskId, List<String> lpns, CurrentUser actor) {
         Context ctx = forWork(taskId);
-        requireWorkable(ctx);
+        requireNotHeld(ctx);
         CartonCheck check = load(ctx);
         check.requireWorkable(actor.userId(), isManager(actor));
         List<CartonCheck.Carton> labeled = check.label(lpns, specs(check.cartons()), measures.divisor(),
@@ -293,7 +303,7 @@ class CartonCheckService implements CartonChecks {
         CartonCheck check = load(ctx);
         check.requireReprintable(actor.userId(), isManager(actor));
         CartonCheck.Carton carton = check.carton(lpn).orElse(null);
-        CartonCheck.Spec spec = carton == null ? null : specs(List.of(carton)).get(carton.sku());
+        CartonCheck.Spec spec = carton == null ? null : specs(List.of(carton)).get(carton.lpn());
         boolean planned = carton != null && carton.stored() && measures.planned(carton.id());
         CartonCheck.Carton reprinted = check.reprint(lpn, spec, measures.divisor(), planned, fromVersion);
         store.save(check, ctx.pack());
@@ -315,6 +325,12 @@ class CartonCheckService implements CartonChecks {
         pickLines.findById(removed.pickLineId()).map(line -> line.getReservationId()).ifPresent(hold ->
                 orderReservations.cartonRemoved(ctx.order().orderId(), hold));
         if (!removedBefore) {
+            // WF4-F2C (owner 2026-11-28): the order's history says the carton left, whether or not the order is held
+            // below - it goes on as a partial shipment when Sales allowed one already (the carton's own record keeps
+            // the note and who). Idempotent per package, like the hold below.
+            cartonRemovals.record(ctx.order().orderId(), removed.id(), removed.lpn(),
+                    removed.removalReason() == null ? "DAMAGED" : removed.removalReason().name(), note,
+                    partialShipmentAllowed(ctx.order()), actor.userId(), clock.instant());
             // 07 §4.4 step 9, as a short pick report: the order stops (INVENTORY) at once, whatever stock there is. A
             // reallocation that finds stock resumes it; one that does not keeps it (WF4-BE3-HOLD). Only a removal
             // that happens now: a repeated request must not hold an order whose hold was resolved since.
@@ -403,7 +419,7 @@ class CartonCheckService implements CartonChecks {
                     paymentDue(ctx.order()));
         }
         check.requireWorkable(actor.userId(), isManager(actor));
-        requireWorkable(ctx);
+        requireNotHeld(ctx);
         Map<UUID, Integer> wanted = new LinkedHashMap<>();
         Map<UUID, String> skus = new HashMap<>();
         Map<UUID, Integer> closed = closedUnits(ctx.order());
@@ -617,6 +633,38 @@ class CartonCheckService implements CartonChecks {
     }
 
     /**
+     * Start and scan (WF4-K2, owner decision P5, 2026-11-25: "always easy to operate, don't block stubbornly"): neither
+     * locks the delivery address, so a held order - any reason - is worked as before; any other status the station does
+     * not work in is refused as ever.
+     */
+    private void requireWorkableOrHeld(Context ctx) {
+        if (ctx.order().status() != OrderStatus.ON_HOLD) {
+            requireWorkable(ctx);
+        }
+    }
+
+    /**
+     * Label and complete: refused while the order is on hold (08 BR-04: the first label locks the address an ADDRESS hold
+     * is put on to correct), with {@code PACK_ORDER_ON_HOLD} naming the reason, until Sales resolves the hold - except
+     * for the check reopened for the replacement cartons of a cancelled shipment ({@link #requireWorkable(Context)}).
+     */
+    private void requireNotHeld(Context ctx) {
+        if (ctx.order().status() == OrderStatus.ON_HOLD && !reopenedForReplacement(ctx)) {
+            HoldReason reason = ctx.order().lifecycle() == null ? null : ctx.order().lifecycle().holdReason();
+            throw new BusinessException(ErrorCode.PACK_ORDER_ON_HOLD, ("Order %s is on hold (%s); Sales must resolve the "
+                    + "hold before its cartons are labelled or the check is completed").formatted(
+                    ctx.order().orderNumber(), reason), java.util.List.of(),
+                    reason == null ? java.util.Map.of() : java.util.Map.of("holdReason", reason.name()));
+        }
+        requireWorkable(ctx);
+    }
+
+    private boolean reopenedForReplacement(Context ctx) {
+        HoldReason reason = ctx.order().lifecycle() == null ? null : ctx.order().lifecycle().holdReason();
+        return replacementStatus(ctx.order().status(), reason) && !replacingPicks(List.of(ctx.pick().getId())).isEmpty();
+    }
+
+    /**
      * {@link #requireWorkable(OrderSummary)}, with the one exception of RTM-RTDCANCEL (owner decision 2026-11-19; 09
      * §5.1 steps 1-5, 08 §5.1, 07 §4.3 step 7): the check reopened for the replacement cartons of a shipment the
      * warehouse manager cancelled before dispatch is worked while the order waits on the shortage hold that
@@ -625,9 +673,7 @@ class CartonCheckService implements CartonChecks {
      * any other session, is refused as before.
      */
     private void requireWorkable(Context ctx) {
-        HoldReason reason = ctx.order().lifecycle() == null ? null : ctx.order().lifecycle().holdReason();
-        if (replacementStatus(ctx.order().status(), reason)
-                && !replacingPicks(List.of(ctx.pick().getId())).isEmpty()) {
+        if (reopenedForReplacement(ctx)) {
             return;
         }
         requireWorkable(ctx.order());
@@ -662,6 +708,10 @@ class CartonCheckService implements CartonChecks {
      * 08 §4.1 step 1: "Đơn còn Awaiting Stock chỉ hiện khi Sale đã cho phép giao một phần" - the part held of an order
      * awaiting stock is checked only to go first (17 §4.5 step 18).
      */
+    private static boolean partialShipmentAllowed(OrderSummary order) {
+        return order.lifecycle() != null && order.lifecycle().allowPartialShipment();
+    }
+
     private static boolean workable(OrderStatus status, boolean partialShipmentAllowed) {
         return WORKABLE.contains(status) || status == OrderStatus.AWAITING_STOCK && partialShipmentAllowed;
     }
@@ -675,9 +725,9 @@ class CartonCheckService implements CartonChecks {
         }
     }
 
-    /** The carton spec of each SKU of these cartons ({@link CartonMeasures#specs}). */
+    /** The carton spec of each of these cartons, by LPN: the carton each was received in ({@link CartonMeasures#specs}). */
     private Map<String, CartonCheck.Spec> specs(Collection<CartonCheck.Carton> cartons) {
-        return measures.specs(cartons.stream().map(CartonCheck.Carton::sku).toList());
+        return measures.specs(cartons.stream().map(CartonCheck.Carton::lpn).toList());
     }
 
     /**
@@ -730,7 +780,7 @@ class CartonCheckService implements CartonChecks {
         if (!toLabel.isEmpty()) {
             Map<String, CartonCheck.Spec> specs = specs(toLabel);
             toLabel.forEach(c -> {
-                CartonCheck.Spec spec = specs.get(c.sku());
+                CartonCheck.Spec spec = specs.get(c.lpn());
                 if (spec == null || !spec.measured()) {
                     unmeasured.add(c.sku());
                 }
@@ -746,7 +796,16 @@ class CartonCheckService implements CartonChecks {
         return new Session(ctx.pick().getId(), order.orderId(), order.orderNumber(), ctx.pick().getWarehouseId(),
                 check.status().name(), check.startedBy(), startedByName, check.startedAt(), check.completedAt(), locked,
                 lines, cartons.stream().map(CartonCheckService::cartonView).toList(), made, paymentDue(order),
-                List.copyOf(unmeasured));
+                List.copyOf(unmeasured),
+                // No reason for the check reopened for replacement cartons (RTM-RTDCANCEL): label and complete are open
+                // there although the order waits on the shortage hold, so the station must not read it as a block.
+                order.status() == OrderStatus.ON_HOLD && order.lifecycle() != null
+                        && order.lifecycle().holdReason() != null && !reopenedForReplacement(ctx)
+                        ? order.lifecycle().holdReason().name() : null);
+    }
+
+    private static String holdReasonOf(OrderHoldState state) {
+        return state.status() == OrderStatus.ON_HOLD && state.holdReason() != null ? state.holdReason().name() : null;
     }
 
     private static Carton cartonView(CartonCheck.Carton c) {

@@ -135,6 +135,45 @@ class ReturnReceiptRepositoryAdapter implements ReturnReceiptRepository, ReturnR
     }
 
     @Override
+    public List<ReceiptUnits> unitsOnOtherReceipts(UUID returnRequestId, UUID exceptReceipt) {
+        // The same rows procurement.return_units_received sums - cartons by counted_qty, loose lines by quantity, on
+        // receipts not cancelled - grouped, so the screen and the cap never count a different set.
+        List<?> rows = entityManager.createNativeQuery("""
+                        select g.id, g.status, x.sku, sum(x.units)
+                          from (select c.receipt_id, c.sku, c.counted_qty as units
+                                  from procurement.goods_receipt_return_cartons c
+                                union all
+                                select l.receipt_id, l.sku, l.quantity
+                                  from procurement.goods_receipt_return_loose_lines l) x
+                          join procurement.goods_receipts g on g.id = x.receipt_id
+                         where g.return_request_id = :returnId and g.status <> 'CANCELLED' and g.id <> :except
+                         group by g.id, g.status, x.sku""")
+                .setParameter("returnId", returnRequestId)
+                .setParameter("except", exceptReceipt == null ? new UUID(0L, 0L) : exceptReceipt)
+                .getResultList();
+        return rows.stream().map(row -> {
+            Object[] columns = (Object[]) row;
+            return new ReceiptUnits((UUID) columns[0], GoodsReceiptStatus.valueOf((String) columns[1]),
+                    (String) columns[2], ((Number) columns[3]).longValue());
+        }).toList();
+    }
+
+    @Override
+    public Set<String> lpnsReceivedForShipment(UUID shipmentId, java.time.Instant closedBefore) {
+        return closedBefore == null ? lpnsReceivedForShipment(shipmentId)
+                : new java.util.HashSet<>(jpa.lpnsOnShipmentReceiptsClosedBefore(shipmentId,
+                        GoodsReceiptStatus.CLOSED, closedBefore));
+    }
+
+    @Override
+    public Set<String> lpnsReceivedForReturn(UUID returnRequestId, java.time.Instant closedBefore) {
+        return new java.util.HashSet<>(closedBefore == null
+                ? jpa.lpnsOnReturnRequestReceipts(returnRequestId, GoodsReceiptStatus.CLOSED)
+                : jpa.lpnsOnReturnRequestReceiptsClosedBefore(returnRequestId, GoodsReceiptStatus.CLOSED,
+                        closedBefore));
+    }
+
+    @Override
     public Optional<ReturnReceipt> findDraftForReturnRequest(UUID returnRequestId) {
         return jpa.findByReturnRequestInStatus(returnRequestId, GoodsReceiptStatus.DRAFT).stream().findFirst()
                 .flatMap(this::findById);
@@ -160,6 +199,17 @@ class ReturnReceiptRepositoryAdapter implements ReturnReceiptRepository, ReturnR
         return page.map(e -> new Row(e.getId(), e.getReceiptNumber(), e.getStatus(), e.getWarehouseId(),
                 e.getCustomerOrderId(), e.getReturnShipmentId(), e.getReturnRequestId(), e.getReceivedAt(),
                 e.getReceivedBy(), e.getClosedAt(), counts.getOrDefault(e.getId(), 0)));
+    }
+
+    @Override
+    public List<CartonReceipt> draftsListing(UUID stockPackageId) {
+        java.util.Optional<java.util.Set<UUID>> allowed = WarehouseScope.restriction()
+                .map(com.stockflow.common.security.AssignedWarehouses::ids);
+        return jpa.draftsListing(stockPackageId, GoodsReceiptStatus.DRAFT).stream()
+                .filter(r -> allowed.map(ids -> ids.contains(r.getWarehouseId())).orElse(true))
+                .map(r -> new CartonReceipt(r.getId(), r.getReceiptNumber(), r.getStatus(), r.getWarehouseId(),
+                        r.getQuarantineLocationId()))
+                .toList();
     }
 
     static ReturnReceipt toDomain(ReturnReceiptJpaEntity e) {

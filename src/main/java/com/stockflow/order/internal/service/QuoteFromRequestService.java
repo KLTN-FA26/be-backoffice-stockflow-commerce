@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -51,10 +52,12 @@ public class QuoteFromRequestService implements QuotesFromRequests {
     private final ApplicationEventPublisher events;
     private final Clock clock;
     private final Duration validity;
+    private final CustomerOwnership ownership;
 
     public QuoteFromRequestService(QuoteRequests requests, QuoteCards quotes, QuoteRepository repository,
                                    ApplicationEventPublisher events, Clock clock,
-                                   @Value("${stockflow.order.quote.draft-from-request-validity:P14D}") Duration validity) {
+                                   @Value("${stockflow.order.quote.draft-from-request-validity:P14D}") Duration validity,
+                                   CustomerOwnership ownership) {
         if (validity == null || validity.isNegative() || validity.isZero()) {
             throw new IllegalArgumentException("stockflow.order.quote.draft-from-request-validity must be positive");
         }
@@ -64,17 +67,30 @@ public class QuoteFromRequestService implements QuotesFromRequests {
         this.events = events;
         this.clock = clock;
         this.validity = validity;
+        this.ownership = ownership;
     }
 
     @Override
     public Drawn draw(CurrentUser staff, Scope scope, UUID requestId) {
+        // AUTH-2: the chat card calls this too, behind the chat's own permission; drawing up a quote is creating one.
+        staff.require(OrderPermissions.QUOTES, com.stockflow.common.security.Action.CREATE);
         UUID quoteRequestId = quoteRequestId(scope, requestId);
         repository.lockRequest(quoteRequestId);
         Optional<Quote> earlier = repository.findByRequestId(quoteRequestId);
         if (earlier.isPresent()) {
+            Quote drawn = earlier.get();
+            if (drawn.status() == com.stockflow.order.internal.domain.QuoteStatus.CANCELLED && drawn.sentAt() == null) {
+                // LC-3: the request closed when its draft was drawn; cancelling the draft is Sales closing it.
+                throw new BusinessException(ErrorCode.DESIGN_QUOTE_REQUEST_CLOSED,
+                        "The quote drawn from this request was cancelled before it was sent")
+                        .localized("refusal.quote.requestWithdrawn", drawn.quoteNumber());
+            }
             return new Drawn(earlier.get().id(), earlier.get().quoteNumber(), earlier.get().customerId(), false);
         }
         Asked asked = scope == Scope.PROJECT ? project(requestId) : design(requestId);
+        // 14 BR-25: the request card shows to every salesperson; drawing the quote up is for whoever may act for the
+        // customer - refused before the request is closed. It claims nobody (D43).
+        ownership.requireMayActFor(staff, asked.customerId());
         Instant now = clock.instant();
         LocalDate today = LocalDate.ofInstant(now, BUSINESS_ZONE);
         QuoteCards.Card quote = quotes.draft(staff, new QuoteCards.Draft(quoteRequestId, asked.customerId(),
@@ -116,13 +132,22 @@ public class QuoteFromRequestService implements QuotesFromRequests {
                 asked.desiredDeliveryDate());
     }
 
+    /**
+     * A project's request, read under its lock (taken after its project's, as the customer's changes take them): a
+     * line asked before its design was approved (12 BR-25) is drawn only once it is, and no line moves meanwhile.
+     */
     private Asked project(UUID requestId) {
-        QuoteRequests.ProjectRequest asked = requests.projectRequest(requestId)
+        QuoteRequests.ProjectRequest asked = requests.lockProjectRequest(requestId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        if (asked.lines().stream().anyMatch(l -> !"APPROVED".equals(l.designStatus()) || l.customerSku() == null)) {
-            throw notApproved();
-        }
         requireOpen(asked.status());
+        List<String> waiting = asked.lines().stream()
+                .filter(l -> !"APPROVED".equals(l.designStatus()) || l.customerSku() == null)
+                .map(l -> l.designId().toString()).toList();
+        if (!waiting.isEmpty()) {
+            throw new BusinessException(ErrorCode.DESIGN_NOT_APPROVED, waiting.size() + " design(s) of the request "
+                    + "are not approved yet; the quote follows their approval", List.of(),
+                    Map.of("designIds", waiting), "refusal.quote.requestDesignNotApproved");
+        }
         return new Asked(asked.customerId(), asked.lines().stream()
                 .map(l -> new QuoteCards.DraftLine(l.customerSku(), l.cartons())).toList(), asked.desiredDeliveryDate());
     }

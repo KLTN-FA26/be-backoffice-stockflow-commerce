@@ -82,8 +82,18 @@ class PermissionMatrixTest {
     private static final Map<String, String> OWN_DATA_ONLY = Map.ofEntries(
             Map.entry("GET /api/v1/customers/me", "the caller's own profile (resolved from the token, no id taken from the request)"),
             Map.entry("PUT /api/v1/customers/me", "edits the caller's own profile (resolved from the token)"),
+            Map.entry("GET /api/v1/customers/me/addresses", "the caller's own addresses (customer resolved from the "
+                    + "token, no id taken from the request)"),
             Map.entry("GET /api/v1/customers/me/legal-profile", "R5-10: the caller's own legal profile, read-only (the "
                     + "customer resolved from the token; no id is taken from the request)"),
+            Map.entry("GET /api/v1/customers/me/sales-owner", "sales-owner plan 10.5: the caller's own salesperson, a "
+                    + "name only (the customer resolved from the token; no id is taken from the request)"),
+            Map.entry("GET /api/v1/customers/me/sales-options", "sales-owner plan 10.5 / D11: the names of the active "
+                    + "salespeople the caller may ask for, its own owner left out (no customer data, no id taken)"),
+            Map.entry("POST /api/v1/customers/me/sales-owner-change-requests", "sales-owner plan 10.5: a request for "
+                    + "the caller's own customer, resolved from the token; the body names no customer"),
+            Map.entry("GET /api/v1/customers/me/sales-owner-change-requests", "sales-owner plan 10.5: the caller's own "
+                    + "customer's requests, selected by the customer profile of the token"),
             Map.entry("GET /api/v1/designs", "list filtered to designs the caller owns (owner predicate in the query)"),
             Map.entry("POST /api/v1/designs/mine", "starts a design for the caller's own customer (resolved from the "
                     + "token; no customer id is taken from the request)"),
@@ -109,6 +119,8 @@ class PermissionMatrixTest {
             Map.entry("GET /api/v1/notifications/me/unread-count", "the caller's own unread count (recipient_id = the token's subject)"),
             Map.entry("POST /api/v1/notifications/me/read-all", "marks only the caller's own inbox read (recipient_id = the token's subject)"),
             Map.entry("GET /api/v1/quotes", "portal list: the caller's own customer's quotes, sent ones only (SCRUM-448)"),
+            Map.entry("GET /api/v1/quotes/status-counts",
+                    "counts of that same list: the caller's own customer's quotes, whatever customerId is sent"),
             Map.entry("GET /api/v1/catalog/products/availability",
                     "stock indicator of the caller's own ACTIVE customer's own SKUs, the customer taken from the token "
                             + "(SCRUM-429, 5-3)"),
@@ -117,7 +129,11 @@ class PermissionMatrixTest {
             Map.entry("GET /api/v1/chat/me/conversations/unread-count", "the caller's own chat badge (F-13): counts "
                     + "over the conversations of the token's customer profile, read by the token's subject"),
             Map.entry("POST /api/v1/chat/socket-tickets", "a socket ticket for the caller's own token (BE-12): it "
-                    + "carries that token's claims and nothing taken from the request"));
+                    + "carries that token's claims and nothing taken from the request"),
+            Map.entry("POST /api/v1/credit-requests", "QĐ-A: a credit request for the caller's own customer, resolved "
+                    + "from the token; a customerId in the body is ignored for a portal account"),
+            Map.entry("GET /api/v1/credit-requests/mine", "QĐ-A: the caller's own credit requests, selected by the "
+                    + "customer profile of the token"));
 
     /**
      * Handlers with neither {@code @RequiresPermission} nor {@code @PreAuthorize}. They are open to anyone signed in
@@ -132,7 +148,18 @@ class PermissionMatrixTest {
                     "public: Resend's delivery reports; the Svix signature is the authorisation (permitAll for POST, SCRUM-352)"),
             Map.entry("POST /api/v1/fulfillment/carrier-webhooks/{carrierCode}",
                     "public: carriers' webhooks; the carrier's configured header or HMAC signature is the authorisation (permitAll for POST, 3-5)"),
+            Map.entry("POST /api/v1/bank-transactions/webhooks/{provider}",
+                    "public: the bank feed's webhook (SePay); its HMAC signature or API key is the authorisation (permitAll for POST, credit plan part C)"),
             Map.entry("GET /api/v1/public/products/{productId}/gallery", "public: published product images (permitAll)"),
+            Map.entry("POST /api/v1/public/leads", "public: the open-a-business-account form (sales-owner plan 10.7); "
+                    + "rate-limited per address, a honeypot, one answer for every outcome; it reads nobody's data "
+                    + "(permitAll for POST)"),
+            Map.entry("GET /api/v1/public/contract-verifications/{code}", "public: the page behind the QR code on a "
+                    + "signed contract's certificate page; the unguessable verification code is the authorisation, the "
+                    + "answer carries no amount and no person, rate-limited per address (permitAll for GET)"),
+            Map.entry("POST /api/v1/public/contract-verifications/{code}/check", "public: whether a file is the signed "
+                    + "contract behind the code; the code is the authorisation, rate-limited per address (permitAll "
+                    + "for POST)"),
             Map.entry("GET /api/v1/production-order-files/{id}/slip",
                     "public: a producer's link to its production order slip; the HMAC-signed, time-limited link is the "
                             + "authorisation, checked again on use with the order still open (permitAll for GET, 4A-3)"),
@@ -300,8 +327,23 @@ class PermissionMatrixTest {
             Map.entry("POST /api/v1/fulfillment/shipments/{shipmentId}/delivery-outcome", "fulfillment-delivery-outcomes:UPDATE"),
             Map.entry("POST /api/v1/customers/{customerId}/status", "customer-status:APPROVE"),
             Map.entry("GET /api/v1/catalog/products/availability", "catalog-storefront:READ"),
+            // QĐ-A (V20270102000100): born permission-guarded; listed so the guards cannot drift.
+            Map.entry("POST /api/v1/credit-requests/{id}/recommendation", "customer-credit-requests:UPDATE"),
+            Map.entry("POST /api/v1/credit-requests/{id}/approval", "customer-credit-requests:APPROVE"),
+            Map.entry("POST /api/v1/credit-requests/{id}/rejection", "customer-credit-requests:APPROVE"),
+            Map.entry("POST /api/v1/credit-requests/{id}/withdrawal", "customer-credit-requests:CREATE"),
             // Was sales-orders:READ + back office; its own code so ACCREAD does not open the queue.
-            Map.entry("GET /api/v1/orders/cancellation-requests", "sales-order-cancellations:READ"));
+            Map.entry("GET /api/v1/orders/cancellation-requests", "sales-order-cancellations:READ"),
+            // Contract §4.1, §5 (V20270120001300): born permission-guarded; listed so the guards cannot drift. The
+            // explanation of an error code reveals no data, so the panel's permission is enough; the review of other
+            // people's answers and the usage counts have resources of their own.
+            Map.entry("GET /api/v1/assistant/error-explanations/{errorCode}", "assistant-conversations:READ"),
+            Map.entry("GET /api/v1/assistant/feedback", "assistant-feedback:READ"),
+            Map.entry("GET /api/v1/assistant/usage", "assistant-usage:READ"),
+            // Contract 3.3 (review 27/11): a draft to a producer is the Production Coordinator's, as sending and
+            // following up a production order are (production-orders:UPDATE); reading the follow-ups is not enough.
+            Map.entry("POST /api/v1/assistant/production-follow-ups/{productionOrderId}/message-draft",
+                    "production-orders:UPDATE"));
 
     /**
      * Who holds each permission that replaced a role list, as seeded: exactly the roles the list let through, which
@@ -357,6 +399,12 @@ class PermissionMatrixTest {
             // 3-6, kltn-docs 09 §4.3 step 5: the warehouse manager corrects an outcome the carrier reported wrongly.
             Map.entry("fulfillment-delivery-corrections:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // RTM-RTDCANCEL, kltn-docs 09 §5.1 "Cancelled": the warehouse manager cancels a shipment before dispatch.
+            // SCRUM-716 (V20261227000100; kltn-docs 12 BR-03, 01 §5.2): every Sales Staff member, the Sales Manager and
+            // the coordinator look a customer's own SKUs up; Sales block one; only the Sales Manager unblocks or retires.
+            Map.entry("product-variants:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("product-variants:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("product-variants:APPROVE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-shipment-cancellations:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // 09B G13, kltn-docs 09 §2: Sales send the customer the POD / waybill file; never the customer (BR-05).
             Map.entry("fulfillment-delivery-documents:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
@@ -397,6 +445,17 @@ class PermissionMatrixTest {
             // 2026-11-14 plan, BE2 (V20261126000100): the receipts' Excel file, for the accounting software (15 BR-06), is
             // the accountant's, as recording and voiding them are.
             Map.entry("payment-receipts:EXPORT", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            // QĐ-A (V20270102000100): the customer (OWN) and Sales ask for credit; Sales give their opinion; only the
+            // accountant decides; the back office opens the screens.
+            Map.entry("customer-credit-requests:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("customer-credit-requests:READ", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("customer-credit-requests:CREATE", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("customer-credit-requests:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("customer-credit-requests:APPROVE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             // BE2-B (15 §2, §4.3): receivables are read by the accountant, Sales and the Sales Manager; exported - every
             // customer's debt at once - by the accountant and the Sales Manager.
             Map.entry("reporting-receivables:VIEW_PAGE", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER,
@@ -454,6 +513,21 @@ class PermissionMatrixTest {
             Map.entry("fulfillment-delivery-outcomes:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-delivery-outcomes:APPROVE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("customer-status:APPROVE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            // V20261230000100 (kltn-docs 13 BR-04, 2026-11-26): the Sales Manager keeps the variants' standard prices; Sales
+            // read them to quote. No customer: a price is seen only on a quote, order or contract.
+            Map.entry("catalog-standard-prices:VIEW_PAGE", Set.of(Role.SALES_MANAGER, Role.SALES_STAFF,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("catalog-standard-prices:READ", Set.of(Role.SALES_MANAGER, Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
+            Map.entry("catalog-standard-prices:CREATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("catalog-standard-prices:UPDATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("catalog-standard-prices:DELETE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            // V20261230000200 (kltn-docs 14 BR-10, 2026-11-26): the prices of a quote held for approval are the Sales
+            // Manager's to approve or reject - not Sales', who sent it, nor the customer's.
+            Map.entry("sales-quote-price-approvals:APPROVE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            // V20270129000110 (contract e-signing plan, 2026-11-28, QĐ-4 and QĐ-2): a Sales Manager approves the terms of
+            // a contract that deviates from the standard ones, and signs for the company - Sales, who draw it up, do not.
+            Map.entry("sales-contract-terms:APPROVE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-contract-signatures:APPROVE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("catalog-storefront:READ", Set.of(Role.CUSTOMER, Role.SYSTEM_ADMIN)),
             // V20261209000100 (permission review 2026-11-20, A1; kltn-docs 00 §2.1): running the system is the System
             // Admin's; the Sales Manager kept the actuator only because it reached it before the permission existed.
@@ -503,9 +577,10 @@ class PermissionMatrixTest {
             Map.entry("chat-supervision:UPDATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("chat-canned-responses:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             // The warehouse manager reads the orders of their warehouses only (V20261115000200, 5-7 review M1).
-            Map.entry("sales-orders:READ", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.ACCOUNTANT,
+            // The Sales Manager reads orders and quotes, never writes them (V20261227000100, WF-02 QĐ14).
+            Map.entry("sales-orders:READ", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
                     Role.PRODUCTION_COORDINATOR, Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
-            Map.entry("sales-orders:VIEW_PAGE", Set.of(Role.CUSTOMER, Role.SALES_STAFF,
+            Map.entry("sales-orders:VIEW_PAGE", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.ACCOUNTANT, Role.PRODUCTION_COORDINATOR, Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // WH-READ-COORD (V20261023000500): the release dialog needs a warehouse to pick.
             // SCRUM-474 5b (V20261029004000): the user-management screen picks warehouses too.
@@ -513,7 +588,7 @@ class PermissionMatrixTest {
                     Role.SALES_STAFF,
                     Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             // BE1 (V20261125000100, kltn-docs 06 §2): the capacity board - the warehouse manager, the coordinator
-            // drawing up and sending a production order, the Sales Manager. Not Sales since V20261229000100 (decided
+            // drawing up and sending a production order, the Sales Manager. Not Sales since V20270129000500 (decided
             // again 2026-11-29): choosing a shipping warehouse, they see a warning only.
             Map.entry("warehouse-capacity:VIEW_PAGE", Set.of(Role.WAREHOUSE_MANAGER,
                     Role.SALES_MANAGER, Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
@@ -521,7 +596,11 @@ class PermissionMatrixTest {
                     Role.SALES_MANAGER, Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
             // BE3-B (V20261127000100, kltn-docs 00 §2.5): the audit trail names people - the System Admin alone reads it.
             Map.entry("platform-audit-logs:READ", Set.of(Role.SYSTEM_ADMIN)),
-            Map.entry("platform-audit-logs:VIEW_PAGE", Set.of(Role.SYSTEM_ADMIN)));
+            Map.entry("platform-audit-logs:VIEW_PAGE", Set.of(Role.SYSTEM_ADMIN)),
+            // AQ-16, contract §5 (V20270120001300): other people's questions are the System Admin's alone; the usage
+            // counts, which name nobody, the Sales Manager's too.
+            Map.entry("assistant-feedback:READ", Set.of(Role.SYSTEM_ADMIN)),
+            Map.entry("assistant-usage:READ", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)));
 
     /** A valid body for the customer-reachable write handlers, so validation (400) cannot hide a missing owner check. */
     private Map<String, String> attackBodies() {
@@ -533,12 +612,21 @@ class PermissionMatrixTest {
                  "sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}""";
         return Map.ofEntries(
                 Map.entry("POST /api/v1/customers/{customerId}/addresses", address),
+                // Contract e-signing plan: a well-formed change request, so only the owner check refuses another's contract.
+                Map.entry("POST /api/v1/orders/me/{orderId}/contract/change-request",
+                        "{\"version\":0,\"reason\":\"Please split the goods in two deliveries\"}"),
+                // Likewise a well-formed signature: another customer's contract is refused by the owner check, not the body.
+                Map.entry("POST /api/v1/orders/me/{orderId}/contract/sign",
+                        "{\"version\":0,\"otp\":\"123456\",\"signerName\":\"Mallory\",\"signerTitle\":\"Director\","
+                                + "\"consent\":true}"),
                 Map.entry("PUT /api/v1/customers/{customerId}/addresses/{addressId}", address),
                 Map.entry("PUT /api/v1/customers/{customerId}", "{\"fullName\":\"Mallory\",\"version\":0}"),
                 Map.entry("PUT /api/v1/customers/me", "{\"fullName\":\"Attacker renamed\",\"version\":0}"),
-                // Customer designs (2F-3): well-formed writes, so only the owner check can refuse the victim's design.
+                // Customer designs (2F-3): well-formed writes, so only the owner check can refuse the victim's design;
+                // a design is started in the victim's project (BR-23.2), which only the project's owner check refuses.
                 Map.entry("POST /api/v1/designs/mine", "{\"productId\":\"" + DemoData.PRODUCT_CUP
-                        + "\",\"sku\":\"LY-GIAY-DEMO-12OZ\",\"templateCode\":\"BODY\",\"name\":\"stolen\"}"),
+                        + "\",\"sku\":\"LY-GIAY-DEMO-12OZ\",\"templateCode\":\"BODY\",\"name\":\"stolen\","
+                        + "\"projectId\":\"" + victimProject + "\"}"),
                 Map.entry("PUT /api/v1/designs/{id}/name", "{\"version\":0,\"name\":\"stolen\"}"),
                 Map.entry("POST /api/v1/designs/{id}/archive", "{\"version\":0}"),
                 Map.entry("POST /api/v1/designs/{id}/technical-review-requests", "{\"version\":0}"),
@@ -598,7 +686,15 @@ class PermissionMatrixTest {
                 // F-13 (kltn-docs 16 BR-02): a conversation of the attacker's own, about the victim's order - only the
                 // owner check of the context can refuse it.
                 Map.entry("POST /api/v1/chat/me/conversations", "{\"contextKind\":\"ORDER\",\"contextId\":\""
-                        + victimOrder + "\",\"text\":\"stolen\"}"));
+                        + victimOrder + "\",\"text\":\"stolen\"}"),
+                // QĐ-A (V20270102000100): a well-formed credit request naming the victim - filed for the attacker's
+                // own customer whatever the body names, so the answer must not carry the victim's id; and valid
+                // bodies on someone else's request, so only the owner check can refuse them.
+                Map.entry("POST /api/v1/credit-requests", "{\"customerId\":\"" + victimCustomer
+                        + "\",\"requestedLimit\":1000,\"requestedTermDays\":30,\"salesNote\":\"stolen\"}"),
+                Map.entry("POST /api/v1/credit-requests/{id}/withdrawal", "{\"version\":0}"),
+                Map.entry("POST /api/v1/credit-requests/{id}/files/uploads", uploadSlot),
+                Map.entry("POST /api/v1/credit-requests/{id}/files", "{\"uploadId\":\"" + UUID.randomUUID() + "\"}"));
     }
 
 
@@ -693,6 +789,11 @@ class PermissionMatrixTest {
     }
 
     Object value(Class<?> type, String name, Handler h) {
+        // A batched read over many customers (GET /orders/sales-contacts) binds its ids before any guard runs: "x" would
+        // be a 400 from binding and prove nothing, so it is asked about the victim, as a single customerId is.
+        if (java.util.Collection.class.isAssignableFrom(type) && name.equals("customerIds")) {
+            return victimCustomer.toString();
+        }
         if (type == UUID.class || type == String.class) {
             UUID v = switch (name) {
                 case "customerId" -> victimCustomer;
@@ -907,6 +1008,9 @@ class PermissionMatrixTest {
                 "GET /api/v1/orders/me/{orderId}/delivery-batches", "sales-orders:READ",
                 "POST /api/v1/orders/{orderId}/delivery-batches/{batchId}/window-change", "sales-contracts:UPDATE",
                 "POST /api/v1/orders/{orderId}/delivery-batches/{batchId}/window-change/evidence/uploads",
+                "sales-contracts:UPDATE",
+                // The picker of "the customer's chat message" as consent: whoever may move the window.
+                "GET /api/v1/orders/{orderId}/delivery-batches/{batchId}/window-change/evidence/messages",
                 "sales-contracts:UPDATE");
         expected.forEach((key, code) -> {
             assertThat(byKey).as(key).containsKey(key);
@@ -923,6 +1027,52 @@ class PermissionMatrixTest {
                 .contains(PermissionCode.parse("sales-order-releases:UPDATE"),
                         PermissionCode.parse("sales-order-delivery-batches:READ"))
                 .doesNotContain(PermissionCode.parse("sales-contracts:READ"), PermissionCode.parse("sales-contracts:UPDATE"));
+    }
+
+    /**
+     * Contract e-signing plan (2026-11-28), the contract's content and negotiation: Sales put a draft in front of a
+     * manager, take it back and move the signing deadline ({@code sales-contracts:UPDATE}); only the Sales Manager
+     * decides the terms ({@code sales-contract-terms:APPROVE}), which Sales do not hold; the revisions and the contract
+     * page read as the contract does; the customer asks for changes to their own order's contract
+     * ({@code sales-orders:UPDATE} OWN, as they cancel it) and reads its revisions ({@code sales-orders:READ} OWN).
+     */
+    @Test
+    void theContractNegotiationEndpointsNeedTheirPermissions() {
+        Map<String, Handler> byKey = new HashMap<>();
+        handlers().forEach(h -> byKey.put(h.key(), h));
+        Map<String, String> expected = new java.util.LinkedHashMap<>();
+        expected.put("POST /api/v1/orders/{orderId}/contract/terms-review", "sales-contracts:UPDATE");
+        expected.put("POST /api/v1/orders/{orderId}/contract/terms-review/approval", "sales-contract-terms:APPROVE");
+        expected.put("POST /api/v1/orders/{orderId}/contract/terms-review/rejection", "sales-contract-terms:APPROVE");
+        expected.put("POST /api/v1/orders/{orderId}/contract/terms-review/withdrawal", "sales-contracts:UPDATE");
+        expected.put("PUT /api/v1/orders/{orderId}/contract/sign-by", "sales-contracts:UPDATE");
+        expected.put("GET /api/v1/orders/{orderId}/contract/revisions", "sales-contracts:READ");
+        expected.put("GET /api/v1/orders/{orderId}/contract/revisions/{revision}/document", "sales-contracts:READ");
+        expected.put("GET /api/v1/sales-contracts", "sales-contracts:READ");
+        expected.put("GET /api/v1/sales-contracts/summary", "sales-contracts:READ");
+        expected.put("POST /api/v1/orders/me/{orderId}/contract/change-request", "sales-orders:UPDATE");
+        expected.put("GET /api/v1/orders/me/{orderId}/contract/revisions", "sales-orders:READ");
+        expected.put("GET /api/v1/orders/me/{orderId}/contract/revisions/{revision}/document", "sales-orders:READ");
+        expected.forEach((key, code) -> {
+            assertThat(byKey).as(key).containsKey(key);
+            RequiresPermission rp = byKey.get(key).rp();
+            assertThat(rp).as(key + " is guarded").isNotNull();
+            assertThat(PermissionCode.of(rp.resource(), rp.action())).as(key).isEqualTo(PermissionCode.parse(code));
+        });
+        assertThat(byKey.get("POST /api/v1/orders/me/{orderId}/contract/change-request").rp().scope())
+                .isEqualTo(DataScope.OWN);
+        assertThat(roles.resolve(List.of(Role.SALES_STAFF.authority())).permissions())
+                .contains(PermissionCode.parse("sales-contracts:UPDATE"))
+                .doesNotContain(PermissionCode.parse("sales-contract-terms:APPROVE"),
+                        PermissionCode.parse("sales-contract-signatures:APPROVE"));
+        assertThat(roles.resolve(List.of(Role.SALES_MANAGER.authority())).permissions())
+                .contains(PermissionCode.parse("sales-contract-terms:APPROVE"),
+                        PermissionCode.parse("sales-contract-signatures:APPROVE"),
+                        PermissionCode.parse("sales-contracts:READ"))
+                .doesNotContain(PermissionCode.parse("sales-contracts:UPDATE"));
+        assertThat(roles.resolve(List.of(Role.CUSTOMER.authority())).permissions())
+                .doesNotContain(PermissionCode.parse("sales-contract-terms:APPROVE"),
+                        PermissionCode.parse("sales-contracts:READ"));
     }
 
     /**
@@ -964,7 +1114,7 @@ class PermissionMatrixTest {
     /**
      * BE1 (kltn-docs 06 §2, §4.6): both capacity-board reads need {@code warehouse-capacity:READ} with scope ALL - so the
      * warehouse manager, whose own scope is WAREHOUSE, is narrowed to their warehouses in the service - and warehouse
-     * staff, the accountant, the customer and Sales (since V20261229000100) hold no part of it. Editing the utilization factor is the warehouse's own
+     * staff, the accountant, the customer and Sales (since V20270129000500) hold no part of it. Editing the utilization factor is the warehouse's own
      * {@code PUT /warehouses/{id}}, {@code warehouse-warehouses:UPDATE}.
      */
     @Test
@@ -1173,6 +1323,35 @@ class PermissionMatrixTest {
                 .doesNotContain(PermissionCode.parse("warehouse-warehouses:VIEW_PAGE"),
                         PermissionCode.parse("warehouse-warehouses:CREATE"),
                         PermissionCode.parse("warehouse-warehouses:UPDATE"));
+    }
+
+    /**
+     * WF-02 QĐ14, QĐ15 (V20261227000100): the Sales Manager opens the quotes and orders a chat card links to, and the
+     * Accountant the customer whose credit limit they set - READ only, so drawing up a quote, changing an order and
+     * changing a customer stay refused.
+     */
+    @Test
+    void salesManagerReadsQuotesAndOrdersAndTheAccountantReadsCustomers() throws Exception {
+        SecuredMvc http = new SecuredMvc(mvc, decoder);
+        UUID manager = tx.execute(s -> ReferenceRows.user(entityManager));
+        UUID accountant = tx.execute(s -> ReferenceRows.user(entityManager));
+        // A customer of its own: the lists are read for the guard, not for the seed's quotes (the WF-05 seed has
+        // quotes below their first price break, which the staff list answers 409 for).
+        String ofOne = "?customerId=" + tx.execute(s -> ReferenceRows.customer(entityManager));
+        assertThat(http.asRole(Role.SALES_MANAGER, manager, MockMvcRequestBuilders.get("/api/v1/quotes" + ofOne))
+                .andReturn().getResponse().getStatus()).as("quotes as SALES_MANAGER").isEqualTo(200);
+        assertThat(http.asRole(Role.SALES_MANAGER, manager, MockMvcRequestBuilders.get("/api/v1/orders" + ofOne))
+                .andReturn().getResponse().getStatus()).as("orders as SALES_MANAGER").isEqualTo(200);
+        assertThat(http.asRole(Role.ACCOUNTANT, accountant, MockMvcRequestBuilders.get("/api/v1/customers/"
+                + victimCustomer)).andReturn().getResponse().getStatus()).as("a customer as ACCOUNTANT").isEqualTo(200);
+        assertThat(roles.resolve(List.of(Role.SALES_MANAGER.authority())).permissions())
+                .contains(PermissionCode.parse("sales-quotes:VIEW_PAGE"), PermissionCode.parse("sales-orders:VIEW_PAGE"))
+                .doesNotContain(PermissionCode.parse("sales-quotes:CREATE"), PermissionCode.parse("sales-quotes:UPDATE"),
+                        PermissionCode.parse("sales-orders:CREATE"), PermissionCode.parse("sales-orders:UPDATE"));
+        assertThat(roles.resolve(List.of(Role.ACCOUNTANT.authority())).permissions())
+                .contains(PermissionCode.parse("customer-customers:VIEW_PAGE"))
+                .doesNotContain(PermissionCode.parse("customer-customers:UPDATE"),
+                        PermissionCode.parse("customer-customers:CREATE"));
     }
 
     /**

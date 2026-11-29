@@ -25,7 +25,7 @@ final class OrderWebMapper {
                 view.uninvoicedShipmentIds(), view.shippingFeeUninvoiced(), view.refundOutstanding(),
                 view.completionHeld(), view.returnAdjustmentUnissued(), view.completesAt(), view.closesAt(),
                 view.blockers().stream().map(Enum::name).toList(), view.completionHoldable(),
-                view.deliveryReductionUnissued());
+                view.deliveryReductionUnissued(), view.failedDeliveryUnreducedShipmentIds());
     }
 
     static OrderResponse toResponse(OrderSummary summary) {
@@ -148,6 +148,26 @@ final class OrderWebMapper {
                         .map(fee -> new OrderResponse.Fee(fee.kind().name(), fee.sku(), fee.amount().amount(),
                                 fee.taxRate(), fee.taxAmount().amount())).toList(),
                 extras.sourceQuoteId(), extras.sourceQuoteNumber()).withVersion(internal ? summary.version() : null);
+    }
+
+    /**
+     * The responses naming their warehouse, from {@code warehouses} (one batch lookup for the answer); a response
+     * without a warehouse, or whose warehouse is unknown, keeps nulls.
+     */
+    static OrderResponse withWarehouse(OrderResponse response,
+                                       java.util.Map<java.util.UUID, com.stockflow.warehouse.api.WarehouseView> warehouses) {
+        var site = response.warehouseId() == null ? null : warehouses.get(response.warehouseId());
+        return site == null ? response : response.withWarehouse(site.prefix(), site.name());
+    }
+
+    /**
+     * The response with its order's payment figures from {@code amounts} (one batch read for the page, audit bo-17); an
+     * order that is not a key - no installments yet, or a caller who does not read them - keeps nulls.
+     */
+    static OrderResponse withPayment(OrderResponse response,
+                                     java.util.Map<java.util.UUID, com.stockflow.payment.api.OrderPaymentAmounts> amounts) {
+        var money = amounts.get(response.orderId());
+        return money == null ? response : response.withPayment(money.paid(), money.outstanding(), money.overdue());
     }
 
     /** An address as the order answers it; null for none. */

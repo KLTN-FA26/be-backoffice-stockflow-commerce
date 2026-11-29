@@ -121,6 +121,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
     private final DispatchLoadStore loadStore;
     private final LoadNumbers loadNumbers;
     private final WarehouseService warehouses;
+    private final com.stockflow.identity.api.IdentityService identities;
     private final LoadPlanEstimateComparison estimates;
     private final com.stockflow.fulfillment.internal.repository.PickJpaRepository picks;
     /** What a parcel holds: a carton's pick line or a repack parcel's lines (4C-6). */
@@ -146,7 +147,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                     ShipmentJpaRepository shipments, ShipmentLocks shipmentLocks,
                     VehicleTypeJpaRepository vehicleTypes, DispatchLoadJpaRepository loads,
                     DispatchLoadStore loadStore, LoadNumbers loadNumbers, WarehouseService warehouses,
-                    LoadPlanEstimateComparison estimates,
+                    com.stockflow.identity.api.IdentityService identities, LoadPlanEstimateComparison estimates,
                     com.stockflow.fulfillment.internal.repository.PickJpaRepository picks,
                     com.stockflow.fulfillment.internal.repository.ParcelContents packageLines,
                     com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository loadMembers,
@@ -171,6 +172,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         this.loadStore = loadStore;
         this.loadNumbers = loadNumbers;
         this.warehouses = warehouses;
+        this.identities = identities;
         this.estimates = estimates;
         this.picks = picks;
         this.packageLines = packageLines;
@@ -205,6 +207,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         Set<UUID> heldElsewhere = heldElsewhereOrAwaitingUnload(sealed, loadPlanId);
         Map<UUID, LoadPlanParcels.Parcel> described = parcels.describe(sealed);
         Map<UUID, OrderSummary> orders = parcels.ordersOf(waiting);
+        Map<UUID, String> customerNames = parcels.customerNamesOf(orders.values());
         List<CandidateShipment> out = new ArrayList<>();
         for (ShipmentJpaEntity s : waiting) {
             List<LoadPlanParcels.Parcel> mine = described.values().stream()
@@ -226,7 +229,9 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
             out.add(new CandidateShipment(s.getId(), s.getCode(), s.getOrderId(),
                     order == null ? null : order.orderNumber(), allowsPartial(order), s.getReadyAt(), free.size(),
                     mine.size() - free.size(), weight, volume,
-                    free.stream().map(p -> parcelView(p, null, null)).toList(), LoadPlan.SOURCE_ORDER));
+                    free.stream().map(p -> parcelView(p, null, null)).toList(), LoadPlan.SOURCE_ORDER,
+                    order == null ? null : customerNames.get(order.customerId()),
+                    order == null || order.shippingAddress() == null ? null : order.shippingAddress().provinceName()));
         }
         return out;
     }
@@ -341,7 +346,10 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         }
         var found = plans.findAll(Specification.allOf(filters),
                 Pages.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt", "id")));
+        Map<UUID, com.stockflow.warehouse.api.WarehouseView> warehouseById = warehouses.findWarehouses(
+                found.getContent().stream().map(LoadPlanJpaEntity::getWarehouseId).collect(Collectors.toSet()));
         return Pages.toResponse(found, header -> {
+            var warehouse = warehouseById.get(header.getWarehouseId());
             List<LoadPlanPackageJpaEntity> held = members.findByLoadPlanIdOrderByAddedAtAscIdAsc(header.getId())
                     .stream().filter(LoadPlanPackageJpaEntity::isActive).toList();
             long shipmentCount = held.stream().map(LoadPlanPackageJpaEntity::getShipmentId).distinct().count();
@@ -351,7 +359,8 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
             return new PlanRow(header.getId(), header.getCode(), header.getWarehouseId(), header.getStatus().name(),
                     header.getSelectionMode().name(), (int) shipmentCount, held.size(), (int) vehicleCount,
                     (int) unplaced, header.getCreatedAt(), header.getCalculatedAt(), header.getConfirmedAt(),
-                    header.getVersion(), header.getSourceType());
+                    header.getVersion(), header.getSourceType(), warehouse == null ? null : warehouse.prefix(),
+                    warehouse == null ? null : warehouse.name());
         });
     }
 
@@ -413,7 +422,10 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         List<PackageJpaEntity> taken = new ArrayList<>();
         for (UUID id : wanted) {
             ShipmentJpaEntity s = rows.get(id);
-            if (s == null) {
+            // BR-SEC-002: a shipment of a warehouse the caller is not assigned to is answered as unknown, before its
+            // code or status is named by a refusal below.
+            if (s == null || !WarehouseScope.restriction()
+                    .map(allowed -> allowed.ids().contains(s.getWarehouseId())).orElse(true)) {
                 throw new BusinessException(ErrorCode.SHIPMENT_NOT_FOUND, "No shipment " + id);
             }
             if (s.getStatus() != ShipmentStatus.READY_TO_DISPATCH) {
@@ -1193,7 +1205,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         return new ParcelView(p.packageId(), p.row().getLabelCode(), p.row().getShipmentId(),
                 p.shipment() == null ? null : p.shipment().getCode(), p.partName(), c == null ? 0 : c.lengthMm(),
                 c == null ? 0 : c.widthMm(), c == null ? 0 : c.heightMm(), p.row().getWeightKg(), p.row().isRotatable(),
-                seq, unplacedReason, p.orderLineId(), fill);
+                seq, unplacedReason, p.orderLineId(), fill, p.productName(), p.row().getLpn());
     }
 
     private PlanDetail detail(LoadPlanJpaEntity header, LoadPlan plan) {
@@ -1249,14 +1261,18 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         }).toList();
         LoadPlan.Snapshot s = plan.snapshot();
         Acknowledgement ack = s.acknowledgedAt() == null ? null
-                : new Acknowledgement(s.acknowledgedAt(), s.acknowledgedBy(), s.acknowledgeNote());
+                : new Acknowledgement(s.acknowledgedAt(), s.acknowledgedBy(), s.acknowledgeNote(),
+                        s.acknowledgedBy() == null ? null
+                                : identities.displayNames(List.of(s.acknowledgedBy())).get(s.acknowledgedBy()));
+        var warehouse = warehouses.findWarehouses(List.of(plan.warehouseId())).get(plan.warehouseId());
         return new PlanDetail(plan.id(), plan.code(), plan.warehouseId(), s.sourceType(), plan.mode().name(),
                 plan.status().name(), s.note(), typeViews, shipmentViews, vehicleViews, parcelViews,
                 plan.activePackageIds().size(), plan.placedPackageIds().size(), plan.unplacedPackageIds().size(), ack,
                 s.calculatedAt(), header.getSolverMeta(), s.confirmedAt(), s.reopenedAt(), s.reopenReason(),
                 s.dispatchedAt(), s.cancelledAt(), s.cancelReason(), header.getCreatedAt(), header.getVersion(),
                 plan.cancelReasonCode() == null ? null : plan.cancelReasonCode().name(),
-                pendingUnloads(plan), plan.cancelReasonCode() != null || controlledCancelled(allLoads));
+                pendingUnloads(plan), plan.cancelReasonCode() != null || controlledCancelled(allLoads),
+                warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name());
     }
 
     /**

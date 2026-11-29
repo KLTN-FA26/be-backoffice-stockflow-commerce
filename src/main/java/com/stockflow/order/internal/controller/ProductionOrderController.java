@@ -10,13 +10,16 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.ScopeGuards;
+import com.stockflow.order.internal.domain.DeliveryBatchRecords;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderKind;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
+import com.stockflow.order.internal.service.ProductionOrderLabels;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.WarehouseCapacityService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -152,15 +155,36 @@ class ProductionOrderController {
     @Schema(name = "ProductionOrderLine")
     record LineResponse(UUID id, UUID orderLineId, String sku, int cartons, int unitsPerCarton, int totalUnits,
                         UUID designSnapshotId, String printFileChecksum, String packingRequirements,
-                        int receivedCartons) {
+                        int receivedCartons,
+                        @Schema(description = "The customer's own SKU's name; null for any other SKU")
+                        String productName,
+                        @Schema(description = "The design printed on it; null when it has none")
+                        String designName,
+                        @Schema(description = "A short-lived link to the design's preview image; null when none")
+                        String previewUrl) {
+
+        static LineResponse of(ProductionOrder.Line l, ProductionOrderLabels.Labels labels) {
+            com.stockflow.design.api.SkuDesign design = labels.design(l.sku());
+            return new LineResponse(l.id(), l.orderLineId(), l.sku(), l.cartons(), l.unitsPerCarton(), l.totalUnits(),
+                    l.designSnapshotId(), l.printFileChecksum(), l.packingRequirements(), l.receivedCartons(),
+                    labels.productName(l.sku()), design == null ? null : design.name(),
+                    design == null ? null : design.previewUrl());
+        }
     }
 
     /** One change of status. */
     @Schema(name = "ProductionOrderHistoryEntry")
-    record HistoryResponse(ProductionOrderStatus from, ProductionOrderStatus to, String reason, UUID by, Instant at) {
+    record HistoryResponse(ProductionOrderStatus from, ProductionOrderStatus to, String reason, UUID by, Instant at,
+                           @Schema(description = "Who made the change: full name, else username; null when by is null "
+                                   + "(the system) or unknown")
+                           String byName) {
     }
 
-    /** A production order; {@code history} on the detail only. */
+    /**
+     * A production order; {@code history} on the detail only. Every id of another row carries its label beside it
+     * ({@code salesOrderNumber}, {@code customerName}, {@code producerName}, {@code receivingWarehouseName},
+     * {@code xxxByName}), read once for the whole answer by {@link ProductionOrderLabels}.
+     */
     @Schema(name = "ProductionOrder")
     record ProductionOrderResponse(UUID id, String code, UUID salesOrderId, UUID deliveryBatchId, UUID customerId,
                                    UUID producerId, UUID receivingWarehouseId, LocalDate needByDate,
@@ -194,10 +218,48 @@ class ProductionOrderController {
                                            + "order still brings fits it - judged without its own cartons. A warning, "
                                            + "never a refusal; null when its warehouse is gone")
                                    WarehouseCapacityService.ProductionOrderCapacity capacity,
-                                   List<LineResponse> lines, List<HistoryResponse> history, long version) {
+                                   List<LineResponse> lines, List<HistoryResponse> history, long version,
+                                   @Schema(example = "SO-20261108-000007", description = "The sales order's number")
+                                   String salesOrderNumber,
+                                   @Schema(description = "The customer's registered name; null when the customer "
+                                           + "record is gone")
+                                   String customerName,
+                                   @Schema(description = "The code the customer is known by; set where customerName is")
+                                   String customerCode,
+                                   @Schema(description = "The producer's name")
+                                   String producerName,
+                                   @Schema(example = "HCM", description = "The code (prefix) of the receiving "
+                                           + "warehouse")
+                                   String receivingWarehouseCode,
+                                   @Schema(description = "The receiving warehouse's name")
+                                   String receivingWarehouseName,
+                                   @Schema(description = "Who drew it up; null when unknown")
+                                   String drawnUpByName,
+                                   @Schema(description = "Who approved it (orders of before 2026-11-20 only); null "
+                                           + "when approvedBy is null or unknown")
+                                   String approvedByName,
+                                   @Schema(description = "Who sent it; null when sentBy is null or unknown")
+                                   String sentByName,
+                                   @Schema(description = "Its delivery batch's number in the order's schedule")
+                                   Integer deliveryBatchSeq,
+                                   @Schema(description = "Its delivery batch's window in force (17 BR-28): its latest "
+                                           + "move, else the window signed")
+                                   LocalDate windowStart, LocalDate windowEnd,
+                                   @Schema(description = "Its open delay flags, as the production schedule shows them: "
+                                           + "its own (AT_RISK, PRODUCTION_LATE) and its batch's DELIVERY_LATE")
+                                   List<ProductionScheduleController.FlagResponse> alerts) {
 
         static ProductionOrderResponse of(ProductionOrder p, List<ProductionOrderRepository.HistoryEntry> history,
                                           WarehouseCapacityService.ProductionOrderCapacity capacity) {
+            return of(p, history, capacity, ProductionOrderLabels.Labels.NONE);
+        }
+
+        static ProductionOrderResponse of(ProductionOrder p, List<ProductionOrderRepository.HistoryEntry> history,
+                                          WarehouseCapacityService.ProductionOrderCapacity capacity,
+                                          ProductionOrderLabels.Labels labels) {
+            com.stockflow.customer.api.CustomerLabel customer = labels.customer(p.customerId());
+            com.stockflow.warehouse.api.WarehouseView warehouse = labels.warehouse(p.receivingWarehouseId());
+            DeliveryBatchRecords.BatchWindow batch = labels.batch(p.deliveryBatchId());
             return new ProductionOrderResponse(p.id(), p.code(), p.salesOrderId(), p.deliveryBatchId(),
                     p.customerId(), p.producerId(), p.receivingWarehouseId(), p.needByDate(), p.status(),
                     p.sampleApprovalRequired(), p.sampleRequiredByDefault(), p.sampleWaiverReason(),
@@ -207,48 +269,64 @@ class ProductionOrderController {
                     p.kind(), p.replacement().map(ProductionOrder.Replacement::replacesId).orElse(null),
                     p.replacement().map(r -> r.writeOffs().stream().map(ProductionOrder.WriteOff::adjustmentId)
                             .toList()).orElse(List.of()), true, capacity,
-                    p.lines().stream().map(l -> new LineResponse(l.id(), l.orderLineId(), l.sku(), l.cartons(),
-                            l.unitsPerCarton(), l.totalUnits(), l.designSnapshotId(), l.printFileChecksum(),
-                            l.packingRequirements(), l.receivedCartons())).toList(),
+                    p.lines().stream().map(l -> LineResponse.of(l, labels)).toList(),
                     history == null ? null : history.stream().map(h -> new HistoryResponse(h.from(), h.to(),
-                            h.reason(), h.by(), h.at())).toList(),
-                    p.version());
+                            h.reason(), h.by(), h.at(), labels.person(h.by()))).toList(),
+                    p.version(), labels.orderNumber(p.salesOrderId()), customer == null ? null : customer.name(),
+                    customer == null ? null : customer.code(), labels.producer(p.producerId()),
+                    warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),
+                    labels.person(p.drawnUpBy()), labels.person(p.approvedBy()), labels.person(p.sentBy()),
+                    batch == null ? null : batch.seq(), batch == null ? null : batch.windowStart(),
+                    batch == null ? null : batch.windowEnd(), ProductionScheduleController.FlagResponse.ofAlerts(
+                            labels.flags(p.id())));
         }
     }
 
     private final ProductionOrderService productionOrders;
     private final WarehouseCapacityService capacity;
+    private final ProductionOrderLabels labels;
 
-    ProductionOrderController(ProductionOrderService productionOrders, WarehouseCapacityService capacity) {
+    ProductionOrderController(ProductionOrderService productionOrders, WarehouseCapacityService capacity,
+                              ProductionOrderLabels labels) {
         this.productionOrders = productionOrders;
         this.capacity = capacity;
+        this.labels = labels;
     }
 
-    /** A production order as answered, with its warehouse's capacity read after the change committed (BR-25). */
+    /**
+     * A production order as answered, with its warehouse's capacity read after the change committed (BR-25), and the
+     * labels of what it refers to.
+     */
     private ProductionOrderResponse respond(ProductionOrder p, List<ProductionOrderRepository.HistoryEntry> history) {
-        return ProductionOrderResponse.of(p, history, capacity.ofProductionOrder(p));
+        return ProductionOrderResponse.of(p, history, capacity.ofProductionOrder(p), labels.of(List.of(p), history));
     }
 
     @GetMapping
-    @Operation(summary = "Production orders, latest first; filter by receiving warehouse, status, producer and sales "
-            + "order. A warehouse-bound caller sees those received at their warehouses")
+    @Operation(summary = "Production orders, latest first; filter by receiving warehouse, status, producer, sales "
+            + "order and only those with an open delay flag. A warehouse-bound caller sees those received at their "
+            + "warehouses")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<ProductionOrderResponse>> list(
             @RequestParam(required = false) UUID warehouseId,
             @RequestParam(required = false) ProductionOrderStatus status,
             @RequestParam(required = false) UUID producerId,
             @RequestParam(required = false) UUID salesOrderId,
+            @Parameter(description = "Only those carrying an open delay flag of their own or a DELIVERY_LATE on their "
+                    + "batch - the production schedule's rule")
+            @RequestParam(defaultValue = "false") boolean alertsOnly,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size,
             @RequestParam(required = false) String sort,
             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        PageResponse<ProductionOrder> found = productionOrders.list(warehouseId, status, producerId, salesOrderId, page,
-                size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
+        PageResponse<ProductionOrder> found = productionOrders.list(warehouseId, status, producerId, salesOrderId,
+                alertsOnly, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
         // One board per warehouse on the page, not one per production order.
         Map<UUID, WarehouseCapacityService.ProductionOrderCapacity> capacities = capacity.ofProductionOrders(
                 found.items());
-        return ApiResponse.ok(found.map(p -> ProductionOrderResponse.of(p, null, capacities.get(p.id()))));
+        // And one read per kind of label for the page.
+        ProductionOrderLabels.Labels names = labels.of(found.items(), null);
+        return ApiResponse.ok(found.map(p -> ProductionOrderResponse.of(p, null, capacities.get(p.id()), names)));
     }
 
     @GetMapping("/{id}")

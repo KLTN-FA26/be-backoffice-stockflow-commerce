@@ -48,6 +48,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayInputStream;
@@ -121,6 +122,7 @@ class ProductionOrderIntegrationTest {
     private static Warehouse b;
 
     @Autowired ProductionOrderService productionOrders;
+    @Autowired com.stockflow.order.internal.service.ProductionOrderLabels labels;
     @Autowired ProductionSampleService samples;
     @Autowired ProducerService producers;
     @Autowired SalesContracts contracts;
@@ -132,6 +134,9 @@ class ProductionOrderIntegrationTest {
     @Autowired EntityManager entityManager;
     @Autowired TransactionTemplate tx;
     @MockitoBean JavaMailSenderImpl mail;
+    // Spied as ProductionScheduleIntegrationTest spies them (#523 counts the label reads), so both share one context.
+    @MockitoSpyBean com.stockflow.customer.api.CustomerService customerService;
+    @MockitoSpyBean com.stockflow.design.api.SkuDesigns skuDesigns;
 
     private CurrentUser sales;
     private UUID coordinator;
@@ -228,18 +233,17 @@ class ProductionOrderIntegrationTest {
             UUID variant = Identifiers.newId();
             String code = product.sku() + "-C" + variant.toString().substring(24, 28).toUpperCase(Locale.ROOT);
             jdbc.update("""
-                    INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature,
-                        position, version, created_at, owner_customer_id, design_snapshot_id, source_variant_id)
-                    VALUES (?, ?, ?, 'Printed cup', 'ACTIVE', FALSE, ?, 1, 0, NOW(), ?, ?, ?)""",
-                    variant, product.productId(), code, "OWNED-SKU:" + code, customerId, design.snapshotId(),
-                    product.variantId());
-            UUID item = jdbc.queryForObject("SELECT id FROM inventory.inventory_items WHERE sku = ?", UUID.class, code);
+                    INSERT INTO product.customer_skus (id, product_id, variant_id, customer_id, design_snapshot_id, sku,
+                        name, status, version, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'Printed cup', 'ACTIVE', 0, NOW())""",
+                    variant, product.productId(), product.variantId(), customerId, design.snapshotId(), code);
+            // The order of the SKU made its inventory item (owner decision Q5); the test stocks or receives it.
+            UUID item = com.stockflow.support.CartonRows.item(jdbc, code);
             UUID carton = Identifiers.newId();
             jdbc.update("""
-                    INSERT INTO inventory.uom_conversions (id, inventory_item_id, unit_of_measure, factor, is_base,
-                        weight_kg, length_cm, width_cm, height_cm, active, version, created_at,
-                        default_shipping)
-                    VALUES (?, ?, 'CARTON', ?, FALSE, 4.2, 60, 40, 35, TRUE, 0, NOW(), TRUE)""",
+                    INSERT INTO inventory.uom_conversions (id, variant_id, unit_of_measure, factor,
+                        weight_kg, length_cm, width_cm, height_cm, active, version, created_at)
+                    VALUES (?, (select variant_id from inventory.inventory_items where id = ?), 'CARTON', ?, 4.2, 60, 40, 35, TRUE, 0, NOW())""",
                     carton, item, PER_CARTON);
             return new IssuedSku(code, design.snapshotId(), design.checksum(), carton, printFileKey);
         });
@@ -618,6 +622,30 @@ class ProductionOrderIntegrationTest {
         assertThatThrownBy(() -> productionOrders.edit(moved.id(), moved.version(), draftOf(moved, null)))
                 .as("an inactive producer takes no new production order").extracting(ProductionOrderIntegrationTest::code)
                 .isEqualTo(ErrorCode.PRODUCER_INACTIVE);
+    }
+
+    @Test
+    @DisplayName("A13: a production order's labels name its sales order, customer, producer, receiving warehouse and "
+            + "the people who drew it up, sent it and moved its status")
+    void labelsNameWhatAProductionOrderRefersTo() {
+        UUID orderId = confirmedOrder();
+        choose(orderId, a);
+        ProductionOrder sent = sent(drawUp(orderId, 2));
+        List<HistoryEntry> history = productionOrders.detail(sent.id()).history();
+
+        var found = labels.of(List.of(sent), history);
+
+        assertThat(found.orderNumber(sent.salesOrderId())).isEqualTo(jdbc.queryForObject(
+                "SELECT order_number FROM ordering.customer_order WHERE id = ?", String.class, orderId));
+        assertThat(found.customer(sent.customerId()).name()).isEqualTo("Production Test Co");
+        assertThat(found.producer(sent.producerId())).isEqualTo(producer.name());
+        assertThat(found.warehouse(sent.receivingWarehouseId()).prefix()).isEqualTo(a.code());
+        assertThat(found.warehouse(sent.receivingWarehouseId()).name()).isEqualTo("Warehouse " + a.code());
+        assertThat(found.person(sent.drawnUpBy())).isEqualTo("test-" + coordinator);
+        assertThat(found.person(sent.sentBy())).isEqualTo("test-" + coordinator);
+        assertThat(history).isNotEmpty().allSatisfy(h -> assertThat(found.person(h.by()))
+                .isEqualTo(h.by() == null ? null : "test-" + h.by()));
+        assertThat(labels.of(List.of(), null).person(coordinator)).as("nothing asked, nothing read").isNull();
     }
 
     @Test
@@ -1006,15 +1034,15 @@ class ProductionOrderIntegrationTest {
         ProductionOrder sentAtA = sent(productionOrders.drawUp(first, 2, other.id(), coordinator));
         ProductionOrder atB = drawUp(second, 1);
 
-        assertThat(ids(productionOrders.list(null, null, null, first, 0, 50, null).items()))
+        assertThat(ids(productionOrders.list(null, null, null, first, false, 0, 50, null).items()))
                 .containsExactlyInAnyOrder(atA.id(), sentAtA.id());
-        assertThat(ids(productionOrders.list(null, ProductionOrderStatus.SENT, null, first, 0, 50, null)
+        assertThat(ids(productionOrders.list(null, ProductionOrderStatus.SENT, null, first, false, 0, 50, null)
                 .items())).containsExactly(sentAtA.id());
-        assertThat(ids(productionOrders.list(null, null, producer.id(), null, 0, 50, null).items()))
+        assertThat(ids(productionOrders.list(null, null, producer.id(), null, false, 0, 50, null).items()))
                 .as("newest first by default").containsExactly(atB.id(), atA.id());
-        assertThat(ids(productionOrders.list(a.id(), null, producer.id(), null, 0, 50, null).items()))
+        assertThat(ids(productionOrders.list(a.id(), null, producer.id(), null, false, 0, 50, null).items()))
                 .containsExactly(atA.id());
-        assertThat(ids(productionOrders.list(null, null, other.id(), null, 0, 50, null).items()))
+        assertThat(ids(productionOrders.list(null, null, other.id(), null, false, 0, 50, null).items()))
                 .containsExactly(sentAtA.id());
 
         assertThat(jdbc.queryForObject("SELECT data_scope FROM identity.app_role WHERE code = 'WAREHOUSE_MANAGER'",
@@ -1024,10 +1052,10 @@ class ProductionOrderIntegrationTest {
                 Set.of(), DataScope.WAREHOUSE, Set.of(b.code()), Set.of(b.id()));
         // DataScope.ALL is what the controller's READ endpoints declare.
         assertThat(ids(WithCurrentUser.call(managerOfB, DataScope.ALL,
-                () -> productionOrders.list(null, null, producer.id(), null, 0, 50, null).items())))
+                () -> productionOrders.list(null, null, producer.id(), null, false, 0, 50, null).items())))
                 .containsExactly(atB.id());
         assertThat(WithCurrentUser.call(managerOfB, DataScope.ALL,
-                () -> productionOrders.list(null, null, null, first, 0, 50, null).items())).isEmpty();
+                () -> productionOrders.list(null, null, null, first, false, 0, 50, null).items())).isEmpty();
         assertThat(WithCurrentUser.call(managerOfB, DataScope.ALL, () -> productionOrders.detail(atB.id()))
                 .order().id()).isEqualTo(atB.id());
         assertThatThrownBy(() -> WithCurrentUser.call(managerOfB, DataScope.ALL,
@@ -1039,9 +1067,9 @@ class ProductionOrderIntegrationTest {
         CurrentUser assignedNowhere = new CurrentUser(managerId, "wm-" + managerId, Set.of(Role.WAREHOUSE_MANAGER),
                 Set.of(), DataScope.WAREHOUSE, Set.of(), Set.of());
         assertThat(WithCurrentUser.call(assignedNowhere, DataScope.ALL,
-                () -> productionOrders.list(null, null, producer.id(), null, 0, 50, null).items()))
+                () -> productionOrders.list(null, null, producer.id(), null, false, 0, 50, null).items()))
                 .as("assigned no warehouse: sees nothing").isEmpty();
-        assertThat(ids(asSales(() -> productionOrders.list(null, null, producer.id(), null, 0, 50, null).items())))
+        assertThat(ids(asSales(() -> productionOrders.list(null, null, producer.id(), null, false, 0, 50, null).items())))
                 .as("a caller scoped to ALL is not limited").containsExactlyInAnyOrder(atA.id(), atB.id());
     }
 

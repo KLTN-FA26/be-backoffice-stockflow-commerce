@@ -29,15 +29,25 @@
 --     reduction (60); a VAT e-invoice per delivery through the sandbox provider, with a replacement, an error notice,
 --     a discount and the return adjustments (70); chat, in-app notifications, the mail log, the audit log (80); and
 --     the number counters (90).
+--   * section 100 (2026-11-28, sales-owner and contract e-signing plans): every customer owned by one of three
+--     salespeople (sales1-3) from the day it was opened, with history; a Sales Manager's bulk transfer, customers'
+--     requests to change salesperson (approved, refused, waiting), covers during leave, assignment settings, and leads
+--     from the public form in every status. Every quote and contract names its owner; every contract its signers, its
+--     signing deadline and its revision 1, and one in eight carries non-standard terms the Sales Manager approved.
 -- Every size and weight is the carton's (inventory.uom_conversions): an item carries none since V20261215000100, and
 -- stock is whole LPN cartons only.
 -- What it leaves out: files (every storage key it names is a placeholder; no object exists for it), events
 -- (event_publication stays empty, so nothing is mailed when it loads), the sales rollups (the application rebuilds
 -- them on its next start: SalesRollupBackfill), and the tables nothing writes any more or that only the running
 -- application fills: identity.user_session, platform.idempotency_record, platform.shedlock, platform.legacy_archive
--- (rows of dropped tables), fulfillment.wave, warehouse.move_task, warehouse.slotting_rule (no code writes them) and
+-- (rows of dropped tables), warehouse.slotting_rule (no code writes it) and
 -- ordering.delivery_failure_case_hold (only a case waiting for redelivery has holds, and since 2026-11-19 no code
--- path leaves one).
+-- path leaves one); the contract e-signing machinery and evidence (ordering.contract_signing_key, contract_sign_otp,
+-- sales_contract_signature: the key is the running application's, a code lives minutes, and every contract here was
+-- signed on paper, which the application records without a signature row); and the tables of features added after
+-- 2026-11-24 that no section fills yet (assistant.*, payment.credit_request*, catalog.standard_price*,
+-- ordering.quote_price_review, ordering.contract_credit_review, ordering.order_on_behalf_action, the e-invoice watch
+-- tables, ...): 207 of 245 tables hold rows.
 --
 -- Every trigger is on and the steps run in the order the application writes them, so every CHECK and trigger judges
 -- these rows as it judges the application's. Ids are md5('showcase:...')::uuid and every "random" choice is a hash of
@@ -54,7 +64,9 @@ SET CONSTRAINTS ALL DEFERRED;
 
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM identity.app_user) OR EXISTS (SELECT 1 FROM warehouse.warehouse)
+    -- The migrations' own system accounts (created_by 'flyway', e.g. system.bank-feed) are part of an empty database.
+    IF EXISTS (SELECT 1 FROM identity.app_user WHERE created_by IS DISTINCT FROM 'flyway')
+        OR EXISTS (SELECT 1 FROM warehouse.warehouse)
         OR EXISTS (SELECT 1 FROM customer.customer) THEN
         RAISE EXCEPTION 'showcase seed: the database already holds users, warehouses or customers; it loads only into a freshly migrated database';
     END IF;
@@ -102,6 +114,7 @@ INSERT INTO s_staff VALUES
     ('sf.sales', 'sf.sales@stockflow.test', 'Lê Thu Hà', 'SALES_MANAGER', NULL, 'ACTIVE'),
     ('sales1', 'sales1@stockflow.example', 'Nguyễn Thị Lan', 'SALES_STAFF', NULL, 'ACTIVE'),
     ('sales2', 'sales2@stockflow.example', 'Trần Quốc Bảo', 'SALES_STAFF', NULL, 'ACTIVE'),
+    ('sales3', 'sales3@stockflow.example', 'Đinh Văn Hải', 'SALES_STAFF', NULL, 'ACTIVE'),
     ('ketoan', 'ketoan@stockflow.example', 'Hoàng Thị Kế', 'ACCOUNTANT', NULL, 'ACTIVE'),
     ('dieuphoi', 'dieuphoi@stockflow.example', 'Võ Thị Điều Phối', 'PRODUCTION_COORDINATOR', NULL, 'ACTIVE'),
     ('quanly.bd', 'quanly.bd@stockflow.example', 'Đỗ Văn Quản', 'WAREHOUSE_MANAGER', 'BDG', 'ACTIVE'),
@@ -391,24 +404,22 @@ SELECT pg_temp.sid('product:' || code), code, name, slug, name || ', in theo thi
        pg_temp.staff('sales1')::text
   FROM s_product;
 
-INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
-                              created_at, created_by)
+-- Whether its cartons may be turned is the variant's (owner decision Q9, V20270104000200).
+INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, rotatable,
+                              version, created_at, created_by)
 SELECT pg_temp.sid('variant:' || variant_sku), pg_temp.sid('product:' || code), variant_sku, variant_name, 'ACTIVE',
-       TRUE, signature, 0, 0, pg_temp.at(228, '09:00'), pg_temp.staff('sales1')::text
+       TRUE, signature, 0, rotatable, 0, pg_temp.at(228, '09:00'), pg_temp.staff('sales1')::text
   FROM s_product;
 
--- Each printable product's carton specification (01 BR-03), declared by the warehouse manager on its blank variant: a
--- customer's own SKU inherits it when its design is approved (01 §4.8, ItemSpecifications.copy), so a design approved
--- after this seed gets a SKU that can be quoted. tg_variant_inventory_item made the items just above.
-UPDATE inventory.inventory_items i
-   SET rotatable = p.rotatable
-  FROM s_product p WHERE i.sku = p.variant_sku;
-
-INSERT INTO inventory.uom_conversions (id, inventory_item_id, unit_of_measure, factor, is_base, weight_kg, length_cm,
-                                       width_cm, height_cm, active, default_shipping, version, created_at, created_by)
-SELECT pg_temp.sid('unit:' || p.variant_sku), i.id, 'THUNG', p.units, FALSE, p.carton_kg, p.length_cm, p.width_cm,
-       p.height_cm, TRUE, TRUE, 0, pg_temp.at(228, '10:30'), pg_temp.staff('quanly.bd')::text
-  FROM s_product p JOIN inventory.inventory_items i ON i.sku = p.variant_sku;
+-- Each printable product's carton specification (01 BR-03), declared by the warehouse manager on its blank variant:
+-- the carton is the variant's, and every customer's SKU drawn on it is packed in it (owner decision Q1,
+-- V20270104000100), so a design approved after this seed gets a SKU that can be quoted. A catalogue variant has no
+-- inventory item (V20270105000100).
+INSERT INTO inventory.uom_conversions (id, variant_id, unit_of_measure, factor, weight_kg, length_cm,
+                                       width_cm, height_cm, active, version, created_at, created_by)
+SELECT pg_temp.sid('unit:' || p.variant_sku), pg_temp.sid('variant:' || p.variant_sku), 'THUNG', p.units, p.carton_kg,
+       p.length_cm, p.width_cm, p.height_cm, TRUE, 0, pg_temp.at(228, '10:30'), pg_temp.staff('quanly.bd')::text
+  FROM s_product p;
 
 INSERT INTO product.product_categories (id, product_id, category_id, is_primary, version, created_at, created_by)
 SELECT pg_temp.sid('product-category:' || code), pg_temp.sid('product:' || code), pg_temp.sid('category:' || category),
@@ -568,7 +579,8 @@ UPDATE s_customer
        phone = '09' || lpad((12000000 + idx * 7919)::text, 8, '0'),
        email = 'muahang.' || lower(code) || '@khachhang.example',
        username = coalesce(username, 'kh.' || lower(code)), user_email = coalesce(user_email, lower(code) || '@khachhang.example'),
-       sales = (ARRAY['sales1', 'sales2', 'sf.sales'])[1 + idx % 3],
+       -- A customer's owner is an active SALES_STAFF (sales-owner plan BR-S04, D42): a Sales Manager never owns one.
+       sales = (ARRAY['sales1', 'sales2', 'sales3'])[1 + idx % 3],
        -- Seven customers in ten buy on credit (15 BR-11); the rest pay before delivery.
        credit_limit = CASE WHEN pg_temp.rnd('credit:' || code) < 0.7
                            THEN (8 + pg_temp.pick('limit:' || code, 0, 22)) * 100000000::numeric END,
@@ -658,9 +670,18 @@ SELECT pg_temp.sid('user-role:' || c.username), pg_temp.sid('user:' || c.usernam
        pg_temp.staff(c.sales)::text
   FROM s_customer c JOIN identity.app_role r ON r.code = 'CUSTOMER';
 
-INSERT INTO customer.customer (id, full_name, email, phone, status, version, created_at, created_by, user_id, tax_code)
+-- The Sales who opened the account owns the customer from that day (sales-owner plan §10.3 channel A).
+INSERT INTO customer.customer (id, full_name, email, phone, status, version, created_at, created_by, user_id, tax_code,
+                               sales_owner_id, sales_owner_since, sales_owner_state)
 SELECT id, name, email, phone, 'ACTIVE', 0, pg_temp.at(since, '09:00'), pg_temp.staff(sales)::text,
-       pg_temp.sid('user:' || username), tax_code
+       pg_temp.sid('user:' || username), tax_code, pg_temp.staff(sales), pg_temp.at(since, '09:00'), 'ASSIGNED'
+  FROM s_customer;
+
+INSERT INTO customer.customer_sales_owner_history (id, customer_id, from_user_id, to_user_id, to_state, reason, note,
+                                                   changed_by, changed_at, version, created_at, created_by)
+SELECT pg_temp.sid('owner-history:' || code || ':0'), id, NULL, pg_temp.staff(sales), 'ASSIGNED', 'CREATED_BY_SALES',
+       NULL, pg_temp.staff(sales), pg_temp.at(since, '09:00'), 0, pg_temp.at(since, '09:00'),
+       pg_temp.staff(sales)::text
   FROM s_customer;
 
 INSERT INTO customer.customer_legal_profile (id, customer_id, registered_address, representative_name,
@@ -749,38 +770,16 @@ SELECT pg_temp.sid('snapshot:' || k.sku), a.draft_id,
        0, pg_temp.at(k.since - 2, '14:00'), pg_temp.staff(k.sales)::text
   FROM s_sku k JOIN design.design_artifact a ON a.id = pg_temp.sid('artifact:' || k.sku);
 
--- tg_variant_inventory_item makes each SKU's inventory item, as the catalogue makes it.
-INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position,
-                              owner_customer_id, design_snapshot_id, source_variant_id, version, created_at, created_by)
-SELECT pg_temp.sid('variant:' || sku), pg_temp.sid('product:' || product), sku,
-       variant_name || ' - ' || (SELECT c.name FROM s_customer c WHERE c.code = cust), 'ACTIVE', FALSE,
-       'OWNED-SKU:' || sku, 10 + row_number() OVER (PARTITION BY product ORDER BY cust), customer_id,
-       pg_temp.sid('snapshot:' || sku), pg_temp.sid('variant:' || variant_sku), 0, pg_temp.at(since - 2, '14:05'),
-       'system'
+-- Each design's approval issues the customer's SKU (CustomerSkuService.issue): a row of product.customer_skus (owner
+-- decision Q4, V20270105000100) drawn on the blank variant, packed in that variant's carton (Q1) and sold by it (01
+-- BR-11). No inventory item yet: the order that first names the SKU makes it (Q5, section 10).
+INSERT INTO product.customer_skus (id, product_id, variant_id, customer_id, design_snapshot_id, sku, name, status,
+                                   version, created_at, created_by)
+SELECT pg_temp.sid('variant:' || sku), pg_temp.sid('product:' || product), pg_temp.sid('variant:' || variant_sku),
+       customer_id, pg_temp.sid('snapshot:' || sku), sku,
+       variant_name || ' - ' || (SELECT c.name FROM s_customer c WHERE c.code = cust), 'ACTIVE', 0,
+       pg_temp.at(since - 2, '14:05'), 'system'
   FROM s_sku;
-
-UPDATE inventory.inventory_items i
-   SET rotatable = k.rotatable
-  FROM s_sku k WHERE i.sku = k.sku;
-
-INSERT INTO inventory.uom_conversions (id, inventory_item_id, unit_of_measure, factor, is_base, weight_kg, length_cm,
-                                       width_cm, height_cm, active, default_shipping, version, created_at, created_by)
-SELECT pg_temp.sid('unit:' || k.sku), i.id, 'THUNG', k.units, FALSE, k.carton_kg, k.length_cm, k.width_cm, k.height_cm,
-       TRUE, TRUE, 0, pg_temp.at(k.since - 2, '14:10'), pg_temp.staff(k.sales)::text
-  FROM s_sku k JOIN inventory.inventory_items i ON i.sku = k.sku;
-
--- A SKU is sold by its carton (01 BR-11). Until the list of sales units is dropped (V20261226000100) the product
--- screen reads it, so it is written where the table still exists; afterwards the carton above is the sales unit.
-DO $$
-BEGIN
-    IF to_regclass('product.variant_sales_units') IS NOT NULL THEN
-        EXECUTE $q$
-            INSERT INTO product.variant_sales_units (id, variant_id, uom_conversion_id, version, created_at, created_by)
-            SELECT pg_temp.sid('sales-unit:' || sku), pg_temp.sid('variant:' || sku), pg_temp.sid('unit:' || sku), 0,
-                   pg_temp.at(since - 2, '14:10'), pg_temp.staff(sales)::text
-              FROM s_sku $q$;
-    END IF;
-END $$;
 
 -- From 10 cartons the price plus 100, from 30 the price, from 60 the price less 100 (VND a unit).
 INSERT INTO catalog.customer_price (id, customer_id, sku, currency, note, version, created_at, created_by)
@@ -852,7 +851,8 @@ ALTER TABLE h_line
     ADD COLUMN fee_tax NUMERIC, ADD COLUMN po_line_id UUID, ADD COLUMN received INTEGER, ADD COLUMN first_n INTEGER;
 
 UPDATE h_line l
-   SET line_id = pg_temp.sid('order-line:' || l.key || ':' || l.ln), unit_id = pg_temp.sid('unit:' || l.sku),
+   SET line_id = pg_temp.sid('order-line:' || l.key || ':' || l.ln),
+       unit_id = pg_temp.sid('unit:' || (SELECT k.variant_sku FROM s_sku k WHERE k.sku = l.sku)),
        snapshot_id = pg_temp.sid('snapshot:' || l.sku), po_line_id = pg_temp.sid('po-line:' || l.key || ':' || l.ln),
        unit_price = l.price + CASE WHEN l.cartons >= 60 THEN -100 WHEN l.cartons >= 30 THEN 0 ELSE 100 END;
 
@@ -894,12 +894,11 @@ UPDATE h_order o
           FROM h_order) x
  WHERE x.seq = o.seq AND o.stage = 'DELIVERED' AND o.credit AND o.d > 1;
 
--- One row per carton of each order that has goods in a warehouse: its LPN, its rows, where it was put away.
+-- One row per carton of each order that has goods in a warehouse: its LPN, its ids, where it was put away.
 CREATE TEMP TABLE h_carton ON COMMIT DROP AS
 SELECT o.key, o.seq, l.ln, l.sku, l.line_id, l.upc, l.length_cm, l.width_cm, l.height_cm, l.carton_kg, l.rotatable,
        l.first_n + m - 1 AS n,
        pg_temp.sid('lpn:' || o.key || ':' || (l.first_n + m - 1)) AS package_id,
-       pg_temp.sid('stock:' || o.key || ':' || (l.first_n + m - 1)) AS stock_item_id,
        pg_temp.sid('putaway:' || o.key || ':' || (l.first_n + m - 1)) AS task_id,
        pg_temp.sid('allocation:' || o.key || ':' || (l.first_n + m - 1)) AS allocation_id,
        pg_temp.sid('pick-line:' || o.key || ':' || (l.first_n + m - 1)) AS pick_line_id,
@@ -921,12 +920,13 @@ SELECT o.key, o.seq, l.ln, l.sku, l.line_id, l.upc, l.length_cm, l.width_cm, l.h
 -- 9. Quotes (14 §4.1): drawn up and sent by Sales, accepted by the customer's own login, converted - or left in draft,
 --    sent, sent back for changes, expired or cancelled
 -- ---------------------------------------------------------------------------------------------
+-- sales_owner_id: the customer's owner when the quote is drawn up (14 BR-26), the Sales who draws it up (strict mode).
 INSERT INTO ordering.quote (id, quote_number, request_id, customer_id, status, revision, valid_until, terms, sent_at,
                             sent_by, responded_at, responded_by, requested_delivery_date, version, created_at,
-                            created_by)
+                            created_by, sales_owner_id)
 SELECT o.quote_id, o.quote_number, pg_temp.sid('quote-request:' || o.key), o.customer_id, 'DRAFT', 1,
        pg_temp.at(o.s - 7, '17:00'), 'Giá đã gồm in 2 màu; giao theo đợt trong hợp đồng.', NULL, NULL, NULL, NULL,
-       o.window_start, 0, pg_temp.at(o.s + 7, '09:00'), pg_temp.staff(o.sales)::text
+       o.window_start, 0, pg_temp.at(o.s + 7, '09:00'), pg_temp.staff(o.sales)::text, pg_temp.staff(o.sales)
   FROM h_order o;
 
 INSERT INTO ordering.quote_line (id, quote_id, line_no, sku, uom_conversion_id, cartons, units_per_carton, tax_class,
@@ -1047,6 +1047,14 @@ SELECT o.id, o.order_number, o.customer_id, pg_temp.sid('order-request:' || o.ke
        c.province_code, c.province, 'VN', 0, pg_temp.at(o.s + 5, '09:30'), pg_temp.staff(o.sales)::text
   FROM h_placed o JOIN s_customer c ON c.code = o.cust;
 
+-- Converting the first quote naming a SKU makes its inventory item, packed as its blank variant (owner decision Q5,
+-- InventoryService.openItems).
+INSERT INTO inventory.inventory_items (id, sku, variant_id, version, created_at, created_by)
+SELECT pg_temp.sid('item:' || k.sku), k.sku, pg_temp.sid('variant:' || k.variant_sku), 0,
+       pg_temp.at(max(o.s) + 5, '09:30'), 'system'
+  FROM s_sku k JOIN h_line l ON l.sku = k.sku JOIN h_placed o ON o.key = l.key
+ GROUP BY k.sku, k.variant_sku;
+
 INSERT INTO ordering.order_line (id, order_id, sku, quantity, unit_price, currency, requested_delivery_date,
                                  uom_conversion_id, cartons, units_per_carton, tax_rate, tax_amount)
 SELECT l.line_id, o.id, l.sku, l.cartons * l.upc, l.unit_price, 'VND', o.window_start, l.unit_id, l.cartons, l.upc, 8,
@@ -1099,15 +1107,38 @@ SET CONSTRAINTS ALL DEFERRED;
 -- ---------------------------------------------------------------------------------------------
 CREATE TEMP TABLE h_contract ON COMMIT DROP AS SELECT * FROM h_order WHERE st >= 3;
 
+-- Who signs for each side (contract e-signing plan, BE-A): the Sales Director under the company's standing
+-- authorization, the customer's director. About one contract in eight carries an article of its own ("Thoả thuận
+-- khác") and a lower penalty (5% against the default 8%): non-standard, so the Sales Manager approved its terms on
+-- the draft before it was sent (QĐ-4). sales_owner_id is the customer's owner when it was drawn up (14 BR-26);
+-- drawn_up_by may not sign for the company (four eyes).
+CREATE TEMP TABLE h_contract_terms ON COMMIT DROP AS
+SELECT o.key, pg_temp.rnd('contract-terms:' || o.key) < 0.125 AS non_standard FROM h_contract o;
+
 INSERT INTO ordering.sales_contract (id, contract_number, order_id, status, seller_name, seller_tax_code,
                                      seller_address, seller_representative, seller_representative_title, buyer_name,
                                      buyer_tax_code, buyer_address, buyer_representative, buyer_representative_title,
-                                     free_sample_rounds, version, created_at, created_by)
+                                     free_sample_rounds, version, created_at, created_by, sales_owner_id, drawn_up_by,
+                                     seller_signer_name, seller_signer_title, seller_signer_authorization_ref,
+                                     buyer_signer_name, buyer_signer_title, special_terms, penalty_percent,
+                                     non_standard_terms, terms_review, terms_review_requested_by,
+                                     terms_review_requested_at, terms_reviewed_by, terms_reviewed_at, terms_review_note)
 SELECT o.contract_id, o.contract_number, o.id, 'DRAFT', 'CÔNG TY TNHH BAO BÌ STOCKFLOW', '0318888888',
        'Số 8 Đường số 6, KCN Sóng Thần 1, Phường Dĩ An, TP. Hồ Chí Minh', 'Phạm Minh Trưởng', 'Giám đốc kinh doanh',
        c.name, c.tax_code, c.line1 || ', ' || c.ward || ', ' || c.province, c.contact, 'Giám đốc', 2, 0,
-       pg_temp.at(o.s + 4, '10:00'), pg_temp.staff(o.sales)::text
-  FROM h_contract o JOIN s_customer c ON c.code = o.cust;
+       pg_temp.at(o.s + 4, '10:00'), pg_temp.staff(o.sales)::text, pg_temp.staff(o.sales), pg_temp.staff(o.sales),
+       'Phạm Minh Trưởng', 'Giám đốc kinh doanh', 'Giấy uỷ quyền số 01/2026/UQ-SF', c.contact, 'Giám đốc',
+       CASE WHEN t.non_standard THEN
+           'Bên A được đổi màu in tối đa 01 lần trước khi Bên B chốt bản in mẫu, không tính thêm phí khuôn in.' END,
+       CASE WHEN t.non_standard THEN 5 END,
+       t.non_standard,
+       CASE WHEN t.non_standard THEN 'APPROVED' ELSE 'NONE' END,
+       CASE WHEN t.non_standard THEN pg_temp.staff(o.sales) END,
+       CASE WHEN t.non_standard THEN pg_temp.at(o.s + 4, '10:30') END,
+       CASE WHEN t.non_standard THEN pg_temp.staff('truongkd') END,
+       CASE WHEN t.non_standard THEN pg_temp.at(o.s + 4, '16:00') END,
+       CASE WHEN t.non_standard THEN 'Đồng ý: khách mua thường xuyên, chỉ một lần đổi màu trước bản in mẫu.' END
+  FROM h_contract o JOIN s_customer c ON c.code = o.cust JOIN h_contract_terms t ON t.key = o.key;
 
 INSERT INTO ordering.delivery_batch (id, contract_id, seq, window_start, window_end)
 SELECT o.batch_id, o.contract_id, 1, o.window_start, o.window_end FROM h_contract o;
@@ -1131,11 +1162,18 @@ SELECT pg_temp.sid('plan:' || o.key || ':2'), o.contract_id, 2,
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
+-- Sent with a signing deadline a week out (ContractSignDeadlineService), as revision 1 of the contract.
 UPDATE ordering.sales_contract k
    SET status = 'SENT', sent_at = pg_temp.at(o.s + 3, '09:00'), sent_by = pg_temp.staff(o.sales),
-       sent_document_key = 'documents/showcase/' || o.contract_number || '.pdf', version = 1,
-       last_modified_at = pg_temp.at(o.s + 3, '09:00'), last_modified_by = pg_temp.staff(o.sales)::text
+       sent_document_key = 'documents/showcase/' || o.contract_number || '.pdf', sign_by = pg_temp.day(o.s + 3) + 7,
+       version = 1, last_modified_at = pg_temp.at(o.s + 3, '09:00'), last_modified_by = pg_temp.staff(o.sales)::text
   FROM h_contract o WHERE k.id = o.contract_id;
+
+INSERT INTO ordering.sales_contract_revision (contract_id, revision, sent_document_key, sent_at, sent_by, created_at,
+                                              created_by)
+SELECT o.contract_id, 1, 'documents/showcase/' || o.contract_number || '.pdf', pg_temp.at(o.s + 3, '09:00'),
+       pg_temp.staff(o.sales), pg_temp.at(o.s + 3, '09:00'), pg_temp.staff(o.sales)::text
+  FROM h_contract o;
 
 UPDATE ordering.customer_order co
    SET status = 'PENDING_CONTRACT', version = 1, last_modified_at = pg_temp.at(o.s + 3, '09:00'),
@@ -1346,9 +1384,11 @@ SELECT pg_temp.sid('receipt-goods-line:' || l.key || ':' || l.ln), pg_temp.sid('
        pg_temp.staff(o.kho)::text, l.unit_id, l.po_line_id
   FROM h_line l JOIN h_received o ON o.key = l.key JOIN inventory.inventory_items i ON i.sku = l.sku;
 
-INSERT INTO inventory.stock_package (id, lpn, inventory_item_id, uom_conversion_id, nominal_qty, received_qty,
+INSERT INTO inventory.stock_package (id, lpn, inventory_item_id, uom_conversion_id, nominal_qty, counted_at,
                                      location_code, status, goods_receipt_line_id, version, created_at, created_by)
-SELECT c.package_id, c.lpn, i.id, pg_temp.sid('unit:' || c.sku), c.upc, c.upc, o.wh || '-RCV01', 'RECEIVING',
+SELECT c.package_id, c.lpn, i.id, pg_temp.sid('unit:' || (SELECT k.variant_sku FROM s_sku k WHERE k.sku = c.sku)),
+       c.upc, pg_temp.at(o.r, '08:30'),
+       o.wh || '-RCV01', 'RECEIVING',
        pg_temp.sid('receipt-goods-line:' || c.key || ':' || c.ln), 0, pg_temp.at(o.r, '08:30'),
        pg_temp.staff(o.kho)::text
   FROM h_carton c JOIN h_received o ON o.key = c.key JOIN inventory.inventory_items i ON i.sku = c.sku;
@@ -1382,22 +1422,19 @@ UPDATE ordering.production_order p
        last_modified_at = pg_temp.at(o.r, '09:00'), last_modified_by = pg_temp.staff(o.kho)::text
   FROM h_received o WHERE p.id = o.po_id;
 
+-- The carton is the stock (ADR-0011, V20261231000600): going into stock it takes its stock status, its lot and its
+-- receipt date, and there is no stock row beside it.
 UPDATE inventory.stock_package p
-   SET status = 'IN_STOCK', version = 1, last_modified_at = pg_temp.at(o.r, '09:00'),
+   SET status = 'IN_STOCK', stock_status = 'INBOUND', lot_id = pg_temp.sid('lot:' || c.key || ':' || c.ln),
+       received_at = pg_temp.at(o.r, '09:00'), version = 1, last_modified_at = pg_temp.at(o.r, '09:00'),
        last_modified_by = pg_temp.staff(o.kho)::text
   FROM h_carton c JOIN h_received o ON o.key = c.key WHERE p.id = c.package_id;
 
-INSERT INTO inventory.stock_item (id, sku, location_code, lot_number, on_hand, reserved, status, version, created_at,
-                                  created_by, received_at, stock_package_id, lot_id)
-SELECT c.stock_item_id, c.sku, o.wh || '-RCV01', o.po_code, c.upc, 0, 'INBOUND', 0, pg_temp.at(o.r, '09:00'),
-       pg_temp.staff(o.kho)::text, pg_temp.at(o.r, '09:00'), c.package_id, pg_temp.sid('lot:' || c.key || ':' || c.ln)
-  FROM h_carton c JOIN h_received o ON o.key = c.key;
-
 INSERT INTO inventory.stock_movement (id, movement_type, sku, lot_number, lot_id, from_location_code, to_location_code,
-                                      quantity, from_status, to_status, reference_type, reference_id, actor_id,
-                                      to_stock_package_id, occurred_at, version, created_at, created_by)
+                                      from_status, to_status, reference_type, reference_id, actor_id,
+                                      stock_package_id, occurred_at, version, created_at, created_by)
 SELECT pg_temp.sid('ledger:receipt:' || c.key || ':' || c.n), 'RECEIPT', c.sku, o.po_code,
-       pg_temp.sid('lot:' || c.key || ':' || c.ln), NULL, o.wh || '-RCV01', c.upc, NULL, 'INBOUND', 'GOODS_RECEIPT_LINE',
+       pg_temp.sid('lot:' || c.key || ':' || c.ln), NULL, o.wh || '-RCV01', NULL, 'INBOUND', 'GOODS_RECEIPT_LINE',
        pg_temp.sid('receipt-goods-line:' || c.key || ':' || c.ln), pg_temp.staff(o.kho), c.package_id,
        pg_temp.at(o.r, '09:00'), 0, pg_temp.at(o.r, '09:00'), pg_temp.staff(o.kho)::text
   FROM h_carton c JOIN h_received o ON o.key = c.key;
@@ -1433,24 +1470,18 @@ SELECT pg_temp.sid('po-history:' || o.key || ':' || h.n), o.po_id, h.from_status
 -- 15. Putaway (05): one task per carton, each carton whole into a bin that fits it - a minute a carton from 10:00
 -- ---------------------------------------------------------------------------------------------
 UPDATE inventory.stock_package p
-   SET location_code = c.bin, version = 2,
+   SET location_code = c.bin, stock_status = 'AVAILABLE', version = 2,
        last_modified_at = pg_temp.at(o.r, '10:00') + (c.n || ' minutes')::interval,
        last_modified_by = pg_temp.staff(o.kho)::text
   FROM h_carton c JOIN h_received o ON o.key = c.key WHERE p.id = c.package_id;
 
-UPDATE inventory.stock_item s
-   SET location_code = c.bin, status = 'AVAILABLE', version = 1,
-       last_modified_at = pg_temp.at(o.r, '10:00') + (c.n || ' minutes')::interval,
-       last_modified_by = pg_temp.staff(o.kho)::text
-  FROM h_carton c JOIN h_received o ON o.key = c.key WHERE s.id = c.stock_item_id;
-
 INSERT INTO inventory.stock_movement (id, movement_type, sku, lot_number, lot_id, from_location_code, to_location_code,
-                                      quantity, from_status, to_status, reference_type, reference_id, actor_id,
-                                      from_stock_package_id, to_stock_package_id, occurred_at, version, created_at,
+                                      from_status, to_status, reference_type, reference_id, actor_id,
+                                      stock_package_id, occurred_at, version, created_at,
                                       created_by)
 SELECT pg_temp.sid('ledger:putaway:' || c.key || ':' || c.n), 'MOVE', c.sku, o.po_code,
-       pg_temp.sid('lot:' || c.key || ':' || c.ln), o.wh || '-RCV01', c.bin, c.upc, 'INBOUND', 'AVAILABLE',
-       'PUTAWAY_TASK', c.task_id, pg_temp.staff(o.kho), c.package_id, c.package_id,
+       pg_temp.sid('lot:' || c.key || ':' || c.ln), o.wh || '-RCV01', c.bin, 'INBOUND', 'AVAILABLE',
+       'PUTAWAY_TASK', c.task_id, pg_temp.staff(o.kho), c.package_id,
        pg_temp.at(o.r, '10:00') + (c.n || ' minutes')::interval, 0,
        pg_temp.at(o.r, '10:00') + (c.n || ' minutes')::interval, pg_temp.staff(o.kho)::text
   FROM h_carton c JOIN h_received o ON o.key = c.key;
@@ -1471,10 +1502,10 @@ SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
 -- Put away, the goods top up the order waiting for them (17 §4.2 step 5): a hold of each line's SKU, its batch's.
-INSERT INTO inventory.stock_reservation (id, order_id, root_request_id, request_id, quantity, reserved_at, status, sku,
-                                         warehouse_code)
+INSERT INTO inventory.stock_reservation (id, order_id, root_request_id, request_id, cartons, units_per_carton,
+                                         reserved_at, status, sku, warehouse_code)
 SELECT pg_temp.sid('hold:' || l.key || ':' || l.ln), o.id, pg_temp.sid('hold-request:' || l.key || ':' || l.ln),
-       pg_temp.sid('hold-request:' || l.key || ':' || l.ln), l.received * l.upc, pg_temp.at(o.r, '12:00'), 'HELD', l.sku,
+       pg_temp.sid('hold-request:' || l.key || ':' || l.ln), l.received, l.upc, pg_temp.at(o.r, '12:00'), 'HELD', l.sku,
        o.wh
   FROM h_line l JOIN h_received o ON o.key = l.key;
 
@@ -1505,17 +1536,13 @@ UPDATE inventory.stock_reservation r
    SET status = 'ALLOCATED', closed_at = pg_temp.at(o.d + 3, '09:00')
   FROM h_line l JOIN h_released o ON o.key = l.key WHERE r.id = pg_temp.sid('hold:' || l.key || ':' || l.ln);
 
-INSERT INTO inventory.stock_reservation (id, stock_item_id, order_id, root_request_id, request_id, quantity,
-                                         reserved_at, status, sku, allocated_from_id)
-SELECT c.allocation_id, c.stock_item_id, o.id, pg_temp.sid('hold:' || c.key || ':' || c.ln),
-       pg_temp.sid('allocation-request:' || c.key || ':' || c.n), c.upc, pg_temp.at(o.d + 3, '09:00'), 'HELD', c.sku,
+-- An allocation names its carton; while it is HELD the carton is taken (uk_stock_reservation_live_carton).
+INSERT INTO inventory.stock_reservation (id, stock_package_id, order_id, root_request_id, request_id, cartons,
+                                         units_per_carton, reserved_at, status, sku, allocated_from_id)
+SELECT c.allocation_id, c.package_id, o.id, pg_temp.sid('hold:' || c.key || ':' || c.ln),
+       pg_temp.sid('allocation-request:' || c.key || ':' || c.n), 1, c.upc, pg_temp.at(o.d + 3, '09:00'), 'HELD', c.sku,
        pg_temp.sid('hold:' || c.key || ':' || c.ln)
   FROM h_carton c JOIN h_released o ON o.key = c.key;
-
-UPDATE inventory.stock_item s
-   SET reserved = c.upc, version = 2, last_modified_at = pg_temp.at(o.d + 3, '09:00'),
-       last_modified_by = pg_temp.staff(o.mgr)::text
-  FROM h_carton c JOIN h_released o ON o.key = c.key WHERE s.id = c.stock_item_id;
 
 INSERT INTO ordering.delivery_batch_hold (reservation_id, delivery_batch_id, order_id, order_line_id, created_at)
 SELECT c.allocation_id, o.batch_id, o.id, c.line_id, pg_temp.at(o.d + 3, '09:00')
@@ -1618,19 +1645,15 @@ SELECT c.*, o.d, o.kho, o.po_code, o.id AS order_id, pg_temp.at(o.d + 2, '08:00'
   FROM h_carton c JOIN h_picking o ON o.key = c.key WHERE c.picked;
 
 INSERT INTO inventory.stock_movement (id, movement_type, sku, lot_number, lot_id, from_location_code, to_location_code,
-                                      quantity, from_status, to_status, reference_type, reference_id, actor_id,
-                                      from_stock_package_id, order_id, occurred_at, version, created_at, created_by)
+                                      from_status, to_status, reference_type, reference_id, actor_id,
+                                      stock_package_id, order_id, occurred_at, version, created_at, created_by)
 SELECT pg_temp.sid('ledger:pick:' || c.key || ':' || c.n), 'PICK', c.sku, c.po_code,
-       pg_temp.sid('lot:' || c.key || ':' || c.ln), c.bin, NULL, c.upc, 'AVAILABLE', NULL, 'PICK_LINE', c.pick_line_id,
+       pg_temp.sid('lot:' || c.key || ':' || c.ln), c.bin, NULL, 'AVAILABLE', NULL, 'PICK_LINE', c.pick_line_id,
        pg_temp.staff(c.kho), c.package_id, c.order_id, c.at, 0, c.at, pg_temp.staff(c.kho)::text
   FROM h_picked c;
 
-UPDATE inventory.stock_item s
-   SET on_hand = 0, reserved = 0, version = 3, last_modified_at = c.at, last_modified_by = pg_temp.staff(c.kho)::text
-  FROM h_picked c WHERE s.id = c.stock_item_id;
-
 UPDATE inventory.stock_package p
-   SET status = 'CONSUMED', closed_at = c.at, version = 3, last_modified_at = c.at,
+   SET status = 'CONSUMED', stock_status = NULL, closed_at = c.at, version = 3, last_modified_at = c.at,
        last_modified_by = pg_temp.staff(c.kho)::text
   FROM h_picked c WHERE p.id = c.package_id;
 
@@ -2211,8 +2234,8 @@ SELECT pg_temp.sid('dpc:product-history:' || p.code || ':' || h.n), pg_temp.sid(
        (8, 'MEDIA', 'MEDIA', 'media', NULL, NULL, '{published}', 'truongkd', 227, '10:00:02'))
        AS h (n, change_type, subject_type, subject, from_status, to_status, fields, actor, days, hhmi);
 
--- Each customer SKU: issued by the design's approval in the reviewer's transaction (CustomerSkuService.issue), then
--- its carton unit and sales unit added by the salesperson (SkuUnitService).
+-- Each customer SKU: issued by the design's approval in the reviewer's transaction (CustomerSkuService.issue); it has
+-- no carton of its own to add (owner decision Q1).
 INSERT INTO product.product_change_log (id, product_id, change_type, subject_type, subject_id, from_status, to_status,
                                         reason, changed_fields, actor_id, occurred_at)
 SELECT pg_temp.sid('dpc:product-history:' || k.sku || ':' || h.n), pg_temp.sid('product:' || k.product), h.change_type,
@@ -2221,9 +2244,8 @@ SELECT pg_temp.sid('dpc:product-history:' || k.sku || ':' || h.n), pg_temp.sid('
        CASE WHEN h.n = 1 THEN 'customer SKU of design snapshot ' || pg_temp.sid('snapshot:' || k.sku) END,
        h.fields, pg_temp.staff(k.sales), pg_temp.at(k.since - 2, h.hhmi)
   FROM s_sku k
- CROSS JOIN (VALUES (1, 'VARIANT_ADDED', 'ACTIVE', '{}'::text[], '14:05:00'),
-                    (2, 'UOM_CONVERSION', NULL, '{unit:THUNG}', '14:10:00'),
-                    (3, 'SALES_UNIT', NULL, '{unit:THUNG}', '14:10:01')) AS h (n, change_type, to_status, fields, hhmi);
+ CROSS JOIN (VALUES (1, 'VARIANT_ADDED', 'ACTIVE', '{}'::text[], '14:05:00'))
+             AS h (n, change_type, to_status, fields, hhmi);
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
@@ -2249,7 +2271,7 @@ SELECT pg_temp.sid('dpc:catalog-entry:' || v.sku), v.sku, p.name, 'sku-' || v.id
   FROM product.variants v
   JOIN product.products p ON p.id = v.product_id
   JOIN catalog.product_listing l ON l.product_id = p.id
- WHERE p.status = 'PUBLISHED' AND v.status = 'ACTIVE' AND v.owner_customer_id IS NULL;
+ WHERE p.status = 'PUBLISHED' AND v.status = 'ACTIVE';
 
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
@@ -2781,7 +2803,7 @@ SET CONSTRAINTS ALL DEFERRED;
 
 -- Which order plays which part (stage, i of h_order).
 CREATE TEMP TABLE x_ox_o ON COMMIT DROP AS
-SELECT r.role, o.*, CASE o.sales WHEN 'sf.sales' THEN 'sales1' ELSE o.sales END AS sl
+SELECT r.role, o.*, o.sales AS sl
   FROM (VALUES ('credit_open', 'PENDING_CONTRACT', 1), ('credit_ok', 'PENDING_CONTRACT', 2),
                ('cr_approved', 'PENDING_CONTRACT', 7), ('cr_rejected', 'PENDING_PAYMENT', 7),
                ('cr_pending', 'IN_PRODUCTION', 8),
@@ -3396,9 +3418,20 @@ SELECT pg_temp.sid('ox:user-role:' || n.code), pg_temp.sid('ox:user:' || n.code)
        pg_temp.staff(n.sales)::text
   FROM x_ox_new n JOIN identity.app_role r ON r.code = 'CUSTOMER';
 
-INSERT INTO customer.customer (id, full_name, email, phone, status, version, created_at, created_by, user_id, tax_code)
+INSERT INTO customer.customer (id, full_name, email, phone, status, version, created_at, created_by, user_id, tax_code,
+                               sales_owner_id, sales_owner_since, sales_owner_state)
 SELECT pg_temp.sid('ox:customer:' || n.code), n.name, n.email, n.phone, 'PENDING_ACTIVATION', 0,
-       pg_temp.at(n.created, '10:00'), pg_temp.staff(n.sales)::text, pg_temp.sid('ox:user:' || n.code), n.tax_code
+       pg_temp.at(n.created, '10:00'), pg_temp.staff(n.sales)::text, pg_temp.sid('ox:user:' || n.code), n.tax_code,
+       pg_temp.staff(n.sales), pg_temp.at(n.created, '10:00'), 'ASSIGNED'
+  FROM x_ox_new n;
+
+INSERT INTO customer.customer_sales_owner_history (id, customer_id, from_user_id, to_user_id, to_state, reason, note,
+                                                   changed_by, changed_at, version, created_at, created_by)
+SELECT pg_temp.sid('ox:owner-history:' || n.code || ':0'), pg_temp.sid('ox:customer:' || n.code), NULL,
+       -- TDP came in through the public form (section 100's converted lead).
+       pg_temp.staff(n.sales), 'ASSIGNED', CASE n.code WHEN 'TDP' THEN 'LEAD_CONVERTED' ELSE 'CREATED_BY_SALES' END,
+       NULL, pg_temp.staff(n.sales),
+       pg_temp.at(n.created, '10:00'), 0, pg_temp.at(n.created, '10:00'), pg_temp.staff(n.sales)::text
   FROM x_ox_new n;
 
 INSERT INTO customer.customer_status_history (id, customer_id, from_status, to_status, reason, changed_by, changed_at,
@@ -3762,11 +3795,12 @@ SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
 -- ---------------------------------------------------------------------------------------------
--- 30.2 The cartons this section names (h_carton: order seq and carton number n), read with their rows as they stand
+-- 30.2 The cartons this section names (h_carton: order seq and carton number n), read with their lot as they stand
 -- ---------------------------------------------------------------------------------------------
 CREATE TEMP TABLE x_iop_carton ON COMMIT DROP AS
-SELECT c.seq, c.n, c.key, c.ln, c.line_id, c.package_id, c.stock_item_id, c.lpn, c.sku, c.upc, s.lot_number, s.lot_id
-  FROM h_carton c JOIN inventory.stock_item s ON s.id = c.stock_item_id
+SELECT c.seq, c.n, c.key, c.ln, c.line_id, c.package_id, c.lpn, c.sku, c.upc, l.lot_number, p.lot_id
+  FROM h_carton c JOIN inventory.stock_package p ON p.id = c.package_id
+  JOIN inventory.stock_lot l ON l.id = p.lot_id
  WHERE c.seq IN (93, 94, 95, 96, 99, 100);
 
 -- Where a carton is now (it follows the moves below).
@@ -3776,11 +3810,13 @@ $$ SELECT p.location_code FROM inventory.stock_package p JOIN h_carton c ON c.pa
 
 DO $$
 BEGIN
-    -- Every carton named below is in stock in a bin, its row AVAILABLE; those of the HELD orders are held by SKU only.
+    -- Every carton named below is in stock in a bin, AVAILABLE; those of the HELD orders are held by SKU only (no
+    -- live allocation names them).
     IF EXISTS (SELECT 1 FROM x_iop_carton x JOIN inventory.stock_package p ON p.id = x.package_id
-                 JOIN inventory.stock_item s ON s.id = x.stock_item_id
-                WHERE p.status <> 'IN_STOCK' OR s.status <> 'AVAILABLE' OR p.location_code NOT LIKE 'BDG-_%-%-%'
-                   OR (x.seq IN (93, 94, 95) AND s.reserved <> 0)) THEN
+                WHERE p.stock_status IS DISTINCT FROM 'AVAILABLE' OR p.location_code NOT LIKE 'BDG-_%-%-%'
+                   OR (x.seq IN (93, 94, 95)
+                       AND EXISTS (SELECT 1 FROM inventory.stock_reservation a
+                                    WHERE a.stock_package_id = p.id AND a.status = 'HELD'))) THEN
         RAISE EXCEPTION 'iop: a carton of orders 93-100 is not in stock in a BDG bin as expected';
     END IF;
     -- TUIL-NUD is order 94's alone, held by one SKU hold: the write-off below cuts that hold only.
@@ -3825,7 +3861,7 @@ $$ SELECT pg_temp.sid('iop:cycle-count:' || p_code) $$;
 CREATE FUNCTION pg_temp.iop_line_id(p_code TEXT, p_seq INTEGER, p_n INTEGER) RETURNS UUID LANGUAGE sql IMMUTABLE AS
 $$ SELECT pg_temp.sid('iop:cycle-count-line:' || p_code || ':' || p_seq || ':' || p_n) $$;
 
--- Plans a count (CycleCountService.plan): the count PLANNED and one line per carton, the books' units of each.
+-- Plans a count (CycleCountService.plan): the count PLANNED and one line per carton, booked as the books have it.
 CREATE FUNCTION pg_temp.iop_plan(p_code TEXT) RETURNS VOID LANGUAGE sql AS
 $$
 INSERT INTO inventory.cycle_count (id, count_number, warehouse_id, trigger_type, status, is_blind, assigned_user_id,
@@ -3834,12 +3870,12 @@ SELECT pg_temp.iop_count_id(c.code), c.number, pg_temp.sid('wh:BDG'), c.trigger_
        pg_temp.staff(c.assignee), pg_temp.day(c.days), c.note, 0, pg_temp.at(c.days, c.planned),
        pg_temp.staff(c.planner)::text
   FROM x_iop_count c WHERE c.code = p_code;
-INSERT INTO inventory.cycle_count_line (id, cycle_count_id, location_code, sku, lot_number, expected_qty,
+INSERT INTO inventory.cycle_count_line (id, cycle_count_id, location_code, sku, lot_number, booked,
                                         recount_required, version, created_at, created_by, stock_package_id)
 SELECT pg_temp.iop_line_id(l.code, l.seq, l.n), pg_temp.iop_count_id(l.code), pg_temp.iop_bin(l.seq, l.n), x.sku,
-       x.lot_number, s.on_hand, FALSE, 0, pg_temp.at(c.days, c.planned), pg_temp.staff(c.planner)::text, x.package_id
+       x.lot_number, p.status = 'IN_STOCK', FALSE, 0, pg_temp.at(c.days, c.planned), pg_temp.staff(c.planner)::text, x.package_id
   FROM x_iop_line l JOIN x_iop_count c ON c.code = l.code
-  JOIN x_iop_carton x ON x.seq = l.seq AND x.n = l.n JOIN inventory.stock_item s ON s.id = x.stock_item_id
+  JOIN x_iop_carton x ON x.seq = l.seq AND x.n = l.n JOIN inventory.stock_package p ON p.id = x.package_id
  WHERE l.code = p_code;
 $$;
 
@@ -3848,7 +3884,7 @@ $$;
 CREATE FUNCTION pg_temp.iop_count(p_code TEXT) RETURNS VOID LANGUAGE sql AS
 $$
 UPDATE inventory.cycle_count_line cl
-   SET expected_qty = x.upc, counted_qty = CASE WHEN l.found THEN x.upc ELSE 0 END,
+   SET booked = TRUE, found = l.found,
        counted_by = pg_temp.staff(c.assignee),
        counted_at = pg_temp.at(c.days, c.planned) + (l.counted_min || ' minutes')::interval, version = 1,
        last_modified_at = pg_temp.at(c.days, c.planned) + (l.counted_min || ' minutes')::interval,
@@ -3925,10 +3961,10 @@ $$ SELECT pg_temp.sid('iop:adjustment:' || p_code) $$;
 -- Asks for the adjustments of the given codes: the whole carton written off, at its bin, in its lot.
 CREATE FUNCTION pg_temp.iop_request(p_codes TEXT[]) RETURNS VOID LANGUAGE sql AS
 $$
-INSERT INTO inventory.stock_adjustment (id, adjustment_number, location_code, sku, lot_number, quantity_delta,
+INSERT INTO inventory.stock_adjustment (id, adjustment_number, location_code, sku, lot_number, direction,
                                         reason_code, note, status, cycle_count_line_id, requested_by, version,
                                         created_at, created_by, stock_package_id, counted_by)
-SELECT pg_temp.iop_adj_id(a.code), a.number, pg_temp.iop_bin(a.seq, a.n), x.sku, x.lot_number, -x.upc, a.reason,
+SELECT pg_temp.iop_adj_id(a.code), a.number, pg_temp.iop_bin(a.seq, a.n), x.sku, x.lot_number, 'WRITE_OFF', a.reason,
        CASE WHEN a.line_code IS NULL THEN a.note ELSE 'Count ' || c.number END, 'PENDING_APPROVAL',
        CASE WHEN a.line_code IS NOT NULL THEN pg_temp.iop_line_id(a.line_code, a.seq, a.n) END,
        pg_temp.staff(a.requester), 0, pg_temp.at(a.days, a.at), pg_temp.staff(a.requester)::text, x.package_id,
@@ -3954,8 +3990,8 @@ SET CONSTRAINTS ALL DEFERRED;
 
 -- ---------------------------------------------------------------------------------------------
 -- 30.5 Cartons moved by hand (11; StockOperationsController.move): scanned by LPN to one bin, all of them or none,
---      never a carton held for an order (these are held by SKU only, reserved 0). One MOVE line a carton, reference
---      MOVE_TASK and the request id; the carton and its row follow, status unchanged.
+--      never a carton held for an order (these are held by SKU only, no allocation). One MOVE line a carton, reference
+--      MOVE_TASK and the request id; the carton moves, its stock status unchanged.
 -- ---------------------------------------------------------------------------------------------
 CREATE TEMP TABLE x_iop_move ON COMMIT DROP AS
 SELECT m.req, m.seq, m.n, m.to_bin, pg_temp.at(m.days, m.at) + (m.k * 40 || ' seconds')::interval AS at,
@@ -3970,18 +4006,13 @@ UPDATE inventory.stock_package p
        last_modified_by = pg_temp.staff('kho.bd2')::text
   FROM x_iop_move m JOIN x_iop_carton x ON x.seq = m.seq AND x.n = m.n WHERE p.id = x.package_id;
 
-UPDATE inventory.stock_item s
-   SET location_code = m.to_bin, version = s.version + 1, last_modified_at = m.at,
-       last_modified_by = pg_temp.staff('kho.bd2')::text
-  FROM x_iop_move m JOIN x_iop_carton x ON x.seq = m.seq AND x.n = m.n WHERE s.id = x.stock_item_id;
-
 INSERT INTO inventory.stock_movement (id, movement_type, sku, lot_number, lot_id, from_location_code, to_location_code,
-                                      quantity, from_status, to_status, reference_type, reference_id, reason, actor_id,
-                                      from_stock_package_id, to_stock_package_id, occurred_at, version, created_at,
+                                      from_status, to_status, reference_type, reference_id, reason, actor_id,
+                                      stock_package_id, occurred_at, version, created_at,
                                       created_by)
 SELECT pg_temp.sid('iop:ledger:move:' || m.req || ':' || m.seq || ':' || m.n), 'MOVE', x.sku, x.lot_number, x.lot_id,
-       m.from_bin, m.to_bin, x.upc, 'AVAILABLE', 'AVAILABLE', 'MOVE_TASK', m.request_id, NULL,
-       pg_temp.staff('kho.bd2'), x.package_id, x.package_id, m.at, 0, m.at, pg_temp.staff('kho.bd2')::text
+       m.from_bin, m.to_bin, 'AVAILABLE', 'AVAILABLE', 'MOVE_TASK', m.request_id, NULL,
+       pg_temp.staff('kho.bd2'), x.package_id, m.at, 0, m.at, pg_temp.staff('kho.bd2')::text
   FROM x_iop_move m JOIN x_iop_carton x ON x.seq = m.seq AND x.n = m.n;
 
 SET CONSTRAINTS ALL IMMEDIATE;
@@ -4032,7 +4063,7 @@ SET CONSTRAINTS ALL DEFERRED;
 
 -- ---------------------------------------------------------------------------------------------
 -- 30.7 The manager decides at the end of the day.
---      V1 approved (approveCarton): the carton the count did not find written off whole - its row to zero, the carton
+--      V1 approved (approveCarton): the carton the count did not find written off whole - out of stock, so no stock status, the carton
 --      LOST so a later count can find it again (20 §4.6 step 7) - and one ADJUSTMENT line naming who approved, who
 --      asked and who counted (V20261121000200).
 -- ---------------------------------------------------------------------------------------------
@@ -4048,22 +4079,16 @@ UPDATE inventory.stock_adjustment
  WHERE id = pg_temp.iop_adj_id('V1');
 
 UPDATE inventory.stock_package p
-   SET status = 'LOST', closed_at = pg_temp.at(1, '16:00'), version = p.version + 1,
+   SET status = 'LOST', stock_status = NULL, closed_at = pg_temp.at(1, '16:00'), version = p.version + 1,
        last_modified_at = pg_temp.at(1, '16:00'), last_modified_by = pg_temp.staff('quanly.bd')::text
   FROM x_iop_post x WHERE p.id = x.package_id;
 
-UPDATE inventory.stock_item s
-   SET on_hand = 0, version = s.version + 1, last_modified_at = pg_temp.at(1, '16:00'),
-       last_modified_by = pg_temp.staff('quanly.bd')::text
-  FROM x_iop_post x WHERE s.id = x.stock_item_id;
-
 INSERT INTO inventory.stock_movement (id, movement_type, sku, lot_number, lot_id, from_location_code, to_location_code,
-                                      quantity, from_status, to_status, reference_type, reference_id, reason, actor_id,
-                                      from_stock_package_id, to_stock_package_id, occurred_at, version, created_at,
+                                      from_status, to_status, reference_type, reference_id, reason, actor_id,
+                                      stock_package_id, occurred_at, version, created_at,
                                       created_by, requested_by, counted_by)
-SELECT pg_temp.sid('iop:ledger:adjustment:V1'), 'ADJUSTMENT', x.sku, x.lot_number, x.lot_id, x.location_code, NULL,
-       x.upc, 'AVAILABLE', 'AVAILABLE', 'STOCK_ADJUSTMENT', x.adj_id, 'COUNT_VARIANCE: ' || x.note,
-       pg_temp.staff('quanly.bd'), x.package_id, NULL, pg_temp.at(1, '16:00'), 0, pg_temp.at(1, '16:00'),
+SELECT pg_temp.sid('iop:ledger:adjustment:V1'), 'ADJUSTMENT', x.sku, x.lot_number, x.lot_id, x.location_code, NULL, 'AVAILABLE', 'AVAILABLE', 'STOCK_ADJUSTMENT', x.adj_id, 'COUNT_VARIANCE: ' || x.note,
+       pg_temp.staff('quanly.bd'), x.package_id, pg_temp.at(1, '16:00'), 0, pg_temp.at(1, '16:00'),
        pg_temp.staff('quanly.bd')::text, x.requested_by, x.counted_by
   FROM x_iop_post x;
 
@@ -4075,21 +4100,23 @@ SET CONSTRAINTS ALL DEFERRED;
 -- a smaller one in its place, added to the line and to the batch it was held for. The order stays where it is, one
 -- carton short of its batch again.
 CREATE TEMP TABLE x_iop_shrink ON COMMIT DROP AS
-SELECT r.id AS old_id, r.order_id, r.sku, r.warehouse_code, r.quantity - p.upc AS keep, h.delivery_batch_id,
-       h.order_line_id, pg_temp.sid('iop:hold-kept:' || r.id) AS kept_id,
-       pg_temp.iop_uuid3('shrink:' || r.id || ':' || (r.quantity - p.upc)) AS request_id,
+SELECT r.id AS old_id, r.order_id, r.sku, r.warehouse_code, r.cartons - 1 AS keep, r.units_per_carton,
+       h.delivery_batch_id, h.order_line_id, pg_temp.sid('iop:hold-kept:' || r.id) AS kept_id,
+       -- shrinkHold names its request after the units kept, as it did before a hold counted cartons
+       pg_temp.iop_uuid3('shrink:' || r.id || ':' || ((r.cartons - 1) * r.units_per_carton)) AS request_id,
        pg_temp.at(1, '16:00') + interval '3 seconds' AS at
   FROM inventory.stock_reservation r JOIN ordering.delivery_batch_hold h ON h.reservation_id = r.id
   JOIN x_iop_post p ON p.sku = r.sku
- WHERE r.status = 'HELD' AND r.stock_item_id IS NULL AND r.warehouse_code = 'BDG';
+ WHERE r.status = 'HELD' AND r.stock_package_id IS NULL AND r.warehouse_code = 'BDG';
 
 UPDATE inventory.stock_reservation r
    SET status = 'RELEASED', release_reason = 'SHORT_PICKED', closed_at = x.at
   FROM x_iop_shrink x WHERE r.id = x.old_id;
 
-INSERT INTO inventory.stock_reservation (id, order_id, root_request_id, request_id, quantity, reserved_at, status, sku,
-                                         warehouse_code)
-SELECT kept_id, order_id, request_id, request_id, keep, at, 'HELD', sku, warehouse_code FROM x_iop_shrink;
+INSERT INTO inventory.stock_reservation (id, order_id, root_request_id, request_id, cartons, units_per_carton,
+                                         reserved_at, status, sku, warehouse_code)
+SELECT kept_id, order_id, request_id, request_id, keep, units_per_carton, at, 'HELD', sku, warehouse_code
+  FROM x_iop_shrink;
 
 INSERT INTO ordering.order_line_reservation (order_line_id, reservation_id)
 SELECT order_line_id, kept_id FROM x_iop_shrink;
@@ -5089,11 +5116,12 @@ SELECT o.key, o.id AS order_id, o.wh, o.mgr, o.d,
            'partial', NULL,
            'dimsMm', jsonb_build_object('l', (u.length_cm * 10)::int, 'w', (u.width_cm * 10)::int,
                                         'h', (u.height_cm * 10)::int),
-           'weightKg', u.weight_kg, 'rotatable', i.rotatable, 'kitParts', 1) ORDER BY l.ln) AS lines
+           'weightKg', u.weight_kg, 'rotatable', v.rotatable, 'kitParts', 1) ORDER BY l.ln) AS lines
   FROM h_order o
   JOIN h_line l ON l.key = o.key
   JOIN inventory.inventory_items i ON i.sku = l.sku
-  JOIN inventory.uom_conversions u ON u.inventory_item_id = i.id AND u.default_shipping AND u.active
+  JOIN inventory.uom_conversions u ON u.variant_id = i.variant_id AND u.active
+  JOIN product.variants v ON v.id = i.variant_id
  WHERE o.stage IN ('READY', 'PICKING', 'PACKED')
  GROUP BY o.key, o.id, o.wh, o.mgr, o.d;
 
@@ -5108,14 +5136,15 @@ UPDATE x_ful_est e
                    'partName', c.sku, 'kitGroup', NULL,
                    'origMm', jsonb_build_object('l', (u.length_cm * 10)::int, 'w', (u.width_cm * 10)::int,
                                                 'h', (u.height_cm * 10)::int),
-                   'orientation', 'LWH', 'rotatable', i.rotatable, 'weightKg', u.weight_kg, 'loadSequence', c.n)
+                   'orientation', 'LWH', 'rotatable', v.rotatable, 'weightKg', u.weight_kg, 'loadSequence', c.n)
                    ORDER BY c.n) AS boxes,
                sum((u.length_cm * u.width_cm * u.height_cm * 1000)::bigint) AS volume, sum(u.weight_kg) AS weight,
                count(*)::int AS placed
           FROM h_carton c
           JOIN h_line l ON l.key = c.key AND l.ln = c.ln
           JOIN inventory.inventory_items i ON i.sku = c.sku
-          JOIN inventory.uom_conversions u ON u.inventory_item_id = i.id AND u.default_shipping AND u.active
+          JOIN inventory.uom_conversions u ON u.variant_id = i.variant_id AND u.active
+          JOIN product.variants v ON v.id = i.variant_id
          GROUP BY c.key) b
  WHERE b.key = e.key;
 
@@ -5654,7 +5683,7 @@ SELECT r.receipt_id, r.receipt_number, r.warehouse_id, 'DRAFT', pg_temp.at(1, '1
   FROM x_dlf_ret r;
 
 CREATE TEMP TABLE x_dlf_carton ON COMMIT DROP AS
-SELECT c.key, c.n, c.lpn, c.sku, c.upc, c.package_id, c.stock_item_id, r.po_code AS lot_number, r.receipt_id, r.kho,
+SELECT c.key, c.n, c.lpn, c.sku, c.upc, c.package_id, r.po_code AS lot_number, r.receipt_id, r.kho,
        r.order_id, r.area, pg_temp.at(1, '16:25') + (c.n * 30 || ' seconds')::interval AS scanned_at,
        CASE WHEN pg_temp.rnd('dlf:dent:' || c.key || ':' || c.n) < 0.12
             THEN 'Thùng móp góc khi bốc dỡ, hàng bên trong nguyên vẹn' END AS condition
@@ -5671,34 +5700,21 @@ SELECT pg_temp.sid('dlf:return-carton:' || c.key || ':' || c.n), c.receipt_id, c
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
+-- Back into stock as QUARANTINE (the status is named by what brings a carton back: a return receipt), with the lot
+-- and the receipt date it had: the same goods, as old as they were (V20261231000600).
 UPDATE inventory.stock_package p
-   SET status = 'IN_STOCK', location_code = c.area, closed_at = NULL, version = p.version + 1,
-       last_modified_at = pg_temp.at(1, '17:10'), last_modified_by = pg_temp.staff(c.kho)::text
+   SET status = 'IN_STOCK', stock_status = 'QUARANTINE', location_code = c.area, closed_at = NULL,
+       version = p.version + 1, last_modified_at = pg_temp.at(1, '17:10'),
+       last_modified_by = pg_temp.staff(c.kho)::text
   FROM x_dlf_carton c WHERE p.id = c.package_id;
 
--- The row fills again with its own carton's units (StockItemRepositoryAdapter.saveMerged): the same receipt layer, so
--- the application names the row to the FIFO policy trigger for that one statement.
-DO $$
-DECLARE
-    c RECORD;
-BEGIN
-    FOR c IN SELECT * FROM x_dlf_carton ORDER BY stock_item_id LOOP
-        PERFORM set_config('stockflow.same_receipt_merge', c.stock_item_id::text, true);
-        UPDATE inventory.stock_item s
-           SET location_code = c.area, status = 'QUARANTINE', on_hand = c.upc, version = s.version + 1,
-               last_modified_at = pg_temp.at(1, '17:10'), last_modified_by = pg_temp.staff(c.kho)::text
-         WHERE s.id = c.stock_item_id;
-        PERFORM set_config('stockflow.same_receipt_merge', '', true);
-    END LOOP;
-END $$;
-
 INSERT INTO inventory.stock_movement (id, movement_type, sku, lot_number, lot_id, from_location_code, to_location_code,
-                                      quantity, from_status, to_status, reference_type, reference_id, actor_id,
-                                      order_id, to_stock_package_id, occurred_at, version, created_at, created_by)
-SELECT pg_temp.sid('dlf:ledger:return:' || c.key || ':' || c.n), 'RECEIPT', c.sku, s.lot_number, s.lot_id, NULL, c.area,
-       c.upc, 'QUARANTINE', 'QUARANTINE', 'GOODS_RECEIPT', c.receipt_id, pg_temp.staff(c.kho), c.order_id,
+                                      from_status, to_status, reference_type, reference_id, actor_id,
+                                      order_id, stock_package_id, occurred_at, version, created_at, created_by)
+SELECT pg_temp.sid('dlf:ledger:return:' || c.key || ':' || c.n), 'RECEIPT', c.sku, l.lot_number, p.lot_id, NULL, c.area, 'QUARANTINE', 'QUARANTINE', 'GOODS_RECEIPT', c.receipt_id, pg_temp.staff(c.kho), c.order_id,
        c.package_id, pg_temp.at(1, '17:10'), 0, pg_temp.at(1, '17:10'), pg_temp.staff(c.kho)::text
-  FROM x_dlf_carton c JOIN inventory.stock_item s ON s.id = c.stock_item_id;
+  FROM x_dlf_carton c JOIN inventory.stock_package p ON p.id = c.package_id
+  JOIN inventory.stock_lot l ON l.id = p.lot_id;
 
 UPDATE procurement.goods_receipts g
    SET status = 'CLOSED', confirmed_at = pg_temp.at(1, '17:10'), confirmed_by = pg_temp.staff(r.kho),
@@ -5768,7 +5784,7 @@ SET CONSTRAINTS ALL DEFERRED;
 -- ---------------------------------------------------------------------------------------------
 -- 60. Returns (17 §4.10, 03 §4.2, 15 §4.5; team plan 4D-2, 4D-3): a return request opened on a delivered shipment and
 --     approved on its photos; the goods always come back on a return receipt, scanned by LPN into the warehouse's
---     QUARANTINE area (each carton CONSUMED -> IN_STOCK, its row QUARANTINE in its own lot, one RECEIPT ledger line);
+--     QUARANTINE area (each carton CONSUMED -> IN_STOCK as QUARANTINE, in its own lot, one RECEIPT ledger line);
 --     Sales propose the refund per line, a second person approves it and payment settles it (order_settlement
 --     GOODS_RETURNED); the accountant records the transfer (refund_record) and the order moves on to
 --     PARTIALLY_REFUNDED / REFUNDED. Every status of a return is shown, on delivered orders with i % 12 = 1 only.
@@ -5925,7 +5941,7 @@ SELECT c.key, c.ln, c.cartons, c.loose, l.line_id, l.sku, l.upc, l.first_n, ol.u
 
 -- Every carton that came back, with its parcel's receipt.
 CREATE TEMP TABLE x_ret_carton ON COMMIT DROP AS
-SELECT b.key, b.ln, b.k, b.parcel, b.cond, h.n, h.package_id, h.stock_item_id, h.lpn, h.sku, h.upc,
+SELECT b.key, b.ln, b.k, b.parcel, b.cond, h.n, h.package_id, h.lpn, h.sku, h.upc,
        COALESCE(b.counted, h.upc) AS counted, b.counted IS NOT NULL AND b.counted < h.upc AS opened,
        pg_temp.sid('lot:' || h.key || ':' || h.ln) AS lot_id, p.day,
        pg_temp.sid('ret:receipt:' || b.key || ':' || b.parcel) AS receipt_id
@@ -6149,8 +6165,8 @@ BEGIN
 
     -- 60.5: the carton stands at the area before the ledger line names it there (tg_stock_movement_package).
     UPDATE inventory.stock_package p
-       SET status = 'IN_STOCK', location_code = r.qc_code, closed_at = NULL, return_request_id = r.rid,
-           return_ownership = 'PENDING', version = p.version + 1,
+       SET status = 'IN_STOCK', stock_status = 'QUARANTINE', location_code = r.qc_code, closed_at = NULL,
+           return_request_id = r.rid, return_ownership = 'PENDING', version = p.version + 1,
            last_modified_at = pg_temp.at(c.day, '09:30'), last_modified_by = pg_temp.staff(r.kho)::text
       FROM x_ret_carton c JOIN x_ret r ON r.key = c.key
      WHERE p.id = c.package_id AND c.parcel = rnd AND NOT c.opened;
@@ -6161,26 +6177,12 @@ BEGIN
       FROM x_ret_carton c JOIN x_ret r ON r.key = c.key
      WHERE p.id = c.package_id AND c.parcel = rnd AND c.opened;
 
-    -- The carton's own row is filled again in place (StockItemRepositoryAdapter.saveMerged names the row it merges
-    -- into for that one statement, so enforce_sku_policy does not take it for a new FIFO layer).
-    FOR carton IN SELECT c.stock_item_id, c.upc, c.day, r.qc_code, r.kho
-                    FROM x_ret_carton c JOIN x_ret r ON r.key = c.key
-                   WHERE c.parcel = rnd AND NOT c.opened ORDER BY c.stock_item_id LOOP
-        PERFORM set_config('stockflow.same_receipt_merge', carton.stock_item_id::text, true);
-        UPDATE inventory.stock_item s
-           SET location_code = carton.qc_code, status = 'QUARANTINE', on_hand = carton.upc, reserved = 0,
-               version = s.version + 1, last_modified_at = pg_temp.at(carton.day, '09:30'),
-               last_modified_by = pg_temp.staff(carton.kho)::text
-         WHERE s.id = carton.stock_item_id;
-    END LOOP;
-    PERFORM set_config('stockflow.same_receipt_merge', '', true);
-
     INSERT INTO inventory.stock_movement (id, movement_type, sku, lot_number, lot_id, from_location_code,
-                                          to_location_code, quantity, from_status, to_status, reference_type,
-                                          reference_id, actor_id, to_stock_package_id, order_id, occurred_at, version,
+                                          to_location_code, from_status, to_status, reference_type,
+                                          reference_id, actor_id, stock_package_id, order_id, occurred_at, version,
                                           created_at, created_by)
     SELECT pg_temp.sid('ret:ledger:return:' || c.key || ':' || c.n), 'RECEIPT', c.sku, r.po_code, c.lot_id, NULL,
-           r.qc_code, c.upc, NULL, 'QUARANTINE', 'GOODS_RECEIPT', c.receipt_id, pg_temp.staff(r.kho), c.package_id,
+           r.qc_code, NULL, 'QUARANTINE', 'GOODS_RECEIPT', c.receipt_id, pg_temp.staff(r.kho), c.package_id,
            r.order_id, pg_temp.at(c.day, '09:30'), 0, pg_temp.at(c.day, '09:30'), pg_temp.staff(r.kho)::text
       FROM x_ret_carton c JOIN x_ret r ON r.key = c.key
      WHERE c.parcel = rnd AND NOT c.opened;
@@ -6458,9 +6460,9 @@ WITH lines AS (
      GROUP BY x.return_request_id, x.sku
 ), cartons AS (
     SELECT p.id, p.return_request_id, i.sku,
-           COALESCE(sum(COALESCE(p.received_qty, 0)) OVER (PARTITION BY p.return_request_id, i.sku ORDER BY p.lpn
+           COALESCE(sum(CASE WHEN p.counted_at IS NULL THEN 0 ELSE p.nominal_qty END) OVER (PARTITION BY p.return_request_id, i.sku ORDER BY p.lpn
                         ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS before,
-           sum(COALESCE(p.received_qty, 0)) OVER (PARTITION BY p.return_request_id, i.sku) AS sealed
+           sum(CASE WHEN p.counted_at IS NULL THEN 0 ELSE p.nominal_qty END) OVER (PARTITION BY p.return_request_id, i.sku) AS sealed
       FROM inventory.stock_package p
       JOIN inventory.inventory_items i ON i.id = p.inventory_item_id
      WHERE p.return_ownership = 'PENDING'
@@ -7496,11 +7498,7 @@ SET CONSTRAINTS ALL DEFERRED;
 --     Written as the SMTP transport leaves them (provider SMTP, no provider message id): every seeded address is under
 --     the reserved .example domain, which the Resend transport refuses (RECIPIENT_RESERVED_DOMAIN). Staff notices
 --     write no log row (NotificationSender.sendToStaff).
---   * notification.preference: a few rows; no code reads or writes the table (its repository is a starter stub).
---   * notification.template: one row per template code the delivery log names (tools/db/orphan_check.sql counts
---     delivery_log.template_code against it), its subject and lines copied verbatim from messages_vi.properties. No code
---     reads the table (NotificationTemplateJpaRepository is a starter stub): mail is laid out from
---     templates/email/customer.html and the i18n bundles (EmailTemplates), so these rows override nothing.
+--   * notification.preference and notification.template: none, the tables are gone (V20261228000100).
 --   * platform.audit_log: rows as AuditAspect/AuditWriter write them for @Auditable methods only, for a sample of the
 --     orders (one in ten) inside the 180-day retention, plus sign-ins, warehouse grants and two account changes.
 -- created_by follows the application: the acting user's username, 'system' for listeners, jobs and async work.
@@ -8435,37 +8433,6 @@ SELECT pg_temp.sid('cna:mail:' || ref), template, 'EMAIL', recipient, 'SENT',
        CASE WHEN retried THEN 2 ELSE 1 END, 'SMTP'
   FROM x_cna_mail WHERE at < pg_temp.at(0, '00:00');
 
--- notification.template: the codes the delivery log names, worded as the bundle words them (read by nothing).
-INSERT INTO notification.template (id, code, channel, subject, body, locale, active, version, created_at, created_by)
-SELECT pg_temp.sid('cna:template:' || t.code), t.code, 'EMAIL', t.subject, t.body, 'vi', TRUE, 0, pg_temp.at(229, '09:00'),
-       'admin'
-  FROM (VALUES
-    ('order.placed', 'Đơn hàng %s đã được tiếp nhận',
-     E'Chúng tôi đã tiếp nhận đơn hàng của Quý khách\nCảm ơn Quý khách đã đặt hàng. Đơn hàng %s đã được ghi nhận với các thông tin dưới đây.'),
-    ('shipment.handed-over', 'Đơn hàng %s đã được bàn giao cho đơn vị vận chuyển',
-     E'Hàng đã được bàn giao cho đơn vị vận chuyển\nHàng của đơn hàng %s đã rời kho và được bàn giao cho đơn vị vận chuyển.'),
-    ('shipment.delivered', 'Đơn hàng %s đã được giao thành công',
-     E'Hàng đã được giao thành công\nHàng của đơn hàng %s đã được giao đến Quý khách.'),
-    ('chat.reply', 'Sale đã trả lời anh/chị',
-     E'Anh/chị có câu trả lời mới từ Sale\nBộ phận Sale đã trả lời tin nhắn của anh/chị trong hội thoại.%s'),
-    ('production_order_sent', '[Đơn sản xuất] %s - cần hàng ngày %s',
-     E'Kính gửi %s,\nChúng tôi gửi quý đơn vị Đơn sản xuất %s. Phiếu đặt hàng sản xuất (PDF) được đính kèm thư này; phiếu và file in cũng tải được theo các đường dẫn bên dưới.\nVui lòng trả lời thư này để xác nhận nhận đơn và ngày hoàn thành dự kiến.'))
-       AS t (code, subject, body);
-
--- notification.preference: per-user channel choices. Nothing in the application reads or writes this table yet
--- (NotificationPreferenceJpaRepository is a starter stub); a few rows so the table is not empty.
-INSERT INTO notification.preference (id, user_id, channel, enabled, version, created_at, created_by, last_modified_at,
-                                     last_modified_by)
-SELECT pg_temp.sid('cna:preference:' || p.username || ':' || p.channel), u.id, p.channel, p.enabled,
-       CASE WHEN p.changed IS NOT NULL THEN 1 ELSE 0 END, pg_temp.at(p.created, '08:45'), p.username,
-       CASE WHEN p.changed IS NOT NULL THEN pg_temp.at(p.changed, '16:20') END,
-       CASE WHEN p.changed IS NOT NULL THEN p.username END
-  FROM (VALUES ('ketoan', 'EMAIL', FALSE, 200, 61), ('ketoan', 'PUSH', TRUE, 200, NULL),
-               ('sales1', 'EMAIL', TRUE, 190, NULL), ('sales1', 'SMS', FALSE, 190, NULL),
-               ('quanly.bd', 'PUSH', TRUE, 180, NULL), ('dieuphoi', 'EMAIL', TRUE, 175, 33),
-               ('kh.caphemoc', 'EMAIL', TRUE, 120, NULL), ('kh.trasuamay', 'SMS', FALSE, 110, NULL))
-       AS p (username, channel, enabled, created, changed)
-  JOIN identity.app_user u ON u.username = p.username;
 
 -- ---------------------------------------------------------------------------------------------
 -- 80.6 The audit log (platform.audit_log), as AuditAspect writes it: the @Auditable methods only, the acting user's id
@@ -8716,6 +8683,188 @@ SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
 -- <<< sections 10-90 <<<
+
+-- ---------------------------------------------------------------------------------------------
+-- 100. Sales owners, leads and covers (sales-owner plan of 2026-11-28; V20270128000100-000470). Every customer has been
+--      owned since it was opened (section 5); here a Sales Manager moves two customers to even the load, a customer's
+--      request to change salesperson is approved, one refused and one waits, a salesperson stands in for another, and
+--      the public "open a business account" form has brought leads in every status. A move is dated after the
+--      customer's last quote, so every document keeps the owner it was drawn up under (14 BR-26).
+-- ---------------------------------------------------------------------------------------------
+INSERT INTO customer.sales_assignment_setting (user_id, paused, capacity_per_month, version, created_at, created_by)
+VALUES (pg_temp.staff('sales1'), FALSE, 15, 0, pg_temp.at(60, '09:00'), pg_temp.staff('truongkd')::text),
+       (pg_temp.staff('sales2'), FALSE, 12, 0, pg_temp.at(60, '09:00'), pg_temp.staff('truongkd')::text),
+       (pg_temp.staff('sales3'), FALSE, 8, 0, pg_temp.at(60, '09:00'), pg_temp.staff('truongkd')::text);
+
+-- Which customer plays which part: owned by the right person, nothing drawn up for it since before the first move.
+CREATE TEMP TABLE x_owner_case ON COMMIT DROP AS
+WITH quiet AS (
+    SELECT c.id, c.user_id, u.username AS owner,
+           row_number() OVER (PARTITION BY u.username ORDER BY c.full_name) AS n
+      FROM customer.customer c
+      JOIN identity.app_user u ON u.id = c.sales_owner_id
+     WHERE c.status = 'ACTIVE'
+       AND NOT EXISTS (SELECT 1 FROM ordering.quote q WHERE q.customer_id = c.id AND q.created_at > pg_temp.at(11, '00:00'))
+       AND NOT EXISTS (SELECT 1 FROM ordering.sales_contract k JOIN ordering.customer_order o ON o.id = k.order_id
+                        WHERE o.customer_id = c.id AND k.created_at > pg_temp.at(11, '00:00'))
+       -- An open chat would follow the new owner (BR-S06), which this seed does not replay: pick customers with none.
+       AND NOT EXISTS (SELECT 1 FROM chat.conversation v
+                        WHERE v.customer_id = c.id AND v.status NOT IN ('RESOLVED', 'CLOSED', 'AUTO_CLOSED')))
+SELECT q.*, r.role, r.to_owner
+  FROM quiet q
+  JOIN (VALUES ('sales1', 1, 'moved', 'sales3'), ('sales1', 2, 'moved', 'sales3'),
+               ('sales2', 1, 'req_approved', 'sales1'), ('sales3', 1, 'req_rejected', NULL),
+               ('sales1', 3, 'req_pending', NULL)) AS r (owner, n, role, to_owner)
+    ON r.owner = q.owner AND r.n = q.n;
+
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM x_owner_case) <> 5 THEN
+        RAISE EXCEPTION 'owners: expected 5 quiet customers for section 100, found %', (SELECT count(*) FROM x_owner_case);
+    END IF;
+END $$;
+
+-- A bulk transfer to even the load (BR-S09): two of sales1's customers to sales3, ten days ago.
+INSERT INTO customer.sales_owner_transfer_batch (id, request_id, from_user_id, reason, note, temporary, notify_customer,
+                                                 moved, skipped, requested_by, requested_at, version, created_at,
+                                                 created_by)
+VALUES (pg_temp.sid('owner-batch:workload'), pg_temp.sid('owner-batch-request:workload'), pg_temp.staff('sales1'),
+        'WORKLOAD', 'Chia bớt khách cho Hải vì Lan đang phụ trách nhiều đơn in gấp.', FALSE, TRUE, 2, 0,
+        pg_temp.staff('truongkd'), pg_temp.at(10, '14:00'), 0, pg_temp.at(10, '14:00'),
+        pg_temp.staff('truongkd')::text);
+
+INSERT INTO customer.sales_owner_transfer_item (id, batch_id, customer_id, outcome, to_user_id, version, created_at,
+                                                created_by)
+SELECT pg_temp.sid('owner-batch-item:' || x.id), pg_temp.sid('owner-batch:workload'), x.id, 'MOVED',
+       pg_temp.staff(x.to_owner), 0, pg_temp.at(10, '14:00'), pg_temp.staff('truongkd')::text
+  FROM x_owner_case x WHERE x.role = 'moved';
+
+-- The customers' requests (§10.5): approved, refused, and one still waiting for the manager.
+INSERT INTO customer.sales_owner_change_request (id, customer_id, requested_by, requested_at, current_owner_id, reason,
+                                                 note, preferred_sales_user_id, status, decided_by, decided_at,
+                                                 decision_note, new_sales_owner_id, version, created_at, created_by)
+SELECT pg_temp.sid('owner-request:' || x.role), x.id, x.user_id, pg_temp.at(r.asked, '09:15'),
+       pg_temp.staff(x.owner), r.reason, r.note, pg_temp.staff(r.preferred), r.status,
+       CASE WHEN r.status <> 'PENDING' THEN pg_temp.staff('truongkd') END,
+       CASE WHEN r.status <> 'PENDING' THEN pg_temp.at(r.asked - 1, '11:00') END,
+       r.decision_note, pg_temp.staff(x.to_owner), CASE WHEN r.status = 'PENDING' THEN 0 ELSE 1 END,
+       pg_temp.at(r.asked, '09:15'), x.user_id::text
+  FROM x_owner_case x
+  JOIN (VALUES ('req_approved', 8, 'SLOW_RESPONSE', 'APPROVED',
+                'Bên mình nhắn hỏi tiến độ đơn in thường phải chờ cả ngày mới có phản hồi.', 'sales1',
+                'Đồng ý, chuyển sang chị Lan từ hôm nay.'),
+               ('req_rejected', 20, 'PREFER_KNOWN_CONTACT', 'REJECTED',
+                'Mình quen làm việc với anh Bảo từ công ty cũ.', 'sales2',
+                'Anh Bảo đang đủ số khách tháng này; anh Hải vẫn phụ trách và sẽ gọi lại cho anh/chị trong hôm nay.'),
+               ('req_pending', 1, 'OTHER', 'PENDING',
+                'Văn phòng mới chuyển ra Hà Nội, muốn có nhân viên kinh doanh ở gần để gặp trực tiếp.', NULL, NULL))
+       AS r (role, asked, reason, status, note, preferred, decision_note)
+    ON r.role = x.role;
+
+UPDATE customer.customer c
+   SET sales_owner_id = pg_temp.staff(x.to_owner),
+       sales_owner_since = CASE x.role WHEN 'moved' THEN pg_temp.at(10, '14:00') ELSE pg_temp.at(7, '11:00') END,
+       version = c.version + 1,
+       last_modified_at = CASE x.role WHEN 'moved' THEN pg_temp.at(10, '14:00') ELSE pg_temp.at(7, '11:00') END,
+       last_modified_by = pg_temp.staff('truongkd')::text
+  FROM x_owner_case x WHERE c.id = x.id AND x.to_owner IS NOT NULL;
+
+INSERT INTO customer.customer_sales_owner_history (id, customer_id, from_user_id, to_user_id, to_state, reason, note,
+                                                   changed_by, changed_at, batch_id, version, created_at, created_by)
+SELECT pg_temp.sid('owner-history:' || x.id || ':' || x.role), x.id, pg_temp.staff(x.owner), pg_temp.staff(x.to_owner),
+       'ASSIGNED', CASE x.role WHEN 'moved' THEN 'WORKLOAD' ELSE 'CUSTOMER_REQUEST' END,
+       CASE x.role WHEN 'moved' THEN 'Chia bớt khách cho Hải vì Lan đang phụ trách nhiều đơn in gấp.'
+                   ELSE 'Đồng ý, chuyển sang chị Lan từ hôm nay.' END,
+       pg_temp.staff('truongkd'), CASE x.role WHEN 'moved' THEN pg_temp.at(10, '14:00') ELSE pg_temp.at(7, '11:00') END,
+       CASE x.role WHEN 'moved' THEN pg_temp.sid('owner-batch:workload') END, 0,
+       CASE x.role WHEN 'moved' THEN pg_temp.at(10, '14:00') ELSE pg_temp.at(7, '11:00') END,
+       pg_temp.staff('truongkd')::text
+  FROM x_owner_case x WHERE x.to_owner IS NOT NULL;
+
+-- Covers during leave (BR-S07): sales2 stood in for sales3 for a week in the autumn; sales1 will cover sales2 next week.
+INSERT INTO identity.staff_cover (id, user_id, cover_user_id, from_date, to_date, reason, status, arranged_by, version,
+                                  created_at, created_by)
+VALUES (pg_temp.sid('cover:sales3-autumn'), pg_temp.staff('sales3'), pg_temp.staff('sales2'), pg_temp.day(42),
+        pg_temp.day(36), 'Nghỉ phép năm', 'ACTIVE', pg_temp.staff('truongkd'), 0, pg_temp.at(45, '16:00'),
+        pg_temp.staff('truongkd')::text),
+       (pg_temp.sid('cover:sales2-next-week'), pg_temp.staff('sales2'), pg_temp.staff('sales1'), pg_temp.day(-3),
+        pg_temp.day(-9), 'Đi công tác Đà Nẵng gặp khách', 'ACTIVE', pg_temp.staff('sales2'), 0, pg_temp.at(1, '17:30'),
+        pg_temp.staff('sales2')::text),
+       (pg_temp.sid('cover:sales1-cancelled'), pg_temp.staff('sales1'), pg_temp.staff('sales3'), pg_temp.day(20),
+        pg_temp.day(18), 'Nghỉ ốm', 'ACTIVE', pg_temp.staff('sales1'), 0, pg_temp.at(22, '08:00'),
+        pg_temp.staff('sales1')::text);
+
+UPDATE identity.staff_cover
+   SET status = 'CANCELLED', cancelled_at = pg_temp.at(21, '07:45'), cancelled_by = pg_temp.staff('sales1'),
+       cancel_reason = 'MANUAL', version = 1, last_modified_at = pg_temp.at(21, '07:45'),
+       last_modified_by = pg_temp.staff('sales1')::text
+ WHERE id = pg_temp.sid('cover:sales1-cancelled');
+
+-- Leads from the public form (§10.3 channel B, §10.7): who sent it, what for, and how far Sales got.
+CREATE TEMP TABLE x_lead ON COMMIT DROP AS
+SELECT pg_temp.sid('lead:' || t.code) AS id, t.*
+  FROM (VALUES
+    ('L01', 'Công ty TNHH Cà Phê Muối Xứ Huế', '0401234561', 'Trần Thị Muối', 'Chủ quán', '0905112233', 'caphemuoi@khachhang.example', 'Thừa Thiên Huế', '{CUP}', '5.000 ly/tháng', 'Cần ly giấy 12oz in logo, giao Huế.', 'NEW', 1, NULL, NULL),
+    ('L02', 'Hộ kinh doanh Trà Sữa Mây', NULL, 'Nguyễn Văn Mây', NULL, '0977445566', NULL, 'Cần Thơ', '{CUP,BAG}', '2.000 ly/tháng', NULL, 'NEW', 1, NULL, NULL),
+    ('L03', 'Công ty CP Bánh Ngọt Sáng Sớm', '0401234578', 'Lê Thị Sớm', 'Trưởng phòng mua hàng', '0913556677', 'muahang@sangsom.example', 'TP. Hồ Chí Minh', '{BOX,BAG}', '10.000 hộp/tháng', 'Hộp bánh kem 2 cỡ, túi giấy quai xoắn.', 'NEW', 2, NULL, NULL),
+    ('L04', 'Công ty TNHH Cơm Văn Phòng 247', '0401234585', 'Phạm Quốc Cơm', 'Giám đốc', '0938778899', 'com247@khachhang.example', 'TP. Hồ Chí Minh', '{BOWL,BAG}', '20.000 tô/tháng', 'Tô giấy kraft có nắp.', 'ASSIGNED', 5, 'sales2', NULL),
+    ('L05', 'Công ty TNHH Nước Ép Xanh', '0401234592', 'Vũ Thị Xanh', 'Quản lý', '0946112244', 'nuocepxanh@khachhang.example', 'Bình Dương', '{CUP}', '8.000 ly/tháng', NULL, 'ASSIGNED', 3, 'sales3', NULL),
+    ('L06', 'Công ty CP Chuỗi Kem Tuyết', '0401234608', 'Đỗ Minh Tuyết', 'Giám đốc vận hành', '0961223344', 'kemtuyet@khachhang.example', 'Hà Nội', '{CUP,BOWL}', '15.000 ly/tháng', 'Ly kem 8oz và tô 350ml, 12 cửa hàng.', 'CONTACTED', 9, 'sales1', 'Đã gọi, hẹn gửi báo giá ly 8oz in 2 màu tuần sau.'),
+    ('L07', 'Hộ kinh doanh Xôi Gà Bà Tư', NULL, 'Ngô Thị Tư', NULL, '0987334455', 'xoigabatu@khachhang.example', 'Đồng Nai', '{BOX}', '3.000 hộp/tháng', NULL, 'CONTACTED', 12, 'sales2', 'Khách cần hộp giấy có lót chống thấm, đang hỏi giá mẫu.'),
+    ('L08', 'Công ty TNHH Trà Đào Phố Núi', '0319011203', 'Hà Thị Đào', 'Giám đốc', '0912664081', 'tradaophonui@khachhang.example', 'TP. Hà Nội', '{CUP}', '6.000 ly/tháng', 'Mở chuỗi 3 quán trà đào.', 'CONVERTED', 4, 'sales1', 'Đã gặp, khách đồng ý mở tài khoản.'),
+    ('L09', 'Công ty TNHH Quà Tặng ABC', '0401234615', 'Bùi Văn An', 'Nhân viên', '0909556677', 'quatangabc@khachhang.example', 'TP. Hồ Chí Minh', '{BAG}', '200 túi', 'Hỏi in 200 túi quà tặng sự kiện.', 'DISQUALIFIED', 15, 'sales3', 'Đã gọi tư vấn.'),
+    ('L10', 'test', NULL, 'test', NULL, '0900000000', NULL, NULL, '{}', NULL, 'test test', 'DISQUALIFIED', 6, NULL, NULL))
+  AS t (code, company, tax_code, contact, title, phone, email, province, interests, volume, note, status, days,
+        sales, contact_note);
+
+INSERT INTO customer.lead (id, company_name, tax_code, contact_name, contact_title, phone, email, province, interests,
+                           monthly_volume, note, consent_at, status, submitted_at, assigned_to, assigned_by,
+                           assigned_at, contacted_at, contact_note, converted_customer_id, converted_at,
+                           disqualified_reason, disqualified_by, disqualified_at, version, created_at, created_by)
+SELECT l.id, l.company, l.tax_code, l.contact, l.title, l.phone, l.email, l.province, l.interests::varchar(32)[],
+       l.volume, l.note, pg_temp.at(l.days, '08:40'), l.status, pg_temp.at(l.days, '08:40'),
+       pg_temp.staff(l.sales), CASE WHEN l.sales IS NOT NULL THEN pg_temp.staff('truongkd') END,
+       CASE WHEN l.sales IS NOT NULL THEN pg_temp.at(l.days, '10:00') END,
+       CASE WHEN l.contact_note IS NOT NULL THEN pg_temp.at(l.days - 1, '15:00') END, l.contact_note,
+       CASE WHEN l.status = 'CONVERTED' THEN pg_temp.sid('ox:customer:TDP') END,
+       CASE WHEN l.status = 'CONVERTED' THEN pg_temp.at(1, '10:00') END,
+       CASE l.code WHEN 'L09' THEN 'Chỉ cần 200 túi một lần, dưới số lượng tối thiểu của một đợt in.'
+                   WHEN 'L10' THEN 'Thông tin thử, không phải doanh nghiệp thật.' END,
+       CASE l.code WHEN 'L09' THEN pg_temp.staff('sales3') WHEN 'L10' THEN pg_temp.staff('truongkd') END,
+       CASE WHEN l.status = 'DISQUALIFIED' THEN pg_temp.at(l.days - 1, '16:00') END,
+       CASE l.status WHEN 'NEW' THEN 0 WHEN 'ASSIGNED' THEN 1 WHEN 'CONTACTED' THEN 2 WHEN 'CONVERTED' THEN 3
+                     ELSE CASE WHEN l.sales IS NULL THEN 1 ELSE 3 END END,
+       pg_temp.at(l.days, '08:40'), 'public-form'
+  FROM x_lead l;
+
+-- Each lead's history: the form, the assignment, the call, and how it ended; plus a repeat of the form (P5).
+INSERT INTO customer.lead_history (id, lead_id, from_status, to_status, from_user_id, to_user_id, note, changed_by,
+                                   changed_at, kind, version, created_at, created_by)
+SELECT pg_temp.sid('lead-history:' || l.code || ':' || h.step), l.id, h.from_status, h.to_status, h.from_user,
+       h.to_user, h.note, h.by, h.at, h.kind, 0, h.at, coalesce(h.by::text, 'public-form')
+  FROM x_lead l
+ CROSS JOIN LATERAL (VALUES
+    (0, NULL, 'NEW', NULL::uuid, NULL::uuid, NULL, NULL::uuid, pg_temp.at(l.days, '08:40'), 'CHANGE', TRUE),
+    (1, 'NEW', 'ASSIGNED', NULL, pg_temp.staff(l.sales), NULL, pg_temp.staff('truongkd'), pg_temp.at(l.days, '10:00'),
+        'CHANGE', l.sales IS NOT NULL),
+    (2, 'ASSIGNED', 'CONTACTED', pg_temp.staff(l.sales), pg_temp.staff(l.sales), l.contact_note, pg_temp.staff(l.sales),
+        pg_temp.at(l.days - 1, '15:00'), 'CHANGE', l.contact_note IS NOT NULL),
+    (3, 'CONTACTED', 'CONVERTED', pg_temp.staff(l.sales), pg_temp.staff(l.sales), NULL, pg_temp.staff(l.sales),
+        pg_temp.at(1, '10:00'), 'CHANGE', l.status = 'CONVERTED'),
+    (4, CASE WHEN l.contact_note IS NOT NULL THEN 'CONTACTED' WHEN l.sales IS NOT NULL THEN 'ASSIGNED' ELSE 'NEW' END,
+        'DISQUALIFIED', pg_temp.staff(l.sales), pg_temp.staff(l.sales),
+        CASE l.code WHEN 'L09' THEN 'Chỉ cần 200 túi một lần, dưới số lượng tối thiểu của một đợt in.'
+                    ELSE 'Thông tin thử, không phải doanh nghiệp thật.' END,
+        CASE l.code WHEN 'L09' THEN pg_temp.staff('sales3') ELSE pg_temp.staff('truongkd') END,
+        pg_temp.at(l.days - 1, '16:00'), 'CHANGE', l.status = 'DISQUALIFIED'),
+    (5, 'NEW', 'NEW', NULL, NULL, 'Gửi lại form: cần thêm ly nhựa PET 16oz, khoảng 3.000 ly/tháng.', NULL,
+        pg_temp.at(1, '07:50'), 'RESUBMITTED', l.code = 'L03'))
+    AS h (step, from_status, to_status, from_user, to_user, note, by, at, kind, applies)
+ WHERE h.applies;
+
+-- (the application commits here: the deferred checks run on what this step leaves)
+SET CONSTRAINTS ALL IMMEDIATE;
+SET CONSTRAINTS ALL DEFERRED;
 
 -- ---------------------------------------------------------------------------------------------
 -- The session's helpers go with it.

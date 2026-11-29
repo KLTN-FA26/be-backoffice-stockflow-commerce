@@ -85,8 +85,8 @@ class DesignAssetIntegrationTest {
         staff = tx.execute(s -> ReferenceRows.user(entityManager));
         as(staff);
         String code = "AST-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        UUID productId = products.create(new CreateProductCommand(code, "Ly giấy 12oz", "Paper cup 12oz", null, null,
-                "Ly", null, null, TaxClass.STANDARD, List.of())).productId();
+        UUID productId = products.create(new CreateProductCommand(code, "Ly giấy 12oz", null, null,
+                "Ly", null, TaxClass.STANDARD, List.of())).productId();
         tx.executeWithoutResult(s -> {
             jdbc.update("UPDATE product.products SET status = 'APPROVED', submitted_by = ?, submitted_at = NOW(), "
                     + "approved_by = ?, approved_at = NOW() WHERE id = ?", ReferenceRows.user(entityManager),
@@ -107,9 +107,13 @@ class DesignAssetIntegrationTest {
                 .content("{\"version\":" + template.get("version") + "}")).andExpect(status().isOk());
         owner = customerAccount();
         as(owner);
+        // Every design is started in one of its customer's projects (BR-23.2).
+        String startedIn = data(mvc.perform(post("/api/v1/design-projects").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Quán A\"}")).andExpect(status().isCreated())).get("id").asText();
         design = data(mvc.perform(post("/api/v1/designs/mine").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"productId\":\"" + productId + "\",\"sku\":\"" + sku
-                        + "\",\"templateCode\":\"CUP12-BODY\",\"name\":\"Ly quán A\"}"))
+                        + "\",\"templateCode\":\"CUP12-BODY\",\"name\":\"Ly quán A\",\"projectId\":\"" + startedIn
+                        + "\"}"))
                 .andExpect(status().isCreated())).get("id").asText();
     }
 

@@ -23,6 +23,8 @@ import com.stockflow.order.api.PlaceOrderCommand;
 import com.stockflow.order.internal.domain.PriceTier;
 import com.stockflow.order.internal.domain.Quote;
 import com.stockflow.order.internal.domain.QuoteLine;
+import com.stockflow.order.internal.domain.QuotePriceCheck;
+import com.stockflow.order.internal.domain.QuotePriceReviews;
 import com.stockflow.order.internal.domain.QuoteRepository;
 import com.stockflow.order.internal.domain.QuoteStatus;
 import com.stockflow.order.internal.repository.QuoteSearch;
@@ -77,9 +79,17 @@ import java.util.function.Consumer;
  * revising, sending, accepting and converting each ask again that every SKU on the quote is one of this customer's own
  * - another customer's answers as if it did not exist, a stock variant or blank is refused - and a line is written in
  * the SKU's one carton unit, its pieces per carton fixed on the line. A line starts from the customer's own price for
- * the SKU, read at the quote's cartons of it; Sales enters the tiers when there is none. A quote drafted before on
- * blanks and designs is kept to read (QD-16): it is not sent, accepted or converted, and an accepted one may be
- * cancelled for that alone.</p>
+ * the SKU, else from the standard price of the variant the SKU was drawn on (13 BR-04 as changed on 2026-11-26), read at
+ * the quote's cartons of it; Sales enters the tiers when there is neither. A quote drafted before on blanks and designs
+ * is kept to read (QD-16): it is not sent, accepted or converted, and an accepted one may be cancelled for that
+ * alone.</p>
+ *
+ * <p><b>Prices the Sales Manager approves</b> (14 BR-10 as changed on 2026-11-26, replacing decision D-1's alert after
+ * the send): sending measures every price break against its reference ({@link QuotePriceCheck}); a quote with a break
+ * more than {@code stockflow.order.quote.price-approval-percent} below it, or with no reference, stays a DRAFT waiting
+ * for the Sales Manager ({@code ordering.quote_price_review}), locked until approved - sent at once, as the Sales account
+ * that asked - rejected or withdrawn. Whoever asked does not decide. The customer, who never sees a draft, sees nothing
+ * of it.</p>
  *
  * <p><b>VAT and fee lines</b> (4B-3; kltn-docs 14 BR-09, BR-17, BR-20, BR-21): every line copies its product's tax
  * class and that class's rate with its price; a SKU produced for the first time gets a plate-fee line the system adds
@@ -114,6 +124,12 @@ class QuoteService implements Quotes {
     private final com.stockflow.order.internal.domain.SkuProductionHistory production;
     private final com.stockflow.design.api.SkuDesigns skuDesigns;
     private final com.stockflow.identity.api.IdentityService identities;
+    private final LineNames lineNames;
+    private final QuotePriceReviews priceReviews;
+    /** 14 BR-10: how far below its reference, in percent, a price break may be before the quote waits for approval. */
+    private final BigDecimal priceApprovalPercent;
+    /** 14 BR-25, BR-26: who may work on a customer's quotes, and whose customer it is when one is drawn up. */
+    private final CustomerOwnership ownership;
 
     QuoteService(QuoteRepository quotes, QuoteSearch search, CustomerService customers,
                  UomConversionService units, QuotedOrders quotedOrders, OrderService orders, ObjectMapper json,
@@ -122,7 +138,19 @@ class QuoteService implements Quotes {
                  com.stockflow.order.internal.domain.TaxRates taxRates,
                  com.stockflow.order.internal.domain.SkuProductionHistory production,
                  com.stockflow.design.api.SkuDesigns skuDesigns,
-                 com.stockflow.identity.api.IdentityService identities) {
+                 com.stockflow.identity.api.IdentityService identities, LineNames lineNames,
+                 QuotePriceReviews priceReviews,
+                 @org.springframework.beans.factory.annotation.Value(
+                         "${stockflow.order.quote.price-approval-percent:10}") BigDecimal priceApprovalPercent,
+                 CustomerOwnership ownership) {
+        if (priceApprovalPercent == null || priceApprovalPercent.signum() < 0
+                || priceApprovalPercent.compareTo(BigDecimal.valueOf(100)) >= 0) {
+            throw new IllegalArgumentException("stockflow.order.quote.price-approval-percent must be in [0, 100)");
+        }
+        this.priceReviews = priceReviews;
+        this.priceApprovalPercent = priceApprovalPercent;
+        this.ownership = ownership;
+        this.lineNames = lineNames;
         this.skuDesigns = skuDesigns;
         this.identities = identities;
         this.customerSkus = customerSkus;
@@ -156,9 +184,13 @@ class QuoteService implements Quotes {
             return view(earlier.get());
         }
         requireNewWorkFor(customerId);
+        // 14 BR-25: the owner, their cover, a manager - or anyone while the customer has no active owner. Drawing the
+        // quote up claims nobody (D43).
+        ownership.requireMayActFor(user, customerId);
         Quote.Offer offer = offer(customerId, command.draft());
         requireActiveSkus(null, offer);
-        Quote quote = Quote.draft(Identifiers.newId(), quotes.nextNumber(today()), command.requestId(), customerId, offer);
+        Quote quote = Quote.draft(Identifiers.newId(), quotes.nextNumber(today()), command.requestId(), customerId, offer,
+                ownership.ownerAtDrawingUp(customerId));
         quotes.save(quote);
         transition(quote,1, null, QuoteStatus.DRAFT, null, null, clock.instant(), user.userId());
         log.info("Quote {} drafted for customer {} ({} line(s))", quote.quoteNumber(), customerId, offer.lines().size());
@@ -170,6 +202,79 @@ class QuoteService implements Quotes {
     public PageResponse<Row> list(CurrentUser user, Criteria criteria) {
         Optional<UUID> own = portalCustomer(user);
         Instant now = clock.instant();
+        var page = search.search(searchCriteria(own, criteria, now), Pages.of(criteria.page(), criteria.size(),
+                SORT.parse(criteria.sort())));
+        // The validity each revising row was last sent with, for the whole page in one statement: read row by row it
+        // was a history query and a quote load per revising quote listed.
+        Map<UUID, Instant> lastSentValidUntil = own.isEmpty() ? Map.of() : search.lastSentValidUntil(
+                page.getContent().stream().filter(r -> r.status() == QuoteStatus.DRAFT && r.sentAt() != null)
+                        .map(QuoteSearch.Row::id).toList());
+        Map<UUID, RowSummary> summaries = summaries(page.getContent(), own.isPresent());
+        // Whose each row is and the order it became, for the whole page in two statements: the list named neither, and
+        // a screen looked each customer up per row.
+        Map<UUID, com.stockflow.customer.api.CustomerLabel> labels = page.getContent().isEmpty() ? Map.of()
+                : customers.labels(page.getContent().stream().map(QuoteSearch.Row::customerId)
+                        .filter(Objects::nonNull).distinct().toList());
+        List<UUID> orderIds = page.getContent().stream().map(QuoteSearch.Row::convertedOrderId)
+                .filter(Objects::nonNull).distinct().toList();
+        Map<UUID, QuoteSearch.ConvertedOrderRef> converted = orderIds.isEmpty() ? Map.of()
+                : search.convertedOrders(orderIds);
+        return Pages.toResponse(page.map(r -> {
+            boolean revising = own.isPresent() && r.status() == QuoteStatus.DRAFT && r.sentAt() != null;
+            QuoteStatus status = revising ? QuoteStatus.CHANGES_REQUESTED
+                    : r.status() == QuoteStatus.SENT && !now.isBefore(r.validUntil()) ? QuoteStatus.EXPIRED : r.status();
+            RowSummary summary = summaries.get(r.id());
+            com.stockflow.customer.api.CustomerLabel label = r.customerId() == null ? null : labels.get(r.customerId());
+            QuoteSearch.ConvertedOrderRef order = r.convertedOrderId() == null ? null
+                    : converted.get(r.convertedOrderId());
+            // 17 §5.2: the customer meets the order once its contract is sent, not while it is drafted - as view().
+            boolean orderShown = order != null
+                    && !(own.isPresent() && com.stockflow.order.api.OrderStatus.DRAFT.name().equals(order.status()));
+            return new Row(r.id(), r.quoteNumber(), r.customerId(), status, revising ? r.revision() - 1 : r.revision(),
+                    revising ? lastSentValidUntil.getOrDefault(r.id(), r.validUntil()) : r.validUntil(), r.sentAt(),
+                    r.convertedOrderId(), r.createdAt(), r.version(), summary == null ? null : summary.total(),
+                    summary == null ? null : summary.lineCount(), summary == null ? null : summary.firstItemName(),
+                    label == null ? null : label.name(), label == null ? null : label.code(),
+                    orderShown ? order.orderNumber() : null, own.isEmpty() && r.priceReviewPending(),
+                    orderShown ? com.stockflow.order.api.OrderStatus.valueOf(order.status()) : null);
+        }));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public StatusCounts statusCounts(CurrentUser user, Criteria criteria) {
+        Optional<UUID> own = portalCustomer(user);
+        Map<QuoteStatus, Long> byStatus = new java.util.EnumMap<>(QuoteStatus.class);
+        for (QuoteStatus status : QuoteStatus.values()) {
+            byStatus.put(status, 0L);
+        }
+        long pending = 0;
+        for (QuoteSearch.StatusCount count : search.statusCounts(searchCriteria(own, criteria, clock.instant()))) {
+            // Each stored status read as list() reads its rows: a SENT quote past its validity is EXPIRED, and to the
+            // customer a revision Sales are writing after sending it is the quote they asked to change.
+            switch (count.status()) {
+                case SENT -> {
+                    byStatus.merge(QuoteStatus.SENT, count.total() - count.pastValidity(), Long::sum);
+                    byStatus.merge(QuoteStatus.EXPIRED, count.pastValidity(), Long::sum);
+                }
+                case DRAFT -> {
+                    long revising = own.isPresent() ? count.sent() : 0;
+                    byStatus.merge(QuoteStatus.DRAFT, count.total() - revising, Long::sum);
+                    byStatus.merge(QuoteStatus.CHANGES_REQUESTED, revising, Long::sum);
+                }
+                default -> byStatus.merge(count.status(), count.total(), Long::sum);
+            }
+            pending += count.priceReviewPending();
+        }
+        long total = byStatus.values().stream().mapToLong(Long::longValue).sum();
+        return new StatusCounts(java.util.Collections.unmodifiableMap(byStatus), total, own.isEmpty() ? pending : 0);
+    }
+
+    /**
+     * What {@link #list} and {@link #statusCounts} search, from one place so a tab's count is the length of the list it
+     * opens. A portal user is held to their own customer's quotes, as they were ever shown them.
+     */
+    private static QuoteSearch.Criteria searchCriteria(Optional<UUID> own, Criteria criteria, Instant now) {
         // The customer meets a revision being written as the quote they asked to change (Quote#revisingSentQuote):
         // listed under CHANGES_REQUESTED, at the revision they were last sent. Only sent quotes reach them, so a first
         // draft is not added by asking for CHANGES_REQUESTED.
@@ -179,25 +284,8 @@ class QuoteService implements Quotes {
             statuses = new ArrayList<>(statuses);
             statuses.add(QuoteStatus.DRAFT);
         }
-        var page = search.search(new QuoteSearch.Criteria(own.orElse(criteria.customerId()), statuses,
-                criteria.search(), own.isPresent(), now), Pages.of(criteria.page(), criteria.size(),
-                SORT.parse(criteria.sort())));
-        // The validity each revising row was last sent with, for the whole page in one statement: read row by row it
-        // was a history query and a quote load per revising quote listed.
-        Map<UUID, Instant> lastSentValidUntil = own.isEmpty() ? Map.of() : search.lastSentValidUntil(
-                page.getContent().stream().filter(r -> r.status() == QuoteStatus.DRAFT && r.sentAt() != null)
-                        .map(QuoteSearch.Row::id).toList());
-        Map<UUID, RowSummary> summaries = summaries(page.getContent(), own.isPresent());
-        return Pages.toResponse(page.map(r -> {
-            boolean revising = own.isPresent() && r.status() == QuoteStatus.DRAFT && r.sentAt() != null;
-            QuoteStatus status = revising ? QuoteStatus.CHANGES_REQUESTED
-                    : r.status() == QuoteStatus.SENT && !now.isBefore(r.validUntil()) ? QuoteStatus.EXPIRED : r.status();
-            RowSummary summary = summaries.get(r.id());
-            return new Row(r.id(), r.quoteNumber(), r.customerId(), status, revising ? r.revision() - 1 : r.revision(),
-                    revising ? lastSentValidUntil.getOrDefault(r.id(), r.validUntil()) : r.validUntil(), r.sentAt(),
-                    r.convertedOrderId(), r.createdAt(), r.version(), summary == null ? null : summary.total(),
-                    summary == null ? null : summary.lineCount(), summary == null ? null : summary.firstItemName());
-        }));
+        return new QuoteSearch.Criteria(own.orElse(criteria.customerId()), statuses, criteria.search(), own.isPresent(),
+                now, own.isEmpty() && criteria.priceReviewPendingOnly());
     }
 
     /** What a list row shows of its offer (R5-2). */
@@ -273,10 +361,25 @@ class QuoteService implements Quotes {
     public QuoteView send(CurrentUser user, UUID quoteId, long version) {
         ScopeGuards.requireBackOffice(user);
         Quote quote = lock(user, quoteId, version);
+        ownership.requireMayActFor(user, quote.customerId());
         requireCustomerSkus(quote, "sent");
         requireNewWorkFor(quote.customerId());
         requireActiveSkus(quote.quoteNumber(), quote.offer());
         requirePlateFees(quote);
+        // 14 BR-10: priced too far below its reference, or with none, the quote waits for the Sales Manager instead.
+        QuotePriceCheck.Result check = priceCheck(quote.customerId(), quote.offer());
+        if (check.needsApproval()) {
+            Instant now = clock.instant();
+            quote.submitForPriceReview(user.userId(), now);
+            quotes.save(quote);
+            QuotePriceReviews.Review review = priceReviews.open(quote.id(), quote.revision(), check.thresholdPercent(),
+                    linesJson(check), user.userId(), now);
+            events.publishEvent(new QuotePriceReviewRequested(quote.id(), quote.quoteNumber(), quote.revision(),
+                    review.id(), user.userId(), (int) check.lines().stream().filter(QuotePriceCheck.LineCheck::needsApproval)
+                    .count()));
+            log.info("Quote {} revision {} waits for its prices to be approved", quote.quoteNumber(), quote.revision());
+            return view(quote);
+        }
         QuoteStatus from = quote.status();
         quote.send(user.userId(), clock.instant());
         quotes.save(quote);
@@ -284,6 +387,103 @@ class QuoteService implements Quotes {
                 quote.sentAt(), user.userId());
         log.info("Quote {} revision {} sent", quote.quoteNumber(), quote.revision());
         return view(quote);
+    }
+
+    /**
+     * 14 BR-10: checked again as a send is - the customer still active, every SKU still the customer's and quotable, the
+     * plate fees right, the validity still ahead - since any of it may have changed while the quote waited; then sent,
+     * as the Sales account that asked.
+     */
+    @Override
+    @Auditable(action = AuditAction.APPROVE, resourceType = "quote-price", resourceId = "#quoteId")
+    public QuoteView approvePrice(CurrentUser user, UUID quoteId, long version, String note) {
+        ScopeGuards.requireBackOffice(user);
+        Quote quote = lock(user, quoteId, version);
+        QuotePriceReviews.Review review = waitingReview(quote);
+        requireOtherThanSubmitter(quote, review, user);
+        String text = note == null || note.isBlank() ? null : note.strip();
+        if (text != null && text.length() > Quote.MAX_CANCELLATION_REASON) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A note is at most "
+                    + Quote.MAX_CANCELLATION_REASON + " characters")
+                    .localized("refusal.quote.priceReviewNoteTooLong", Quote.MAX_CANCELLATION_REASON);
+        }
+        requireCustomerSkus(quote, "sent");
+        requireNewWorkFor(quote.customerId());
+        requireActiveSkus(quote.quoteNumber(), quote.offer());
+        requirePlateFees(quote);
+        Instant now = clock.instant();
+        quote.approvePrice(review.submittedBy(), now);
+        quotes.save(quote);
+        priceReviews.close(review.id(), QuotePriceReviews.Outcome.APPROVED, user.userId(), now, text);
+        // The history row names the approver; the move is told as the Sales account's, who sent it for approval and
+        // follows it with the customer - the chat card goes out in their name (sentBy), not the approver's.
+        quotes.recordTransition(quote.id(), quote.revision(), QuoteStatus.DRAFT, QuoteStatus.SENT, null,
+                offerJson(quote), now, user.userId());
+        events.publishEvent(new com.stockflow.contracts.QuoteStatusChanged(quote.id(), quote.quoteNumber(),
+                quote.customerId(), quote.revision(), QuoteStatus.DRAFT.name(), QuoteStatus.SENT.name(),
+                review.submittedBy(), now));
+        events.publishEvent(new QuotePriceReviewDecided(quote.id(), quote.quoteNumber(), quote.revision(), review.id(),
+                QuotePriceReviews.Outcome.APPROVED.name(), review.submittedBy(), user.userId(), text));
+        log.info("Quote {} revision {}: prices approved, sent", quote.quoteNumber(), quote.revision());
+        return view(quote);
+    }
+
+    @Override
+    @Auditable(action = AuditAction.REJECT, resourceType = "quote-price", resourceId = "#quoteId")
+    public QuoteView rejectPrice(CurrentUser user, UUID quoteId, long version, String reason) {
+        ScopeGuards.requireBackOffice(user);
+        String text = reason == null ? "" : reason.strip();
+        if (text.isEmpty() || text.length() > Quote.MAX_CANCELLATION_REASON) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Rejecting the prices must say why, in at most "
+                    + Quote.MAX_CANCELLATION_REASON + " characters")
+                    .localized("refusal.quote.priceRejectionReasonRequired", Quote.MAX_CANCELLATION_REASON);
+        }
+        Quote quote = lock(user, quoteId, version);
+        QuotePriceReviews.Review review = waitingReview(quote);
+        requireOtherThanSubmitter(quote, review, user);
+        Instant now = clock.instant();
+        quote.rejectPrice();
+        quotes.save(quote);
+        priceReviews.close(review.id(), QuotePriceReviews.Outcome.REJECTED, user.userId(), now, text);
+        events.publishEvent(new QuotePriceReviewDecided(quote.id(), quote.quoteNumber(), quote.revision(), review.id(),
+                QuotePriceReviews.Outcome.REJECTED.name(), review.submittedBy(), user.userId(), text));
+        log.info("Quote {} revision {}: prices rejected", quote.quoteNumber(), quote.revision());
+        return view(quote);
+    }
+
+    @Override
+    @Auditable(action = AuditAction.TRANSITION, resourceType = "quote-price", resourceId = "#quoteId")
+    public QuoteView withdrawPriceReview(CurrentUser user, UUID quoteId, long version) {
+        ScopeGuards.requireBackOffice(user);
+        Quote quote = lock(user, quoteId, version);
+        // 14 BR-25: a salesperson who lost the customer no longer withdraws what they sent for approval.
+        ownership.requireMayActFor(user, quote.customerId());
+        QuotePriceReviews.Review review = waitingReview(quote);
+        quote.withdrawPriceReview();
+        quotes.save(quote);
+        priceReviews.close(review.id(), QuotePriceReviews.Outcome.WITHDRAWN, user.userId(), clock.instant(), null);
+        log.info("Quote {} revision {}: price approval withdrawn", quote.quoteNumber(), quote.revision());
+        return view(quote);
+    }
+
+    /** The quote's review still waiting; refused when it waits for nothing (14 BR-10). */
+    private QuotePriceReviews.Review waitingReview(Quote quote) {
+        if (!quote.priceReviewPending()) {
+            throw new BusinessException(ErrorCode.QUOTE_PRICE_REVIEW_NOT_PENDING,
+                    "Quote %s is not waiting for its prices to be approved".formatted(quote.quoteNumber()))
+                    .localized("refusal.quote.priceReviewNotPending", quote.quoteNumber());
+        }
+        return priceReviews.pending(quote.id()).orElseThrow(() -> new IllegalStateException(
+                "Quote " + quote.quoteNumber() + " waits for approval with no review open"));
+    }
+
+    /** 14 BR-10, as a product approval (01 §2): whoever asked does not decide. */
+    private static void requireOtherThanSubmitter(Quote quote, QuotePriceReviews.Review review, CurrentUser user) {
+        if (review.submittedBy().equals(user.userId())) {
+            throw new BusinessException(ErrorCode.QUOTE_PRICE_REVIEW_SELF, ("Quote %s was sent for approval by you: "
+                    + "someone else approves or rejects its prices").formatted(quote.quoteNumber()))
+                    .localized("refusal.quote.priceReviewSelf", quote.quoteNumber());
+        }
     }
 
     @Override
@@ -299,7 +499,9 @@ class QuoteService implements Quotes {
                             Quote.VALID_UNTIL.format(quote.offer().validUntil()));
         }
         requireCustomerSkus(quote, "accepted");
-        requireActiveSkus(quote.quoteNumber(), quote.offer());
+        // NEW-FE-2: the customer reads this one - they ask Sales to revise the quote, they do not revise it.
+        requireActiveSkus(quote.quoteNumber(), quote.offer(), "ask Sales to revise the quote",
+                "refusal.quote.skuInactive.accept");
         QuoteStatus from = quote.status();
         quote.accept(acceptance.cartons(), user.userId(), now);
         quotes.save(quote);
@@ -337,11 +539,25 @@ class QuoteService implements Quotes {
     public QuoteView cancel(CurrentUser user, UUID quoteId, long version, String reason) {
         return backOffice(user, quoteId, version, quote -> {
             // A legacy quote is never converted (QD-16): accepted, it is cancelled for that alone.
-            if (quote.status() == QuoteStatus.ACCEPTED && !quote.offer().legacy()) {
+            if (quote.status() == QuoteStatus.ACCEPTED && !quote.offer().legacy() && customerActive(quote)) {
                 requireAStoppedSku(quote);
             }
+            Optional<QuotePriceReviews.Review> waiting = quote.priceReviewPending()
+                    ? priceReviews.pending(quote.id()) : Optional.empty();
             quote.cancel(reason);
+            // 14 BR-10: cancelled while it waited, its review is withdrawn with the cancellation's reason.
+            waiting.ifPresent(review -> priceReviews.close(review.id(), QuotePriceReviews.Outcome.WITHDRAWN,
+                    user.userId(), clock.instant(), quote.cancellationReason()));
         }, reason);
+    }
+
+    /**
+     * LC-2 (QD10): a customer no longer ACTIVE gets no new order, so an accepted quote of theirs can never be converted:
+     * Sales cancels it, with its reason, whatever its SKUs.
+     */
+    private boolean customerActive(Quote quote) {
+        return customers.findById(quote.customerId()).map(customer -> "ACTIVE".equals(customer.status()))
+                .orElse(false);
     }
 
     /**
@@ -380,7 +596,7 @@ class QuoteService implements Quotes {
         }
         requireCustomerSkus(quote, "converted");
         requireActiveSkus(quote.quoteNumber(), quote.offer(), "cancel the quote with its reason and send a new one with "
-                + "an active SKU");
+                + "an active SKU", "refusal.quote.skuInactive.cancel");
         // The order lines are what was accepted: the pieces, the price of one, and the cartons they were ordered in
         // (14 §4.2 step 7, BR-08). The SKU is the design (12 §4.5), so no design snapshot travels with the line.
         List<PlaceOrderCommand.Line> lines = quote.offer().lines().stream()
@@ -420,9 +636,11 @@ class QuoteService implements Quotes {
         return expired;
     }
 
+    /** Edit, reopen (a revision) and cancel: each a step 14 BR-25 keeps to whoever may act for the customer. */
     private QuoteView backOffice(CurrentUser user, UUID quoteId, long version, Consumer<Quote> change, String reason) {
         ScopeGuards.requireBackOffice(user);
         Quote quote = lock(user, quoteId, version);
+        ownership.requireMayActFor(user, quote.customerId());
         QuoteStatus from = quote.status();
         int revision = quote.revision();
         change.accept(quote);
@@ -526,11 +744,15 @@ class QuoteService implements Quotes {
      * fault with why, on {@code lines[i].sku}, so the form can put it next to the SKU.
      */
     private void requireActiveSkus(String quoteNumber, Quote.Offer offer) {
-        requireActiveSkus(quoteNumber, offer, "change it to an active SKU and send the quote again");
+        requireActiveSkus(quoteNumber, offer, "change it to an active SKU and send the quote again",
+                "refusal.quote.skuInactive.revise");
     }
 
-    /** {@code next}: what Sales does about it - revise and send again, or, for an accepted quote, cancel it. */
-    private void requireActiveSkus(String quoteNumber, Quote.Offer offer, String next) {
+    /**
+     * {@code next}: what the one refused does about it - Sales revises and sends again, or cancels an accepted quote;
+     * the customer accepting asks Sales to revise it. {@code key} words the same for the reader.
+     */
+    private void requireActiveSkus(String quoteNumber, Quote.Offer offer, String next, String key) {
         List<QuoteLine> lines = offer.lines();
         Map<String, Purchasability> verdicts = products.lockedPurchasability(
                 lines.stream().map(line -> line.sku().code()).toList());
@@ -550,8 +772,6 @@ class QuoteService implements Quotes {
             }
         }
         if (!errors.isEmpty()) {
-            // What Sales does next reads as it was asked: an accepted quote is cancelled, any other revised.
-            String key = next.startsWith("cancel") ? "refusal.quote.skuInactive.cancel" : "refusal.quote.skuInactive.revise";
             throw new BusinessException(ErrorCode.SKU_NOT_SELLABLE, "%s holds a SKU that is no longer active: %s; "
                     .formatted(quoteNumber == null ? "The quote" : "Quote " + quoteNumber, String.join(", ", named))
                     + next, errors, Map.of(), key, quoteNumber == null ? "" : " " + quoteNumber,
@@ -560,11 +780,71 @@ class QuoteService implements Quotes {
     }
 
     /**
-     * The customer's own price for one of its SKUs (13 BR-05: tiers by cartons, a price per piece), if it has one - the
-     * only price there is (13 BR-04: no base or group price).
+     * The customer's own price for one of its SKUs (13 BR-05: tiers by cartons, a price per piece), if it has one: what
+     * a line starts from and is measured against first.
      */
     private Optional<PriceSchedule> ownPrice(UUID customerId, String sku) {
         return catalog.customerPrice(customerId, sku);
+    }
+
+    /**
+     * The standard price behind one of the customer's SKUs - its variant's (13 BR-04 as changed on 2026-11-26) - if it
+     * has one: what a line starts from and is measured against when the customer has no price of its own there.
+     */
+    private Optional<PriceSchedule> standardPrice(String sku) {
+        return Optional.ofNullable(customerSkus.sourceSkusOf(List.of(sku)).get(sku)).flatMap(catalog::standardPrice);
+    }
+
+    /**
+     * 14 BR-10: every price break of the offer against its reference - the customer's own price, else the standard
+     * price behind the SKU - at the configured threshold. One read of the customer's SKUs for the whole offer.
+     */
+    private QuotePriceCheck.Result priceCheck(UUID customerId, Quote.Offer offer) {
+        List<String> skus = offer.lines().stream().filter(line -> !line.legacy()).map(line -> line.sku().code())
+                .distinct().toList();
+        Map<String, String> sources = skus.isEmpty() ? Map.of() : customerSkus.sourceSkusOf(skus);
+        Map<String, QuotePriceCheck.Reference> own = new java.util.HashMap<>();
+        Map<String, QuotePriceCheck.Reference> standard = new java.util.HashMap<>();
+        for (String sku : skus) {
+            ownPrice(customerId, sku).ifPresent(schedule ->
+                    own.put(sku, reference(QuotePriceCheck.Source.CUSTOMER_PRICE, schedule)));
+            String source = sources.get(sku);
+            if (source != null) {
+                catalog.standardPrice(source).ifPresent(schedule ->
+                        standard.put(sku, reference(QuotePriceCheck.Source.STANDARD_PRICE, schedule)));
+            }
+        }
+        return QuotePriceCheck.of(offer.lines(), own, standard, priceApprovalPercent);
+    }
+
+    private static QuotePriceCheck.Reference reference(QuotePriceCheck.Source source, PriceSchedule schedule) {
+        return new QuotePriceCheck.Reference(source, schedule.tiers().stream()
+                .map(tier -> new QuotePriceCheck.Break(tier.minQuantity(), tier.unitPrice().amount())).toList());
+    }
+
+    private static List<PriceCheckLine> checkLines(QuotePriceCheck.Result check) {
+        return check.lines().stream().map(line -> new PriceCheckLine(line.lineNo(), line.sku(), line.cartons(),
+                line.needsApproval(), line.tiers().stream().map(tier -> new PriceCheckTier(tier.minQuantity(),
+                        tier.unitPrice(), tier.referencePrice(), tier.source() == null ? null : tier.source().name(),
+                        tier.discountPercent(), tier.needsApproval())).toList())).toList();
+    }
+
+    /** The breaks measured, kept on the review as decided on. */
+    private String linesJson(QuotePriceCheck.Result check) {
+        try {
+            return json.writeValueAsString(checkLines(check));
+        } catch (JsonProcessingException impossible) {
+            throw new IllegalStateException("Could not record the price check", impossible);
+        }
+    }
+
+    private List<PriceCheckLine> readLines(String document) {
+        try {
+            return json.readValue(document, new com.fasterxml.jackson.core.type.TypeReference<List<PriceCheckLine>>() {
+            });
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Unreadable price review lines", e);
+        }
     }
 
     /**
@@ -620,7 +900,9 @@ class QuoteService implements Quotes {
     /**
      * A SKU still produced for the first time when the quote is sent has its plate fee (14 BR-17): the draft got one when
      * it was last edited, but an order of the SKU may have been cancelled since, or the draft may predate fee lines.
-     * Sales edits the draft, which adds it, and prices or waives it.
+     * Sales edits the draft, which adds it, and prices or waives it. The other way round, the plate is charged once
+     * (QD4): a SKU produced since the draft was edited - confirmed on an order, or in production - is refused with its
+     * plate fee still on; Sales edits the draft and takes the fee off (an edit that keeps it is refused as well).
      */
     private void requirePlateFees(Quote quote) {
         if (quote.offer().legacy()) {
@@ -637,6 +919,12 @@ class QuoteService implements Quotes {
             throw new BusinessException(ErrorCode.QUOTE_PLATE_FEE_MISSING, ("Quote %s: %s produced for the first time "
                     + "without a plate fee; edit the quote to add it").formatted(quote.quoteNumber(), missing))
                     .localized("refusal.quote.plateFeeMissing", quote.quoteNumber(), String.join(", ", missing));
+        }
+        List<String> charged = withFee.stream().filter(produced::contains).sorted().toList();
+        if (!charged.isEmpty()) {
+            throw new BusinessException(ErrorCode.QUOTE_PLATE_FEE_REORDER, ("Quote %s: %s produced before still "
+                    + "carries a plate fee; edit the quote to drop it").formatted(quote.quoteNumber(), charged))
+                    .localized("refusal.quote.plateFeeProduced", quote.quoteNumber(), String.join(", ", charged));
         }
     }
 
@@ -754,9 +1042,8 @@ class QuoteService implements Quotes {
     }
 
     /**
-     * The carton unit of each SKU (kltn-docs 01 BR-03, BR-11): its one active packing unit of more than one piece - the
-     * default shipping one should an older SKU have several. None, or several none of which is the default shipping
-     * unit, is refused: the SKU is sold by the carton and nothing is guessed.
+     * The carton unit of each SKU (kltn-docs 01 BR-03, BR-11): its one active packing unit of more than one piece
+     * ({@link UomConversion#cartonOf}). None is refused: the SKU is sold by the carton and nothing is guessed.
      */
     private Map<String, UomConversion> cartonUnits(List<String> skus) {
         Map<String, List<UomConversion>> declared = units.conversionsOf(skus.stream().distinct().map(Sku::new).toList());
@@ -775,34 +1062,47 @@ class QuoteService implements Quotes {
     }
 
     /**
-     * kltn-docs 14 step 2: a line's price starts from the customer's own price for the SKU (13 BR-05), read at the
-     * draft's cartons of it. Copied into the quote, so a later price change does not move a quote while it is valid
-     * (14 BR-06). Sales may enter any valid tiers instead: no discount limit and no internal approval (user decision
-     * 2026-10-12, overriding 14 BR-10); the customer accepts.
+     * kltn-docs 14 step 2: a line's price starts from the customer's own price for the SKU (13 BR-05), else from the
+     * standard price of its variant (13 BR-04 as changed on 2026-11-26), read at the draft's cartons of it. Copied into
+     * the quote, so a later price change does not move a quote while it is valid (14 BR-06). Sales may enter any valid
+     * tiers instead; a quote priced too far below its reference waits for the Sales Manager when it is sent (14 BR-10).
      *
-     * <p>No price of the customer's own, or the cartons below its first tier: Sales negotiates and enters the line's
-     * tiers - the first tier's price is never applied to fewer cartons, and the refusal says so instead of reading as a
-     * quote MOQ the customer never saw (user decision P4).</p>
+     * <p>The customer's own price when it has one, whatever the cartons - the standard price only for a SKU without one.
+     * Neither price, or the cartons below where the one that applies starts: Sales negotiates and enters the line's tiers
+     * - a first tier's price is never applied to fewer cartons, and the refusal says so instead of reading as a quote MOQ
+     * the customer never saw (user decision P4).</p>
      */
-    /** The customer's own tiers when they apply at {@code cartons}; none - a line for Sales to price - otherwise. */
+    private Optional<PriceSchedule> startingPrice(UUID customerId, Sku sku, int cartons) {
+        // The customer's own price when it has one - never the standard price behind it, which would offer the customer
+        // another list than the one negotiated; the standard price only for a SKU without one (13 BR-05).
+        Optional<PriceSchedule> own = ownPrice(customerId, sku.code());
+        return (own.isPresent() ? own : standardPrice(sku.code())).filter(schedule -> cartons >= schedule.moq());
+    }
+
+    /** The tiers a line starts from when they apply at {@code cartons}; none - a line for Sales to price - otherwise. */
     private List<PriceTier> ownTiersOrNone(UUID customerId, Sku sku, int cartons) {
-        return ownPrice(customerId, sku.code()).filter(schedule -> cartons >= schedule.moq())
+        return startingPrice(customerId, sku, cartons)
                 .map(schedule -> schedule.tiers().stream()
                         .map(t -> PriceTier.of(t.minQuantity(), t.unitPrice().amount())).toList())
                 .orElse(List.of());
     }
 
     private List<PriceTier> defaultTiers(UUID customerId, Sku sku, int cartons) {
-        PriceSchedule schedule = ownPrice(customerId, sku.code()).orElseThrow(() -> new BusinessException(
-                ErrorCode.VALIDATION_FAILED, "The customer has no price of its own for " + sku.code()
-                        + "; enter the line's price tiers").localized("refusal.quote.noOwnPrice", sku.code()));
-        if (cartons < schedule.moq()) {
+        Optional<PriceSchedule> starting = startingPrice(customerId, sku, cartons);
+        if (starting.isEmpty()) {
+            Optional<PriceSchedule> any = ownPrice(customerId, sku.code()).or(() -> standardPrice(sku.code()));
+            // Below where that price starts: Sales enters the agreed tiers.
+            if (any.isEmpty()) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Neither the customer's own price nor a "
+                        + "standard price is set for " + sku.code() + "; enter the line's price tiers")
+                        .localized("refusal.quote.noOwnPrice", sku.code());
+            }
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    "%d cartons of %s is below the customer's price minimum of %d cartons; enter the negotiated price "
-                            .formatted(cartons, sku.code(), schedule.moq()) + "tiers")
-                    .localized("refusal.quote.belowOwnPriceMinimum", cartons, sku.code(), schedule.moq());
+                    "%d cartons of %s is below the price minimum of %d cartons; enter the negotiated price "
+                            .formatted(cartons, sku.code(), any.get().moq()) + "tiers")
+                    .localized("refusal.quote.belowOwnPriceMinimum", cartons, sku.code(), any.get().moq());
         }
-        return schedule.tiers().stream()
+        return starting.get().tiers().stream()
                 .map(t -> PriceTier.of(t.minQuantity(), t.unitPrice().amount())).toList();
     }
 
@@ -897,8 +1197,15 @@ class QuoteService implements Quotes {
         QuoteSearch.Row row = search.findRow(quote.id()).orElseThrow();
         // The full history stays in `rows`: what the customer is shown of a revising quote is read from it below.
         List<QuoteSearch.Transition> rows = search.history(quote.id());
-        // R5-8: who made each step, by name, for the back office; the customer's copy names no account.
-        List<UUID> actors = forCustomer ? List.of() : rows.stream().map(QuoteSearch.Transition::changedBy)
+        // R5-8: who made each step - and who sent the quote and who answered it - by name, for the back office; the
+        // customer's copy names no account. One read for every name the view shows.
+        // 14 BR-10: the latest submission of the prices to the Sales Manager - staff only.
+        Optional<QuotePriceReviews.Review> review = forCustomer ? Optional.empty() : priceReviews.latest(quote.id());
+        List<UUID> actors = forCustomer ? List.of() : java.util.stream.Stream.concat(
+                        rows.stream().map(QuoteSearch.Transition::changedBy),
+                        java.util.stream.Stream.of(quote.sentBy(), quote.respondedBy(),
+                                review.map(QuotePriceReviews.Review::submittedBy).orElse(null),
+                                review.map(QuotePriceReviews.Review::decidedBy).orElse(null)))
                 .filter(Objects::nonNull).distinct().toList();
         Map<UUID, String> names = actors.isEmpty() ? Map.of() : identities.displayNames(actors);
         List<Transition> history = rows.stream()
@@ -934,10 +1241,14 @@ class QuoteService implements Quotes {
         // R5-3: the design each customer SKU was made to, for the whole quote at once.
         Map<String, com.stockflow.design.api.SkuDesign> designs = skus.isEmpty() ? Map.of()
                 : skuDesigns.ofSkus(skus.stream().distinct().toList());
+        // What each SKU is called - its product and itself - for the whole quote at once; a legacy line's blank too.
+        Map<String, LineNames.Names> skuNames = lineNames.of(offer.lines().stream().map(line -> line.sku().code())
+                .toList());
         List<LineView> lines = new ArrayList<>();
         for (QuoteLine line : offer.lines()) {
             LineMoney money = money(offer, line, untaxed);
             com.stockflow.design.api.SkuDesign design = line.legacy() ? null : designs.get(line.sku().code());
+            LineNames.Names named = LineNames.of(skuNames, line.sku().code());
             lines.add(new LineView(line.id(), line.lineNo(), line.measure().name(), line.sku().code(),
                     line.legacy() ? null : line.quantity(), line.legacy() ? null : line.unitsPerCarton(), line.units(),
                     line.designSnapshotId(), line.printSpec(), line.priced(), line.priced() ? line.moq() : null,
@@ -948,7 +1259,8 @@ class QuoteService implements Quotes {
                     amount(money.acceptedNet()), line.taxClass(), line.taxRate(), amount(money.proposedTax()),
                     amount(money.acceptedTax()),
                     line.legacy() ? null : verdicts.get(line.sku().code().strip().toUpperCase(java.util.Locale.ROOT)),
-                    design == null ? null : design.name(), design == null ? null : design.previewUrl()));
+                    design == null ? null : design.name(), design == null ? null : design.previewUrl(),
+                    named.productName(), named.variantName()));
         }
         List<FeeView> fees = new ArrayList<>();
         for (com.stockflow.order.internal.domain.QuoteFee fee : offer.fees()) {
@@ -956,6 +1268,8 @@ class QuoteService implements Quotes {
                     fee.taxClass(), fee.taxRate(), amount(fee.tax())));
         }
         OfferTotals totals = totals(quote, offer);
+        com.stockflow.customer.api.CustomerLabel label = quote.customerId() == null ? null
+                : customers.labels(List.of(quote.customerId())).get(quote.customerId());
         Totals proposedView = totals.proposed();
         Totals acceptedView = totals.accepted();
         ConvertedOrder converted = quote.convertedOrderId() == null ? null : orders.findById(quote.convertedOrderId())
@@ -963,6 +1277,16 @@ class QuoteService implements Quotes {
                 .filter(o -> !forCustomer || o.status() != com.stockflow.order.api.OrderStatus.DRAFT)
                 .map(o -> new ConvertedOrder(o.orderId(), o.orderNumber(), o.status(), o.total().amount()))
                 .orElse(null);
+        PriceReviewView priceReview = review.map(r -> new PriceReviewView(r.id(), r.revision(), r.outcome().name(),
+                r.thresholdPercent(), r.submittedAt(), r.submittedBy(), names.get(r.submittedBy()), r.decidedAt(),
+                r.decidedBy(), r.decidedBy() == null ? null : names.get(r.decidedBy()), r.reason(),
+                readLines(r.lines()))).orElse(null);
+        // 14 BR-10: what sending the draft would decide, as its prices stand now - for Sales editing it.
+        PriceCheckView priceCheck = null;
+        if (!forCustomer && quote.status() == QuoteStatus.DRAFT && !offer.legacy()) {
+            QuotePriceCheck.Result check = priceCheck(quote.customerId(), offer);
+            priceCheck = new PriceCheckView(check.thresholdPercent(), check.needsApproval(), checkLines(check));
+        }
         return new QuoteView(quote.id(), quote.quoteNumber(), quote.customerId(), shownStatus, revision,
                 offer.validUntil(), offer.terms(),
                 offer.requestedDeliveryDate(), offer.legacy(), lines, fees, priced, proposedView, acceptedView,
@@ -970,7 +1294,10 @@ class QuoteService implements Quotes {
                 acceptedView == null ? null : acceptedView.total(),
                 quote.sentAt(), quote.sentBy(), shownRespondedAt, shownRespondedBy, shownFeedback,
                 quote.cancellationReason(), converted, quote.convertedAt(), history, row.createdAt(), row.createdBy(),
-                row.version());
+                row.version(), label == null ? null : label.name(), label == null ? null : label.code(),
+                forCustomer || quote.sentBy() == null ? null : names.get(quote.sentBy()),
+                forCustomer || shownRespondedBy == null ? null : names.get(shownRespondedBy),
+                !forCustomer && quote.priceReviewPending(), priceReview, priceCheck);
     }
 
     /** The offer a reader is shown of a quote, at which revision, and whether it is a revision being written. */
@@ -1026,7 +1353,7 @@ class QuoteService implements Quotes {
         com.stockflow.common.domain.Money acceptedTax = acceptedNet == null ? null
                 : untaxed ? com.stockflow.common.domain.Money.vnd(0) : line.taxOf(acceptedNet);
         com.stockflow.common.domain.Money proposed = !line.priced() ? null
-                : line.priceFor(offer.proposedQuantity(line.sku().code()));
+                : line.shownPriceFor(offer.proposedQuantity(line.sku().code()));
         com.stockflow.common.domain.Money proposedNet = proposed == null ? null : line.total(line.quantity(), proposed);
         com.stockflow.common.domain.Money proposedTax = proposedNet == null ? null
                 : untaxed ? com.stockflow.common.domain.Money.vnd(0) : line.taxOf(proposedNet);

@@ -3,6 +3,9 @@ package com.stockflow.inventory;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
+import com.stockflow.common.security.CurrentUser;
+import com.stockflow.common.security.DataScope;
+import com.stockflow.common.security.Role;
 import com.stockflow.inventory.internal.domain.PutawayRanker;
 import com.stockflow.inventory.internal.service.PutawayService;
 import com.stockflow.inventory.internal.service.PutawayTripService;
@@ -13,6 +16,7 @@ import com.stockflow.support.Await;
 import com.stockflow.support.ProductionReceiptTest;
 import com.stockflow.support.ProductionReceivables;
 import com.stockflow.support.ReferenceRows;
+import com.stockflow.support.WithCurrentUser;
 import com.stockflow.warehouse.api.PutawayTaskView;
 import com.stockflow.warehouse.api.PutawayTasks;
 import com.stockflow.warehouse.api.PutawayTripView;
@@ -32,6 +36,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -51,9 +56,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class PutawayTripIntegrationTest {
 
     @Autowired PutawayTripService trips;
+    @Autowired com.stockflow.inventory.api.WarehouseOccupancy occupancy;
     @Autowired PutawayService putaway;
     @Autowired PutawayTasks putawayTasks;
     @Autowired PutawayTrips tripApi;
+    @Autowired com.stockflow.warehouse.api.WalkingRoutes walkingRoutes;
     @Autowired PutawayTripRepository tripRepository;
     @Autowired ProductionReceivables receivables;
     @Autowired JdbcTemplate jdbc;
@@ -293,8 +300,7 @@ class PutawayTripIntegrationTest {
         assertThat(tripApi.holds(warehouse, null)).isEmpty();
         assertThat(trips.current(clerk)).isEmpty();
         assertThat(jdbc.queryForList("""
-                SELECT p.lpn, s.status, s.location_code FROM inventory.stock_item s
-                  JOIN inventory.stock_package p ON p.id = s.stock_package_id
+                SELECT p.lpn, p.stock_status AS status, p.location_code FROM inventory.stock_package p
                  WHERE p.lpn IN (?, ?, ?)""", lpn1, lpn2, lpn3)).hasSize(3).allSatisfy(row ->
                 assertThat(row.get("status")).isEqualTo("AVAILABLE"));
         assertThat(jdbc.queryForObject("select location_code from inventory.stock_package where lpn = ?",
@@ -317,6 +323,32 @@ class PutawayTripIntegrationTest {
             assertThat(stop.locationCode()).isEqualTo(a01);
             assertThat(stop.lpns()).containsExactlyInAnyOrder(lpn1, lpn2, lpn3);
         });
+    }
+
+    @Test
+    @DisplayName("the walking route other modules ask for: the putaway order by location code, the line drawn to "
+            + "each stop, and a code the map cannot place listed last with no point")
+    void theWalkingRouteByCode() {
+        // The same bins as the trip below: from RECEIVING A, B, C; from A, B before C.
+        String a = binAt("A01", "0.4", "0.5", 5, 10);
+        String b = binAt("B01", "0.4", "0.5", 5, 20);
+        String c = binAt("C01", "0.4", "0.5", 17, 5);
+        String nowhere = prefix + "-NOWHERE";
+
+        List<com.stockflow.warehouse.api.WalkingRoutes.Stop> fromDock =
+                walkingRoutes.route(warehouse, receiving, List.of(c, nowhere, b, a));
+        assertThat(fromDock).extracting(com.stockflow.warehouse.api.WalkingRoutes.Stop::locationCode)
+                .containsExactly(a, b, c, nowhere);
+        assertThat(fromDock).extracting(com.stockflow.warehouse.api.WalkingRoutes.Stop::sequence)
+                .containsExactly(1, 2, 3, 4);
+        assertPoint(fromDock.get(0).path().get(0), "3.5", "3.5");
+        assertThat(fromDock.get(0).x()).isEqualByComparingTo("5.2");
+        assertThat(fromDock.get(3).x()).isNull();
+        assertThat(fromDock.get(3).path()).isNull();
+
+        assertThat(walkingRoutes.route(warehouse, a, List.of(b, c)))
+                .extracting(com.stockflow.warehouse.api.WalkingRoutes.Stop::locationCode).containsExactly(b, c);
+        assertThat(walkingRoutes.standPoints(List.of(a, nowhere))).containsOnlyKeys(a);
     }
 
     @Test
@@ -611,5 +643,45 @@ class PutawayTripIntegrationTest {
             }
         }
         throw new AssertionError("the path never crosses y = " + y);
+    }
+
+    @Test
+    @DisplayName("BR-SEC-002: a clerk of another warehouse scanning this warehouse's carton onto their cart is told it "
+            + "does not exist - not that it waits for putaway in another warehouse")
+    void aCartonOfAnotherWarehouseIsUnknownToALimitedClerk() {
+        String elsewherePrefix = "U" + UUID.randomUUID().toString().substring(0, 6).toUpperCase(Locale.ROOT);
+        UUID elsewhere = Identifiers.newId();
+        tx.executeWithoutResult(s -> jdbc.update("INSERT INTO warehouse.warehouse (id, name, status, prefix, address,"
+                + " map_unit, map_width, map_height, version, created_at) VALUES (?, 'Elsewhere', 'ACTIVE', ?,"
+                + " 'Test address', 'M', 50, 50, 0, NOW())", elsewhere, elsewherePrefix));
+        CurrentUser limited = new CurrentUser(otherClerk, "clerk", Set.of(Role.WAREHOUSE_STAFF), Set.of(),
+                DataScope.WAREHOUSE, Set.of(elsewherePrefix), Set.of(elsewhere));
+
+        TripView trip = WithCurrentUser.call(limited, DataScope.WAREHOUSE, () -> trips.open(elsewhere, otherClerk));
+        assertThat(WithCurrentUser.call(limited, DataScope.WAREHOUSE,
+                () -> refused(() -> trips.load(trip.id(), lpn1, otherClerk))))
+                .isEqualTo(ErrorCode.STOCK_PACKAGE_NOT_FOUND);
+
+        // Not limited, the same scan is refused for what it is: a carton standing in another warehouse than the trip.
+        assertThat(refused(() -> trips.load(trip.id(), lpn1, otherClerk))).isEqualTo(ErrorCode.MOVE_ACROSS_WAREHOUSES);
+    }
+
+    @Test
+    @DisplayName("#456: the bin a trip on its way holds shows it in its load, apart from what stands there")
+    void aTripHoldShowsInTheBinsLoad() {
+        String bin = oneCartonBin("A01");
+        String empty = oneCartonBin("A02");
+        TripView trip = onItsWay(clerk, lpn1);
+        assertThat(carton(trip, lpn1).assignedLocationCode()).isEqualTo(bin);
+
+        var loads = occupancy.loadsIn(warehouse, prefix);
+
+        assertThat(loads.get(bin)).satisfies(load -> {
+            assertThat(load.heldByTripsM3()).as("50 x 40 x 30 cm").isEqualByComparingTo("0.06");
+            assertThat(load.cartons()).as("nothing stands there yet").isZero();
+            assertThat(load.occupiedM3()).isEqualByComparingTo("0");
+        });
+        assertThat(loads).doesNotContainKey(empty);
+        assertThat(loads.get(receiving).cartons()).as("the cartons still on the dock").isEqualTo(3);
     }
 }

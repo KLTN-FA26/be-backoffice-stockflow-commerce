@@ -33,7 +33,7 @@ public enum ErrorCode {
     /** SCRUM-461, kltn-docs 01 §3: a product is identified by its brand too, so it is chosen before approval. */
     PRODUCT_BRAND_REQUIRED("A brand is required before submitting for approval", 409),
     /** SCRUM-87: the request requires them, so a product reaching approval without them is a legacy row. */
-    PRODUCT_DETAILS_REQUIRED("An English name and a tax class are required before submitting for approval", 409),
+    PRODUCT_DETAILS_REQUIRED("A tax class is required before submitting for approval", 409),
     /** SCRUM-87: a retired brand stays on the products that chose it, but no product newly chooses it. */
     BRAND_INACTIVE("This brand is inactive and cannot be chosen for a product", 409),
     /** SCRUM-87: a retired category stays on the products that chose it, but no product newly chooses it. */
@@ -44,6 +44,11 @@ public enum ErrorCode {
     PRODUCT_IN_USE("The product is referenced by stock, production orders, orders or designs", 409),
     PRICE_NOT_AVAILABLE("No selling price is available for this SKU", 409),
     CUSTOMER_PRICE_NOT_FOUND("This customer has no own price for the SKU", 404),
+    /** 13 BR-04 (2026-11-26): the variant has no standard price. */
+    STANDARD_PRICE_NOT_FOUND("This variant has no standard price", 404),
+    /** 13 BR-04, BR-05: a standard price is a catalogue variant's; a customer's own SKU has the customer's price. */
+    STANDARD_PRICE_VARIANT_REQUIRED("A standard price is set for a variant of the catalogue, not a customer's own SKU",
+            409),
     /** P7: a customer group (customer.segment) that does not exist. */
     SEGMENT_NOT_FOUND("Customer group not found", 404),
     MALFORMED_REQUEST("The request body could not be read", 400),
@@ -176,6 +181,13 @@ public enum ErrorCode {
     /** 01 BR-03: one active carton per SKU ({@code uk_uom_conversions_one_carton}); the other is retired first. */
     UOM_CARTON_ALREADY_DECLARED("This SKU already has a carton unit; retire it before declaring another", 409),
     /**
+     * Owner decision Q1 (2026-11-26): a customer's own SKU is packed in its catalogue variant's carton and has none of
+     * its own; a carton write named by a customer's SKU's code would change every customer's carton of the variant
+     * ({@code UomConversionServiceImpl}; the database cannot tell, both resolve to the variant since V20270105000100).
+     */
+    UOM_CARTON_OF_CUSTOMER_SKU("A customer's own SKU is packed in its variant's carton; declare cartons on the variant",
+            409),
+    /**
      * The base unit, or a unit a variant sells in, cannot be deleted or retired (docs 01 BR-10, BR-11); a unit
      * a document counts in keeps its factor and code and is not deleted (BR-10, V20261020000600).
      */
@@ -227,8 +239,6 @@ public enum ErrorCode {
     RECEIPT_PACKAGES_EXCEED_LINE("The cartons hold more than the receipt line", 422),
     /** Kltn-docs 03 BR-12: every unit received is in a carton; units outside one are not received. */
     RECEIPT_LINE_NOT_IN_CARTONS("Every unit of a receipt line must be in a carton", 422),
-    /** Kltn-docs 03 BR-13: a carton holds the SKU's standard count; one of another count is not received. */
-    RECEIPT_PACKAGE_NOT_STANDARD("A carton must hold the SKU's standard count", 422),
     /** SCRUM-92: no putaway task with this id. */
     PUTAWAY_TASK_NOT_FOUND("Putaway task not found", 404),
     /** SCRUM-92: the task has been put away completely; nothing is left to move. */
@@ -302,6 +312,18 @@ public enum ErrorCode {
     /** 4B-3 (kltn-docs 14 BR-17): a SKU produced for the first time is sent with its plate fee. */
     QUOTE_PLATE_FEE_MISSING("A SKU on this quote is produced for the first time and has no plate fee; edit the quote",
             409),
+    /** QD4 (kltn-docs 14 BR-17): the plate is charged once; a SKU produced since the draft was edited has none. */
+    QUOTE_PLATE_FEE_REORDER("A SKU on this quote was produced before and still has a plate fee; edit the quote", 409),
+    /**
+     * 14 BR-10 (2026-11-26): a quote waiting for the Sales Manager to approve its prices is neither edited nor sent;
+     * Sales withdraws it first.
+     */
+    QUOTE_PRICE_REVIEW_PENDING("This quote is waiting for its prices to be approved; withdraw it to change it", 409),
+    /** 14 BR-10: there is no price approval waiting on this quote to approve, reject or withdraw. */
+    QUOTE_PRICE_REVIEW_NOT_PENDING("This quote is not waiting for its prices to be approved", 409),
+    /** 14 BR-10, as a product approval (01 §2): whoever sent a quote for approval does not approve or reject it. */
+    QUOTE_PRICE_REVIEW_SELF("The prices of a quote are approved by someone other than whoever sent it for approval",
+            403),
     /** 4B-4 (kltn-docs 14 §4.3): the order has no live sales contract, or no contract by that id. */
     SALES_CONTRACT_NOT_FOUND("No sales contract for this order", 404),
     /** 4B-4 (14 BR-12): one live contract per order. */
@@ -312,6 +334,41 @@ public enum ErrorCode {
     SALES_CONTRACT_ORDER_NOT_CARTONS("A sales contract schedules cartons of the customer's own SKUs; this order has lines not ordered in cartons", 409),
     /** 4B-4 (14 §5.2, BR-14): the contract's state machine. */
     SALES_CONTRACT_STATUS_INVALID("The sales contract is not in a status that allows this", 409),
+    /**
+     * 15 BR-11 (2026-11-26): a contract waiting for accounting to approve the customer's credit is neither edited nor
+     * sent; Sales withdraws it first.
+     */
+    CONTRACT_CREDIT_REVIEW_PENDING("This contract is waiting for accounting to approve the customer's credit; "
+            + "withdraw it to change it", 409),
+    /** 15 BR-11: there is no credit review waiting on this contract to approve, refuse or withdraw. */
+    CONTRACT_CREDIT_REVIEW_NOT_PENDING("This contract is not waiting for accounting to approve the customer's credit",
+            409),
+    /** 15 BR-11, four eyes: whoever sent a contract for the credit review does not decide it. */
+    CONTRACT_CREDIT_REVIEW_SELF("The credit of a contract is decided by someone other than whoever sent it for review",
+            403),
+    /**
+     * QĐ-4, four eyes: the account that drew a contract up or sent it for the terms review does not approve or reject
+     * its terms (as {@link #CONTRACT_CREDIT_REVIEW_SELF} for the credit review).
+     */
+    CONTRACT_TERMS_REVIEW_SELF("The terms of a contract are decided by someone other than whoever drew it up or sent it "
+            + "for review", 403),
+    /** QĐ-4: a draft that deviates from the standard terms is approved by a Sales Manager before it is sent. */
+    CONTRACT_TERMS_REVIEW_REQUIRED("This contract deviates from the standard terms; a Sales Manager approves it before it "
+            + "is sent", 409),
+    /** QĐ-4: a contract on the standard terms needs no approval of them. */
+    CONTRACT_TERMS_REVIEW_NOT_NEEDED("This contract has the standard terms; nobody has to approve them", 409),
+    /** QĐ-4: a contract waiting for a Sales Manager to approve its terms is neither edited nor sent; Sales withdraws it. */
+    CONTRACT_TERMS_REVIEW_PENDING("This contract is waiting for a Sales Manager to approve its terms; withdraw it to "
+            + "change it", 409),
+    /** QĐ-4: there is no terms review waiting on this contract to approve, reject or withdraw. */
+    CONTRACT_TERMS_REVIEW_NOT_PENDING("This contract is not waiting for a Sales Manager to approve its terms", 409),
+    /** E-signing: only a sent contract is signed by the customer. */
+    CONTRACT_NOT_SIGNABLE("This contract is not open for the customer to sign", 409),
+    /** E-signing: the customer cannot sign past the signing deadline; Sales extends it. */
+    CONTRACT_SIGN_DEADLINE_PASSED("The deadline to sign this contract has passed; ask Sales to extend it", 409),
+    /** QĐ-2, four eyes: whoever drew a contract up or sent it does not sign it for the company. */
+    CONTRACT_SIGNER_IS_AUTHOR("The company's signature is given by someone other than whoever drew up or sent the "
+            + "contract", 409),
     /** 4B-4 (14 BR-23): batches, windows and cartons; the field errors name each rule broken. */
     DELIVERY_SCHEDULE_INVALID("The delivery schedule breaks a rule of the contract", 409),
     /** 4B-4 (14 BR-13): installments adding up to the total with tax; the field errors name each rule broken. */
@@ -637,6 +694,12 @@ public enum ErrorCode {
     INSTALLMENT_NOT_FOUND("Installment not found", 404),
     /** 4B-6, 15 BR-05: a paid or cancelled installment takes no more money. */
     INSTALLMENT_NOT_PAYABLE("This installment is paid or cancelled; it takes no more money", 409),
+    /**
+     * The assistant's payment reminder (work features 2.2): an installment with no due day yet, or due beyond the
+     * collections list's week, owes nothing to chase - a letter would ask the customer for money not owed yet.
+     */
+    INSTALLMENT_NOT_DUE_SOON("This installment is not due within the week; there is nothing to remind the customer "
+            + "of yet", 409),
     /** 4B-6, 15 BR-05: a receipt pays installments of its own customer only. */
     INSTALLMENT_CUSTOMER_MISMATCH("This installment belongs to another customer", 409),
     /**
@@ -657,6 +720,12 @@ public enum ErrorCode {
     /** 4B-6, 15 BR-13: the void leaves a confirmed order short of its installment on signing; the accountant agrees to hold it. */
     PAYMENT_RECEIPT_VOID_NEEDS_HOLD("Voiding this receipt leaves a confirmed order unpaid: confirm putting it on hold",
             409),
+    /** Credit plan 2026-11-26 part C: no transfer the bank feed reported with that id. */
+    BANK_TRANSACTION_NOT_FOUND("Bank transfer not found", 404),
+    /** Part C: only a transfer waiting for review is assigned or ignored; it was applied or ignored already. */
+    BANK_TRANSACTION_NOT_OPEN("This bank transfer was already dealt with", 409),
+    /** Part C, 15 BR-05: the installments a transfer is assigned to are paid no more than the transfer brought. */
+    BANK_TRANSACTION_OVER_ASSIGNED("The installments are assigned more than this transfer brought", 409),
     /** 4B-9, 15 BR-14: a refund recorded is never more than what the order still has to refund. */
     REFUND_EXCEEDS_REFUNDABLE("This refund is more than the order still has to refund", 409),
     /** 4B-9: no refund record with that id. */
@@ -665,6 +734,19 @@ public enum ErrorCode {
     REFUND_RECORD_ALREADY_VOIDED("This refund record is already voided", 409),
     /** 4B-9: one outgoing bank statement line, one live refund record. */
     REFUND_REFERENCE_IN_USE("This bank statement line is already recorded as a refund", 409),
+    /** QĐ-A (2026-11-26): no credit request with that id (for a customer: none of theirs). */
+    CREDIT_REQUEST_NOT_FOUND("Credit request not found", 404),
+    /** QĐ-A: one credit request is open per customer at a time. */
+    CREDIT_REQUEST_ALREADY_OPEN("This customer already has an open credit request", 409),
+    /** QĐ-A: the step does not fit the request's status (an opinion once given, a decision on one not waiting). */
+    CREDIT_REQUEST_INVALID_TRANSITION("This credit request cannot do that in its status", 409),
+    /** QĐ-A, 18 BR-02: whoever decides neither filed the request nor gave Sales' opinion on it. */
+    CREDIT_REQUEST_SELF_DECISION("A credit request is decided by someone other than whoever filed it or gave Sales' "
+            + "opinion", 409),
+    /** QĐ-A, plan §5 question 3: the limit granted is at most the one asked; a higher one is a new request. */
+    CREDIT_REQUEST_ABOVE_REQUESTED("The limit granted cannot be above the limit asked", 409),
+    /** QĐ-A: a credit request is withdrawn by whoever filed it. */
+    CREDIT_REQUEST_NOT_FILER("Only whoever filed this credit request may withdraw it", 403),
     /** PACK-PARTIAL (lead's decision 2026-10-21): the order does not allow a partial shipment; Sales decides. */
     ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED("This order does not allow partial shipments", 409),
     /** PACK-PARTIAL: whether the order may ship in parts can no longer change once everything left or it is closed. */
@@ -705,6 +787,11 @@ public enum ErrorCode {
     CYCLE_COUNT_LINE_COUNTED_BY_OTHER("This line was counted by someone else; only the assignee may count it again", 403),
     /** Submitting a count that still has uncounted lines. */
     CYCLE_COUNT_LINE_NOT_COUNTED("Some lines are not counted yet", 409),
+    /**
+     * A line stated found with an LPN that is not its carton's (kltn-docs 20 §4.2 b4): found means the line's own carton
+     * was scanned, as a pick line is confirmed only by its own LPN (07 BR-10).
+     */
+    CYCLE_COUNT_LPN_MISMATCH("The scanned carton is not this line's carton", 409),
     /** A slot already held by an open count. */
     CYCLE_COUNT_SLOT_BUSY("This stock slot is already on an open count", 409),
     /** A manual move out of or into a slot a cycle count holds (SCRUM-146). */
@@ -809,6 +896,12 @@ public enum ErrorCode {
     /** G4-5: another packer took this order at the packing table; a warehouse manager may step in. */
     PACKING_TAKEN("Another packer is packing this order", 409),
     PACK_STATE_CONFLICT("Packing cannot do that in its current status", 409),
+    /**
+     * WF4-K2 (owner decision P5, 2026-11-25): the order is on hold, so its cartons are not labelled and the check is not
+     * completed until Sales resolves the hold with a note. The details carry {@code holdReason}; starting the session,
+     * scanning, viewing, reprinting and removing a damaged carton stay open to a held order.
+     */
+    PACK_ORDER_ON_HOLD("The order is on hold: Sales must resolve the hold before cartons are labelled or the check is completed", 409),
     /** The scanned code is on two lines of the order (a plain and a printed cup of one SKU): name the line. */
     PACKAGE_SHIPPED("The package is in a shipment already", 409),
     /** Docs 08 BR-01: everything the order still wants must be packed, or a partial shipment asked for. */
@@ -1016,6 +1109,13 @@ public enum ErrorCode {
     PRINT_CONFIG_SURFACES_INVALID("The 3D model's surfaces do not match the template's print areas", 422),
     /** A customer SKU is issued only from an ordinary ACTIVE variant of an approved or published product (B20). */
     CUSTOMER_SKU_SOURCE_UNAVAILABLE("This variant cannot have customer SKUs now", 409),
+    /** No customer's own SKU has this id ({@code product.customer_skus}, V20270105000100). */
+    CUSTOMER_SKU_NOT_FOUND("Customer SKU not found", 404),
+    /**
+     * A customer's SKU moves ACTIVE - BLOCKED - OBSOLETE ({@code CustomerSkuStatus}); OBSOLETE is final, and one goes on
+     * sale again only while its product is on sale and the variant it was drawn on is ACTIVE.
+     */
+    INVALID_CUSTOMER_SKU_TRANSITION("This customer SKU cannot move to that status right now", 409),
     /** A customer holds at most 50 drafts at once (kltn-docs 12 B37); deleting one makes room. */
     DESIGN_DRAFT_LIMIT_REACHED("You already have the most drafts allowed; delete one first", 409),
     /** Only a draft is renamed, laid out or deleted (kltn-docs 12 BR-07, BR-08, BR-16). */
@@ -1044,6 +1144,11 @@ public enum ErrorCode {
      * not quoted: the customer asks again. One closed by a quote answers that quote instead.
      */
     DESIGN_QUOTE_REQUEST_CLOSED("This quote request is closed", 409),
+    /**
+     * A project quote request a quote already answered takes no change (kltn-docs 12 BR-25): the quote is what Sales
+     * answered, so the customer asks a new request instead - answered from the open request, never the quoted one.
+     */
+    QUOTE_REQUEST_ALREADY_QUOTED("This quote request already has a quote", 409),
     /** A closed design project takes no design, batch or quote request; it never reopens (kltn-docs 12 BR-22, B42). */
     DESIGN_PROJECT_ARCHIVED("This design project is closed", 409),
     /** A design project holds at most 20 designs, archived ones not counted (kltn-docs 12 B42). */
@@ -1052,10 +1157,24 @@ public enum ErrorCode {
     DESIGN_PROJECT_LIBRARY_FULL("This design project's library already has the most files allowed", 409),
     /** A design project closes only once none of its designs waits for review (kltn-docs 12 BR-22). */
     DESIGN_PROJECT_HAS_PENDING("A design of this project waits for review", 409),
-    /** A design belongs to one project at most (kltn-docs 12 BR-17). */
+    /**
+     * A design project closes with its open quote request only once every design on it is approved: the request goes
+     * on to its quote (kltn-docs 12 BR-22, 2026-11-25). A line waiting for review or returned for changes is dropped,
+     * or the request closed, first.
+     */
+    PROJECT_HAS_UNAPPROVED_QUOTE_REQUEST("The project's open quote request names a design not approved yet", 409),
+    /**
+     * A design belonged to one project at most and never moved (kltn-docs 12 BR-17). No longer thrown: a design moves
+     * between its owner's open projects (BR-23.4). Kept for the clients that know it.
+     */
     DESIGN_IN_ANOTHER_PROJECT("This design belongs to another project", 409),
-    /** A design waiting for review neither leaves its project nor moves to another (kltn-docs 12 BR-17). */
+    /** A design waiting for review does not move to another project (kltn-docs 12 BR-17, BR-23.4). */
     DESIGN_PENDING_IN_PROJECT("A design waiting for review stays in its project", 409),
+    /**
+     * A design an open quote request of its project names stays in that project until the sales staff answer the
+     * request (BR-23.4; FE request 2026-11-25, point A): the request asks over the project's designs.
+     */
+    DESIGN_IN_OPEN_QUOTE_REQUEST("An open quote request of its project names this design", 409),
     /**
      * A design is cloned only onto another ACTIVE variant of its own product (FE request 2026-11-13 E-3; BR-01, BR-02):
      * not onto its own variant, nor one of another product, nor one that cannot be designed on.
@@ -1063,6 +1182,16 @@ public enum ErrorCode {
     DESIGN_CLONE_TARGET_INVALID("This design cannot be cloned onto that variant", 409),
     /** The same idempotency key is still being processed. The client should poll, not retry blindly. */
     IDEMPOTENT_REQUEST_IN_PROGRESS("An identical request is still being processed", 409),
+    /** ADR-0014: a question in this conversation is still being answered; its turns must not interleave. */
+    ASSISTANT_BUSY("The assistant is still answering in this conversation", 409),
+    /** ADR-0015: a suggestion of the assistant is open for a day; an older one is asked for again, not confirmed. */
+    ASSISTANT_ACTION_EXPIRED("This suggestion has expired; ask the assistant again", 409),
+    /** ADR-0015: a suggestion already dismissed, or one already confirmed that a dismissal would not undo. */
+    ASSISTANT_ACTION_CLOSED("This suggestion has already been decided", 409),
+    /** ADR-0017: a credential that outlives the session (an MCP token) is made only just after signing in. */
+    RECENT_SIGN_IN_REQUIRED("Sign in again to do this", 403),
+    /** ADR-0017: a user holds at most ten live MCP tokens; one they no longer use is revoked first. */
+    ASSISTANT_MCP_TOKEN_LIMIT("You already have as many MCP tokens as allowed; revoke one first", 409),
     PRODUCT_CODE_ALREADY_EXISTS("A product with this code already exists", 409),
     BRAND_CODE_ALREADY_EXISTS("A brand with this code or slug already exists", 409),
     CATEGORY_CODE_ALREADY_EXISTS("A category with this code or slug already exists", 409),
@@ -1082,6 +1211,56 @@ public enum ErrorCode {
     CUSTOMER_TAX_CODE_ALREADY_EXISTS("A customer with this tax code already exists", 409),
     /** kltn-docs 18 §5: only onboarding enters PENDING_ACTIVATION, only activation leaves it for ACTIVE. */
     INVALID_CUSTOMER_STATUS_TRANSITION("This customer cannot move to that status", 409),
+
+    // Sales owner of a customer (sales-owner plan 2026-11-28, API contract "Error codes").
+    /** BR-S12 (strict mode): only the owner, the owner's cover or a manager acts for a customer another Sales owns. */
+    CUSTOMER_OWNED_BY_OTHER_SALES("This customer is looked after by another salesperson", 409),
+    /** BR-S04: an owner, a cover or a lead's Sales is an ACTIVE account holding a Sales role. */
+    SALES_OWNER_NOT_ASSIGNABLE("This person cannot look after customers", 422),
+    /**
+     * Owner decision 2026-11-28: no new customer without an owner. Someone who is not a salesperson (a Sales Manager, a
+     * System Admin) names the salesperson who will look after it, unless the customer is made from a lead.
+     */
+    SALES_OWNER_REQUIRED("Choose the salesperson who will look after this customer", 400),
+    /** Two managers changing one customer's owner at once (case 15): the later one reloads. */
+    SALES_OWNER_VERSION_CONFLICT("The customer's salesperson was changed meanwhile; reload and try again", 409),
+    /** BR-S03: every change of owner says why; OTHER also needs a note. */
+    SALES_OWNER_CHANGE_REASON_REQUIRED("Give a reason for changing the customer's salesperson", 400),
+    /** BR-S07: one cover at a time for an absent person. */
+    STAFF_COVER_OVERLAP("This person already has a cover on some of these days", 409),
+    /** BR-S07 / D7: a cover lasts at most 60 days. */
+    STAFF_COVER_TOO_LONG("A cover lasts at most 60 days", 422),
+    STAFF_COVER_SELF("Nobody covers for themselves", 422),
+    STAFF_COVER_NOT_FOUND("Cover not found", 404),
+    /** Plan §10.5: one pending request per customer. */
+    OWNER_CHANGE_REQUEST_PENDING("A request to change the salesperson is already waiting", 409),
+    /** Plan §10.5 / D12: 30 days after a decision before the next request. */
+    OWNER_CHANGE_REQUEST_COOLDOWN("A new request to change the salesperson can be sent 30 days after the last decision", 409),
+    /** BR-S14 / D4: a business customer is created with its tax code, unless a manager allows an exemption. */
+    CUSTOMER_TAX_CODE_REQUIRED("The tax code is required", 400),
+    LEAD_ALREADY_HANDLED("This lead was already handled", 409),
+    /** BR-S05, case 18: only a customer with no active owner can be claimed from the queue. */
+    CUSTOMER_UNASSIGNED_CLAIM_ONLY("Only a customer with no salesperson can be claimed", 409),
+    LEAD_NOT_FOUND("Lead not found", 404),
+    /** Plan §10.7: a lead becomes a customer through its Sales, so a lead nobody was given yet cannot be converted. */
+    LEAD_NOT_ASSIGNED("This lead has no salesperson yet", 409),
+    OWNER_CHANGE_REQUEST_NOT_FOUND("Request to change the salesperson not found", 404),
+    /** Plan §10.5: a request is decided once. */
+    OWNER_CHANGE_REQUEST_ALREADY_DECIDED("This request to change the salesperson was already decided", 409),
+    SALES_OWNER_TRANSFER_NOT_FOUND("Transfer of customers not found", 404),
+    /** Plan §10.1: only a temporary transfer is returned, and only once. */
+    SALES_OWNER_TRANSFER_NOT_RETURNABLE("Only a temporary transfer can be returned", 409),
+    /**
+     * BR-S09 idempotency (review finding P1): a transfer's {@code requestId} names one request; sent again with another
+     * body it would silently answer the first request's result as if it were this one's.
+     */
+    SALES_OWNER_TRANSFER_REQUEST_REUSED("This request id was already used for another transfer; send a new one", 409),
+    /**
+     * Review finding P2: one transfer moves at most 500 customers, in one transaction holding their row locks; a larger
+     * book is moved in several transfers, each naming its customers.
+     */
+    SALES_OWNER_TRANSFER_TOO_LARGE("A transfer moves at most 500 customers; split it into several naming the customers",
+            422),
 
     /** Checkout needs somewhere to deliver: no shipping address was chosen and none is the default. */
     SHIPPING_ADDRESS_REQUIRED("Add a shipping address before placing an order", 409),
@@ -1271,14 +1450,56 @@ public enum ErrorCode {
     RETURN_SHIPMENT_NOT_RETURNABLE("This delivery was already settled by a return; ask Sales to open a further claim",
             409),
 
+    /**
+     * Contract e-signing: the one-time code a customer typed is wrong. {@code details.attemptsLeft} says how many tries
+     * the code has left (0: it is spent and a new one has to be asked for).
+     */
+    CONTRACT_OTP_INVALID("The confirmation code is not correct", 422),
+    /** There is no live code to check: none was asked for, it timed out, or its five tries are used up. */
+    CONTRACT_OTP_EXPIRED("The confirmation code has expired or can no longer be used", 422),
+    /**
+     * A signed file sent as the contract's signature was refused: not a PDF this can read, or digitally signed in a way
+     * that does not hold (the signature is broken, it does not cover the whole file, or it is over a different document
+     * than the one that was sent). {@code details.reason} names why, one of {@code SignedPdfInspector.Reasons}. A scan
+     * with no digital signature is never refused for that.
+     */
+    CONTRACT_SIGNED_FILE_REJECTED("The signed file cannot be accepted as the signed contract", 422),
+
     // ---- 429
     RATE_LIMITED("Too many requests", 429),
+    /**
+     * Contract e-signing: a new code was asked for too soon after the last, or too often in the last hour.
+     * {@code details.retryAfterSeconds} says when it will be answered.
+     */
+    CONTRACT_OTP_TOO_MANY("Too many confirmation codes were asked for this contract", 429),
+    /**
+     * Contract e-signing: wrong codes for this revision of the contract reached the lifetime cap
+     * ({@code ContractSignOtps.MAX_FAILED_TRIES}); no code is issued or checked until Sales extends the signing deadline
+     * or the contract is redrawn as a new revision. Not retryable: waiting does not lift it.
+     */
+    CONTRACT_OTP_LOCKED("Too many wrong confirmation codes were entered for this contract", 429),
+    /** ADR-0014: the per-user daily cap on assistant questions ({@code stockflow.assistant.daily-message-limit}). */
+    ASSISTANT_DAILY_LIMIT("You have asked the assistant as many questions as allowed today", 429),
+    /**
+     * ADR-0014: the model provider's own quota is used up — a daily quota, or a wait longer than
+     * a minute — for every model the assistant routes to ({@code stockflow.assistant.routing}).
+     * Not retryable: the same question meets the same refusal until the provider renews a quota,
+     * hours later. While one model still has a quota, a spent one is reported as
+     * {@code ASSISTANT_UNAVAILABLE}: asking again moves on to that model.
+     */
+    ASSISTANT_QUOTA_EXHAUSTED("The assistant has used up its model provider's quota; it answers "
+            + "again once the quota is renewed", 429),
 
     // ---- 5xx
     INTERNAL_ERROR("Internal server error", 500),
     /** A dependency we call failed. Separated from INTERNAL_ERROR so alerting can tell them apart. */
     EXTERNAL_SERVICE_ERROR("An upstream service is unavailable", 502),
     STORAGE_ERROR("File storage is unavailable", 503),
+    /**
+     * Contract e-signing: as many uploaded signed PDFs as the server checks at once are being checked
+     * ({@code SignedPdfInspector}); a PDF is parsed in memory, so the number at once is bounded. Retryable.
+     */
+    CONTRACT_INSPECTION_BUSY("Other signed files are being checked right now; try again in a moment", 503),
     /** No portal activation address is configured, so no invitation link can be built. */
     PORTAL_INVITATION_UNAVAILABLE("Portal invitations cannot be sent right now", 503),
     /** The company bank account customers transfer to is not configured for this deployment (SCRUM-193). */
@@ -1289,7 +1510,21 @@ public enum ErrorCode {
     SECRETS_UNAVAILABLE("Secrets cannot be saved right now", 503),
     /** The caller's permissions could not be looked up (ADR-0008). The token itself may be fine,
      *  which is why this is a 503 and not a 401 that would sign the user out. */
-    AUTHORIZATION_UNAVAILABLE("Permissions cannot be checked right now, please retry", 503);
+    AUTHORIZATION_UNAVAILABLE("Permissions cannot be checked right now, please retry", 503),
+    /**
+     * ADR-0014: the assistant's model provider could not be reached, timed out, or failed (a 5xx,
+     * a per-minute 429) after the adapter's own retries. Retryable.
+     */
+    ASSISTANT_UNAVAILABLE("The assistant cannot answer right now, please retry", 503),
+    /**
+     * ADR-0014: the model provider refused the key, the model name, the account or the request
+     * itself (400, 401, 402, 403, 404). Not retryable: nothing changes until an administrator
+     * fixes the configuration.
+     */
+    ASSISTANT_MISCONFIGURED("The assistant is not set up correctly; please tell an administrator",
+            503),
+    /** ADR-0014: the assistant is switched off, or has no credentials, in this deployment. Not retryable. */
+    ASSISTANT_DISABLED("The assistant is not available in this deployment", 503);
 
     private final String defaultMessage;
     private final int httpStatus;
@@ -1313,12 +1548,17 @@ public enum ErrorCode {
      * <p>Exposed so a client — or our own {@code RestClient} retry policy — can decide without
      * hard-coding a list of status codes. A 409 from an optimistic lock is worth retrying; a 409
      * from insufficient stock is not, because nothing about retrying makes stock appear.</p>
+     *
+     * <p>{@code ASSISTANT_QUOTA_EXHAUSTED} and {@code ASSISTANT_MISCONFIGURED} are absent on
+     * purpose, although one is a 429 and the other a 503: a spent quota comes back hours later and
+     * a refused key never does, so a client that retried would only spend the user's questions on
+     * the same refusal.</p>
      */
     public boolean isRetryable() {
         return switch (this) {
             case OPTIMISTIC_LOCK, LOCK_TIMEOUT, RATE_LIMITED,
                  EXTERNAL_SERVICE_ERROR, STORAGE_ERROR, IDEMPOTENT_REQUEST_IN_PROGRESS,
-                 AUTHORIZATION_UNAVAILABLE -> true;
+                 AUTHORIZATION_UNAVAILABLE, ASSISTANT_BUSY, ASSISTANT_UNAVAILABLE, CONTRACT_INSPECTION_BUSY -> true;
             default -> false;
         };
     }

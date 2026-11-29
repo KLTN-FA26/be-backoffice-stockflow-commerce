@@ -53,6 +53,10 @@ public class QuoteJpaEntity extends BaseEntity {
     @Column(name = "sent_by")
     private UUID sentBy;
 
+    /** V20270128000300 (14 BR-26): the customer's Sales owner when drawn up; written once, with the row. */
+    @Column(name = "sales_owner_id", updatable = false)
+    private UUID salesOwnerId;
+
     @Column(name = "responded_at")
     private Instant respondedAt;
 
@@ -75,6 +79,10 @@ public class QuoteJpaEntity extends BaseEntity {
     @Column(name = "requested_delivery_date")
     private java.time.LocalDate requestedDeliveryDate;
 
+    /** V20261230000200 (14 BR-10): PENDING while the draft waits for its prices to be approved, else NONE. */
+    @Column(name = "price_review", nullable = false, length = 16)
+    private String priceReview = "NONE";
+
     @OneToMany(mappedBy = "quote", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     @OrderBy("lineNo")
     private List<QuoteLineJpaEntity> lines = new ArrayList<>();
@@ -85,11 +93,12 @@ public class QuoteJpaEntity extends BaseEntity {
     protected QuoteJpaEntity() {
     }
 
-    public QuoteJpaEntity(UUID id, String quoteNumber, UUID requestId, UUID customerId) {
+    public QuoteJpaEntity(UUID id, String quoteNumber, UUID requestId, UUID customerId, UUID salesOwnerId) {
         super(id);
         this.quoteNumber = quoteNumber;
         this.requestId = requestId;
         this.customerId = customerId;
+        this.salesOwnerId = salesOwnerId;
     }
 
     public void apply(QuoteStatus status, int revision, Instant validUntil, String terms, Instant sentAt, UUID sentBy, Instant respondedAt,
@@ -110,6 +119,12 @@ public class QuoteJpaEntity extends BaseEntity {
         this.convertedAt = convertedAt;
     }
 
+    public void priceReview(boolean pending) {
+        this.priceReview = pending ? "PENDING" : "NONE";
+    }
+
+    public boolean isPriceReviewPending() { return "PENDING".equals(priceReview); }
+
     public void addLine(QuoteLineJpaEntity line) {
         line.attachTo(this);
         lines.add(line);
@@ -125,6 +140,7 @@ public class QuoteJpaEntity extends BaseEntity {
     public String getTerms() { return terms; }
     public Instant getSentAt() { return sentAt; }
     public UUID getSentBy() { return sentBy; }
+    public UUID getSalesOwnerId() { return salesOwnerId; }
     public Instant getRespondedAt() { return respondedAt; }
     public UUID getRespondedBy() { return respondedBy; }
     public String getCustomerFeedback() { return customerFeedback; }

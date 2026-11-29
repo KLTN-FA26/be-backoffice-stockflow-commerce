@@ -21,6 +21,7 @@ import com.stockflow.order.api.PlaceOrderCommand;
 import com.stockflow.order.internal.domain.PriceTier;
 import com.stockflow.order.internal.domain.Quote;
 import com.stockflow.order.internal.domain.QuoteLine;
+import com.stockflow.order.internal.domain.QuotePriceReviews;
 import com.stockflow.order.internal.domain.QuoteRepository;
 import com.stockflow.order.internal.domain.QuoteStatus;
 import com.stockflow.order.internal.repository.QuoteSearch;
@@ -75,10 +76,16 @@ class QuoteServiceTest {
             mock(com.stockflow.order.internal.domain.TaxRates.class);
     private final com.stockflow.order.internal.domain.SkuProductionHistory production =
             mock(com.stockflow.order.internal.domain.SkuProductionHistory.class);
+    private final com.stockflow.identity.api.IdentityService identities =
+            mock(com.stockflow.identity.api.IdentityService.class);
+    private final com.stockflow.order.internal.domain.QuotePriceReviews priceReviews =
+            mock(com.stockflow.order.internal.domain.QuotePriceReviews.class);
+    /** 14 BR-25, BR-26: who may work on the customer's quotes, and its owner when one is drawn up. */
+    private final CustomerOwnership ownership = mock(CustomerOwnership.class);
     private final QuoteService service = new QuoteService(quotes, search, customers, units, quotedOrders,
             orders, new ObjectMapper(), Clock.fixed(NOW, ZoneOffset.UTC), catalog, events, products, customerSkus,
-            taxRates, production, mock(com.stockflow.design.api.SkuDesigns.class),
-            mock(com.stockflow.identity.api.IdentityService.class));
+            taxRates, production, mock(com.stockflow.design.api.SkuDesigns.class), identities,
+            new LineNames(products, customerSkus), priceReviews, BigDecimal.TEN, ownership);
 
     private final UUID customer = UUID.randomUUID();
     private final UUID portalUser = UUID.randomUUID();
@@ -98,6 +105,7 @@ class QuoteServiceTest {
                 customer, QuoteStatus.SENT, 1, NOW.plusSeconds(3600), NOW, null, NOW, "sales", 7)));
         when(search.history(any())).thenReturn(List.of());
         ownedByTheCustomer(SKU);
+        standardPriceOfOne(customerSkus, catalog);
         // 4B-3: the products are STANDARD (10%) unless a test says otherwise; every SKU was produced before. HĐ-7: the
         // rates of the quote's own day, whatever day that is here.
         when(taxRates.onDay(any())).thenReturn(Map.of("STANDARD", new BigDecimal("10.00"), "REDUCED", new BigDecimal("5.00"),
@@ -123,11 +131,30 @@ class QuoteServiceTest {
     }
 
     private static UomConversion unit(String sku, UUID id, String code, int factor) {
-        return new UomConversion(id, sku, code, factor, null, null, null, null, true, 0, true);
+        return new UomConversion(id, sku, code, factor, null, null, null, null, true, 0);
     }
 
     /** The customer's own SKUs, as {@code CustomerSkus.ownersOf} answers them. */
     private final Map<String, UUID> owned = new java.util.HashMap<>();
+
+    /**
+     * 14 BR-10: every SKU here is drawn on a variant whose standard price is 1 VND a piece from 1 carton, so a quote
+     * priced as these tests price it is sent rather than held for the Sales Manager - QuotePriceReviewTest holds them.
+     */
+    static void standardPriceOfOne(com.stockflow.product.api.CustomerSkus customerSkus,
+                                   com.stockflow.catalog.api.CatalogService catalog) {
+        org.mockito.Mockito.lenient().when(customerSkus.sourceSkusOf(org.mockito.ArgumentMatchers.anyCollection()))
+                .thenAnswer(call -> {
+                    Map<String, String> found = new java.util.HashMap<>();
+                    for (Object code : (java.util.Collection<?>) call.getArgument(0)) {
+                        found.put((String) code, "BASE-VARIANT");
+                    }
+                    return found;
+                });
+        org.mockito.Mockito.lenient().when(catalog.standardPrice("BASE-VARIANT")).thenReturn(Optional.of(
+                new com.stockflow.catalog.api.PriceSchedule("BASE-VARIANT", 1, List.of(
+                        new com.stockflow.catalog.api.PriceSchedule.Tier(1, com.stockflow.common.domain.Money.vnd(1))))));
+    }
 
     private void ownedByTheCustomer(String sku) {
         owned.put(sku, customer);
@@ -217,10 +244,11 @@ class QuoteServiceTest {
     void aLineStartsFromTheCustomersOwnPrice() {
         when(quotes.findByRequestId(any())).thenReturn(Optional.empty());
         when(quotes.nextNumber(any())).thenReturn("QT-9");
-        // No price of the customer's own - and there is no other (13 BR-04): Sales enters the tiers.
+        // Neither a price of the customer's own nor a standard price behind the SKU (13 BR-04): Sales enters the tiers.
+        when(catalog.standardPrice("BASE-VARIANT")).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.create(sales, create(SKU, 20, null))).as("nothing to start from")
                 .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        verify(catalog).customerPrice(customer, SKU);
+        verify(catalog, org.mockito.Mockito.atLeastOnce()).customerPrice(customer, SKU);
 
         when(catalog.customerPrice(customer, SKU)).thenReturn(Optional.of(new PriceSchedule(SKU,
                 10, List.of(new PriceSchedule.Tier(10, Money.vnd(2100)),
@@ -230,6 +258,98 @@ class QuoteServiceTest {
         Quotes.QuoteView view = service.create(sales, create(SKU, 30, null));
         assertThat(view.lines().getFirst().tiers()).extracting(Quotes.Tier::minQuantity).containsExactly(10, 30);
         assertThat(view.lines().getFirst().proposedUnitPrice()).isEqualByComparingTo("1900");
+    }
+
+    // ------------------------------------------------------------------ strict mode (14 BR-25, §4.4 step 18; BR-S12)
+
+    /** {@code ownership} refuses {@link #sales}: the customer is someone else's. */
+    private void ownedByAnotherSalesperson() {
+        org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.CUSTOMER_OWNED_BY_OTHER_SALES, "owned"))
+                .when(ownership).requireMayActFor(sales, customer);
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("BR-25 / case 17: a salesperson who does not look after the customer drafts no "
+            + "quote for it; nothing is saved")
+    void strictModeRefusesTheDraft() {
+        ownedByAnotherSalesperson();
+
+        assertThatThrownBy(() -> service.create(sales, create(SKU, 20, null)))
+                .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.CUSTOMER_OWNED_BY_OTHER_SALES);
+        verify(quotes, never()).save(any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("BR-25: editing, sending, opening a revision, cancelling and withdrawing a price "
+            + "review are refused too, before anything changes")
+    void strictModeRefusesEveryStepOfTheQuote() {
+        ownedByAnotherSalesperson();
+        Quote draft = stored(QuoteStatus.DRAFT);
+        Quote asked = stored(QuoteStatus.CHANGES_REQUESTED);
+        Quote sent = stored(QuoteStatus.SENT);
+        Quote waiting = Quote.restore(UUID.randomUUID(), "QT-2", UUID.randomUUID(), customer, QuoteStatus.DRAFT, 1,
+                draft.offer(), null, null, null, null, null, null, null, null, true);
+        when(quotes.findByIdForUpdate(waiting.id())).thenReturn(Optional.of(waiting));
+
+        List<org.assertj.core.api.ThrowableAssert.ThrowingCallable> steps = List.of(
+                () -> service.edit(sales, draft.id(), 7, new Quotes.Draft(NOW.plusSeconds(3600), null,
+                        List.of(new Quotes.Line(SKU, 20, null)))),
+                () -> service.send(sales, draft.id(), 7),
+                () -> service.reopen(sales, asked.id(), 7),
+                () -> service.cancel(sales, sent.id(), 7, "not wanted"),
+                () -> service.withdrawPriceReview(sales, waiting.id(), 7));
+        for (var step : steps) {
+            assertThatThrownBy(step).extracting(QuoteServiceTest::code)
+                    .isEqualTo(ErrorCode.CUSTOMER_OWNED_BY_OTHER_SALES);
+        }
+        verify(quotes, never()).save(any());
+        assertThat(draft.status()).isEqualTo(QuoteStatus.DRAFT);
+        assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
+        assertThat(waiting.priceReviewPending()).isTrue();
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("BR-25 not checked: the customer's acceptance and the conversion of an accepted "
+            + "quote by any salesperson go on")
+    void strictModeLeavesAcceptanceAndConversionAlone() {
+        ownedByAnotherSalesperson();
+        Quote sent = stored(QuoteStatus.SENT);
+        service.accept(portal, sent.id(), new Quotes.Acceptance(7, Map.of()));
+
+        Quote accepted = stored(QuoteStatus.ACCEPTED);
+        when(quotedOrders.placeQuotedOrder(any())).thenReturn(new OrderSummary(UUID.randomUUID(), "SO-1", customer,
+                OrderStatus.DRAFT, Money.vnd(5_400_000), List.of(), NOW));
+        service.convert(sales, accepted.id(), new Quotes.Conversion(7, null, null));
+
+        assertThat(accepted.status()).isEqualTo(QuoteStatus.CONVERTED);
+        verify(ownership, never()).requireMayActFor(any(), any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("BR-25 not checked: the Sales Manager's price decision; BR-26: a draft records the "
+            + "customer's owner of the moment, and D43: asking claims nobody")
+    void priceDecisionsAreNotCheckedAndADraftRecordsTheOwner() {
+        ownedByAnotherSalesperson();
+        Quote waiting = Quote.restore(UUID.randomUUID(), "QT-3", UUID.randomUUID(), customer, QuoteStatus.DRAFT, 1,
+                stored(QuoteStatus.DRAFT).offer(), null, null, null, null, null, null, null, null, true);
+        when(quotes.findByIdForUpdate(waiting.id())).thenReturn(Optional.of(waiting));
+        UUID asker = UUID.randomUUID();
+        when(priceReviews.pending(waiting.id())).thenReturn(Optional.of(new QuotePriceReviews.Review(UUID.randomUUID(),
+                waiting.id(), 1, null, BigDecimal.TEN, "[]", NOW, asker, null, null, null)));
+
+        service.rejectPrice(sales, waiting.id(), 7, "too low");
+
+        assertThat(waiting.priceReviewPending()).isFalse();
+        verify(ownership, never()).requireMayActFor(any(), any());
+
+        UUID owner = UUID.randomUUID();
+        when(ownership.ownerAtDrawingUp(customer)).thenReturn(owner);
+        org.mockito.Mockito.doNothing().when(ownership).requireMayActFor(sales, customer);
+        when(quotes.nextNumber(any())).thenReturn("QT-9");
+        service.create(sales, create(SKU, 20, null));
+        ArgumentCaptor<Quote> saved = ArgumentCaptor.forClass(Quote.class);
+        verify(quotes, org.mockito.Mockito.times(2)).save(saved.capture());
+        assertThat(saved.getAllValues().get(1).salesOwnerId()).isEqualTo(owner);
     }
 
     @Test
@@ -540,5 +660,64 @@ class QuoteServiceTest {
         assertThat(staff.history()).hasSize(5);
         assertThat(staff.history().getLast().reason()).isEqualTo("internal: margin too low");
         assertThat(staff.history().getFirst().changedBy()).isEqualTo(sales.userId());
+    }
+
+    @Test
+    void aRowNamesItsCustomerAndTheOrderItBecameReadOnceForThePageAndNotADraftOrderToTheCustomer() {
+        UUID confirmed = UUID.randomUUID();
+        UUID drafted = UUID.randomUUID();
+        when(search.search(any(), any())).thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(
+                new QuoteSearch.Row(UUID.randomUUID(), "QT-A", customer, QuoteStatus.CONVERTED, 1, NOW, NOW, confirmed,
+                        NOW, "sales", 3),
+                new QuoteSearch.Row(UUID.randomUUID(), "QT-B", customer, QuoteStatus.CONVERTED, 1, NOW, NOW, drafted,
+                        NOW, "sales", 3),
+                new QuoteSearch.Row(UUID.randomUUID(), "QT-C", customer, QuoteStatus.SENT, 1, NOW.plusSeconds(60), NOW,
+                        null, NOW, "sales", 1))));
+        when(customers.labels(anyCollection())).thenReturn(Map.of(customer,
+                new com.stockflow.customer.api.CustomerLabel(customer, "Acme Coffee", "ACME")));
+        when(search.convertedOrders(anyCollection())).thenReturn(Map.of(
+                confirmed, new QuoteSearch.ConvertedOrderRef(confirmed, "SO-1", "CONFIRMED"),
+                drafted, new QuoteSearch.ConvertedOrderRef(drafted, "SO-2", "DRAFT")));
+
+        List<Quotes.Row> staff = service.list(sales, new Quotes.Criteria(null, null, null, 0, 20, null)).items();
+
+        assertThat(staff).extracting(Quotes.Row::customerName).containsOnly("Acme Coffee");
+        assertThat(staff).extracting(Quotes.Row::customerCode).containsOnly("ACME");
+        assertThat(staff).extracting(Quotes.Row::convertedOrderNumber).containsExactly("SO-1", "SO-2", null);
+        // One read of each for the page, never one per row.
+        verify(customers).labels(anyCollection());
+        verify(search).convertedOrders(anyCollection());
+
+        List<Quotes.Row> mine = service.list(portal, new Quotes.Criteria(null, null, null, 0, 20, null)).items();
+        assertThat(mine).extracting(Quotes.Row::convertedOrderNumber).containsExactly("SO-1", null, null);
+    }
+
+    @Test
+    void aQuoteNamesItsCustomerAndEachSkuForEveryoneAndWhoSentAndAnsweredItForTheBackOfficeOnly() {
+        Quote quote = stored(QuoteStatus.ACCEPTED);
+        when(customers.labels(anyCollection())).thenReturn(Map.of(customer,
+                new com.stockflow.customer.api.CustomerLabel(customer, "Acme Coffee", "ACME")));
+        when(identities.displayNames(anyCollection())).thenReturn(Map.of(sales.userId(), "Sales Person",
+                portalUser, "Portal Buyer"));
+        when(products.variantNamesOf(anyCollection())).thenReturn(Map.of(SKU, "Cup 12oz Acme"));
+        when(products.nameForSku(SKU)).thenReturn(Optional.of("Paper cup 12oz"));
+
+        Quotes.QuoteView staff = service.get(sales, quote.id());
+
+        assertThat(staff.customerName()).isEqualTo("Acme Coffee");
+        assertThat(staff.customerCode()).isEqualTo("ACME");
+        assertThat(staff.sentByName()).isEqualTo("Sales Person");
+        assertThat(staff.respondedByName()).isEqualTo("Portal Buyer");
+        assertThat(staff.lines()).extracting(Quotes.LineView::productName).containsExactly("Paper cup 12oz");
+        assertThat(staff.lines()).extracting(Quotes.LineView::variantName).containsExactly("Cup 12oz Acme");
+        // Every account the view names, in one read.
+        verify(identities).displayNames(anyCollection());
+
+        Quotes.QuoteView mine = service.get(portal, quote.id());
+        assertThat(mine.customerName()).isEqualTo("Acme Coffee");
+        assertThat(mine.sentByName()).isNull();
+        assertThat(mine.respondedByName()).isNull();
+        assertThat(mine.lines()).extracting(Quotes.LineView::productName).containsExactly("Paper cup 12oz");
+        verify(identities).displayNames(anyCollection());   // the customer's copy asked for no name
     }
 }

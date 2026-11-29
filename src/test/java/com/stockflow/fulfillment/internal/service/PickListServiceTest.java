@@ -74,9 +74,12 @@ class PickListServiceTest {
     private final com.stockflow.fulfillment.internal.repository.PackageJpaRepository packages =
             mock(com.stockflow.fulfillment.internal.repository.PackageJpaRepository.class);
     private final com.stockflow.order.api.PrePicking prePicking = mock(com.stockflow.order.api.PrePicking.class);
+    private final com.stockflow.warehouse.api.WalkingRoutes walkingRoutes =
+            mock(com.stockflow.warehouse.api.WalkingRoutes.class);
     private final PickListService service = new PickListService(picks, pickLines, orders, inventory, itemControls,
             consumption, warehouses, Clock.fixed(NOW, ZoneOffset.UTC), orderReservations, packs, packages,
-            mock(com.stockflow.fulfillment.internal.repository.ShipmentJpaRepository.class), prePicking);
+            mock(com.stockflow.fulfillment.internal.repository.ShipmentJpaRepository.class), prePicking,
+            walkingRoutes);
 
     private final UUID picker = UUID.randomUUID();
     private final CurrentUser actor = new CurrentUser(picker, "picker",
@@ -87,7 +90,7 @@ class PickListServiceTest {
 
     @BeforeEach
     void aTaskBeingPicked() {
-        task = new PickJpaEntity(UUID.randomUUID(), null, UUID.randomUUID(), "SO-0001", WAREHOUSE, PickStatus.PENDING);
+        task = new PickJpaEntity(UUID.randomUUID(), UUID.randomUUID(), "SO-0001", WAREHOUSE, PickStatus.PENDING);
         task.assign(picker, NOW.minusSeconds(120));
         task.start(picker, NOW.minusSeconds(60));
         when(picks.lockById(task.getId())).thenReturn(Optional.of(task));
@@ -112,7 +115,7 @@ class PickListServiceTest {
     }
 
     private void taskIs(PickStatus status) {
-        task = new PickJpaEntity(task.getId(), null, task.getOrderId(), "SO-0001", WAREHOUSE, PickStatus.PENDING);
+        task = new PickJpaEntity(task.getId(), task.getOrderId(), "SO-0001", WAREHOUSE, PickStatus.PENDING);
         task.assign(picker, NOW);
         switch (status) {
             case PICKING -> task.start(picker, NOW);
@@ -307,6 +310,62 @@ class PickListServiceTest {
         assertThat(picked.getStatus()).isEqualTo(PickLineStatus.PICKED);
         verify(pickLines).save(open);
         verify(pickLines, never()).save(picked);
+    }
+
+    @Nested
+    @DisplayName("the route of a task on the warehouse map (issue #410's walk, for picking)")
+    class Route {
+
+        private com.stockflow.warehouse.api.WalkingRoutes.Stop stop(int sequence, String code) {
+            return new com.stockflow.warehouse.api.WalkingRoutes.Stop(sequence, code, java.math.BigDecimal.ONE,
+                    java.math.BigDecimal.TEN, null);
+        }
+
+        @Test
+        @DisplayName("open lines only, one stop per bin, ordered from the bin of the last carton taken, however it was typed")
+        void fromTheLastCartonTaken() {
+            PickLineJpaEntity a1 = line("SKU-A", "HCM-A-01", 3, UUID.randomUUID());
+            PickLineJpaEntity a2 = line("SKU-B", "HCM-A-01", 3, UUID.randomUUID());
+            PickLineJpaEntity b = line("SKU-C", "HCM-B-01", 3, UUID.randomUUID());
+            line("SKU-D", "HCM-C-01", 3, UUID.randomUUID())
+                    .apply(3, PickLineStatus.PICKED, picker, NOW.minusSeconds(30), NOW, "HCM-C-01", "LPN-SKU-D", 0,
+                            null, null, null);
+            line("SKU-E", "HCM-D-01", 3, UUID.randomUUID())
+                    .apply(3, PickLineStatus.PICKED, picker, NOW, NOW, " hcm-d-01", "LPN-SKU-E", 0, null, null, null);
+            when(walkingRoutes.route(WAREHOUSE, "HCM-D-01", java.util.Set.of("HCM-A-01", "HCM-B-01")))
+                    .thenReturn(List.of(stop(1, "HCM-B-01"), stop(2, "HCM-A-01")));
+
+            var route = service.route(task.getId(), actor);
+
+            assertThat(route).extracting(PickLists.PickRouteStop::locationCode).containsExactly("HCM-B-01", "HCM-A-01");
+            assertThat(route.get(0).lineIds()).containsExactly(b.getId());
+            assertThat(route.get(1).lineIds()).containsExactly(a1.getId(), a2.getId());
+            assertThat(route.get(0).x()).isEqualByComparingTo("1");
+        }
+
+        @Test
+        @DisplayName("before any carton is taken the walk starts nowhere known; with nothing open there is no route")
+        void beforeAndAfter() {
+            PickLineJpaEntity open = line("SKU-A", "HCM-A-01", 3, UUID.randomUUID());
+            when(walkingRoutes.route(WAREHOUSE, null, java.util.Set.of("HCM-A-01")))
+                    .thenReturn(List.of(stop(1, "HCM-A-01")));
+            assertThat(service.route(task.getId(), actor)).singleElement()
+                    .satisfies(s -> assertThat(s.lineIds()).containsExactly(open.getId()));
+
+            open.apply(3, PickLineStatus.PICKED, picker, NOW, NOW, "HCM-A-01", "LPN-SKU-A", 0, null, null, null);
+            assertThat(service.route(task.getId(), actor)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("someone else's task is refused as the pick list refuses it")
+        void othersAreRefused() {
+            line("SKU-A", "HCM-A-01", 3, UUID.randomUUID());
+            CurrentUser other = new CurrentUser(UUID.randomUUID(), "other",
+                    java.util.Set.of(com.stockflow.common.security.Role.WAREHOUSE_STAFF), java.util.Set.of(),
+                    DataScope.ALL, java.util.Set.of(), java.util.Set.of());
+            assertThat(refusal(() -> service.route(task.getId(), other)).errorCode())
+                    .isEqualTo(refusal(() -> service.lines(task.getId(), 0, 20, other)).errorCode());
+        }
     }
 
     @Nested
@@ -616,10 +675,14 @@ class PickListServiceTest {
 
         /** The order line holds both picked cartons' holds and, once replaced, the replacement's. */
         private void orderIs(OrderStatus status, HoldReason hold) {
+            orderIs(status, hold, false);
+        }
+
+        private void orderIs(OrderStatus status, HoldReason hold, boolean allowPartialShipment) {
             when(orders.findById(task.getOrderId())).thenReturn(Optional.of(FulfillmentFixtures.orderWith(
                     task.getOrderId(), status, List.of(new OrderSummary.LineSummary(orderLine, "SKU-A", 10,
                             com.stockflow.common.domain.Money.vnd(10_000), com.stockflow.common.domain.Money.vnd(100_000),
-                            List.of(removedHold, keptHold, newHold))), hold)));
+                            List.of(removedHold, keptHold, newHold))), hold, allowPartialShipment)));
         }
 
         private void inventoryReplacesIt() {
@@ -702,28 +765,6 @@ class PickListServiceTest {
         }
 
         @Test
-        @DisplayName("no stock to replace it (07 §4.4 step 11): the order is held INVENTORY; held already, it is left")
-        void holdsWithoutStock() {
-            service.holdForUnreplacedCarton(task.getId(), removed.getId(), actor);
-
-            verify(orders).putOnHold(eq(task.getOrderId()), eq(HoldReason.INVENTORY), any(), eq(picker));
-
-            orderIs(OrderStatus.ON_HOLD, HoldReason.INVENTORY);
-            service.holdForUnreplacedCarton(task.getId(), removed.getId(), actor);
-            verify(orders, org.mockito.Mockito.times(1)).putOnHold(any(), any(), any(), any());
-        }
-
-        @Test
-        @DisplayName("a line whose carton was not removed does not hold the order")
-        void onlyARemovedCarton() {
-            UUID kept = stored.get(1).getId();
-
-            service.holdForUnreplacedCarton(task.getId(), kept, actor);
-
-            verify(orders, never()).putOnHold(any(), any(), any(), any());
-        }
-
-        @Test
         @DisplayName("WF4-BE3-HOLD: at the removal itself the order is held INVENTORY, as a short pick report holds it; "
                 + "held already, it is left")
         void holdsAtTheRemoval() {
@@ -734,6 +775,71 @@ class PickListServiceTest {
             orderIs(OrderStatus.ON_HOLD, HoldReason.INVENTORY);
             service.holdForRemovedCarton(task.getId(), removed.getId(), actor);
             verify(orders, org.mockito.Mockito.times(1)).putOnHold(any(), any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("WF4-F2B: partial shipment already allowed - a carton removed at the station does not hold the "
+                + "order, at the removal or after a reallocation found no stock")
+        void noHoldWhenPartialShipmentIsAlreadyAllowed() {
+            orderIs(OrderStatus.PICKING, null, true);
+
+            service.holdForRemovedCarton(task.getId(), removed.getId(), actor);
+
+            verify(orders, never()).putOnHold(any(), any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("WF4-F2: Sales allows partial shipment while the order is held only for the removed carton: the "
+                + "hold is resolved, with a note, by the one who allowed it")
+        void partialShipmentLiftsTheHold() {
+            when(picks.lockAllByOrderId(task.getOrderId())).thenReturn(List.of(task));
+            orderIs(OrderStatus.ON_HOLD, HoldReason.INVENTORY, true);
+
+            assertThat(service.liftHoldForRemovedCartons(task.getOrderId(), picker)).isTrue();
+
+            verify(orders).resolveHold(eq(task.getOrderId()), any(), eq(picker));
+        }
+
+        @Test
+        @DisplayName("WF4-F2: a hold for another reason, an order not held, or partial shipment not allowed is left")
+        void partialShipmentLeavesOtherHolds() {
+            when(picks.lockAllByOrderId(task.getOrderId())).thenReturn(List.of(task));
+
+            orderIs(OrderStatus.ON_HOLD, HoldReason.ADDRESS, true);
+            assertThat(service.liftHoldForRemovedCartons(task.getOrderId(), picker)).isFalse();
+            orderIs(OrderStatus.PARTIALLY_FULFILLED, null, true);
+            assertThat(service.liftHoldForRemovedCartons(task.getOrderId(), picker)).isFalse();
+            orderIs(OrderStatus.ON_HOLD, HoldReason.INVENTORY, false);
+            assertThat(service.liftHoldForRemovedCartons(task.getOrderId(), picker)).isFalse();
+
+            verify(orders, never()).resolveHold(any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("WF4-F2: a short pick line behind the hold keeps it: only the removed carton is not enough to lift")
+        void partialShipmentKeepsAHoldForAShortPick() {
+            when(picks.lockAllByOrderId(task.getOrderId())).thenReturn(List.of(task));
+            orderIs(OrderStatus.ON_HOLD, HoldReason.INVENTORY, true);
+            PickLineJpaEntity shortLine = pickedLine(UUID.randomUUID(), "LPN-SHORT");
+            shortLine.apply(0, PickLineStatus.SHORT, null, null, null, "HCM-A-01", null, 0, null, null, null);
+            shortLine.recordShort(5, ShortPickReason.NOT_FOUND);
+
+            assertThat(service.liftHoldForRemovedCartons(task.getOrderId(), picker)).isFalse();
+
+            verify(orders, never()).resolveHold(any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("WF4-F2: an INVENTORY hold with no removed carton lacking (a replacement is in) is left")
+        void partialShipmentKeepsAHoldWithoutARemovedCarton() {
+            when(picks.lockAllByOrderId(task.getOrderId())).thenReturn(List.of(task));
+            orderIs(OrderStatus.ON_HOLD, HoldReason.INVENTORY, true);
+            stored.add(new PickLineJpaEntity(UUID.randomUUID(), task.getId(), orderLine, newHold, "SKU-A", "HCM-B-01",
+                    "LOT-2", 3, 5, "LPN-NEW", true));
+
+            assertThat(service.liftHoldForRemovedCartons(task.getOrderId(), picker)).isFalse();
+
+            verify(orders, never()).resolveHold(any(), any(), any());
         }
 
         @Test
@@ -858,7 +964,7 @@ class PickListServiceTest {
 
         @BeforeEach
         void aCancelledTaskWithAPickedLine() {
-            task = new PickJpaEntity(task.getId(), null, task.getOrderId(), "SO-0001", WAREHOUSE, PickStatus.PENDING);
+            task = new PickJpaEntity(task.getId(), task.getOrderId(), "SO-0001", WAREHOUSE, PickStatus.PENDING);
             task.assign(picker, NOW);
             task.start(picker, NOW);
             task.cancel(NOW);
@@ -989,7 +1095,7 @@ class PickListServiceTest {
         @Test
         @DisplayName("a task that was not started before it was cancelled has nothing to put back")
         void nothingToPutBack() {
-            task = new PickJpaEntity(task.getId(), null, task.getOrderId(), "SO-0001", WAREHOUSE, PickStatus.PENDING);
+            task = new PickJpaEntity(task.getId(), task.getOrderId(), "SO-0001", WAREHOUSE, PickStatus.PENDING);
             task.cancel(NOW);
             when(picks.lockById(task.getId())).thenReturn(Optional.of(task));
             binOf(WAREHOUSE, true, StorageLocationView.Kind.BIN);
@@ -1059,7 +1165,7 @@ class PickListServiceTest {
 
         /** The task of the enclosing test, redrawn with a STAGING destination and walked to {@code status}. */
         private void stagingTaskIs(PickStatus status) {
-            task = new PickJpaEntity(task.getId(), null, task.getOrderId(), "SO-0001", WAREHOUSE, PickStatus.PENDING,
+            task = new PickJpaEntity(task.getId(), task.getOrderId(), "SO-0001", WAREHOUSE, PickStatus.PENDING,
                     com.stockflow.fulfillment.api.PickDestination.STAGING, AREA);
             task.assign(picker, NOW);
             if (status != PickStatus.PENDING) {

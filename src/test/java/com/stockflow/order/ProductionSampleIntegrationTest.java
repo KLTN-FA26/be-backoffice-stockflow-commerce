@@ -102,6 +102,7 @@ class ProductionSampleIntegrationTest {
     private static Warehouse a;
 
     @Autowired ProductionOrderService productionOrders;
+    @Autowired com.stockflow.order.internal.domain.SkuProductionHistory productionHistory;
     @Autowired ProductionSampleService samples;
     @Autowired ProducerService producers;
     @Autowired SalesContracts contracts;
@@ -204,18 +205,17 @@ class ProductionSampleIntegrationTest {
             UUID variant = Identifiers.newId();
             String code = product.sku() + "-S" + variant.toString().substring(24, 28).toUpperCase(Locale.ROOT);
             jdbc.update("""
-                    INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature,
-                        position, version, created_at, owner_customer_id, design_snapshot_id, source_variant_id)
-                    VALUES (?, ?, ?, 'Printed cup', 'ACTIVE', FALSE, ?, 1, 0, NOW(), ?, ?, ?)""",
-                    variant, product.productId(), code, "OWNED-SKU:" + code, customerId, design.snapshotId(),
-                    product.variantId());
-            UUID item = jdbc.queryForObject("SELECT id FROM inventory.inventory_items WHERE sku = ?", UUID.class, code);
+                    INSERT INTO product.customer_skus (id, product_id, variant_id, customer_id, design_snapshot_id, sku,
+                        name, status, version, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'Printed cup', 'ACTIVE', 0, NOW())""",
+                    variant, product.productId(), product.variantId(), customerId, design.snapshotId(), code);
+            // The order of the SKU made its inventory item (owner decision Q5); the test stocks or receives it.
+            UUID item = com.stockflow.support.CartonRows.item(jdbc, code);
             UUID carton = Identifiers.newId();
             jdbc.update("""
-                    INSERT INTO inventory.uom_conversions (id, inventory_item_id, unit_of_measure, factor, is_base,
-                        weight_kg, length_cm, width_cm, height_cm, active, version, created_at,
-                        default_shipping)
-                    VALUES (?, ?, 'CARTON', ?, FALSE, 4.2, 60, 40, 35, TRUE, 0, NOW(), TRUE)""",
+                    INSERT INTO inventory.uom_conversions (id, variant_id, unit_of_measure, factor,
+                        weight_kg, length_cm, width_cm, height_cm, active, version, created_at)
+                    VALUES (?, (select variant_id from inventory.inventory_items where id = ?), 'CARTON', ?, 4.2, 60, 40, 35, TRUE, 0, NOW())""",
                     carton, item, PER_CARTON);
             return new IssuedSku(code, carton);
         });
@@ -346,6 +346,40 @@ class ProductionSampleIntegrationTest {
         assertThat(started.productionStartedAt()).isNotNull();
         assertThat(started.expectedCompletionDate()).isEqualTo(today.plusDays(12));
         assertThat(printingStartedAt(otherOrder)).as("BR-11: the sales order records printing started").isNotNull();
+    }
+
+    @Test
+    @DisplayName("QD4: the plate exists once a production order reached In Production, even after its order ended")
+    void plateMadeOnceProductionStarted() {
+        UUID orderId = confirmedOrder(null);
+        ProductionOrder draft = productionOrders.drawUp(orderId, 1, producer.id(), coordinator);
+        ProductionOrder waived = productionOrders.edit(draft.id(), draft.version(), new ProductionOrder.Draft(
+                draft.producerId(), draft.needByDate(), null, false, "A re-run of a tested design", null));
+        ProductionOrder sentWaived = productionOrders.send(waived.id(), waived.version(), coordinator);
+        ProductionOrder acceptedWaived = productionOrders.accept(sentWaived.id(), sentWaived.version(),
+                today.plusDays(10), null, coordinator);
+
+        // The sales order no longer counts (as if cancelled) - only the production order says the plate was made.
+        Boolean beforeStart = tx.execute(s -> {
+            s.setRollbackOnly();
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("UPDATE ordering.customer_order SET status = 'CANCELLED', cancellation_reason_code = 'OTHER', "
+                    + "cancellation_reason = 'test' WHERE id = ?", orderId);
+            return productionHistory.producedBefore(List.of(sku.sku())).contains(sku.sku());
+        });
+        assertThat(beforeStart).as("accepted by the producer is not printed yet").isFalse();
+
+        productionOrders.startProduction(acceptedWaived.id(), acceptedWaived.version(), today.plusDays(12),
+                coordinator);
+        Boolean afterStart = tx.execute(s -> {
+            s.setRollbackOnly();
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("UPDATE ordering.customer_order SET status = 'CANCELLED', cancellation_reason_code = 'OTHER', "
+                    + "cancellation_reason = 'test' WHERE id = ?", orderId);
+            return productionHistory.producedBefore(List.of(sku.sku())).contains(sku.sku());
+        });
+        assertThat(afterStart).as("In Production made the plate").isTrue();
+        assertThat(productionHistory.producedBefore(List.of("NO-SUCH-SKU"))).isEmpty();
     }
 
     @Test

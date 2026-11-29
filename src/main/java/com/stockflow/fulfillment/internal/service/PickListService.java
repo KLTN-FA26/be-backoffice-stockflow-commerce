@@ -44,7 +44,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -60,15 +62,15 @@ import java.util.stream.Collectors;
  * (SCRUM-267, 274, 275; team plan 4C-4).
  *
  * <p><b>Lock order.</b> Every write locks the pick task first ({@code PickJpaRepository.lockById},
- * {@code SELECT … FOR UPDATE}) and only then reaches inventory, which locks the stock row. No path takes
- * them the other way round: cancelling an order locks stock rows in the order's transaction and touches
+ * {@code SELECT … FOR UPDATE}) and only then reaches inventory, which locks the carton. No path takes
+ * them the other way round: cancelling an order locks cartons in the order's transaction and touches
  * the pick only afterwards, in the listener's own transaction. Two confirmations of one line are
  * therefore serialised on the pick, and the second sees the line PICKED. A write that also changes the order
- * (a short report, a reallocation) locks it after the pick and before any stock row, because a cancellation
- * locks the order first and the stock rows second.</p>
+ * (a short report, a reallocation) locks it after the pick and before any carton, because a cancellation
+ * locks the order first and the cartons second.</p>
  *
- * <p><b>One transaction.</b> The line turning PICKED, the hold turning CONSUMED, {@code on_hand}
- * falling, the {@code PICK} ledger row and {@code StockDeducted} commit together or not at all — which
+ * <p><b>One transaction.</b> The line turning PICKED, the hold turning CONSUMED, the carton
+ * leaving stock, the {@code PICK} ledger row and {@code StockDeducted} commit together or not at all — which
  * is the reason consumption is in-process rather than an HTTP call (decision G4 §6 #7). The same holds for a
  * STAGING task (team plan 4C-5): the line turning STAGED and its carton moving to the staging area commit together,
  * and so do the lines turning PICKED and their cartons being deducted when the task moves to dispatch.</p>
@@ -114,6 +116,8 @@ class PickListService implements PickLists {
     private final com.stockflow.fulfillment.internal.repository.ShipmentJpaRepository shipments;
     /** 07 §4.3 step 7: the top-up of a task opened before its order's release allocates what was held since. */
     private final com.stockflow.order.api.PrePicking prePicking;
+    /** The map's walk between bins: the route of a task's open lines (putaway's, issue #410). */
+    private final com.stockflow.warehouse.api.WalkingRoutes walkingRoutes;
 
     PickListService(PickJpaRepository picks, PickLineJpaRepository pickLines, OrderService orders,
                     InventoryService inventory, InventoryControlService itemControls, PickConsumption consumption,
@@ -121,7 +125,9 @@ class PickListService implements PickLists {
                     com.stockflow.fulfillment.internal.repository.PackJpaRepository packs,
                     com.stockflow.fulfillment.internal.repository.PackageJpaRepository packages,
                     com.stockflow.fulfillment.internal.repository.ShipmentJpaRepository shipments,
-                    com.stockflow.order.api.PrePicking prePicking) {
+                    com.stockflow.order.api.PrePicking prePicking,
+                    com.stockflow.warehouse.api.WalkingRoutes walkingRoutes) {
+        this.walkingRoutes = walkingRoutes;
         this.shipments = shipments;
         this.prePicking = prePicking;
         this.packs = packs;
@@ -190,7 +196,7 @@ class PickListService implements PickLists {
     /**
      * The STAGED task moves to dispatch (07 §4.3 step 8): every STAGED line turns PICKED and its carton is deducted
      * where it stands. The caller holds the pick's lock and, after it, the order's; inventory locks the SKUs, the
-     * cartons and the rows - pick, order, stock rows, as everywhere. The task itself moves after this.
+     * cartons - pick, order, cartons, as everywhere. The task itself moves after this.
      */
     void moveStagedLinesToDispatch(PickJpaEntity pick, UUID actorId) {
         List<PickLineJpaEntity> stored = pickLines.findByPickIdOrderBySequenceNoAscIdAsc(pick.getId());
@@ -253,6 +259,31 @@ class PickListService implements PickLists {
             var reason = removed.get(row.getId());
             return reason == null ? line : line.withRemoval(reason.name(), replaceable.contains(row.getId()));
         });
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<PickRouteStop> route(UUID taskId, CurrentUser actor) {
+        PickJpaEntity pick = picks.findById(taskId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        TaskAccess.requireVisible(pick, actor);
+        List<PickLineJpaEntity> stored = pickLines.findByPickIdOrderBySequenceNoAscIdAsc(taskId);
+        Map<String, List<UUID>> linesAt = new LinkedHashMap<>();
+        stored.stream().filter(line -> line.getStatus() == PickLineStatus.OPEN && line.getLocationCode() != null)
+                .forEach(line -> linesAt.computeIfAbsent(line.getLocationCode(), code -> new ArrayList<>())
+                        .add(line.getId()));
+        if (linesAt.isEmpty()) {
+            return List.of();
+        }
+        // Where the picker stands: the bin of the last carton taken, else the staging area a STAGING task fills. The
+        // line's own code, not the scanned one: a scan is matched ignoring case but kept as typed.
+        String origin = stored.stream().filter(line -> line.getPickedAt() != null && line.getLocationCode() != null)
+                .max(Comparator.comparing(PickLineJpaEntity::getPickedAt).thenComparing(PickLineJpaEntity::getId))
+                .map(PickLineJpaEntity::getLocationCode)
+                .orElse(pick.getStagingLocationCode());
+        return walkingRoutes.route(pick.getWarehouseId(), origin, linesAt.keySet()).stream()
+                .map(stop -> new PickRouteStop(stop.sequence(), stop.locationCode(), stop.x(), stop.y(), stop.path(),
+                        linesAt.getOrDefault(stop.locationCode(), List.of())))
+                .toList();
     }
 
     /** The reason the check station removed each line's carton, for the lines among {@code lineIds} that were. */
@@ -318,7 +349,7 @@ class PickListService implements PickLists {
             consumption.stage(new StageCommand(line.id(), requireHold(line, "staged"), line.lpn(),
                     line.stagedLocationCode(), actor.userId()));
         } else {
-            // The pick is locked; inventory now locks the stock row (pick -> stock_item, never the reverse).
+            // The pick is locked; inventory now locks the carton (pick -> stock_package, never the reverse).
             consumption.consumeForPick(requireHold(line, "confirmed"), line.id(), actor.userId());
             line.recordConsumed(now);
         }
@@ -385,14 +416,18 @@ class PickListService implements PickLists {
                 .collect(Collectors.groupingBy(row -> tasks.get(row.getPickId()).getWarehouseId(),
                         Collectors.mapping(PickLineJpaEntity::getLpn, Collectors.toSet())))
                 .forEach((warehouse, lpns) -> overflow.put(warehouse, consumption.overflowAreasFor(warehouse, lpns)));
+        Map<UUID, com.stockflow.warehouse.api.WarehouseView> warehouseById = warehouses.findWarehouses(
+                tasks.values().stream().map(PickJpaEntity::getWarehouseId).collect(Collectors.toSet()));
         return Pages.toResponse(found, row -> {
             PickJpaEntity task = tasks.get(row.getPickId());
+            var warehouse = warehouseById.get(task.getWarehouseId());
             // A staged carton stands in the staging area, not at the bin it was picked from (4C-5).
             return new PutBackRow(row.getPickId(), task.getOrderNumber(), task.getWarehouseId(), row.getId(),
                     row.getSku(), row.getLotNumber(), row.getLpn(), row.getPickedQty(),
                     row.getStatus() == PickLineStatus.STAGED ? row.getStagedLocationCode() : row.getLocationCode(),
                     row.getPickedAt(), damaged.contains(row.getId()),
-                    overflow.getOrDefault(task.getWarehouseId(), Map.of()).get(row.getLpn()));
+                    overflow.getOrDefault(task.getWarehouseId(), Map.of()).get(row.getLpn()), task.getTaskNumber(),
+                    warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name());
         });
     }
 
@@ -538,8 +573,8 @@ class PickListService implements PickLists {
                     "Only a SHORT line, or one whose carton was removed at the check station, is reallocated; it is "
                             + shortLine.status());
         }
-        // Pick, then order, then stock rows. A cancellation locks the order before the stock rows it releases; taking
-        // the order only at the end (replaceHold) would wait on it while holding those rows.
+        // Pick, then order, then cartons. A cancellation locks the order before the cartons it releases; taking
+        // the order only at the end (replaceHold) would wait on it while holding those cartons.
         orders.lockedStatus(pick.getOrderId());
         List<StockReservation> allocated = inventory.reallocate(new ReallocateStockCommand(pick.getOrderId(),
                 shortLine.reservationId(), UUID.nameUUIDFromBytes(("reallocate:" + lineId)
@@ -591,7 +626,7 @@ class PickListService implements PickLists {
             }
             return;
         }
-        // The pick before the order (and no stock row): a confirmation or a short report of the same task waits here.
+        // The pick before the order (and no carton): a confirmation or a short report of the same task waits here.
         PickJpaEntity pick = lockPick(live.get().getPickId());
         List<PickLineJpaEntity> stored = pickLines.findByPickIdOrderBySequenceNoAscIdAsc(pick.getId());
         PickList list = toList(pick, stored);
@@ -615,7 +650,7 @@ class PickListService implements PickLists {
      * and they become lines of the same task through the top-up ({@link #planLines}, 07 §4.3 step 7) - a PICKED task
      * goes back to PICKING, and the check session takes the replacement when it is picked. The removed line stays as it
      * is: its carton goes to quarantine through the put-back queue. An order held {@code INVENTORY} resumes once no line
-     * is SHORT and no removed carton lacks a replacement. Locks: the pick, the order, then the stock rows.
+     * is SHORT and no removed carton lacks a replacement. Locks: the pick, the order, then the cartons.
      */
     private List<PickLineView> replaceRemoved(PickJpaEntity pick, PickLine removed, CurrentUser actor) {
         requireOpenForMore(pick);
@@ -664,21 +699,51 @@ class PickListService implements PickLists {
     }
 
     @Override
-    public void holdForUnreplacedCarton(UUID taskId, UUID lineId, CurrentUser actor) {
-        holdForLackingCarton(taskId, lineId, actor, "Carton %s (%d x %s) removed at the check station: no whole carton "
-                + "in the warehouse to replace it", "Order {} held INVENTORY: removed carton {} has no replacement in "
-                + "stock");
+    public void holdForRemovedCarton(UUID taskId, UUID lineId, CurrentUser actor) {
+        holdForLackingCarton(taskId, lineId, actor, true, "Carton %s (%d x %s) removed at the check station: the "
+                + "warehouse manager replaces it", "Order {} held INVENTORY: carton {} was removed at the check station");
     }
 
     @Override
-    public void holdForRemovedCarton(UUID taskId, UUID lineId, CurrentUser actor) {
-        holdForLackingCarton(taskId, lineId, actor, "Carton %s (%d x %s) removed at the check station: the warehouse "
-                + "manager replaces it", "Order {} held INVENTORY: carton {} was removed at the check station");
+    public boolean liftHoldForRemovedCartons(UUID orderId, UUID by) {
+        List<PickJpaEntity> tasks = picks.lockAllByOrderId(orderId).stream()
+                .filter(pick -> pick.getStatus() != PickStatus.CANCELLED).toList();
+        if (tasks.isEmpty()) {
+            return false;
+        }
+        orders.lockedStatus(orderId);
+        OrderSummary order = orders.findById(orderId).orElseThrow();
+        if (order.status() != com.stockflow.order.api.OrderStatus.ON_HOLD || order.lifecycle() == null
+                || order.lifecycle().holdReason() != com.stockflow.order.api.HoldReason.INVENTORY
+                || !order.lifecycle().allowPartialShipment()) {
+            return false;
+        }
+        boolean lackingRemoved = false;
+        for (PickJpaEntity pick : tasks) {
+            if (replacingCancelledShipment(pick)
+                    || toList(pick, pickLines.findByPickIdOrderBySequenceNoAscIdAsc(pick.getId())).hasShortLines()) {
+                return false;
+            }
+            lackingRemoved |= lacksRemovedCartons(pick);
+        }
+        if (!lackingRemoved) {
+            return false;
+        }
+        try {
+            orders.resolveHold(orderId, "Partial shipment allowed: the carton removed at the check station is no longer "
+                    + "waited for", by);
+        } catch (BusinessException e) {
+            // E.g. an installment on signing still unpaid: the hold stays for Sales to resolve by hand.
+            log.warn("Order {}: hold for a removed carton not lifted: {}", order.orderNumber(), e.getMessage());
+            return false;
+        }
+        log.info("Order {}: partial shipment allowed, hold for a removed carton lifted by {}", order.orderNumber(), by);
+        return true;
     }
 
     @Override
     public void holdForCancelledShipment(UUID taskId, UUID lineId, String shipmentCode, CurrentUser actor) {
-        holdForLackingCarton(taskId, lineId, actor, "Shipment " + shipmentCode.replace("%", "%%") + " cancelled before "
+        holdForLackingCarton(taskId, lineId, actor, false, "Shipment " + shipmentCode.replace("%", "%%") + " cancelled before "
                 + "dispatch: carton %s (%d x %s) is to be replaced by the warehouse manager",
                 "Order {} held INVENTORY: carton {} left a shipment cancelled before dispatch");
     }
@@ -687,13 +752,22 @@ class PickListService implements PickLists {
      * The order stops ({@code INVENTORY}) for a carton removed at the check station that no carton replaces yet, as the
      * order stops for a short pick report (07 §4.4 step 9, 11): Sales decides with the customer (17: wait for
      * production, agree fewer cartons, deliver in part and close the rest, or cancel). An order on hold already, a line
-     * whose carton was not removed, or one replaced since, changes nothing.
+     * whose carton was not removed, or one replaced since, changes nothing; neither does an order whose partial shipment
+     * Sales allowed already, for a carton removed at the check station ({@code removedAtStation}).
      */
-    private void holdForLackingCarton(UUID taskId, UUID lineId, CurrentUser actor, String noteFormat,
-                                      String logFormat) {
+    private void holdForLackingCarton(UUID taskId, UUID lineId, CurrentUser actor, boolean removedAtStation,
+                                      String noteFormat, String logFormat) {
         PickJpaEntity pick = lockPick(taskId);
         WarehouseScope.requireWarehouse(pick.getWarehouseId());
         OrderSummary order = TaskAccess.orderInFulfilment(orders, pick);
+        if (removedAtStation && order.lifecycle() != null && order.lifecycle().allowPartialShipment()) {
+            // WF4-F2B (owner decision 2026-11-28): Sales already lets the order ship in parts, so a carton removed at the
+            // check station does not stop it - the removal is on the carton's own record (who, when, note) and in the
+            // audit log; labelling and a partial completion go on (08 §4.2 step 4).
+            log.info("Order {}: carton removed at the check station; partial shipment is allowed, the order is not held",
+                    pick.getOrderNumber());
+            return;
+        }
         if (!removedReplaceable(List.of(lineId)).contains(lineId)) {
             return;
         }
@@ -830,7 +904,7 @@ class PickListService implements PickLists {
     /**
      * X-SHORT step 02: ON_HOLD with reason INVENTORY (kltn-docs 17 edge "short pick"). An order already ON_HOLD - a
      * second short line, or held for another reason by the warehouse manager - is stopped already and stays as it is: a
-     * hold is not stacked on a hold. Locks the order, so the caller keeps the order pick, order, stock rows.
+     * hold is not stacked on a hold. Locks the order, so the caller keeps the order pick, order, cartons.
      */
     private void holdForInventory(UUID orderId, UUID by, String note) {
         orders.lockedStatus(orderId);

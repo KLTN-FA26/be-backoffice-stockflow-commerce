@@ -54,9 +54,16 @@ class OrderReleaseController {
     private final OrderReleases releases;
     private final com.stockflow.order.api.OrderService orders;
     private final OrderWarehouseVisibility visibility;
+    private final com.stockflow.warehouse.api.WarehouseService warehouses;
+    /** 17 BR-32: holds and their lifting by hand, recorded as done on the owner's behalf when someone else does it. */
+    private final com.stockflow.order.internal.service.OrderOperations operations;
 
     OrderReleaseController(OrderReleases releases, com.stockflow.order.api.OrderService orders,
-                           OrderWarehouseVisibility visibility) {
+                           OrderWarehouseVisibility visibility,
+                           com.stockflow.warehouse.api.WarehouseService warehouses,
+                           com.stockflow.order.internal.service.OrderOperations operations) {
+        this.operations = operations;
+        this.warehouses = warehouses;
         this.releases = releases;
         this.orders = orders;
         this.visibility = visibility;
@@ -107,7 +114,7 @@ class OrderReleaseController {
                     java.util.List.of(new FieldError("reasonCode", "must be one of PAYMENT, ADDRESS, INVENTORY, "
                             + "CUSTOMER, FRAUD, OTHER", "NotRaisedByHand")));
         }
-        return ApiResponse.ok(OrderWebMapper.toResponse(orders.putOnHold(orderId, request.reasonCode(),
+        return ApiResponse.ok(OrderWebMapper.toResponse(operations.putOnHold(orderId, request.reasonCode(),
                 request.note(), user.userId())));
     }
 
@@ -120,7 +127,7 @@ class OrderReleaseController {
                                                   @Valid @RequestBody ResolveHoldRequest request,
                                                   @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(OrderWebMapper.toResponse(orders.resolveHold(orderId, request.note(), user.userId())));
+        return ApiResponse.ok(OrderWebMapper.toResponse(operations.resolveHold(orderId, request.note(), user.userId())));
     }
 
     /**
@@ -130,7 +137,8 @@ class OrderReleaseController {
     @PostMapping("/{orderId}/release")
     @Operation(summary = "Release an order - its next delivery batch, for an order with a delivery schedule - from its "
             + "shipping warehouse: the batch's holds are allocated on bins there. 409 DELIVERY_BATCH_NOT_NEXT, "
-            + "409 DELIVERY_BATCH_ALL_RELEASED (every batch is released already), 409 ORDER_STOCK_NOT_HELD. 403 for a warehouse the caller is not assigned to")
+            + "409 DELIVERY_BATCH_ALL_RELEASED (every batch is released already), 409 ORDER_STOCK_NOT_HELD. 403 for a warehouse the caller is not assigned to; 404 NOT_FOUND for an order "
+            + "neither shipping from nor returned to one of the caller's warehouses")
     @RequiresPermission(resource = OrderResources.RELEASES, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<OrderResponse> release(@PathVariable UUID orderId,
                                               @Valid @RequestBody ReleaseOrderRequest request,
@@ -138,8 +146,12 @@ class OrderReleaseController {
         ScopeGuards.requireBackOffice(user);
         // Scope first: whether another warehouse exists is not an out-of-scope caller's to learn.
         WarehouseScope.requireWarehouse(request.warehouseId());
-        return ApiResponse.ok(OrderWebMapper.toResponse(releases.release(orderId, request.warehouseId(),
-                request.deliveryBatchId(), user.userId())));
+        // BR-SEC-002: nor is an order of another warehouse - the release's refusals name it, its batches and its SKUs.
+        visibility.requireReleasable(orderId, user);
+        // The answer names the warehouse it was released from, as the detail does.
+        return ApiResponse.ok(OrderWebMapper.withWarehouse(OrderWebMapper.toResponse(releases.release(orderId,
+                request.warehouseId(), request.deliveryBatchId(), user.userId())),
+                warehouses.findWarehouses(java.util.List.of(request.warehouseId()))));
     }
 
     /**

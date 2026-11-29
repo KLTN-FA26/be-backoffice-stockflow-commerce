@@ -62,6 +62,8 @@ class IdentitySessionServiceTest {
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
     private final LoginAttempts loginAttempts = mock(LoginAttempts.class);
     private final UserJpaRepository userRows = mock(UserJpaRepository.class);
+    private final org.springframework.context.ApplicationEventPublisher events =
+            mock(org.springframework.context.ApplicationEventPublisher.class);
     private IdentityServiceImpl service;
 
     private final UUID userId = UUID.randomUUID();
@@ -75,7 +77,7 @@ class IdentitySessionServiceTest {
                 () -> java.util.Optional.of("test"), userRows, mock(PrivilegeGuard.class),
                 loginAttempts, mock(UserWarehouseJpaRepository.class),
                 mock(com.stockflow.warehouse.api.WarehouseService.class),
-                mock(com.stockflow.identity.internal.repository.UserStatusChangeJpaRepository.class), TTL);
+                mock(com.stockflow.identity.internal.repository.UserStatusChangeJpaRepository.class), events, TTL);
     }
 
     private User user(UserStatus status) {
@@ -255,6 +257,23 @@ class IdentitySessionServiceTest {
         assertThat(saved.getValue().temporaryPasswordSetAt()).isNull();
         // the current session is the one passed as "keep": it is never revoked
         verify(sessions).revokeLive(userId, current, NOW, SessionEndReason.PASSWORD_CHANGED);
+        // and the personal MCP tokens go with the other sessions (ADR-0017)
+        verify(events).publishEvent(new com.stockflow.contracts.CredentialsReset(userId,
+                com.stockflow.contracts.CredentialsReset.Cause.CHANGED_SIGNING_OUT_ELSEWHERE, NOW));
+    }
+
+    @Test
+    void aPlainChangeKeepsTheOtherSessionsAndThePersonalTokens() {
+        UUID current = UUID.randomUUID();
+        when(users.findById(new UserId(userId))).thenReturn(Optional.of(user(UserStatus.ACTIVE)));
+        when(encoder.matches("Current-pw1", "{bcrypt}hash")).thenReturn(true);
+
+        int ended = service.changePassword(
+                new ChangePasswordCommand(userId, current, "Current-pw1", "Abcdefgh12", false));
+
+        assertThat(ended).isZero();
+        verify(sessions, never()).revokeLive(any(), any(), any(), any());
+        verify(events, never()).publishEvent(any(Object.class));
     }
 
     @Test
@@ -323,16 +342,40 @@ class IdentitySessionServiceTest {
     }
 
     @Test
-    void theLifetimeMustBePositiveAndAtMostADay() {
-        for (Duration bad : new Duration[]{Duration.ZERO, Duration.ofSeconds(-1), Duration.ofHours(25)}) {
-            assertThatThrownBy(() -> new IdentityServiceImpl(roles, mock(PermissionJpaRepository.class),
-                    mock(RolePermissionJpaRepository.class), userRoles, users, mock(PermissionCatalog.class),
-                    encoder, jwtEncoder, clock, sessions, mock(RoleAuthorizationCache.class),
-                    () -> java.util.Optional.of("test"), mock(UserJpaRepository.class), mock(PrivilegeGuard.class),
-                    loginAttempts, mock(UserWarehouseJpaRepository.class),
-                    mock(com.stockflow.warehouse.api.WarehouseService.class),
-                    mock(com.stockflow.identity.internal.repository.UserStatusChangeJpaRepository.class), bad)).isInstanceOf(IllegalArgumentException.class);
+    void theLifetimeMustBePositiveAndAtMostSevenDays() {
+        for (Duration bad : new Duration[]{Duration.ZERO, Duration.ofSeconds(-1), Duration.parse("P8D"),
+                Duration.ofDays(7).plusSeconds(1)}) {
+            assertThatThrownBy(() -> serviceWithLifetime(bad)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("at most 7 days").hasMessageContaining(bad.toString());
         }
+    }
+
+    @Test
+    void aLifetimeOfSevenDaysIsAcceptedAndReportedInSeconds() {
+        when(users.findByUsername("jane")).thenReturn(Optional.of(user(UserStatus.ACTIVE)));
+        when(encoder.matches("Passw0rd!x", "{bcrypt}hash")).thenReturn(true);
+        when(users.save(any())).thenAnswer(call -> call.getArgument(0));
+        when(sessions.save(any())).thenAnswer(call -> call.getArgument(0));
+        when(jwtEncoder.encode(any())).thenReturn(
+                Jwt.withTokenValue("signed").header("alg", "RS256").subject("x").build());
+
+        var token = serviceWithLifetime(Duration.parse("P7D"))
+                .login(new LoginCommand("jane", "Passw0rd!x", "10.0.0.7", "Firefox"));
+
+        var stored = ArgumentCaptor.forClass(UserSessionJpaEntity.class);
+        verify(sessions).save(stored.capture());
+        assertThat(token.expiresInSeconds()).isEqualTo(604_800L);
+        assertThat(stored.getValue().getExpiresAt()).isEqualTo(NOW.plus(Duration.ofDays(7)));
+    }
+
+    private IdentityServiceImpl serviceWithLifetime(Duration lifetime) {
+        return new IdentityServiceImpl(roles, mock(PermissionJpaRepository.class),
+                mock(RolePermissionJpaRepository.class), userRoles, users, mock(PermissionCatalog.class),
+                encoder, jwtEncoder, clock, sessions, mock(RoleAuthorizationCache.class),
+                () -> java.util.Optional.of("test"), userRows, mock(PrivilegeGuard.class),
+                loginAttempts, mock(UserWarehouseJpaRepository.class),
+                mock(com.stockflow.warehouse.api.WarehouseService.class),
+                mock(com.stockflow.identity.internal.repository.UserStatusChangeJpaRepository.class), events, lifetime);
     }
 
     private UserJpaEntity staffRow() {
