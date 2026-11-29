@@ -22,8 +22,10 @@ import java.util.UUID;
 /**
  * The warehouse capacity board (BE1; kltn-docs 06 §4.6, BR-20; C40-C43): per warehouse, capacity, occupied, incoming,
  * projected free, pending, free if all approved and outgoing, in m³ with percentages, and below it the zones, shelves
- * and areas. Read by the warehouse manager (their warehouses only), Sales, the Production Coordinator and the Sales
- * Manager (06 §2) - {@code warehouse-capacity:READ}, scope ALL, so a caller limited to warehouses is narrowed to theirs.
+ * and areas. Read by the warehouse manager (their warehouses only), the Production Coordinator and the Sales Manager
+ * (06 §2) - {@code warehouse-capacity:READ}, scope ALL, so a caller limited to warehouses is narrowed to theirs. Not by
+ * Sales since V20270130000100 (QUYET-DINH B3): choosing a shipping warehouse they are sent the board's warning, not its
+ * figures ({@code ShippingWarehouseController}).
  *
  * <p>Under {@code /warehouse-capacity}, not {@code /warehouses/...}: those routes are the warehouse module's map.</p>
  *
