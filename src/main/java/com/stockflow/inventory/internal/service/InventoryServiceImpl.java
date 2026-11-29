@@ -52,7 +52,6 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -771,8 +770,12 @@ class InventoryServiceImpl implements InventoryService {
         record Planned(SkuReservation from, int sequence, StockAllocator.AllocationLine line) { }
         List<Planned> planned = new ArrayList<>();
         Map<Sku, List<StockAllocator.Candidate>> pools = new LinkedHashMap<>();
-        // Stand points on the map, read before any carton is locked: the lock order does not change.
-        Map<String, StockAllocator.Point> points = new HashMap<>();
+        // Every SKU's pool, then the stand points of all their bins in one read, before any carton is locked: the
+        // lock order does not change.
+        held.stream().map(SkuReservation::sku).distinct()
+                .forEach(sku -> pools.put(sku, pickableCandidates(sku, warehouse, null)));
+        Map<String, StockAllocator.Point> points = locations.standPoints(pools.values().stream()
+                .flatMap(List::stream).map(c -> c.location().code()).collect(Collectors.toSet()));
         StockAllocator.Point here = null;
         int sequence = 0;
         // Cartons of one count are their own stock (ADR-0011): room is asked for per SKU and count.
@@ -796,8 +799,6 @@ class InventoryServiceImpl implements InventoryService {
             }
             List<StockAllocator.Candidate> pool = pools.computeIfAbsent(reservation.sku(),
                     sku -> pickableCandidates(sku, warehouse, null));
-            points.putAll(locations.standPoints(pool.stream().map(c -> c.location().code())
-                    .filter(code -> !points.containsKey(code)).collect(Collectors.toSet())));
             List<StockAllocator.AllocationLine> lines = plan(reservation.sku(), pool, reservation.cartons(),
                     reservation.unitsPerCarton(), warehouse, points, here);
             // The next hold's cartons are chosen from where this one's walk ends: the order's cartons lie together.
