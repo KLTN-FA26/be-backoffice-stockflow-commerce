@@ -18,9 +18,12 @@ import java.util.UUID;
  * <p><b>Same order as the screen</b>: what is still to issue first, the nearest deadline first, then the newest. Same
  * notion of overdue: not issued, not voided, and its deadline (the working day after delivery, NĐ 254) reached.</p>
  *
- * <p><b>Scope.</b> The screen's: every customer's invoice, from the back office, under {@code einvoices:READ} with
- * scope ALL. A portal account reads only its own issued invoices, elsewhere ({@code CustomerEInvoiceController}); the
- * caller refuses it, as the screen does. Read only: nothing is drawn up, issued or voided here.</p>
+ * <p><b>Scope.</b> The screen's, for the user of the request (role screens C-I): every customer's invoices for a
+ * holder of {@code einvoices-all-customers:READ}; for Sales, only those of the customers they act for - owned, covered
+ * today, or with no working owner (BR-S12). The user is read from the security context, not passed in; with none,
+ * nothing is listed. A portal account reads only its own issued invoices, elsewhere
+ * ({@code CustomerEInvoiceController}); the caller refuses it, as the screen does. Read only: nothing is drawn up,
+ * issued or voided here.</p>
  */
 public interface EInvoiceListing {
 
