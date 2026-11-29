@@ -99,6 +99,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
         entity.apply(quote.status(), quote.revision(), offer.validUntil(), offer.terms(), quote.sentAt(), quote.sentBy(), quote.respondedAt(),
                 quote.respondedBy(), quote.customerFeedback(), quote.cancellationReason(), quote.convertedOrderId(),
                 quote.convertedAt(), offer.requestedDeliveryDate());
+        entity.deliveryPlan(offer.plannedDeliveryBatches(), offer.deliveryProvinceCode(), offer.deliveryProvinceName());
         entity.priceReview(quote.priceReviewPending());
         Map<UUID, QuoteLineJpaEntity> existing = entity.getLines().stream()
                 .collect(Collectors.toMap(QuoteLineJpaEntity::getId, Function.identity()));
@@ -355,6 +356,18 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     }
 
     @Override
+    public Optional<Integer> plannedDeliveryBatchesOf(UUID orderId) {
+        @SuppressWarnings("unchecked")
+        List<Number> planned = entityManager.createNativeQuery("""
+                        SELECT planned_delivery_batches FROM ordering.quote
+                         WHERE converted_order_id = :order AND planned_delivery_batches IS NOT NULL
+                         ORDER BY converted_at DESC NULLS LAST LIMIT 1""")
+                .setParameter("order", orderId)
+                .getResultList();
+        return planned.stream().findFirst().map(Number::intValue);
+    }
+
+    @Override
     public List<ByRequest> byRequestIds(java.util.Collection<UUID> requestIds) {
         if (requestIds == null || requestIds.isEmpty()) {
             return List.of();
@@ -395,7 +408,8 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                         f.getAmount() == null ? null : vnd(f.getAmount()), f.getTaxClass(), f.getTaxRate()))
                 .toList();
         return Quote.restore(e.getId(), e.getQuoteNumber(), e.getRequestId(), e.getCustomerId(), e.getStatus(),
-                e.getRevision(), new Quote.Offer(e.getValidUntil(), e.getTerms(), e.getRequestedDeliveryDate(), lines, fees),
+                e.getRevision(), new Quote.Offer(e.getValidUntil(), e.getTerms(), e.getRequestedDeliveryDate(), lines, fees,
+                        e.getPlannedDeliveryBatches(), e.getDeliveryProvinceCode(), e.getDeliveryProvinceName()),
                 e.getSentAt(), e.getSentBy(), e.getRespondedAt(), e.getRespondedBy(), e.getCustomerFeedback(),
                 e.getCancellationReason(), e.getConvertedOrderId(), e.getConvertedAt(), e.isPriceReviewPending(),
                 e.getSalesOwnerId());

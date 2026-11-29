@@ -62,7 +62,8 @@ final class QuoteWebMapper {
                         q.priceReview().decidedByName(), q.priceReview().reason(),
                         checkLines(q.priceReview().lines())),
                 q.priceCheck() == null ? null : new QuoteResponse.PriceCheck(q.priceCheck().thresholdPercent(),
-                        q.priceCheck().needsApproval(), checkLines(q.priceCheck().lines())));
+                        q.priceCheck().needsApproval(), checkLines(q.priceCheck().lines())),
+                q.plannedDeliveryBatches(), q.deliveryProvinceCode(), q.deliveryProvinceName());
     }
 
     private static List<QuoteResponse.PriceCheckLine> checkLines(List<Quotes.PriceCheckLine> lines) {

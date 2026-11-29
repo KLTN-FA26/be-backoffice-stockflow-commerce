@@ -205,6 +205,13 @@ class QuoteDocument {
         list.add(q.requestedDeliveryDate() == null ? t.getString("quote.pdf.term.delivery")
                 : t.getString("quote.pdf.term.deliveryOn").formatted(
                 DocumentFormats.date(q.requestedDeliveryDate())));
+        // QF: the delivery plan the shipping fee was priced for, when Sales gave one - an expectation, as worded.
+        if (q.plannedDeliveryBatches() != null) {
+            list.add(t.getString("quote.pdf.term.deliveryBatches").formatted(q.plannedDeliveryBatches()));
+        }
+        if (q.deliveryProvinceName() != null) {
+            list.add(t.getString("quote.pdf.term.deliveryProvince").formatted(q.deliveryProvinceName()));
+        }
         if (terms.quantityTolerancePercent() > 0) {
             list.add(t.getString("quote.pdf.term.tolerance").formatted(terms.quantityTolerancePercent()));
         }

@@ -23,6 +23,9 @@ import java.util.UUID;
  *                      {@link Transition#changedByName}), and before it is sent
  * @param respondedByName who answered it (accepted or asked for changes), by name; null on the customer's copy, and
  *                      before an answer
+ * @param plannedDeliveryBatches QF: in how many deliveries the goods are expected to go; for the customer, as the offer
+ *                      was last sent (null for one sent before the plan existed); null when unset
+ * @param deliveryProvinceCode QF: the province the goods are expected to go to, with its name; null when unset
  */
 public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String status, int revision,
                             Instant validUntil, String terms,
@@ -35,7 +38,8 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
                             Order convertedOrder, Instant convertedAt, List<Transition> history, Instant createdAt,
                             String createdBy, long version, String customerName, String customerCode,
                             String sentByName, String respondedByName, boolean priceReviewPending,
-                            PriceReview priceReview, PriceCheck priceCheck) {
+                            PriceReview priceReview, PriceCheck priceCheck, Integer plannedDeliveryBatches,
+                            String deliveryProvinceCode, String deliveryProvinceName) {
 
     /**
      * A line: cartons of the customer's own SKU, priced per piece (kltn-docs 14 BR-08). Ordered by the carton, shown

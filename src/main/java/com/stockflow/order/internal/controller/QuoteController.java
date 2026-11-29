@@ -89,7 +89,8 @@ class QuoteController {
                                              @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.create(user, new Quotes.Create(request.requestId(),
                 request.customerId(), new Quotes.Draft(request.validUntil(), request.terms(), QuoteWebMapper.lines(request.lines()),
-                request.requestedDeliveryDate(), QuoteWebMapper.fees(request.fees()))))));
+                request.requestedDeliveryDate(), QuoteWebMapper.fees(request.fees()), request.plannedDeliveryBatches(),
+                request.deliveryProvinceCode(), request.deliveryProvinceName())))));
     }
 
     @GetMapping
@@ -174,13 +175,15 @@ class QuoteController {
     }
 
     @PutMapping("/{quoteId}")
-    @Operation(summary = "Replace the offer of a DRAFT quote, requested delivery date included (omitted clears it)")
+    @Operation(summary = "Replace the offer of a DRAFT quote, requested delivery date and delivery plan included "
+            + "(omitted clears them)")
     @RequiresPermission(resource = OrderResources.QUOTES, action = Action.UPDATE)
     public ApiResponse<QuoteResponse> edit(@PathVariable UUID quoteId, @Valid @RequestBody QuoteRequests.Edit request,
                                            @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.edit(user, quoteId, request.version(),
                 new Quotes.Draft(request.validUntil(), request.terms(), QuoteWebMapper.lines(request.lines()), request.requestedDeliveryDate(),
-                        QuoteWebMapper.fees(request.fees())))));
+                        QuoteWebMapper.fees(request.fees()), request.plannedDeliveryBatches(),
+                        request.deliveryProvinceCode(), request.deliveryProvinceName()))));
     }
 
     @PostMapping("/{quoteId}/sending")
