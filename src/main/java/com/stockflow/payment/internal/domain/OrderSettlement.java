@@ -232,12 +232,17 @@ public final class OrderSettlement {
      * The order was cancelled (15 §4.6 step 18, BR-15): its installments not paid in full are cancelled, the money
      * collected on them pays {@code fee} first, the rest is refundable, a shortfall is owed on a fee item due today.
      *
+     * <p>The address change surcharge's item is settled as a row of the plan here, not as a fee item
+     * (HOP-DONG-API-2 §C3.1): unpaid, it is cancelled; what was paid on it is collected - it pays the agreed fee first
+     * and the rest is refundable - and a PAID one stays PAID with its money there. A cancellation always precedes the
+     * first label, so no trip to the new address was made. A cancellation fee item is still never cancelled.</p>
+     *
      * @param ofOrder the order's installments, locked by the caller; at least one
      */
     public static Outcome cancel(List<Installment> ofOrder, Fee fee, UUID by, Instant at, LocalDate day) {
         Installment first = contractRow(ofOrder);
         Fee terms = fee == null ? Fee.none() : fee;
-        BigDecimal collected = collected(ofOrder);
+        BigDecimal collected = collectedOnCancellation(ofOrder);
         List<Installment> changed = new ArrayList<>();
         for (Installment installment : ofOrder) {
             if (installment.cancel(at)) {
@@ -648,7 +653,7 @@ public final class OrderSettlement {
                 case AFTER_DELIVERY -> 0;
                 case BEFORE_DELIVERY -> 1;
                 case ON_SIGNING -> 2;
-                case CANCELLATION_FEE, FAILED_TRIP_FEE -> 3;
+                case CANCELLATION_FEE, FAILED_TRIP_FEE, ADDRESS_CHANGE_FEE -> 3;
             })
             .thenComparing(Installment::seq, Comparator.reverseOrder());
 
@@ -685,13 +690,8 @@ public final class OrderSettlement {
         BigDecimal owed = fee.subtract(covered);
         Installment feeItem = null;
         if (owed.add(carried).signum() > 0) {
-            int seq = ofOrder.stream().filter(Installment::isFeeItem).mapToInt(Installment::seq)
-                    .max().orElse(Installment.FIRST_FEE_SEQ - 1) + 1;
-            if (seq > Installment.LAST_FEE_SEQ) {
-                throw new IllegalStateException("Contract %s has no room for another fee item"
-                        .formatted(first.contractNumber()));
-            }
-            feeItem = Installment.openFee(first, seq, feeItemName, owed.add(carried), at, day);
+            feeItem = Installment.openFee(first, Installment.nextFeeSeq(ofOrder), feeItemName, owed.add(carried), at,
+                    day);
         }
         BigDecimal reduced = reductions.stream().map(Reduction::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
         OrderSettlement settlement = new OrderSettlement(Identifiers.newId(), first.orderId(), first.contractId(),
@@ -701,9 +701,23 @@ public final class OrderSettlement {
         return new Outcome(settlement, changed, feeItem);
     }
 
-    /** 15 BR-14: what the order's plan installments were paid - a fee item's money is the fee's, never refunded. */
+    /**
+     * 15 BR-14: what the order's plan installments were paid - a fee item's money is the fee's, never refunded. The
+     * address change surcharge's too: every settlement but a whole cancellation leaves that item owed and its money
+     * its own ({@code payment.check_order_settlement} says the same).
+     */
     private static BigDecimal collected(List<Installment> ofOrder) {
         return ofOrder.stream().filter(i -> !i.isFeeItem()).map(Installment::paidAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    /**
+     * What a whole cancellation counts as collected: {@link #collected} and what was paid on the address change
+     * surcharge, which the cancellation settles as a row of the plan ({@link InstallmentMilestone#followsCancellation},
+     * HOP-DONG-API-2 §C3.1).
+     */
+    private static BigDecimal collectedOnCancellation(List<Installment> ofOrder) {
+        return ofOrder.stream().filter(i -> i.milestone().followsCancellation()).map(Installment::paidAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 

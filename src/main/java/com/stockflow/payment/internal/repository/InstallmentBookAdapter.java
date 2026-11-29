@@ -128,7 +128,8 @@ class InstallmentBookAdapter implements InstallmentBook, InstallmentSearch {
         return decimal(entityManager.createNativeQuery("""
                         SELECT COALESCE(SUM(amount - reduced_amount - paid_amount), 0) FROM payment.installment
                          WHERE customer_id = :customer
-                           AND milestone IN ('AFTER_DELIVERY', 'CANCELLATION_FEE', 'FAILED_TRIP_FEE')
+                           AND milestone IN ('AFTER_DELIVERY', 'CANCELLATION_FEE', 'FAILED_TRIP_FEE',
+                                             'ADDRESS_CHANGE_FEE')
                            AND status NOT IN ('PAID', 'CANCELLED')""")
                 .setParameter("customer", customerId)
                 .getSingleResult());
@@ -159,7 +160,8 @@ class InstallmentBookAdapter implements InstallmentBook, InstallmentSearch {
         List<Object[]> rows = entityManager.createNativeQuery("""
                         SELECT customer_id,
                                COALESCE(SUM(amount - reduced_amount - paid_amount) FILTER (WHERE milestone IN
-                                   ('AFTER_DELIVERY', 'CANCELLATION_FEE', 'FAILED_TRIP_FEE')), 0),
+                                   ('AFTER_DELIVERY', 'CANCELLATION_FEE', 'FAILED_TRIP_FEE',
+                                    'ADDRESS_CHANGE_FEE')), 0),
                                COALESCE(SUM(amount - reduced_amount - paid_amount) FILTER (WHERE due_date < :today), 0),
                                MIN(due_date) FILTER (WHERE due_date < :today)
                           FROM payment.installment

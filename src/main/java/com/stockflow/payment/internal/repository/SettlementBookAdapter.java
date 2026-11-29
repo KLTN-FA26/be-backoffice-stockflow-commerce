@@ -273,7 +273,8 @@ class SettlementBookAdapter implements SettlementBook, RefundSearch {
                                COALESCE((SELECT SUM(i.amount - i.reduced_amount - i.paid_amount)
                                            FROM payment.installment i
                                           WHERE i.order_id = s.order_id
-                                            AND i.milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE')
+                                            AND i.milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE',
+                                                                'ADDRESS_CHANGE_FEE')
                                             AND i.status NOT IN ('PAID', 'CANCELLED')), 0) AS fee_owed
                           FROM payment.order_settlement s
                          WHERE (CAST(:customer AS UUID) IS NULL OR s.customer_id = :customer)%s
