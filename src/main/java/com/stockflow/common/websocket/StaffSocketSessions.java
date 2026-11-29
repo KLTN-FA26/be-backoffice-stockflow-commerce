@@ -145,24 +145,48 @@ public class StaffSocketSessions implements WebSocketHandlerDecoratorFactory, Di
     }
 
     /**
-     * A SUBSCRIBE arrived and is about to be judged: kept from now on, until {@link #unsubscribed} (an UNSUBSCRIBE, or
-     * the SUBSCRIBE refused) or the socket closes. Called before the judgement, never after (see the class javadoc).
-     * Nothing is kept for a socket that is gone.
+     * A SUBSCRIBE arrived and is about to be judged: kept from now on, until the SUBSCRIBE is refused
+     * ({@link #refused}) or the socket closes. Called before the judgement, never after (see the class javadoc).
+     *
+     * <p>What is kept here must hold every subscription the broker holds, or a recheck misses one (review finding
+     * N-1). It is kept as a superset, which needs no agreement on order with the broker - the broker handles one
+     * socket's frames on a pool of threads and may apply them in another order than they were checked here:</p>
+     * <ul>
+     *   <li>an entry is added before the broker can have the subscription, and removed only when the broker cannot
+     *       have it - the SUBSCRIBE refused before it was passed on, or the socket gone with all of it;</li>
+     *   <li>an UNSUBSCRIBE removes nothing here: it might reach the broker before the SUBSCRIBE it ends. A subscription
+     *       the client ended is still judged at a recheck, and at worst closes a socket that no longer needed it - the
+     *       client reconnects;</li>
+     *   <li>an id is used once per socket: the broker keeps the <i>first</i> subscription under an id
+     *       ({@code putIfAbsent}), and a second SUBSCRIBE reusing it - STOMP 1.2 wants ids unique per connection, and
+     *       stomp.js never reuses one - is refused, so an entry here is never replaced by another destination;</li>
+     *   <li>no id, no destination, no principal, a socket that is gone: refused.</li>
+     * </ul>
+     *
+     * @return whether it is kept and may be judged; false - refuse the SUBSCRIBE
      */
-    public void subscribing(String sessionId, String subscriptionId, String destination, Principal principal) {
+    public boolean subscribing(String sessionId, String subscriptionId, String destination, Principal principal) {
         if (sessionId == null || subscriptionId == null || destination == null || principal == null) {
-            return;
+            return false;
         }
         synchronized (lock) {
-            if (open.containsKey(sessionId)) {
-                subscriptionsOf.computeIfAbsent(sessionId, any -> new LinkedHashMap<>()).put(subscriptionId,
-                        new Subscription(sessionId, subscriptionId, destination, principal));
+            if (!open.containsKey(sessionId)) {
+                return false;
             }
+            Map<String, Subscription> theirs = subscriptionsOf.computeIfAbsent(sessionId, any -> new LinkedHashMap<>());
+            if (theirs.containsKey(subscriptionId)) {
+                return false;
+            }
+            theirs.put(subscriptionId, new Subscription(sessionId, subscriptionId, destination, principal));
+            return true;
         }
     }
 
-    /** The subscription ended (UNSUBSCRIBE) or was refused. */
-    public void unsubscribed(String sessionId, String subscriptionId) {
+    /**
+     * The SUBSCRIBE kept by {@link #subscribing} was refused before it was passed on to the broker: the broker never
+     * holds it. Not for an UNSUBSCRIBE (see {@link #subscribing}).
+     */
+    public void refused(String sessionId, String subscriptionId) {
         if (sessionId == null || subscriptionId == null) {
             return;
         }
@@ -179,11 +203,16 @@ public class StaffSocketSessions implements WebSocketHandlerDecoratorFactory, Di
 
     /** The live subscriptions whose destination {@code destinations} accepts, of every open socket. */
     public List<Subscription> subscriptions(Predicate<String> destinations) {
+        return subscriptionsWhere(subscription -> destinations.test(subscription.destination()));
+    }
+
+    /** The live subscriptions {@code wanted} accepts, of every open socket. */
+    public List<Subscription> subscriptionsWhere(Predicate<Subscription> wanted) {
         List<Subscription> found = new ArrayList<>();
         synchronized (lock) {
             for (Map<String, Subscription> theirs : subscriptionsOf.values()) {
                 for (Subscription subscription : theirs.values()) {
-                    if (destinations.test(subscription.destination())) {
+                    if (wanted.test(subscription)) {
                         found.add(subscription);
                     }
                 }
