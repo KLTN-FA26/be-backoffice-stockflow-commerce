@@ -263,7 +263,10 @@ class SalesContractDocument {
         clauses.point("quality.design");
     }
 
-    /** Clause 4: where the goods go, the delivery schedule as a table, the handover record of each delivery. */
+    /**
+     * Clause 4: where the goods go, the delivery schedule as a table, the handover record of each delivery, what the
+     * shipping fee covers and how a change or a late collection is agreed.
+     */
     private void delivery(Clauses clauses, Facts facts) {
         ResourceBundle t = clauses.t;
         SalesContracts.ContractView c = facts.contract();
@@ -300,6 +303,14 @@ class SalesContractDocument {
         clauses.point("delivery.record");
         clauses.point("delivery.check");
         clauses.point("delivery.risk");
+        // CT1 (QUYET-DINH C1, C2): what the shipping fee covers - only said of a fee the order has - and that a change
+        // of place, schedule or batches costing more, or goods kept past their window, are agreed in an appendix.
+        // Template text: it does not make a contract non-standard (ContractAgreement.deviates is not touched).
+        if (facts.order().fees().stream().anyMatch(fee -> fee.kind() == com.stockflow.order.api.FeeKind.SHIPPING_FEE)) {
+            clauses.point("delivery.freight");
+        }
+        clauses.point("delivery.changes");
+        clauses.point("delivery.storage");
     }
 
     /**

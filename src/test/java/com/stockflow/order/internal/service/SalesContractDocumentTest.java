@@ -53,12 +53,23 @@ class SalesContractDocumentTest {
     private static SalesContractDocument.Facts facts(BigDecimal total, String status, boolean issued,
                                                      Integer returnWindowDays, SalesContracts.Party buyer,
                                                      List<SalesContracts.InstallmentView> plan) {
+        return facts(total, status, issued, returnWindowDays, buyer, plan, false);
+    }
+
+    /** {@code shippingFee}: the order has a SHIPPING_FEE line beside its plate fee (CT1's freight point). */
+    private static SalesContractDocument.Facts facts(BigDecimal total, String status, boolean issued,
+                                                     Integer returnWindowDays, SalesContracts.Party buyer,
+                                                     List<SalesContracts.InstallmentView> plan, boolean shippingFee) {
         OrderLine cups = Order.line(UUID.randomUUID(), new Sku("LY12-ACME-01"), 1000, Money.vnd(2_000), null)
                 .withCartons(UUID.randomUUID(), 20, 50).withTax(BigDecimal.TEN);
         Order order = Order.draft(OrderNumber.of(LocalDate.of(2026, 11, 9), 1), UUID.randomUUID(), UUID.randomUUID(),
                 List.of(cups), Instant.now());
-        order.attachFees(List.of(OrderFee.of(UUID.randomUUID(), FeeKind.PLATE_FEE, new Sku("LY12-ACME-01"),
-                Money.vnd(500_000), BigDecimal.TEN)));
+        List<OrderFee> fees = new java.util.ArrayList<>(List.of(OrderFee.of(UUID.randomUUID(), FeeKind.PLATE_FEE,
+                new Sku("LY12-ACME-01"), Money.vnd(500_000), BigDecimal.TEN)));
+        if (shippingFee) {
+            fees.add(OrderFee.of(UUID.randomUUID(), FeeKind.SHIPPING_FEE, null, Money.vnd(300_000), BigDecimal.TEN));
+        }
+        order.attachFees(fees);
         SalesContracts.ContractView view = new SalesContracts.ContractView(UUID.randomUUID(), "HD-20261109-000001-1",
                 order.id().value(), order.orderNumber().value(), status, SalesDocumentSamples.SELLER, buyer, 2,
                 new SalesContracts.Totals(new BigDecimal("2500000"), new BigDecimal("250000"), total, "VND"),
@@ -302,5 +313,35 @@ class SalesContractDocumentTest {
                 "Tổng giá trị Hợp đồng bằng chữ: Hai trăm bốn mươi chín triệu ba trăm tám mươi bốn nghìn đồng.");
         int pages = SalesDocumentSamples.pages(pdf);
         assertThat(text).contains("Trang " + pages + "/" + pages);
+    }
+
+    @Test
+    @DisplayName("CT1: after the risk point, the freight point - only with a shipping fee - then the changes and the "
+            + "storage points; no clause outside ĐIỀU 4 is renumbered")
+    void theDeliveryClauseSaysWhatTheShippingFeeCoversAndHowChangesAreAgreed() throws IOException {
+        String freight = "Phí vận chuyển nêu tại hợp đồng là trọn gói";
+        String changes = "Bên B yêu cầu đổi địa điểm, lịch giao hoặc số đợt giao";
+        String storage = "Bên A giữ hàng miễn phí đến hết cửa sổ giao của từng đợt";
+        String withFee = SalesDocumentSamples.text(document.render(facts(new BigDecimal("2750000"), "SENT", true, 14,
+                SalesDocumentSamples.BUYER, PAID_BEFORE, true))).replaceAll("\\s+", " ");
+        int risk = riskPoint(withFee);
+        assertThat(withFee).containsSubsequence("ĐIỀU 4. GIAO NHẬN HÀNG HÓA", "4." + risk + ". Quyền sở hữu",
+                "4." + (risk + 1) + ". " + freight, "4." + (risk + 2) + ". " + changes,
+                "4." + (risk + 3) + ". " + storage, "ĐIỀU 5. THANH TOÁN");
+
+        String without = SalesDocumentSamples.text(document.render(facts())).replaceAll("\\s+", " ");
+        assertThat(riskPoint(without)).as("the points before it do not move").isEqualTo(risk);
+        assertThat(without).doesNotContain(freight)
+                .containsSubsequence("4." + risk + ". Quyền sở hữu", "4." + (risk + 1) + ". " + changes,
+                        "4." + (risk + 2) + ". " + storage, "ĐIỀU 5. THANH TOÁN", "ĐIỀU 6.", "ĐIỀU 7.",
+                        "ĐIỀU 8.", "ĐIỀU 9.", "ĐIỀU 10.", "ĐIỀU 11.", "ĐIỀU 12.");
+    }
+
+    /** The number of clause 4's risk point, the last point before CT1's. */
+    private static int riskPoint(String text) {
+        java.util.regex.Matcher risk = java.util.regex.Pattern.compile("4\\.(\\d+)\\. Quyền sở hữu và rủi ro")
+                .matcher(text);
+        assertThat(risk.find()).as("clause 4 says when the risk passes").isTrue();
+        return Integer.parseInt(risk.group(1));
     }
 }

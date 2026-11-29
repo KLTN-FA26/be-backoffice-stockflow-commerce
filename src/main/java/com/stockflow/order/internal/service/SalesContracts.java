@@ -241,6 +241,13 @@ public interface SalesContracts {
                          String verificationCode) { }
 
     /**
+     * CT2 (QUYET-DINH C1): a draft's schedule has {@code scheduledBatches} batches where its quote planned
+     * {@code plannedDeliveryBatches}. A warning only: the agreement with the customer decides.
+     */
+    record ScheduleWarning(int plannedDeliveryBatches, int scheduledBatches) {
+    }
+
+    /**
      * @param creditWarning    what the plan's part paid after delivery would ask of the customer's credit, when it does
      *                         not fit (15 BR-10, BR-11): shown on a DRAFT contract - read, drawn up or edited - so Sales
      *                         decide before sending, as 14 §4.3 step 13 has it (change the plan, or send it to wait for
@@ -275,6 +282,11 @@ public interface SalesContracts {
      *                         exists
      * @param companySignature the evidence of the company's signature - likewise
      * @param verificationCode the code a third party checks the signed contract with - likewise
+     * @param plannedDeliveryBatches CT2: the deliveries the order's quote planned (QF), what the schedule is drawn up
+     *                         from; null for an order without a quote or a quote without the plan
+     * @param scheduleWarning  CT2 (QUYET-DINH C1): the schedule of a DRAFT has another number of batches than the quote
+     *                         planned - Sales is warned, never stopped, and the cartons are never split for them; null
+     *                         when they agree or there is no plan, once the contract is sent, and on the customer's copy
      */
     record ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status, Party seller,
                         Party buyer, int freeSampleRounds, Totals totals, List<BatchView> deliverySchedule,
@@ -288,7 +300,33 @@ public interface SalesContracts {
                         BuyerSigner buyerSigner, StandardTermsView standardTerms, boolean nonStandardTerms,
                         String termsReview, TermsReviewView termsReviewDetail, Instant customerSignedAt,
                         boolean canSign, boolean canRequestChanges, CustomerSignatureView customerSignature,
-                        CompanySignatureView companySignature, String verificationCode) {
+                        CompanySignatureView companySignature, String verificationCode,
+                        Integer plannedDeliveryBatches, ScheduleWarning scheduleWarning) {
+
+        /** Without the quote's delivery plan (CT2): a view drawn for a paper, or a test. */
+        public ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status,
+                            Party seller, Party buyer, int freeSampleRounds, Totals totals,
+                            List<BatchView> deliverySchedule, List<InstallmentView> paymentPlan, Instant sentAt,
+                            UUID sentBy, LocalDate signedOn, String signedFileName, Instant signedAt, UUID signedBy,
+                            Instant cancelledAt, UUID cancelledBy, String cancellationReason, Instant completedAt,
+                            long version, CreditWarning creditWarning, Integer returnWindowDays,
+                            boolean appendixAvailable, String creditReview, CreditReviewView latestCreditReview,
+                            int revision, LocalDate signBy, boolean overdueToSign, String specialTerms,
+                            Integer penaltyPercent, Integer quantityTolerancePercent, Integer warrantyMonths,
+                            SellerSigner sellerSigner, BuyerSigner buyerSigner, StandardTermsView standardTerms,
+                            boolean nonStandardTerms, String termsReview, TermsReviewView termsReviewDetail,
+                            Instant customerSignedAt, boolean canSign, boolean canRequestChanges,
+                            CustomerSignatureView customerSignature, CompanySignatureView companySignature,
+                            String verificationCode) {
+            this(id, contractNumber, orderId, orderNumber, status, seller, buyer, freeSampleRounds, totals,
+                    deliverySchedule, paymentPlan, sentAt, sentBy, signedOn, signedFileName, signedAt, signedBy,
+                    cancelledAt, cancelledBy, cancellationReason, completedAt, version, creditWarning,
+                    returnWindowDays, appendixAvailable, creditReview, latestCreditReview, revision, signBy,
+                    overdueToSign, specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths,
+                    sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
+                    customerSignedAt, canSign, canRequestChanges, customerSignature, companySignature,
+                    verificationCode, null, null);
+        }
 
         /** The same contract with the evidence of its signatures filled in: the signing steps know it only after the state changed. */
         public ContractView withSignatures(CustomerSignatureView customer, CompanySignatureView company, String code) {
@@ -299,7 +337,8 @@ public interface SalesContracts {
                     returnWindowDays, appendixAvailable, creditReview, latestCreditReview, revision, signBy,
                     overdueToSign, specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths,
                     sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
-                    customerSignedAt, canSign, canRequestChanges, customer, company, code);
+                    customerSignedAt, canSign, canRequestChanges, customer, company, code, plannedDeliveryBatches,
+                    scheduleWarning);
         }
 
         /** Before the contract's content and signing were looked at: a view drawn for a paper, or a test. */

@@ -127,6 +127,9 @@ class SalesContractService implements SalesContracts {
     /** Days from sending to the day the customer should have signed by (contract e-signing plan). */
     private final int signDays;
 
+    /** CT2: the delivery plan of the quote the order was converted from. */
+    private final com.stockflow.order.internal.repository.QuoteSearch quoteSearch;
+
     SalesContractService(OrderRepository orders, SalesContractRepository contracts, CustomerService customers,
                          CustomerLegalProfiles legalProfiles, CustomerPaymentSchedules paymentSchedules,
                          PaymentService payments, CreditChecks creditChecks, FileTransfers files, StagedUploads staged,
@@ -144,12 +147,14 @@ class SalesContractService implements SalesContracts {
                          ContractEvidence evidence,
                          com.stockflow.order.internal.service.signing.ContractSignOtps otps,
                          @org.springframework.beans.factory.annotation.Value("${stockflow.order.contract.sign-days:7}")
-                         int signDays) {
+                         int signDays,
+                         com.stockflow.order.internal.repository.QuoteSearch quoteSearch) {
         if (signDays < 1 || signDays > SalesContract.MAX_SIGN_DAYS_AHEAD) {
             throw new IllegalArgumentException("stockflow.order.contract.sign-days must be 1 to "
                     + SalesContract.MAX_SIGN_DAYS_AHEAD);
         }
         this.revisions = revisions;
+        this.quoteSearch = quoteSearch;
         this.contractList = contractList;
         this.identity = identity;
         this.evidence = evidence;
@@ -1023,7 +1028,7 @@ class SalesContractService implements SalesContracts {
      * credit position. A draft that came back after the customer asked for changes reads as CHANGES_REQUESTED, as a
      * quote does: Sales' work in progress is not theirs yet, so its schedule, plan and special terms are not shown.
      */
-    private static ContractView portalCopy(ContractView full, SalesContract contract) {
+    static ContractView portalCopy(ContractView full, SalesContract contract) {
         boolean reopened = contract.status() == SalesContractStatus.DRAFT;
         return new ContractView(full.id(), full.contractNumber(), full.orderId(), full.orderNumber(),
                 reopened ? "CHANGES_REQUESTED" : full.status(), full.seller(), full.buyer(), full.freeSampleRounds(),
@@ -1036,7 +1041,9 @@ class SalesContractService implements SalesContracts {
                 reopened ? null : full.sellerSigner(), reopened ? null : full.buyerSigner(), null, false, "NONE", null,
                 full.customerSignedAt(), full.canSign(), full.canRequestChanges(),
                 portalCustomerSignature(full.customerSignature()), portalCompanySignature(full.companySignature()),
-                inForce(contract) ? full.verificationCode() : null);
+                inForce(contract) ? full.verificationCode() : null,
+                // CT2: the customer reads the plan they were quoted, never the warning Sales gets.
+                full.plannedDeliveryBatches(), null);
     }
 
     /** Signed by both sides: the code printed on the certificate page is the customer's to have only then. */
@@ -1380,6 +1387,7 @@ class SalesContractService implements SalesContracts {
         boolean overdue = contract.overdueToSign(today());
         ContractAgreement agreement = contract.agreement();
         SignatureView signature = evidence.view(contract.id(), contract.revision(), true);
+        Integer planned = quoteSearch.plannedDeliveryBatchesOf(order.id().value()).orElse(null);
         return new ContractView(contract.id(), contract.contractNumber(), contract.orderId(),
                 order.orderNumber().value(), contract.status().name(), party(contract.seller()),
                 party(contract.buyer()), contract.freeSampleRounds(), new Totals(order.netTotal().amount(),
@@ -1403,7 +1411,19 @@ class SalesContractService implements SalesContracts {
                         contract.termsReviewedBy(), contract.termsReviewedAt()),
                 contract.customerSignedAt(), contract.status() == SalesContractStatus.SENT && !overdue,
                 contract.status() == SalesContractStatus.SENT, signature.customer(), signature.company(),
-                signature.verificationCode());
+                signature.verificationCode(), planned,
+                scheduleWarning(contract.status(), planned, contract.schedule().size()));
+    }
+
+    /**
+     * CT2 (QUYET-DINH C1): a DRAFT whose schedule has another number of batches than its quote planned warns Sales - at
+     * drafting, at each edit and at the send's answer - and nothing more: the cartons are not split and the send is not
+     * refused, since how the goods are divided is agreed with the customer. Once sent, the schedule is the customer's
+     * to sign or answer, and the warning has nothing left to change.
+     */
+    static ScheduleWarning scheduleWarning(SalesContractStatus status, Integer planned, int scheduled) {
+        return status == SalesContractStatus.DRAFT && planned != null && planned != scheduled
+                ? new ScheduleWarning(planned, scheduled) : null;
     }
 
     private static CreditReviewView creditReviewView(ContractCreditReviews.Review review) {
