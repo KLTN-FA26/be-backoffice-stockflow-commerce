@@ -85,10 +85,11 @@ public class ChatViews {
     }
 
     /**
-     * The row the staff queue's realtime topic carries: one payload for every staff member, so it is no one's view. Its
+     * The row pushed to the user queues of the people who read the conversation as theirs (the agent, the working owner,
+     * the cover in force: {@link ChatAccess#rowRecipients}): one payload for all of them, so it is no one's view. Its
      * {@code nextStatuses} are the agent in charge's (what they always were for an assigned conversation), and the
-     * caller's own {@code canReply}, {@code canClaim}, {@code canAssign} are left null - a client reads them from its
-     * own GET.
+     * reader's own {@code canReply}, {@code canClaim}, {@code canAssign} are left null - a client reads them from its
+     * own GET. Never published on the staff queue topic, which every staff member follows (role screens §C-C).
      */
     public ChatConversationView staffBroadcastRow(Conversation c) {
         UUID inCharge = c.assignedAgentId() == null ? new UUID(0L, 0L) : c.assignedAgentId();
