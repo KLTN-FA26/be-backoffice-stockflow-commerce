@@ -114,6 +114,12 @@ public interface QuoteSearch {
     java.util.Optional<UUID> quoteConvertedInto(UUID orderId);
 
     /**
+     * CT2: the deliveries planned by the quote an order was converted from (QF); empty for an order no quote became and
+     * for a quote without the plan. The plan as the quote holds it - accepted, so as last sent.
+     */
+    java.util.Optional<Integer> plannedDeliveryBatchesOf(UUID orderId);
+
+    /**
      * A quote by the request id it was created under; {@code sentAt} is when it was first sent, null before;
      * {@code status} its {@code QuoteStatus} name.
      */

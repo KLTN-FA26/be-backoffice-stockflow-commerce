@@ -83,7 +83,12 @@ public record CustomerOrderDetailResponse(
         UUID sourceQuoteId,
 
         @Schema(example = "QT-20261109-0007", description = "R5-7: that quote's number; set where sourceQuoteId is")
-        String sourceQuoteNumber
+        String sourceQuoteNumber,
+
+        @Schema(description = "HOP-DONG-API-2 AC: when the delivery address last changed after the contract was signed, "
+                + "with the customer's consent - the change the contract's appendix states "
+                + "(GET /orders/me/{orderId}/contract/appendix); null when it never did")
+        Instant shippingAddressChangedAt
 ) {
 
     @Schema(name = "CustomerOrderFee")

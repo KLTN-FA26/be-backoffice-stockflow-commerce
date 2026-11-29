@@ -213,4 +213,26 @@ class FeeAllocationTest {
         assertThat(firstAfter).isEqualByComparingTo("23334");
         assertThat(firstAfter.add(thirdAfter)).isEqualByComparingTo(kept);
     }
+
+    @Test
+    @DisplayName("HOP-DONG-API-2 C3.2: a surcharge rides whole on the first invoice; carried, nothing; on a reversed "
+            + "original, whole again")
+    void anAddressChangeSurchargeOnce() {
+        BigDecimal owed = new BigDecimal("1500000");
+        assertThat(FeeAllocation.addressChangeShare(owed, Invoiced.NOTHING)).as("nothing invoiced")
+                .isEqualByComparingTo("1500000");
+        Invoiced carried = new Invoiced(100, BigDecimal.ZERO, Set.of(), BigDecimal.ZERO, owed);
+        assertThat(FeeAllocation.addressChangeShare(owed, carried)).as("carried by an original in force")
+                .isEqualByComparingTo("0");
+        // An original reversed after carrying it stops counting (invoicedOfOrder): what it carried is owed again.
+        Invoiced afterReversal = new Invoiced(0, BigDecimal.ZERO, Set.of(), BigDecimal.ZERO, BigDecimal.ZERO);
+        assertThat(FeeAllocation.addressChangeShare(owed, afterReversal)).isEqualByComparingTo("1500000");
+        // A second change after the first was invoiced: only the new one.
+        Invoiced first = new Invoiced(100, BigDecimal.ZERO, Set.of(), BigDecimal.ZERO, new BigDecimal("1000000"));
+        assertThat(FeeAllocation.addressChangeShare(owed, first)).isEqualByComparingTo("500000");
+        assertThat(FeeAllocation.addressChangeShare(BigDecimal.ZERO, Invoiced.NOTHING)).isEqualByComparingTo("0");
+        assertThat(FeeAllocation.addressChangeShare(null, Invoiced.NOTHING)).isEqualByComparingTo("0");
+        assertThat(new Invoiced(1, null, null, null).addressChangeFee()).as("the short form carries none")
+                .isEqualByComparingTo("0");
+    }
 }

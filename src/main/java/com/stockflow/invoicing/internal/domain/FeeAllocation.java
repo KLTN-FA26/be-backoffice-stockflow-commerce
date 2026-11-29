@@ -32,6 +32,12 @@ import java.util.Set;
  * of the pieces the order then meant to deliver: no delivery is left to take the rest of the fee. The closing step
  * puts that rest on an invoice of its own ({@link #shippingRest}); while a delivery is still to be invoiced - in
  * transit, or delivered and not yet drawn up - that delivery takes it as above, and the closing step draws nothing.</p>
+ *
+ * <p><b>An address-change surcharge goes on the first invoice drawn up after it</b> (HOP-DONG-API-2 §C3.2), whole, as a
+ * plate fee does: it is the one-off price of the change, not of each delivery, so it is not shared. Counted by amount,
+ * as the shipping fee is ({@link #addressChangeShare}): what the order's surcharges come to, less what its invoices in
+ * force already carry. A change always precedes the first label, so that is the order's first original; an invoice
+ * reversed after carrying it stops counting and leaves it to the next one.</p>
  */
 public final class FeeAllocation {
 
@@ -42,15 +48,24 @@ public final class FeeAllocation {
      * @param shippingFee   the shipping fee on their fee lines, before tax
      * @param plateFeeSkus  the SKUs whose plate fee is on one of them
      * @param goodsValue    what their goods lines come to before tax (WF-05 Q-19: the fee is shared by value)
+     * @param addressChangeFee the address-change surcharges on their fee lines, before tax (§C3.2)
      */
-    public record Invoiced(long units, BigDecimal shippingFee, Set<String> plateFeeSkus, BigDecimal goodsValue) {
+    public record Invoiced(long units, BigDecimal shippingFee, Set<String> plateFeeSkus, BigDecimal goodsValue,
+                           BigDecimal addressChangeFee) {
 
-        public static final Invoiced NOTHING = new Invoiced(0, BigDecimal.ZERO, Set.of(), BigDecimal.ZERO);
+        public static final Invoiced NOTHING = new Invoiced(0, BigDecimal.ZERO, Set.of(), BigDecimal.ZERO,
+                BigDecimal.ZERO);
 
         public Invoiced {
             shippingFee = shippingFee == null ? BigDecimal.ZERO : shippingFee;
             plateFeeSkus = plateFeeSkus == null ? Set.of() : Set.copyOf(plateFeeSkus);
             goodsValue = goodsValue == null ? BigDecimal.ZERO : goodsValue;
+            addressChangeFee = addressChangeFee == null ? BigDecimal.ZERO : addressChangeFee;
+        }
+
+        /** Without address-change surcharges. */
+        public Invoiced(long units, BigDecimal shippingFee, Set<String> plateFeeSkus, BigDecimal goodsValue) {
+            this(units, shippingFee, plateFeeSkus, goodsValue, BigDecimal.ZERO);
         }
 
         /** Without the goods' value: shares are then measured in pieces only. */
@@ -87,6 +102,18 @@ public final class FeeAllocation {
         }
         BigDecimal waivedNet = net.multiply(waivedGross).divide(feeGross, 0, RoundingMode.HALF_UP);
         return net.subtract(waivedNet).max(BigDecimal.ZERO);
+    }
+
+    /**
+     * What of the order's address-change surcharges this invoice carries, before tax, in whole dong (§C3.2): all of
+     * {@code owed} - the surcharges' sum - less what the order's invoices in force already carry; 0 when they carry it
+     * all. Whole, never shared: the first invoice drawn up carries it, as {@link #carriesPlateFee} does a plate fee.
+     */
+    public static BigDecimal addressChangeShare(BigDecimal owed, Invoiced invoiced) {
+        if (owed == null || owed.signum() <= 0) {
+            return BigDecimal.ZERO;
+        }
+        return owed.setScale(0, RoundingMode.HALF_UP).subtract(invoiced.addressChangeFee()).max(BigDecimal.ZERO);
     }
 
     /** Whether this invoice carries the plate fee of {@code sku}: no invoice of the order carries it yet. */

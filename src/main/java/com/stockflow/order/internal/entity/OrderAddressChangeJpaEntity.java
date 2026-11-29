@@ -8,6 +8,7 @@ import jakarta.persistence.Embedded;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -15,6 +16,10 @@ import java.util.UUID;
  * {@code ordering.order_address_change} (V20261204006110, WF04 G2): every change of an order's delivery address by Sales
  * before its first carton was labelled (kltn-docs 17 §4.7, BR-16) - who, when, at what status, from what to what.
  * Append-only, the order's history of its address.
+ *
+ * <p>Since V20270131000310 (HOP-DONG-API-2 AC) a change made after the contract was signed carries the customer's
+ * consent (a file or a chat message of theirs), Sales' note and the shipping surcharge agreed, before VAT, with its VAT
+ * as the order's shipping fee line takes it and the fee item that collects both.</p>
  */
 @Entity
 @Table(name = "order_address_change", schema = "ordering")
@@ -56,6 +61,17 @@ public class OrderAddressChangeJpaEntity extends BaseEntity {
     @Column(name = "changed_by", nullable = false, updatable = false) private UUID changedBy;
     @Column(name = "changed_at", nullable = false, updatable = false) private Instant changedAt;
 
+    @Column(name = "contract_signed", nullable = false, updatable = false) private boolean contractSigned;
+    @Column(name = "note", length = 1000, updatable = false) private String note;
+    @Column(name = "evidence_file_key", length = 512, updatable = false) private String evidenceFileKey;
+    @Column(name = "evidence_file_name", length = 255, updatable = false) private String evidenceFileName;
+    @Column(name = "evidence_message_id", updatable = false) private UUID evidenceMessageId;
+    @Column(name = "surcharge", precision = 19, scale = 4, updatable = false) private BigDecimal surcharge;
+    @Column(name = "surcharge_tax_rate", precision = 5, scale = 2, updatable = false) private BigDecimal surchargeTaxRate;
+    @Column(name = "surcharge_tax_amount", precision = 19, scale = 4, updatable = false)
+    private BigDecimal surchargeTaxAmount;
+    @Column(name = "fee_installment_id", updatable = false) private UUID feeInstallmentId;
+
     protected OrderAddressChangeJpaEntity() {
     }
 
@@ -71,10 +87,41 @@ public class OrderAddressChangeJpaEntity extends BaseEntity {
         this.changedAt = changedAt;
     }
 
+    /**
+     * A change made after the contract was signed (AC): the consent, the note and the surcharge with its VAT and fee
+     * item ({@code ck_order_address_change_*} hold the shapes).
+     */
+    public OrderAddressChangeJpaEntity(UUID id, UUID orderId, String orderStatus,
+                                       OrderAddressJpaEmbeddable previousAddress, OrderAddressJpaEmbeddable newAddress,
+                                       UUID changedBy, Instant changedAt, boolean contractSigned, String note,
+                                       String evidenceFileKey, String evidenceFileName, UUID evidenceMessageId,
+                                       BigDecimal surcharge, BigDecimal surchargeTaxRate, BigDecimal surchargeTaxAmount,
+                                       UUID feeInstallmentId) {
+        this(id, orderId, orderStatus, previousAddress, newAddress, changedBy, changedAt);
+        this.contractSigned = contractSigned;
+        this.note = note;
+        this.evidenceFileKey = evidenceFileKey;
+        this.evidenceFileName = evidenceFileName;
+        this.evidenceMessageId = evidenceMessageId;
+        this.surcharge = surcharge;
+        this.surchargeTaxRate = surchargeTaxRate;
+        this.surchargeTaxAmount = surchargeTaxAmount;
+        this.feeInstallmentId = feeInstallmentId;
+    }
+
     public UUID getOrderId() { return orderId; }
     public String getOrderStatus() { return orderStatus; }
     public OrderAddressJpaEmbeddable getPreviousAddress() { return previousAddress; }
     public OrderAddressJpaEmbeddable getNewAddress() { return newAddress; }
     public UUID getChangedBy() { return changedBy; }
     public Instant getChangedAt() { return changedAt; }
+    public boolean isContractSigned() { return contractSigned; }
+    public String getNote() { return note; }
+    public String getEvidenceFileKey() { return evidenceFileKey; }
+    public String getEvidenceFileName() { return evidenceFileName; }
+    public UUID getEvidenceMessageId() { return evidenceMessageId; }
+    public BigDecimal getSurcharge() { return surcharge; }
+    public BigDecimal getSurchargeTaxRate() { return surchargeTaxRate; }
+    public BigDecimal getSurchargeTaxAmount() { return surchargeTaxAmount; }
+    public UUID getFeeInstallmentId() { return feeInstallmentId; }
 }

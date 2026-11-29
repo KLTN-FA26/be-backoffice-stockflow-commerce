@@ -48,6 +48,10 @@ import java.util.UUID;
  * happened earlier can be recorded later, so "delivered before this one" read from those times would change after an
  * invoice was drawn up from it. Which invoice is the order's first is the invoicing module's to say, from its own
  * invoices.</p>
+ *
+ * <p><b>Address-change surcharges</b> (HOP-DONG-API-2 §C3.2) are handed over whole, oldest first, with the day's STANDARD
+ * rate beside the rate fixed on the change - taxed as the shipping fee line is. A CANCELLED order hands over none: its
+ * unpaid surcharge is cancelled with it (§C3.1), and no trip to the new address was made.</p>
  */
 @Service
 class DeliveredShipmentsService implements DeliveredShipments {
@@ -57,9 +61,12 @@ class DeliveredShipmentsService implements DeliveredShipments {
     private final TaxRates taxRates;
     private final ProductService products;
     private final ShippingFeeWaivers waivers;
+    private final ShippingAddressChanges addressChanges;
 
     DeliveredShipmentsService(OrderRepository orders, SalesContractRepository contracts, TaxRates taxRates,
-                              ProductService products, ShippingFeeWaivers waivers) {
+                              ProductService products, ShippingFeeWaivers waivers,
+                              ShippingAddressChanges addressChanges) {
+        this.addressChanges = addressChanges;
         this.orders = orders;
         this.contracts = contracts;
         this.taxRates = taxRates;
@@ -117,7 +124,26 @@ class DeliveredShipmentsService implements DeliveredShipments {
         return Optional.of(new DeliveredShipment(orderId, order.orderNumber().value(), order.customerId(),
                 contractNumber, shipmentId, shipment.carriage() == null ? null : shipment.carriage().shipmentCode(),
                 shipment.deliveryBatchId(), deliveredAt, currency(order), lines, fees, orderUnits(order),
-                units(shipment), orderGoodsValue(order), shippingFeeWaiver(order)));
+                units(shipment), orderGoodsValue(order), shippingFeeWaiver(order),
+                addressChangeFees(order, rates)));
+    }
+
+    /**
+     * The order's address-change surcharges above 0, oldest first, each at the STANDARD rate of the day asked about -
+     * through the same {@link #rateOf} as the shipping fee - with the rate fixed on the change beside it. None for a
+     * CANCELLED order.
+     */
+    private List<DeliveredShipment.AddressChangeFee> addressChangeFees(Order order, Map<String, BigDecimal> rates) {
+        if (order.status() == com.stockflow.order.api.OrderStatus.CANCELLED) {
+            return List.of();
+        }
+        return addressChanges.signedChanges(order.id().value()).stream()
+                .filter(ShippingAddressChanges.SignedChange::surcharged)
+                .map(change -> new DeliveredShipment.AddressChangeFee(change.id(),
+                        BusinessCalendar.date(change.changedAt()), change.surcharge(),
+                        rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, change.surchargeTaxRate()),
+                        change.surchargeTaxRate()))
+                .toList();
     }
 
     /**
@@ -191,9 +217,10 @@ class DeliveredShipmentsService implements DeliveredShipments {
     }
 
     /**
-     * The shipping fee as {@link #shippingFee} gives it, and every plate fee above zero at the day's rate of its SKU's
-     * class (the highest rate, flagged, for a product without one) - the fees the invoice of the rest of an order
-     * carries when no delivery did (WF-05 BE-62).
+     * The shipping fee as {@link #shippingFee} gives it, every plate fee above zero at the day's rate of its SKU's
+     * class (the highest rate, flagged, for a product without one), and every address-change surcharge at the day's
+     * STANDARD rate (§C3.2) - the fees the invoice of the rest of an order carries when no delivery did (WF-05 BE-62).
+     * An order whose only fees are surcharges answers too.
      */
     @Override
     @Transactional(readOnly = true)
@@ -218,14 +245,15 @@ class DeliveredShipmentsService implements DeliveredShipments {
             plates.add(new DeliveredShipment.Fee(fee.kind(), fee.sku().code(), fee.amount().amount(),
                     rateOf(taxClass, rates, fee.taxRate()), fee.taxRate(), taxClass == null));
         }
-        if (shipping.isEmpty() && plates.isEmpty()) {
+        List<DeliveredShipment.AddressChangeFee> surcharges = addressChangeFees(order, rates);
+        if (shipping.isEmpty() && plates.isEmpty() && surcharges.isEmpty()) {
             return Optional.empty();
         }
         if (shipping.isPresent()) {
             OrderShippingFee fee = shipping.get();
             return Optional.of(new OrderShippingFee(fee.orderId(), fee.orderNumber(), fee.customerId(),
                     fee.contractNumber(), fee.currency(), fee.fee(), fee.orderUnits(), fee.lastDeliveredAt(), plates,
-                    fee.shippingFeeWaiver()));
+                    fee.shippingFeeWaiver(), surcharges));
         }
         Instant lastDeliveredAt = order.shipments().stream()
                 .filter(shipment -> shipment.status() == OrderShipmentStatus.DELIVERED && shipment.outcomeAt() != null)
@@ -234,7 +262,8 @@ class DeliveredShipmentsService implements DeliveredShipments {
                 .orElse(null);
         String contractNumber = contracts.findLiveByOrderId(orderId).map(SalesContract::contractNumber).orElse(null);
         return Optional.of(new OrderShippingFee(orderId, order.orderNumber().value(), order.customerId(),
-                contractNumber, currency(order), null, orderUnits(order), lastDeliveredAt, plates));
+                contractNumber, currency(order), null, orderUnits(order), lastDeliveredAt, plates,
+                ShippingFeeWaiver.NONE, surcharges));
     }
 
     private static long orderUnits(Order order) {

@@ -79,6 +79,17 @@ public class QuoteJpaEntity extends BaseEntity {
     @Column(name = "requested_delivery_date")
     private java.time.LocalDate requestedDeliveryDate;
 
+    /** V20270131000300 (QF): in how many deliveries the goods are expected to go; null when Sales gave none. */
+    @Column(name = "planned_delivery_batches")
+    private Short plannedDeliveryBatches;
+
+    /** V20270131000300 (QF): the province the goods are expected to go to, code and name both or neither. */
+    @Column(name = "delivery_province_code", length = 20)
+    private String deliveryProvinceCode;
+
+    @Column(name = "delivery_province_name", length = 120)
+    private String deliveryProvinceName;
+
     /** V20261230000200 (14 BR-10): PENDING while the draft waits for its prices to be approved, else NONE. */
     @Column(name = "price_review", nullable = false, length = 16)
     private String priceReview = "NONE";
@@ -119,6 +130,13 @@ public class QuoteJpaEntity extends BaseEntity {
         this.convertedAt = convertedAt;
     }
 
+    /** The delivery plan of the offer (QF), changed with it. */
+    public void deliveryPlan(Integer plannedDeliveryBatches, String deliveryProvinceCode, String deliveryProvinceName) {
+        this.plannedDeliveryBatches = plannedDeliveryBatches == null ? null : plannedDeliveryBatches.shortValue();
+        this.deliveryProvinceCode = deliveryProvinceCode;
+        this.deliveryProvinceName = deliveryProvinceName;
+    }
+
     public void priceReview(boolean pending) {
         this.priceReview = pending ? "PENDING" : "NONE";
     }
@@ -137,6 +155,11 @@ public class QuoteJpaEntity extends BaseEntity {
     public int getRevision() { return revision; }
     public Instant getValidUntil() { return validUntil; }
     public java.time.LocalDate getRequestedDeliveryDate() { return requestedDeliveryDate; }
+    public Integer getPlannedDeliveryBatches() {
+        return plannedDeliveryBatches == null ? null : plannedDeliveryBatches.intValue();
+    }
+    public String getDeliveryProvinceCode() { return deliveryProvinceCode; }
+    public String getDeliveryProvinceName() { return deliveryProvinceName; }
     public String getTerms() { return terms; }
     public Instant getSentAt() { return sentAt; }
     public UUID getSentBy() { return sentBy; }

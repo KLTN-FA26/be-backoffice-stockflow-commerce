@@ -88,4 +88,20 @@ class EInvoiceLineTest {
         assertThat(renamed.itemName()).isEqualTo("Ly giấy 12oz in logo");
         assertThat(renamed.renamed(line.itemName())).isEqualTo(line);
     }
+
+    @Test
+    @DisplayName("HOP-DONG-API-2 C3.2: the address-change surcharge is a fee line for no SKU and no order line")
+    void anAddressChangeSurchargeNamesNoSku() {
+        EInvoiceLine surcharge = EInvoiceLine.fee(UUID.randomUUID(), 3, EInvoiceLine.FeeKind.ADDRESS_CHANGE_FEE, null,
+                "Phụ phí vận chuyển do đổi địa điểm giao hàng", "Lần", new BigDecimal("1000005"), new BigDecimal("10"));
+        assertThat(surcharge.kind()).isEqualTo(EInvoiceLine.Kind.FEE);
+        assertThat(surcharge.taxAmount()).as("half up, as the shipping fee").isEqualByComparingTo("100001");
+        assertThatThrownBy(() -> EInvoiceLine.fee(UUID.randomUUID(), 3, EInvoiceLine.FeeKind.ADDRESS_CHANGE_FEE,
+                "LY12-ACME-01", "Phụ phí", "Lần", new BigDecimal("1000"), new BigDecimal("10")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new EInvoiceLine(UUID.randomUUID(), 1, EInvoiceLine.Kind.GOODS,
+                EInvoiceLine.FeeKind.ADDRESS_CHANGE_FEE, ORDER_LINE, "SKU", "Ly", "Thùng", 1, null,
+                new BigDecimal("100"), new BigDecimal("10"), new BigDecimal("100"), new BigDecimal("10")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

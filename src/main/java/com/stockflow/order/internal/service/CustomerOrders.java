@@ -201,6 +201,8 @@ public interface CustomerOrders {
      *                         {@code UNDER_REVIEW}, never the internal reason
      * @param timeline         oldest first
      * @param shipments        handed over to a carrier, oldest first; empty before the first handover
+     * @param shippingAddressChangedAt HOP-DONG-API-2 AC: when the delivery address last changed after the contract was
+     *                         signed - the change the contract's appendix states; null when it never did
      *
      * <p>No payment block since 4B-10: the order has no payment terms or money of its own - the customer reads its
      * contract's installments ({@code GET /api/v1/installments/me/orders/{orderId}}).</p>
@@ -209,10 +211,22 @@ public interface CustomerOrders {
                   String holdReasonPublic, BigDecimal total, String currency,
                   Instant placedAt, OrderSummary.AddressSummary shippingAddress, List<Line> lines,
                   List<TimelineEntry> timeline, DeliveryState deliveryState, AllowedActions allowedActions,
-                  CancellationRequestView cancellationRequest, List<Shipment> shipments, Charges charges) {
+                  CancellationRequestView cancellationRequest, List<Shipment> shipments, Charges charges,
+                  Instant shippingAddressChangedAt) {
 
         public Detail {
             shipments = shipments == null ? List.of() : List.copyOf(shipments);
+        }
+
+        /** Without an address change after signing. */
+        public Detail(UUID orderId, String orderNumber, OrderStatus status, StatusGroup statusGroup,
+                      String holdReasonPublic, BigDecimal total, String currency,
+                      Instant placedAt, OrderSummary.AddressSummary shippingAddress, List<Line> lines,
+                      List<TimelineEntry> timeline, DeliveryState deliveryState, AllowedActions allowedActions,
+                      CancellationRequestView cancellationRequest, List<Shipment> shipments, Charges charges) {
+            this(orderId, orderNumber, status, statusGroup, holdReasonPublic, total, currency, placedAt,
+                    shippingAddress, lines, timeline, deliveryState, allowedActions, cancellationRequest, shipments,
+                    charges, null);
         }
     }
 
