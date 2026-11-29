@@ -235,6 +235,8 @@ class ReturnRequestRepositoryAdapter implements ReturnRequestRepository, ReturnR
     public Page<ReturnRequestRow> search(Criteria criteria, Pageable pageable) {
         Specification<ReturnRequestJpaEntity> spec = Specification.allOf(
                 Specs.eq("customerId", criteria.customerId()),
+                // Specs.in: null is any customer (never empty: Criteria refuses it).
+                Specs.in("customerId", criteria.customerIds()),
                 Specs.eq("orderId", criteria.orderId()),
                 criteria.statuses() == null || criteria.statuses().isEmpty() ? Specs.all()
                         : Specs.in("status", criteria.statuses()),
