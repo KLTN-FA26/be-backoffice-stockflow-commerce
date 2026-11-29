@@ -289,6 +289,10 @@ class ProductionProgressIntegrationTest extends ProductionOrderDispatchFixtures 
      * Review T-2: the batch state of every matching order is needed before the page is cut (counts are exact), and it
      * was read order by order - about fifteen statements more per order in progress, on every request, a home tile's
      * {@code size=1} included. The schedules are now read for all the matching orders together.
+     *
+     * <p>What it counts is Hibernate's statements on the call's session: a statement sent through {@code JdbcTemplate}
+     * - the contracts' schedules and plans ({@code SalesContractRepositoryAdapter.restore}) - is not seen. Those are read
+     * for all the orders together by construction, a fixed set per {@code IdLists.CHUNK} orders (review N-4).</p>
      */
     @Test
     @DisplayName("G-1, T-2: one matching order or five cost the same statements - the batch states of every match are "

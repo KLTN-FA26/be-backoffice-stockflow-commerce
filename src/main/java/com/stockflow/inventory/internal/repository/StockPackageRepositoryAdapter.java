@@ -1,6 +1,7 @@
 package com.stockflow.inventory.internal.repository;
 
 import com.stockflow.common.domain.Sku;
+import com.stockflow.common.persistence.IdLists;
 import com.stockflow.inventory.internal.domain.HeldStock;
 import com.stockflow.inventory.internal.domain.HoldDetail;
 import com.stockflow.inventory.internal.domain.LocationId;
@@ -222,7 +223,13 @@ class StockPackageRepositoryAdapter implements StockPackageRepository {
 
     @Override
     public List<HoldDetail> findHolds(Collection<UUID> reservationIds) {
-        return reservationIds.isEmpty() ? List.of() : jpa.findHolds(reservationIds);
+        // Chunked: JPQL binds one parameter per id and the driver takes 32,767 at most; a caller may ask about every
+        // hold of every order in progress at once (review N-4).
+        List<HoldDetail> found = new java.util.ArrayList<>();
+        for (List<UUID> chunk : IdLists.chunks(reservationIds)) {
+            found.addAll(jpa.findHolds(chunk));
+        }
+        return found;
     }
 
     // ------------------------------------------------------------------ what is there

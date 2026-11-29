@@ -3,6 +3,7 @@ package com.stockflow.order.internal.repository;
 import com.stockflow.common.domain.Money;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.persistence.IdLists;
 import com.stockflow.order.internal.domain.ContractAgreement;
 import com.stockflow.order.internal.domain.ContractParty;
 import com.stockflow.order.internal.domain.DeliveryBatch;
@@ -59,8 +60,11 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
         if (orderIds.isEmpty()) {
             return Map.of();
         }
+        // Chunked: JPQL, and the restore's IN (:ids), bind one parameter per id; the driver takes 32,767 (review N-4).
         Map<UUID, SalesContract> byOrder = new HashMap<>();
-        restore(jpa.findLiveByOrderIds(List.copyOf(orderIds))).forEach(c -> byOrder.put(c.orderId(), c));
+        for (List<UUID> chunk : IdLists.chunks(new java.util.LinkedHashSet<>(orderIds))) {
+            restore(jpa.findLiveByOrderIds(chunk)).forEach(c -> byOrder.put(c.orderId(), c));
+        }
         return byOrder;
     }
 
