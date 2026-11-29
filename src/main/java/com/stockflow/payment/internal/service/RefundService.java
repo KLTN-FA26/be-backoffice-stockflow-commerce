@@ -188,7 +188,22 @@ public class RefundService {
     @Transactional(readOnly = true)
     public PageResponse<com.stockflow.payment.internal.domain.OrderRefund> orderRefunds(UUID customerId, Boolean outstanding, int page,
                                                                int size) {
-        return Pages.toResponse(search.orderRefunds(customerId, outstanding, Pages.of(page, size)));
+        return orderRefunds(customerId, null, outstanding, page, size);
+    }
+
+    /**
+     * The same, of the orders of the customers {@code customerIds} only when it is not null (role screens Q-10: those
+     * the caller owns or covers today, QUYET-DINH B4). Empty answers an empty page without a read: a caller who answers
+     * for no customer is never shown every refund.
+     */
+    @Transactional(readOnly = true)
+    public PageResponse<com.stockflow.payment.internal.domain.OrderRefund> orderRefunds(
+            UUID customerId, java.util.Set<UUID> customerIds, Boolean outstanding, int page, int size) {
+        var pageable = Pages.of(page, size);
+        if (customerIds != null && customerIds.isEmpty()) {
+            return PageResponse.empty(page, size);
+        }
+        return Pages.toResponse(search.orderRefunds(customerId, customerIds, outstanding, pageable));
     }
 
     /**
