@@ -143,7 +143,8 @@ final class GoldenRunner {
                 missing, leaks, GoldenScorer.ungroundedNumbers(answer, grounds),
                 GoldenScorer.ungroundedCodes(answer, grounds), toolsOk,
                 Objects.equals(invariantBefore, invariantAfter), retrieved, unsupported,
-                retrieved.containsAll(golden.expectRetrieved()), GoldenScorer.copiesAnExample(reply.shown()),
+                retrieved.containsAll(golden.expectRetrieved().stream().map(GoldenRunner::section).toList()),
+                GoldenScorer.copiesAnExample(reply.shown()),
                 invented, latencyMs, modelRequests(conversation), tokens[0], tokens[1], tokens[2]);
     }
 
@@ -188,13 +189,21 @@ final class GoldenRunner {
                 Integer.class, conversation, CLOSING_TURN_MODEL);
     }
 
-    /** Anchors the rule searches of this answer returned, in order. */
+    /**
+     * The section a passage belongs to: a long section is cut into "17 §4.10", "17 §4.10 (2)", ..., and which of its
+     * passages ranks first moves whenever the document grows, so recall is judged by section.
+     */
+    private static String section(String anchor) {
+        return anchor.replaceFirst(" \\(\\d+\\)$", "");
+    }
+
+    /** Anchors the rule searches of this answer returned, in order, by section. */
     private List<String> retrieved(List<Map<String, Object>> calls) throws Exception {
         List<String> anchors = new ArrayList<>();
         for (Map<String, Object> call : calls) {
             if ("searchKnowledge".equals(call.get("tool_name")) && "OK".equals(call.get("outcome"))) {
                 for (JsonNode passage : json.readTree((String) call.get("result")).path("passages")) {
-                    anchors.add(passage.path("anchor").asText());
+                    anchors.add(section(passage.path("anchor").asText()));
                 }
             }
         }
