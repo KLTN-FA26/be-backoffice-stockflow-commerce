@@ -17,7 +17,9 @@ public record ProductionFollowUpsResponse(
 
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record Item(
-            UUID productionOrderId, String code, String producer, String status,
+            UUID productionOrderId, String code,
+            @Schema(description = "Who prints it; null without production-dispatch:READ (G-2, B6)") String producer,
+            String status,
             @Schema(allowableValues = {"LATE", "PRODUCER_OVERDUE", "AT_RISK", "DUE_SOON"}) String reason,
             LocalDate expectedCompletion, LocalDate neededBy,
             @Schema(description = "Days past the need-by day (LATE) or the producer's day (PRODUCER_OVERDUE)")
