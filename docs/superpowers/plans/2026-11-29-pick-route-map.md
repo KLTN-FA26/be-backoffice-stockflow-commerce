@@ -1,7 +1,7 @@
 # Pick route on the warehouse map — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or
-> superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** a pick task shows its remaining stops in walking order with map points and walking lines, and allocation
 takes the nearest carton among cartons received the same day.
@@ -42,7 +42,7 @@ gains a lookup by code.
 - `List<RouteStop> route(UUID warehouseId, String originLocationCode, Collection<String> locationCodes)`.
 - `record RouteStop(int sequence, String locationCode, BigDecimal x, BigDecimal y, List<Point> path)`.
 
-- [ ] Tests: nearest first from origin; unknown code last with null point/path; putaway trip tests stay green.
+- [x] Tests: nearest first from origin; unknown code last with null point/path; putaway trip tests stay green.
 
 ### Task 2: route of a pick task
 
@@ -50,7 +50,7 @@ gains a lookup by code.
 locationCode, x, y, path, lineIds)`. Origin: `scannedLocationCode` of the latest `pickedAt`; else the staging area of
 a STAGING task; else null. Stops: OPEN lines. Same read checks as `lines(...)`.
 
-- [ ] Tests: OPEN lines only; reorders after a confirmation; empty when all picked.
+- [x] Tests: OPEN lines only; reorders after a confirmation; empty when all picked.
 
 ### Task 3: nearest within a day in `StockAllocator`
 
@@ -58,8 +58,9 @@ a STAGING task; else null. Stops: OPEN lines. Same read checks as `lines(...)`.
 `plan` calls it with no points. Chain: within the current day, smallest Manhattan distance to `here`, ties and missing
 points by `comparator()`. `allocate` chains across reservations; `reallocate` starts at the short carton.
 
-- [ ] Tests: older day beats nearer; same day nearest wins; chain; no points → today's order.
+- [x] Tests: older day beats nearer; same day nearest wins; chain; no points → today's order.
 
 ### Task 4: docs
 
-- [ ] `CLAUDE.md` §4 allocation sentence; kltn-docs 07 BR-03.3 and line 30 (other repo: ask before pushing).
+- [x] `CLAUDE.md` §4 allocation sentence.
+- [ ] kltn-docs 07 BR-03.3, line 30 and the edge-case table: patch ready, not pushed (this session cannot reach KLTN-FA26/docs).
