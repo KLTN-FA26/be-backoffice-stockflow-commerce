@@ -34,6 +34,8 @@ import com.stockflow.inventory.api.PackagingSpecResolver;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderSummary;
+import com.stockflow.warehouse.api.WarehouseService;
+import com.stockflow.warehouse.api.WarehouseView;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
@@ -45,12 +47,15 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.HashSet;
 import java.util.UUID;
@@ -65,11 +70,15 @@ import java.util.UUID;
  *   <li><b>Plan</b>, outside any transaction: the solver may take its whole budget (LP2-10, synchronous), and a
  *       database connection held for those seconds would be a connection the warehouse floor does not have.</li>
  *   <li><b>Store</b> (one short transaction): the order's row lock is taken and the order checked again - still in a
- *       state that may be estimated, same warehouse, same units left to ship - so an order cancelled, shipped or
- *       packed further while it was planned is answered 409 and nothing is saved. Then, under an advisory lock on the
- *       source, the current estimate is superseded and the new one inserted, so the one-current index never sees
- *       two. The answer is read back as stored.</li>
+ *       state that may be estimated, same shipping warehouse, same units left to ship - so an order cancelled,
+ *       shipped, packed further or moved to another warehouse while it was planned is answered 409 and nothing is
+ *       saved. Then, under an advisory lock on the source, the current estimate is superseded and the new one
+ *       inserted, so the one-current index never sees two. The answer is read back as stored.</li>
  * </ol>
+ *
+ * <p>Changing the shipping warehouse takes the order's row lock too, so the store step either commits before the change
+ * (and the change's listener supersedes the estimate, {@link #supersedeAwayFrom}, under the same advisory lock) or
+ * reads the new warehouse and refuses: a CURRENT estimate of the old warehouse is never written after the change.</p>
  *
  * <p>The seed is fixed: the same order, vehicle types and mode give the same estimate, unless the budget ran out
  * ({@code meta.budgetExhausted}), when the plan is the best found so far.</p>
@@ -108,6 +117,8 @@ class LoadEstimateService implements LoadEstimates {
     private final PackagingSpecResolver packaging;
     /** The LPN cartons allocated to an order's lines (09 §4.0 step 2). */
     private final InventoryService inventory;
+    /** The labels of the warehouse a stale estimate was made for (W-5). */
+    private final WarehouseService warehouses;
     private final ObjectMapper json;
     private final TransactionTemplate reads;
     private final TransactionTemplate writes;
@@ -117,7 +128,8 @@ class LoadEstimateService implements LoadEstimates {
 
     LoadEstimateService(LoadEstimateJpaRepository estimates, VehicleTypeJpaRepository vehicleTypes,
                         OrderService orders, PackagingSpecResolver packaging,
-                        InventoryService inventory, ObjectMapper json, PlatformTransactionManager transactionManager,
+                        InventoryService inventory, WarehouseService warehouses, ObjectMapper json,
+                        PlatformTransactionManager transactionManager,
                         @Value("${stockflow.fulfillment.load-planning.solver-budget:PT5S}") Duration budget,
                         @Value("${stockflow.fulfillment.load-planning.solver-wall-limit:PT12S}") Duration wallLimit) {
         this.estimates = estimates;
@@ -125,6 +137,7 @@ class LoadEstimateService implements LoadEstimates {
         this.orders = orders;
         this.packaging = packaging;
         this.inventory = inventory;
+        this.warehouses = warehouses;
         this.json = json;
         this.reads = new TransactionTemplate(transactionManager);
         this.reads.setReadOnly(true);
@@ -251,8 +264,11 @@ class LoadEstimateService implements LoadEstimates {
     }
 
     /**
-     * Under the order's row lock: the order may still be estimated, in the same warehouse, with the same units left
-     * to ship as when it was read. Otherwise the plan answers a question nobody asks any more: 409, nothing saved.
+     * Under the order's row lock: the order may still be estimated, from the same shipping warehouse, with the same
+     * units left to ship as when it was read. Otherwise the plan answers a question nobody asks any more: 409, nothing
+     * saved. The shipping warehouse is the one it was released to or, before release, the one Sales chose: comparing
+     * only the released one let an estimate planned while Sales changed a CONFIRMED order's warehouse be stored current
+     * for the old warehouse (decision B2).
      */
     private void recheck(UUID orderId, Prepared prepared) {
         OrderStatus status = orders.lockedStatus(orderId).orElse(null);
@@ -261,11 +277,18 @@ class LoadEstimateService implements LoadEstimates {
             throw new BusinessException(ErrorCode.LOAD_ESTIMATE_SOURCE_NOT_ELIGIBLE, "The order became " + status
                     + " while it was estimated; nothing was saved");
         }
-        if (order.warehouseId() != null && !order.warehouseId().equals(prepared.warehouseId())
+        if (!prepared.warehouseId().equals(shippingWarehouse(order))
                 || !remaining(order).equals(prepared.remaining())) {
             throw new BusinessException(ErrorCode.LOAD_ESTIMATE_SOURCE_NOT_ELIGIBLE, "Order " + order.orderNumber()
-                    + " changed while it was estimated (released elsewhere, shipped or closed in part); estimate again");
+                    + " changed while it was estimated (shipping warehouse changed, released elsewhere, shipped or "
+                    + "closed in part); estimate again");
         }
+    }
+
+    /** The warehouse the order ships from: the one it was released to, else the one Sales chose; null when none. */
+    private UUID shippingWarehouse(OrderSummary order) {
+        return order.warehouseId() != null ? order.warehouseId()
+                : orders.shippingWarehouseId(order.orderId()).orElse(null);
     }
 
     @Override
@@ -285,12 +308,90 @@ class LoadEstimateService implements LoadEstimates {
                     List.of(new FieldError(sourceType == null ? "sourceType" : "sourceId", "is required",
                             "NotNull")));
         }
-        LoadEstimateJpaEntity row = estimates.findBySourceTypeAndSourceIdAndStatus(sourceType.name(), sourceId,
-                        LoadEstimateJpaEntity.CURRENT)
+        // The scope is the order's warehouse, not the row's: the new warehouse's manager is answered "none" for an
+        // estimate the old warehouse left behind, rather than refused because of it (W-4).
+        UUID shipping = orders.shippingWarehouseId(sourceId).orElse(null);
+        if (shipping != null) {
+            WarehouseScope.requireWarehouse(shipping);
+        }
+        return currentAt(sourceId, shipping).map(this::view)
                 .orElseThrow(() -> new BusinessException(ErrorCode.LOAD_ESTIMATE_NOT_FOUND,
                         "No current load estimate of " + sourceType + " " + sourceId));
-        WarehouseScope.requireWarehouse(row.getWarehouseId());
-        return view(row);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public OrderEstimateState orderState(UUID orderId) {
+        UUID shipping = orders.shippingWarehouseId(orderId).orElse(null);
+        if (shipping == null) {
+            if (orders.holdStates(List.of(orderId)).isEmpty()) {
+                throw new NotFoundException("Order", orderId);
+            }
+            throw new BusinessException(ErrorCode.LOAD_ESTIMATE_WAREHOUSE_NOT_CHOSEN, "The order has no shipping "
+                    + "warehouse yet: choose it before estimating its load");
+        }
+        WarehouseScope.requireWarehouse(shipping);
+        Optional<LoadEstimateJpaEntity> current = currentAt(orderId, shipping);
+        if (current.isPresent()) {
+            return new OrderEstimateState(orderId, shipping, view(current.get()), null);
+        }
+        // The newest estimate, whatever its status: superseded by the warehouse change, or still CURRENT while the
+        // change's listener has not run. One of the shipping warehouse itself is no stale estimate to name.
+        StaleEstimate stale = estimates.findFirstBySourceTypeAndSourceIdOrderByCreatedAtDescIdDesc(
+                        SourceType.ORDER.name(), orderId)
+                .filter(row -> !shipping.equals(row.getWarehouseId()))
+                .map(this::stale)
+                .orElse(null);
+        return new OrderEstimateState(orderId, shipping, null, stale);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, LoadEstimateView> currentOfOrders(Collection<UUID> orderIds) {
+        if (orderIds == null || orderIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, LoadEstimateView> out = new LinkedHashMap<>();
+        estimates.findAllBySourceTypeAndSourceIdInAndStatus(SourceType.ORDER.name(), Set.copyOf(orderIds),
+                LoadEstimateJpaEntity.CURRENT).forEach(row -> out.put(row.getSourceId(), view(row)));
+        return out;
+    }
+
+    @Override
+    @Transactional
+    public int supersedeAwayFrom(UUID orderId, UUID warehouseId) {
+        Objects.requireNonNull(orderId, "orderId");
+        Objects.requireNonNull(warehouseId, "warehouseId");
+        estimates.lockSource(SourceType.ORDER + ":" + orderId);
+        // Read after the lock: an estimate stored meanwhile is seen. The warehouse the order ships from now is spared
+        // as well as the event's: when the order went back to its first warehouse before this ran, the estimate of
+        // that warehouse answers for it again, and the later change's own event supersedes the rest.
+        UUID shippingNow = orders.shippingWarehouseId(orderId).orElse(null);
+        List<LoadEstimateJpaEntity> away = estimates.findAllBySourceTypeAndSourceIdAndStatus(SourceType.ORDER.name(),
+                        orderId, LoadEstimateJpaEntity.CURRENT).stream()
+                .filter(row -> !warehouseId.equals(row.getWarehouseId())
+                        && (shippingNow == null || !shippingNow.equals(row.getWarehouseId())))
+                .toList();
+        away.forEach(LoadEstimateJpaEntity::supersede);
+        estimates.saveAll(away);
+        return away.size();
+    }
+
+    /** The order's CURRENT estimate when it is of {@code warehouseId}: one of another warehouse answers nothing. */
+    private Optional<LoadEstimateJpaEntity> currentAt(UUID orderId, UUID warehouseId) {
+        if (warehouseId == null) {
+            return Optional.empty();
+        }
+        return estimates.findBySourceTypeAndSourceIdAndStatus(SourceType.ORDER.name(), orderId,
+                        LoadEstimateJpaEntity.CURRENT)
+                .filter(row -> warehouseId.equals(row.getWarehouseId()));
+    }
+
+    private StaleEstimate stale(LoadEstimateJpaEntity row) {
+        WarehouseView warehouse = row.getWarehouseId() == null ? null
+                : warehouses.findWarehouse(row.getWarehouseId()).orElse(null);
+        return new StaleEstimate(row.getId(), row.getWarehouseId(), warehouse == null ? null : warehouse.prefix(),
+                warehouse == null ? null : warehouse.name(), row.getCreatedAt(), row.getCreatedBy());
     }
 
     // ------------------------------------------------------------------ read
@@ -393,8 +494,7 @@ class LoadEstimateService implements LoadEstimates {
      * that one.
      */
     private UUID warehouseOf(OrderSummary order, UUID requested) {
-        UUID shipping = order.warehouseId() != null ? order.warehouseId()
-                : orders.shippingWarehouseId(order.orderId()).orElse(null);
+        UUID shipping = shippingWarehouse(order);
         if (shipping == null) {
             // Of no warehouse yet, so of none the caller is limited to either (RTM-ESTWH still answers why): for such
             // a caller the refusals name neither the order nor its status. An unlimited caller is told which order of

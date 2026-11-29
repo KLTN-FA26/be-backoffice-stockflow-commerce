@@ -3,8 +3,6 @@ package com.stockflow.fulfillment.internal.service;
 import com.stockflow.fulfillment.internal.domain.LoadPlan;
 import com.stockflow.fulfillment.internal.domain.loadplanning.CargoPackage;
 import com.stockflow.fulfillment.internal.domain.loadplanning.Layout;
-import com.stockflow.fulfillment.internal.entity.LoadEstimateJpaEntity;
-import com.stockflow.fulfillment.internal.repository.LoadEstimateJpaRepository;
 import com.stockflow.fulfillment.internal.repository.ParcelContents;
 import com.stockflow.order.api.OrderSummary;
 import org.springframework.stereotype.Component;
@@ -27,6 +25,13 @@ import java.util.UUID;
  * {@code reconciliation.vsEstimate}; SCRUM-287 PR D on top of PR EST): for each order of the plan its CURRENT estimate
  * (LP2-1: advisory only - nothing is refused on it), compared by vehicle type, by order line (boxes), volume and weight.
  *
+ * <p>Only an estimate of the plan's own warehouse is compared: the warehouse an order's shipments - and so the plan -
+ * leave from is the one the order was released to ({@link OrderSummary#warehouseId()}). A CURRENT estimate of another
+ * warehouse, left by a change of shipping warehouse before the listener superseded it, is no estimate of these trucks:
+ * the order counts as "without". The estimates are read with no scope check of their own, because the plan's read is
+ * already limited to the plan's warehouse and a row of another warehouse is dropped here - checking the row's
+ * warehouse instead refused a manager of the new warehouse the whole reconciliation (role screens W-6, decision B2).</p>
+ *
  * <p>What is compared on the plan's side: the parcels it holds or left behind at confirmation (the pieces of the piece
  * check) and its active vehicles. An estimate covers what its order still had to ship when it was made.</p>
  */
@@ -37,18 +42,16 @@ class LoadPlanEstimateComparison {
     static final BigDecimal TOLERANCE_PCT = BigDecimal.TEN;
 
     private final LoadEstimates estimates;
-    private final LoadEstimateJpaRepository estimateRows;
     private final ParcelContents contents;
 
-    LoadPlanEstimateComparison(LoadEstimates estimates, LoadEstimateJpaRepository estimateRows,
-                               ParcelContents contents) {
+    LoadPlanEstimateComparison(LoadEstimates estimates, ParcelContents contents) {
         this.estimates = estimates;
-        this.estimateRows = estimateRows;
         this.contents = contents;
     }
 
     /**
-     * @param orders   the plan's orders; {@link LoadPlanParcels.Parcel#order()} ties each parcel to one
+     * @param orders   the plan's orders, released to the plan's warehouse; {@link LoadPlanParcels.Parcel#order()} ties
+     *                 each parcel to one
      * @param parcels  the plan's pieces (held, or left behind at confirmation)
      * @param vehicles the plan's active vehicles
      */
@@ -64,14 +67,14 @@ class LoadPlanEstimateComparison {
         Map<UUID, LoadPlans.LineCount> byLine = new LinkedHashMap<>();
         BigDecimal estimatedVolume = BigDecimal.ZERO;
         BigDecimal estimatedWeight = BigDecimal.ZERO;
+        Map<UUID, LoadEstimates.LoadEstimateView> current = estimates.currentOfOrders(
+                orders.stream().map(OrderSummary::orderId).toList());
         for (OrderSummary order : orders) {
-            // Asked first, so a missing estimate is no exception crossing the read's transaction.
-            if (estimateRows.findBySourceTypeAndSourceIdAndStatus(LoadEstimates.SourceType.ORDER.name(),
-                    order.orderId(), LoadEstimateJpaEntity.CURRENT).isEmpty()) {
+            LoadEstimates.LoadEstimateView e = current.get(order.orderId());
+            if (e == null || order.warehouseId() == null || !order.warehouseId().equals(e.warehouseId())) {
                 without.add(order.orderId());
                 continue;
             }
-            LoadEstimates.LoadEstimateView e = estimates.current(LoadEstimates.SourceType.ORDER, order.orderId());
             estimateIds.add(e.id());
             estimatedOrders.add(order.orderId());
             if (e.incomplete()) {

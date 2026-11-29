@@ -35,8 +35,9 @@ public final class FulfillmentPermissions {
     public static final String VEHICLE_TYPES = "fulfillment-vehicle-types";
 
     /**
-     * CREATE: estimate how a released order loads before packing (advisory, LP2-1); READ: an estimate and the current
-     * estimate of an order (V20261022001200).
+     * CREATE: estimate how an order loads before packing (advisory, LP2-1); READ: an estimate, the current estimate
+     * of an order and its estimate state at its shipping warehouse (V20261022001200; role screens W-5). The warehouse
+     * manager's: Sales lost both with V20270130000100 (the estimate is warehouse work, role screens §5).
      */
     public static final String LOAD_ESTIMATES = "fulfillment-load-estimates";
 
