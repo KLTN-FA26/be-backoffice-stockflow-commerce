@@ -541,16 +541,11 @@ public class ProductionOrderService {
         return new Detail(production, productionOrders.history(id));
     }
 
-    @Transactional(readOnly = true)
-    public PageResponse<ProductionOrder> list(UUID receivingWarehouseId, ProductionOrderStatus status, UUID producerId,
-                                              UUID salesOrderId, int page, int size, String sort) {
-        return list(receivingWarehouseId, status, producerId, salesOrderId, false, page, size, sort);
-    }
-
     /**
-     * As {@link #list(UUID, ProductionOrderStatus, UUID, UUID, int, int, String)}; with {@code alertsOnly}, only those
-     * carrying an open delay flag of their own or a DELIVERY_LATE on their batch - the production schedule's rule - so
-     * the list can stand in for the schedule's tab of open production orders, paged by the database.
+     * The production orders, filtered; a warehouse-bound caller sees those received at their warehouses. With
+     * {@code alertsOnly}, only those carrying an open delay flag of their own, or open with a DELIVERY_LATE on their
+     * batch - the production schedule's rule - so the list can stand in for the schedule's tab of open production
+     * orders, paged by the database.
      */
     @Transactional(readOnly = true)
     public PageResponse<ProductionOrder> list(UUID receivingWarehouseId, ProductionOrderStatus status, UUID producerId,
@@ -607,11 +602,6 @@ public class ProductionOrderService {
      * what is left, so {@code lacking == needed - held - arriving}, never below zero.
      */
     public record LineShortage(int needed, int held, int arriving, int lacking) {
-
-        LineShortage plus(LineShortage other) {
-            return new LineShortage(needed + other.needed, held + other.held, arriving + other.arriving,
-                    lacking + other.lacking);
-        }
     }
 
     /** The coverage's batches with each line's {@link LineShortage}, by batch number, and the coverage itself. */
@@ -654,9 +644,9 @@ public class ProductionOrderService {
             for (ShippingWarehouseService.LineCoverage line : covered.lines()) {
                 int arriving = carried.getOrDefault(line.lineId(), 0) + here.getOrDefault(line.lineId(), 0);
                 carried.put(line.lineId(), Math.max(0, arriving - line.shortCartons()));
-                LineShortage counted = new LineShortage(line.cartons(), line.heldCartons(),
-                        Math.min(arriving, line.shortCartons()), Math.max(0, line.shortCartons() - arriving));
-                lines.merge(line.lineId(), counted, LineShortage::plus);
+                // One entry per order line: uk_delivery_batch_line.
+                lines.put(line.lineId(), new LineShortage(line.cartons(), line.heldCartons(),
+                        Math.min(arriving, line.shortCartons()), Math.max(0, line.shortCartons() - arriving)));
             }
         }
         return perSeq;

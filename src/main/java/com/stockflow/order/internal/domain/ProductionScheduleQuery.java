@@ -43,9 +43,10 @@ public interface ProductionScheduleQuery {
                                                    Collection<UUID> warehouses, boolean alertsOnly, int limit);
 
     /**
-     * The production orders carrying an open alert of their own or a DELIVERY_LATE on their batch - the rule of
-     * {@link #openProductionOrders}' {@code alertsOnly}, for the production order list's. Few: an alert is open only
-     * while its condition holds.
+     * The production orders carrying an open alert of their own, or still open (DRAFT to PARTIALLY_RECEIVED) with a
+     * DELIVERY_LATE on their batch - the rule of {@link #openProductionOrders}' {@code alertsOnly}, for the production
+     * order list's: a batch late with its goods already in leaves production nothing to do. Few: an alert is open
+     * only while its condition holds.
      */
     java.util.Set<UUID> productionOrdersWithOpenAlerts();
 

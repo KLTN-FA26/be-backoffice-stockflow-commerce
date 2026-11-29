@@ -949,6 +949,15 @@ class ProductionScheduleIntegrationTest {
         assertThat(names.flags(page0.items().getFirst().id())).extracting(com.stockflow.order.internal.domain.DelayAlert::type)
                 .contains(DelayAlertType.PRODUCTION_LATE);
         assertThat(labels.of(List.of(onTime), null).flags(onTime.id())).isEmpty();
+
+        // A production order no longer open is not flagged by its batch running late: the schedule shows open ones.
+        ProductionOrder cancelled = productionOrders.cancel(onTime.id(), onTime.version(), "Not needed", coordinator);
+        moveWindow(batchId(orderId, 3), today.minusDays(5), today.minusDays(2));
+        alerts.recompute(orderId);
+        assertThat(openAlert(DelayAlertType.DELIVERY_LATE, batchId(orderId, 3))).as("the batch is late").isNotNull();
+        assertThat(productionOrders.list(null, null, null, orderId, true, 0, 10, null).items())
+                .extracting(ProductionOrder::id).containsExactlyInAnyOrderElementsOf(late);
+        assertThat(labels.of(List.of(cancelled), null).flags(cancelled.id())).isEmpty();
     }
 
     /**

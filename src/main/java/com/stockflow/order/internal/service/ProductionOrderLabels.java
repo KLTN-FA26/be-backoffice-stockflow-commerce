@@ -102,7 +102,7 @@ public class ProductionOrderLabels {
             return get(batches, deliveryBatchId);
         }
 
-        /** Its open delay flags: its own, and its batch's DELIVERY_LATE; empty when none. */
+        /** Its open delay flags: its own, and while it is open its batch's DELIVERY_LATE; empty when none. */
         public List<DelayAlert> flags(UUID productionOrderId) {
             List<DelayAlert> found = get(flags, productionOrderId);
             return found == null ? List.of() : found;
@@ -135,7 +135,8 @@ public class ProductionOrderLabels {
             customerSkus.findAll(skus).forEach((sku, own) -> productNames.put(sku, own.name()));
         }
         Map<UUID, UUID> batchOf = new LinkedHashMap<>();
-        orders.forEach(p -> batchOf.put(p.id(), p.deliveryBatchId()));
+        // A closed one's batch running late is no flag of its: the schedule shows open ones only.
+        orders.forEach(p -> batchOf.put(p.id(), p.status().open() ? p.deliveryBatchId() : null));
         return new Labels(references.orderNumbers(ids(orders, ProductionOrder::salesOrderId)),
                 customers.labels(ids(orders, ProductionOrder::customerId)),
                 references.producerNames(ids(orders, ProductionOrder::producerId)),

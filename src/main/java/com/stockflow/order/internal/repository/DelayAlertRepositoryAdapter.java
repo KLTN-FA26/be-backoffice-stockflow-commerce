@@ -198,7 +198,7 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                 UNION
                 SELECT p.id FROM ordering.delay_alert a
                   JOIN ordering.production_order p ON p.delivery_batch_id = a.delivery_batch_id
-                 WHERE a.closed_at IS NULL AND a.type = 'DELIVERY_LATE'""",
+                 WHERE a.closed_at IS NULL AND a.type = 'DELIVERY_LATE' AND p.status IN """ + OPEN_STATUSES,
                 UUID.class));
     }
 

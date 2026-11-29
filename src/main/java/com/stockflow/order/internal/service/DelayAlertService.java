@@ -329,7 +329,8 @@ public class DelayAlertService {
      * 47): its own (AT_RISK, PRODUCTION_LATE) and its delivery batch's DELIVERY_LATE - the rule
      * {@code alertsOnly} filters on. One read for all of them; a production order with none is absent.
      *
-     * @param batchOf each production order's delivery batch, by production order id
+     * @param batchOf each production order's delivery batch, by production order id; null for one whose batch's
+     *                DELIVERY_LATE is not its concern (closed, its goods in): its own flags only
      */
     @Transactional(readOnly = true)
     public Map<UUID, List<DelayAlert>> flagsOfProductionOrders(Map<UUID, UUID> batchOf) {
@@ -337,13 +338,13 @@ public class DelayAlertService {
             return Map.of();
         }
         Set<UUID> subjects = new java.util.HashSet<>(batchOf.keySet());
-        subjects.addAll(batchOf.values());
+        batchOf.values().stream().filter(Objects::nonNull).forEach(subjects::add);
         Map<UUID, List<DelayAlert>> bySubject = alerts.openOn(subjects).stream()
                 .collect(Collectors.groupingBy(DelayAlert::subjectId));
         Map<UUID, List<DelayAlert>> flags = new HashMap<>();
         batchOf.forEach((productionOrderId, batchId) -> {
             List<DelayAlert> own = new ArrayList<>(bySubject.getOrDefault(productionOrderId, List.of()));
-            bySubject.getOrDefault(batchId, List.of()).stream()
+            (batchId == null ? List.<DelayAlert>of() : bySubject.getOrDefault(batchId, List.<DelayAlert>of())).stream()
                     .filter(alert -> alert.type() == DelayAlertType.DELIVERY_LATE).forEach(own::add);
             if (!own.isEmpty()) {
                 flags.put(productionOrderId, own);

@@ -17,7 +17,6 @@ import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.service.ProductionOrderLabels;
 import com.stockflow.order.internal.service.ProductionOrderService;
-import com.stockflow.order.internal.service.ProductionScheduleService;
 import com.stockflow.order.internal.service.WarehouseCapacityService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -278,8 +277,8 @@ class ProductionOrderController {
                     warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),
                     labels.person(p.drawnUpBy()), labels.person(p.approvedBy()), labels.person(p.sentBy()),
                     batch == null ? null : batch.seq(), batch == null ? null : batch.windowStart(),
-                    batch == null ? null : batch.windowEnd(), ProductionScheduleController.FlagResponse.of(
-                            ProductionScheduleService.Flag.of(labels.flags(p.id()))));
+                    batch == null ? null : batch.windowEnd(), ProductionScheduleController.FlagResponse.ofAlerts(
+                            labels.flags(p.id())));
         }
     }
 

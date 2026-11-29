@@ -71,7 +71,7 @@ public class ProductionScheduleService {
     /** A delay flag on a schedule line. */
     public record Flag(UUID alertId, DelayAlertType type, Instant openedAt) {
 
-        public static List<Flag> of(Collection<DelayAlert> alerts) {
+        static List<Flag> of(Collection<DelayAlert> alerts) {
             return alerts.stream().map(a -> new Flag(a.id(), a.type(), a.openedAt())).toList();
         }
     }

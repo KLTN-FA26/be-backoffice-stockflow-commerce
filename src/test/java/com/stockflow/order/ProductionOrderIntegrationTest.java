@@ -1034,15 +1034,15 @@ class ProductionOrderIntegrationTest {
         ProductionOrder sentAtA = sent(productionOrders.drawUp(first, 2, other.id(), coordinator));
         ProductionOrder atB = drawUp(second, 1);
 
-        assertThat(ids(productionOrders.list(null, null, null, first, 0, 50, null).items()))
+        assertThat(ids(productionOrders.list(null, null, null, first, false, 0, 50, null).items()))
                 .containsExactlyInAnyOrder(atA.id(), sentAtA.id());
-        assertThat(ids(productionOrders.list(null, ProductionOrderStatus.SENT, null, first, 0, 50, null)
+        assertThat(ids(productionOrders.list(null, ProductionOrderStatus.SENT, null, first, false, 0, 50, null)
                 .items())).containsExactly(sentAtA.id());
-        assertThat(ids(productionOrders.list(null, null, producer.id(), null, 0, 50, null).items()))
+        assertThat(ids(productionOrders.list(null, null, producer.id(), null, false, 0, 50, null).items()))
                 .as("newest first by default").containsExactly(atB.id(), atA.id());
-        assertThat(ids(productionOrders.list(a.id(), null, producer.id(), null, 0, 50, null).items()))
+        assertThat(ids(productionOrders.list(a.id(), null, producer.id(), null, false, 0, 50, null).items()))
                 .containsExactly(atA.id());
-        assertThat(ids(productionOrders.list(null, null, other.id(), null, 0, 50, null).items()))
+        assertThat(ids(productionOrders.list(null, null, other.id(), null, false, 0, 50, null).items()))
                 .containsExactly(sentAtA.id());
 
         assertThat(jdbc.queryForObject("SELECT data_scope FROM identity.app_role WHERE code = 'WAREHOUSE_MANAGER'",
@@ -1052,10 +1052,10 @@ class ProductionOrderIntegrationTest {
                 Set.of(), DataScope.WAREHOUSE, Set.of(b.code()), Set.of(b.id()));
         // DataScope.ALL is what the controller's READ endpoints declare.
         assertThat(ids(WithCurrentUser.call(managerOfB, DataScope.ALL,
-                () -> productionOrders.list(null, null, producer.id(), null, 0, 50, null).items())))
+                () -> productionOrders.list(null, null, producer.id(), null, false, 0, 50, null).items())))
                 .containsExactly(atB.id());
         assertThat(WithCurrentUser.call(managerOfB, DataScope.ALL,
-                () -> productionOrders.list(null, null, null, first, 0, 50, null).items())).isEmpty();
+                () -> productionOrders.list(null, null, null, first, false, 0, 50, null).items())).isEmpty();
         assertThat(WithCurrentUser.call(managerOfB, DataScope.ALL, () -> productionOrders.detail(atB.id()))
                 .order().id()).isEqualTo(atB.id());
         assertThatThrownBy(() -> WithCurrentUser.call(managerOfB, DataScope.ALL,
@@ -1067,9 +1067,9 @@ class ProductionOrderIntegrationTest {
         CurrentUser assignedNowhere = new CurrentUser(managerId, "wm-" + managerId, Set.of(Role.WAREHOUSE_MANAGER),
                 Set.of(), DataScope.WAREHOUSE, Set.of(), Set.of());
         assertThat(WithCurrentUser.call(assignedNowhere, DataScope.ALL,
-                () -> productionOrders.list(null, null, producer.id(), null, 0, 50, null).items()))
+                () -> productionOrders.list(null, null, producer.id(), null, false, 0, 50, null).items()))
                 .as("assigned no warehouse: sees nothing").isEmpty();
-        assertThat(ids(asSales(() -> productionOrders.list(null, null, producer.id(), null, 0, 50, null).items())))
+        assertThat(ids(asSales(() -> productionOrders.list(null, null, producer.id(), null, false, 0, 50, null).items())))
                 .as("a caller scoped to ALL is not limited").containsExactlyInAnyOrder(atA.id(), atB.id());
     }
 

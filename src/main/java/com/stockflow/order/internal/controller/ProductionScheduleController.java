@@ -8,6 +8,7 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.ScopeGuards;
+import com.stockflow.order.internal.domain.DelayAlert;
 import com.stockflow.order.internal.domain.DelayAlertType;
 import com.stockflow.order.internal.domain.ProductionOrderKind;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
@@ -48,6 +49,10 @@ class ProductionScheduleController {
 
         static List<FlagResponse> of(List<ProductionScheduleService.Flag> flags) {
             return flags.stream().map(f -> new FlagResponse(f.alertId(), f.type(), f.openedAt())).toList();
+        }
+
+        static List<FlagResponse> ofAlerts(List<DelayAlert> alerts) {
+            return alerts.stream().map(a -> new FlagResponse(a.id(), a.type(), a.openedAt())).toList();
         }
     }
 
