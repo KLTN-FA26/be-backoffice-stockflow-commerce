@@ -181,18 +181,37 @@ public class ShortageCardExecutionService {
             throw new BusinessException(ErrorCode.SHORTAGE_CARD_STATE_CONFLICT, ("Shortage card %s: ship the part first, "
                     + "then close the rest").formatted(cardId)).localized("refusal.shortage.closeRestNotStarted");
         }
-        if (card.partialCheckCompletedAt() == null) {
-            // UNH-CR-1129: the cartons of this batch that can go are still being checked - closing the rest now would close
-            // them too. The order's own status cannot tell (a later batch of an order already PARTIALLY_FULFILLED).
-            throw new BusinessException(ErrorCode.SHORTAGE_CARD_STATE_CONFLICT, ("Shortage card %s: the warehouse has not "
-                    + "finished checking the cartons that can go - wait for it, then close the rest").formatted(cardId))
-                    .localized("refusal.shortage.closeRestWaitingCheck");
-        }
+        requireCheckDone(card);
         if (reasonCode == null) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "reasonCode is required");
         }
         orderService.closeRemainder(orderId, reasonCode, noteOf(card, note), fee, by);
         return shortageCards.card(cardId).orElseThrow();
+    }
+
+    /**
+     * The order's own "Đóng phần còn lại" (outside the card; owner decision UNH-CR-ORDER, 29/11) is gated as the card's is
+     * (UNH-CR-1129): while the live "ship part, close the rest" card of the order has started but the warehouse has not
+     * finished checking the cartons that can go, the rest is not closed - they would be closed with it. The card is the
+     * only record of that check, so an order with no such card is not held back here. Read only: the closure takes the
+     * order's lock itself.
+     *
+     * @throws BusinessException {@code SHORTAGE_CARD_STATE_CONFLICT} while a started card still waits for the check
+     */
+    public void requireCheckDoneBeforeClosingRest(UUID orderId) {
+        cards.liveOf(orderId).stream()
+                .filter(c -> c.chosenOption() == ShortageOption.SHIP_PART_CLOSE_REST && c.executionStartedAt() != null)
+                .forEach(this::requireCheckDone);
+    }
+
+    /** UNH-CR-1129: the cartons of the batch that can go are still being checked - closing the rest now would close them too. */
+    private void requireCheckDone(ShortageCard card) {
+        if (card.partialCheckCompletedAt() == null) {
+            // The order's own status cannot tell (a later batch of an order already PARTIALLY_FULFILLED).
+            throw new BusinessException(ErrorCode.SHORTAGE_CARD_STATE_CONFLICT, ("Shortage card %s: the warehouse has not "
+                    + "finished checking the cartons that can go - wait for it, then close the rest").formatted(card.id()))
+                    .localized("refusal.shortage.closeRestWaitingCheck");
+        }
     }
 
     /**
