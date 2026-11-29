@@ -13,8 +13,10 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -45,13 +47,21 @@ class EInvoiceDirectoryAdapter implements EInvoiceDirectory {
     private final ErrorNoticeRepository notices;
     private final FileStorage storage;
     private final EInvoiceDrafts drafts;
+    private final EInvoiceReadScope readScope;
 
     EInvoiceDirectoryAdapter(EInvoiceRepository invoices, ErrorNoticeRepository notices, FileStorage storage,
-                             EInvoiceDrafts drafts) {
+                             EInvoiceDrafts drafts, EInvoiceReadScope readScope) {
         this.invoices = invoices;
         this.notices = notices;
         this.storage = storage;
         this.drafts = drafts;
+        this.readScope = readScope;
+    }
+
+    /** {@link EInvoiceReadScope#readersAmong}: the rule every read of one invoice follows. */
+    @Override
+    public Set<UUID> readers(UUID einvoiceId, Collection<UUID> userIds) {
+        return readScope.readersAmong(einvoiceId, userIds);
     }
 
     @Override

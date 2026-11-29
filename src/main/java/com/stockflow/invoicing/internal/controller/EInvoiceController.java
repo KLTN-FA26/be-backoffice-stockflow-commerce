@@ -99,8 +99,10 @@ import java.util.UUID;
  * <p>One handler is not the accountant's: {@code /email} sends an issued invoice to its buyer again, under a resource of
  * its own ({@code einvoice-mails:UPDATE}, QUYET-DINH F1: Sales, the Sales Manager, the accountant; audit r2 M-1).
  * Recording the buyer's e-mail and sending the invoice again were one permission while the same people did both; the
- * accountant no longer corrects legal profiles but still resends. It asks no reach of the invoice: every holder reads
- * every customer's legal profile, so nothing the answer names is new to them.</p>
+ * accountant no longer corrects legal profiles but still resends. It asks the invoice's read scope first, as every
+ * read of one invoice does (review MINOR-3): a Sale resends for the customers they act for (the HĐ-8 case) and gets
+ * 404 for another's invoice, which would otherwise be mailed on its buyer's behalf and its existence, state and buyer
+ * e-mail confirmed to someone who may not open it.</p>
  *
  * <p>Handlers are public so the permission proxy advises them.</p>
  */
@@ -455,7 +457,9 @@ class EInvoiceController {
             + "e-mail as it is now (WF-05 audit r2 M-1; HĐ-8: an invoice issued while the customer had no e-mail, once "
             + "Sales has recorded one; or after a mail went to an address since corrected). Accepted at once, sent a "
             + "moment later and retried like the first mail; asked twice within a second, one mail. For whoever may "
-            + "resend it (einvoice-mails:UPDATE: Sales, Sales Manager, accountant). 409 "
+            + "resend it (einvoice-mails:UPDATE: Sales, Sales Manager, accountant), on an invoice they may read: 404 "
+            + "EINVOICE_NOT_FOUND for one of a customer the caller does not act for, without "
+            + "einvoices-all-customers:READ. 409 "
             + "EINVOICE_NOT_ISSUED before it is issued; 409 EINVOICE_INVALID_TRANSITION (details.reason "
             + "SIGNATURE_INVALID) for an invoice whose signature does not hold; 409 EINVOICE_BUYER_PROFILE_INCOMPLETE "
             + "(details.missing [EMAIL]) while the customer has no invoice e-mail")
@@ -464,6 +468,7 @@ class EInvoiceController {
     public ApiResponse<EInvoiceMailResendResponse> resendEmail(@PathVariable UUID id,
                                                                @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
+        readScope.requireReadable(user, id);
         EInvoiceMails.Resend resend = mails.resend(id, user.userId());
         return ApiResponse.ok(new EInvoiceMailResendResponse(resend.einvoiceId(), resend.recipient(),
                 resend.requestedAt()));

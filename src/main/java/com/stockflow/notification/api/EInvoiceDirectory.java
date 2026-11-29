@@ -1,7 +1,9 @@
 package com.stockflow.notification.api;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -44,4 +46,11 @@ public interface EInvoiceDirectory {
      * no such notice, it is of another kind, or its invoice was never issued. One read of the notice and its invoice.
      */
     Optional<EInvoiceErrorNoticeMail> errorNotice(UUID noticeId);
+
+    /**
+     * Of {@code userIds}, the staff who may read the invoice today, as its screens decide it (role screens C-I): a
+     * holder of {@code einvoices-all-customers:READ}, or one who acts for the invoice's customer. A notice naming the
+     * invoice goes only to them (review question 6): the others get 404 opening it. None for no such invoice.
+     */
+    Set<UUID> readers(UUID einvoiceId, Collection<UUID> userIds);
 }

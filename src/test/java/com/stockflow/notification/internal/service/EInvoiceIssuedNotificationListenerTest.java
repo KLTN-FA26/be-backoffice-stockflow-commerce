@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static com.stockflow.notification.internal.service.EmailFixtures.properties;
@@ -26,6 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -116,6 +118,7 @@ class EInvoiceIssuedNotificationListenerTest {
         when(einvoices.mail(event.einvoiceId())).thenReturn(Optional.of(mailTo(null)));
         when(staff.activeHolders("einvoice-mails:UPDATE", null))
                 .thenReturn(List.of(new StaffContact(sales, "sale@example.com")));
+        when(einvoices.readers(event.einvoiceId(), List.of(sales))).thenReturn(Set.of(sales));
         when(inbox.post(any(), any())).thenReturn(1);
 
         listener.on(event);
@@ -132,6 +135,32 @@ class EInvoiceIssuedNotificationListenerTest {
         assertThat(sent.sourceId()).isEqualTo(event.einvoiceId().toString());
         assertThat(sent.dedupeKey()).isEqualTo("einvoice-buyer-email-missing:" + event.einvoiceId());
         verify(delivery).deliver(any());
+    }
+
+    /** Review question 6: the notice names the invoice and its order, so it goes only to who may open them. */
+    @Test
+    @DisplayName("C-I: of the holders of einvoice-mails:UPDATE, only who may read the invoice is told - another "
+            + "salesperson's customer's invoice is not named to them; nobody is told when none may read it")
+    void theEmailMissingNoticeGoesOnlyToWhoMayReadTheInvoice() {
+        UUID owner = UUID.randomUUID();
+        UUID accountant = UUID.randomUUID();
+        UUID otherSale = UUID.randomUUID();
+        when(customers.portalAccount(customer)).thenReturn(Optional.empty());
+        when(einvoices.mail(event.einvoiceId())).thenReturn(Optional.of(mailTo(null)));
+        when(staff.activeHolders("einvoice-mails:UPDATE", null)).thenReturn(List.of(
+                new StaffContact(owner, null), new StaffContact(otherSale, null), new StaffContact(accountant, null)));
+        when(einvoices.readers(event.einvoiceId(), List.of(owner, otherSale, accountant)))
+                .thenReturn(Set.of(owner, accountant));
+        when(inbox.post(any(), any())).thenReturn(2);
+
+        listener.on(event);
+
+        verify(inbox).post(eq(List.of(owner, accountant)), any(InboxMessage.class));
+
+        clearInvocations(inbox);
+        when(einvoices.readers(event.einvoiceId(), List.of(owner, otherSale, accountant))).thenReturn(Set.of());
+        listener.on(event);
+        verify(inbox, never()).post(any(), any());
     }
 
     @Test

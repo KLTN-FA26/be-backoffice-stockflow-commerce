@@ -22,6 +22,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.ResourceBundle;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -49,6 +50,9 @@ import java.util.UUID;
  * invoice on (Sales, the Sales Manager, the accountant, the administrator; QUYET-DINH F1) - are told in their inbox
  * (once per invoice, {@code einvoice-buyer-email-missing:<id>}) to have the e-mail recorded and send the invoice on -
  * the latter is {@code EInvoiceMailRequested}, handled here too (audit r2 M-1); the buyer still has it on the portal.
+ * Of those holders, only who may read the invoice ({@link EInvoiceDirectory#readers}: every customer's invoices, or
+ * one who acts for its customer today - review question 6): the notice names the invoice and its order, which another
+ * salesperson's customer has not shared with them.
  * The audience is the resend permission, not the legal profile's: a notice asks its reader to act, and since the
  * accountant stopped correcting legal profiles (V20270130000100) the two have different holders - the accountant
  * still resends.</p>
@@ -126,10 +130,14 @@ class EInvoiceIssuedNotificationListener {
         if (mail.isEmpty() || mail.get().recipientEmail() != null && !mail.get().recipientEmail().isBlank()) {
             return;
         }
-        List<UUID> recipients = staff.activeHolders(EMAIL_MISSING_AUDIENCE, null).stream().map(StaffContact::userId)
+        List<UUID> holders = staff.activeHolders(EMAIL_MISSING_AUDIENCE, null).stream().map(StaffContact::userId)
                 .filter(Objects::nonNull).toList();
+        // Only who may open the invoice (review question 6): a salesperson of another customer would be named an
+        // invoice they get 404 for - the role screens' read scope (C-I) is the audience's second half.
+        Set<UUID> readers = holders.isEmpty() ? Set.of() : einvoices.readers(event.einvoiceId(), holders);
+        List<UUID> recipients = holders.stream().filter(readers::contains).toList();
         if (recipients.isEmpty()) {
-            log.warn("E-invoice {} was issued without a buyer e-mail and nobody may record one",
+            log.warn("E-invoice {} was issued without a buyer e-mail and nobody who may read it may send it on",
                     LogSafe.text(event.code()));
             return;
         }
