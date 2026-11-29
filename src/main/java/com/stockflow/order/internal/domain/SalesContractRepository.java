@@ -2,6 +2,7 @@ package com.stockflow.order.internal.domain;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -11,6 +12,12 @@ public interface SalesContractRepository {
 
     /** The order's live contract - any status but CANCELLED (14 BR-12: there is at most one). */
     Optional<SalesContract> findLiveByOrderId(UUID orderId);
+
+    /**
+     * {@link #findLiveByOrderId} for several orders, by order, in a fixed number of statements whatever their number
+     * (review T-2); an order without a live contract is absent.
+     */
+    Map<UUID, SalesContract> findLiveByOrderIds(Collection<UUID> orderIds);
 
     /** Every contract of the order, the cancelled ones too, newest first. */
     List<SalesContract> findByOrderId(UUID orderId);

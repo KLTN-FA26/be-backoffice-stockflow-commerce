@@ -63,7 +63,8 @@ class FindProductionOrdersTool implements AssistantTool {
             "Production orders (lệnh sản xuất): printed goods ordered from an outside producer for one delivery batch "
                     + "of a customer order, most recently drawn up first. Each row: code, status, the customer order "
                     + "number (salesOrderNumber, only for a user who may read orders or who filtered by it), "
-                    + "deliveryBatchSeq, the producer and its standard lead time in days (producerLeadDays), the "
+                    + "deliveryBatchSeq, the producer and its standard lead time in days (producerLeadDays: both "
+                    + "null for a user who may not see who prints, who is not to be told), the "
                     + "warehouse it is received at, needByDate (when the batch needs the goods), "
                     + "expectedCompletionDate (the producer's own expected day, from its acceptance on), overdue "
                     + "(still open and needByDate has passed), atRisk (still open and the producer expects the goods "
@@ -132,10 +133,13 @@ class FindProductionOrdersTool implements AssistantTool {
         };
         boolean showsOrderNumbers = salesOrderNumber != null
                 || caller.map(user -> user.can(ToolPermissions.SALES_ORDERS, Action.READ)).orElse(false);
+        // G-2 / B6: the production order screens send the producer only to production-dispatch:READ; the mirror too.
+        boolean showsProducer = caller.map(user -> user.can(ToolPermissions.PRODUCTION_DISPATCH, Action.READ))
+                .orElse(false);
         LocalDate today = BusinessDate.of(clock.instant());
         PageResponse<ProductionOrderQueries.ProductionOrderRow> page = productionOrders.productionOrders(statuses,
                 salesOrderNumber, code, limit);
-        List<Row> rows = page.items().stream().map(row -> Row.of(row, showsOrderNumbers, today)).toList();
+        List<Row> rows = page.items().stream().map(row -> Row.of(row, showsOrderNumbers, showsProducer, today)).toList();
         return new Answer(rows, page.totalElements(), page.totalElements() > rows.size());
     }
 
@@ -148,7 +152,8 @@ class FindProductionOrdersTool implements AssistantTool {
 
     /**
      * @param salesOrderNumber null for a caller who may not read orders and did not type it
-     * @param producerName     as registered, cut to {@value #MAX_PRODUCER_NAME} characters and an ellipsis
+     * @param producerName     as registered, cut to {@value #MAX_PRODUCER_NAME} characters and an ellipsis; null, as
+     *                         {@code producerLeadDays}, for a caller without {@code production-dispatch:READ}
      * @param overdue          still to bring goods and its need-by day is before today in Vietnam
      * @param atRisk           still to bring goods and the producer's expected day is after the need-by day (4A-7
      *                         AT_RISK)
@@ -158,11 +163,12 @@ class FindProductionOrdersTool implements AssistantTool {
      *                         round was opened
      */
     record Row(String code, String status, String salesOrderNumber, Integer deliveryBatchSeq, String producerName,
-               int producerLeadDays, String warehouseCode, LocalDate needByDate, LocalDate expectedCompletionDate,
+               Integer producerLeadDays, String warehouseCode, LocalDate needByDate, LocalDate expectedCompletionDate,
                boolean overdue, boolean atRisk, int cartons, int receivedCartons, String skus, boolean sampleRequired, int sampleRounds, String sampleStatus) {
 
-        static Row of(ProductionOrderQueries.ProductionOrderRow row, boolean showsOrderNumber, LocalDate today) {
-            String producer = row.producerName();
+        static Row of(ProductionOrderQueries.ProductionOrderRow row, boolean showsOrderNumber, boolean showsProducer,
+                      LocalDate today) {
+            String producer = showsProducer ? row.producerName() : null;
             boolean open = ProductionOrderQueries.OPEN_STATUSES.contains(row.status());
             ProductionOrderQueries.SampleRound latest = row.latestSampleRound();
             List<String> skus = row.lines().stream().map(ProductionOrderQueries.Line::sku).distinct().toList();
@@ -170,7 +176,7 @@ class FindProductionOrdersTool implements AssistantTool {
                     row.deliveryBatchSeq(),
                     producer != null && producer.length() > MAX_PRODUCER_NAME
                             ? producer.substring(0, MAX_PRODUCER_NAME) + "…" : producer,
-                    row.producerLeadDays(), row.receivingWarehouseCode(), row.needByDate(),
+                    showsProducer ? Integer.valueOf(row.producerLeadDays()) : null, row.receivingWarehouseCode(), row.needByDate(),
                     row.expectedCompletionDate(),
                     open && row.needByDate() != null && row.needByDate().isBefore(today),
                     open && row.expectedCompletionDate() != null && row.needByDate() != null

@@ -24,6 +24,13 @@ public interface OrderRepository {
 
     Optional<Order> findById(OrderId id);
 
+    /**
+     * {@link #findById} for several orders, to read them: a fixed number of statements whatever their number - their
+     * lines with the holds, their fee lines and their shipments read once for all (role screens G-1, review T-2). The
+     * orders that exist, in no particular order.
+     */
+    java.util.List<Order> findAllForReading(java.util.Collection<UUID> ids);
+
     Optional<Order> findByIdForUpdate(OrderId id);
 
     /**

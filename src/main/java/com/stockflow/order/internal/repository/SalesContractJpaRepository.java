@@ -16,6 +16,10 @@ interface SalesContractJpaRepository extends JpaRepository<SalesContractJpaEntit
             + "and c.status <> com.stockflow.order.internal.domain.SalesContractStatus.CANCELLED")
     Optional<SalesContractJpaEntity> findLiveByOrderId(@Param("orderId") UUID orderId);
 
+    @Query("select c from SalesContractJpaEntity c where c.orderId in :orderIds "
+            + "and c.status <> com.stockflow.order.internal.domain.SalesContractStatus.CANCELLED")
+    java.util.List<SalesContractJpaEntity> findLiveByOrderIds(@Param("orderIds") java.util.Collection<UUID> orderIds);
+
     List<SalesContractJpaEntity> findByOrderIdOrderByCreatedAtDesc(UUID orderId);
 
     int countByOrderId(UUID orderId);

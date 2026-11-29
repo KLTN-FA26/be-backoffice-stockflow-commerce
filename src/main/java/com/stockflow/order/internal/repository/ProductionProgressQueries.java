@@ -47,7 +47,13 @@ public class ProductionProgressQueries {
     }
 
     /** One print sample round of a production order: what counts it and whether it waits for the customer. */
-    public record Round(UUID productionOrderId, int roundNo, String reprintReason, String result, Instant openedAt) {
+    public record Round(UUID productionOrderId, int roundNo, String reprintReason, String result, Instant openedAt,
+                        UUID id, LocalDate physicalSampleSentOn, String customerNote, Instant answeredAt) {
+    }
+
+    /** A photo or video of a print sample round, as the sample rounds read lists it (its bytes through view-url). */
+    public record Media(UUID roundId, UUID id, String fileName, String contentType, long sizeBytes,
+                        Instant uploadedAt) {
     }
 
     /** An open delay alert of a batch - its own, or one of a production order made for it. */
@@ -181,13 +187,30 @@ public class ProductionProgressQueries {
         }
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
-                        SELECT production_order_id, round_no, reprint_reason, result, opened_at
+                        SELECT production_order_id, round_no, reprint_reason, result, opened_at, id,
+                               physical_sample_sent_on, customer_note, answered_at
                           FROM ordering.production_order_sample_round
                          WHERE production_order_id = ANY (CAST(:orders AS uuid[]))
                          ORDER BY production_order_id, round_no""")
                 .setParameter("orders", uuidArray(productionOrderIds)).getResultList();
         return rows.stream().map(r -> new Round((UUID) r[0], ((Number) r[1]).intValue(), (String) r[2],
-                (String) r[3], instant(r[4]))).toList();
+                (String) r[3], instant(r[4]), (UUID) r[5], date(r[6]), (String) r[7], instant(r[8]))).toList();
+    }
+
+    /** The photos and videos of {@code roundIds}, oldest first. One statement. */
+    public List<Media> mediaOf(Collection<UUID> roundIds) {
+        if (roundIds.isEmpty()) {
+            return List.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT sample_round_id, id, file_name, content_type, size_bytes, uploaded_at
+                          FROM ordering.production_order_sample_media
+                         WHERE sample_round_id = ANY (CAST(:rounds AS uuid[]))
+                         ORDER BY sample_round_id, uploaded_at, id""")
+                .setParameter("rounds", uuidArray(roundIds)).getResultList();
+        return rows.stream().map(r -> new Media((UUID) r[0], (UUID) r[1], (String) r[2], (String) r[3],
+                ((Number) r[4]).longValue(), instant(r[5]))).toList();
     }
 
     /**

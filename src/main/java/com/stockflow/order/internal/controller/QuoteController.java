@@ -66,7 +66,7 @@ import java.util.UUID;
 class QuoteController {
 
     private static final String RESPONSIBLE_TO_ME = "true: only the quotes of the customers the caller owns or covers "
-            + "today (role screens Q-1; empty for a caller who answers for none, a manager included)";
+            + "today (role screens Q-1; empty for a caller who owns or covers none)";
     private static final String VALID_UNTIL_TO = "ISO date: only the quotes valid until that day or earlier "
             + "(validUntil <= validUntilTo, a business day in Vietnam)";
 

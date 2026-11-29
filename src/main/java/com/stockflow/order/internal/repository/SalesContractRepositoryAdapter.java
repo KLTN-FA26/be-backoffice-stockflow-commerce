@@ -55,6 +55,16 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
     }
 
     @Override
+    public Map<UUID, SalesContract> findLiveByOrderIds(Collection<UUID> orderIds) {
+        if (orderIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, SalesContract> byOrder = new HashMap<>();
+        restore(jpa.findLiveByOrderIds(List.copyOf(orderIds))).forEach(c -> byOrder.put(c.orderId(), c));
+        return byOrder;
+    }
+
+    @Override
     public List<SalesContract> findByOrderId(UUID orderId) {
         return restore(jpa.findByOrderIdOrderByCreatedAtDesc(orderId));
     }

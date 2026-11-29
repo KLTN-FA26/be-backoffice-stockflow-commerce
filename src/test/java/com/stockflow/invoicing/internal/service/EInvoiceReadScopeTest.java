@@ -9,6 +9,7 @@ import com.stockflow.common.security.Role;
 import com.stockflow.customer.api.SalesOwnership;
 import com.stockflow.customer.api.SalesReach;
 import com.stockflow.invoicing.internal.domain.EInvoiceQueries;
+import com.stockflow.identity.api.IdentityService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -37,7 +38,8 @@ class EInvoiceReadScopeTest {
     private final EInvoiceQueries queries = mock(EInvoiceQueries.class);
     private final SalesOwnership ownership = mock(SalesOwnership.class);
     private final SalesReach reach = mock(SalesReach.class);
-    private final EInvoiceReadScope scope = new EInvoiceReadScope(queries, ownership, reach, CLOCK);
+    private final EInvoiceReadScope scope = new EInvoiceReadScope(queries, ownership, reach,
+            mock(IdentityService.class), CLOCK);
 
     private static CurrentUser user(String... permissions) {
         return new CurrentUser(UUID.randomUUID(), "u", Set.of(Role.SALES_STAFF),

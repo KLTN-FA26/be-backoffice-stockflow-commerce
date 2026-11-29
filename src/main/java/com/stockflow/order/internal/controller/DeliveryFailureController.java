@@ -115,7 +115,7 @@ class DeliveryFailureController {
 
     /**
      * QUYET-DINH B4: the customers the caller owns or covers today, worked out per request, when
-     * {@code responsibleToMe}; null (no filter) otherwise. A manager answers for none in particular: empty.
+     * {@code responsibleToMe}; null (no filter) otherwise. A manager who owns or covers no customer: empty.
      */
     private java.util.Set<UUID> responsibleCustomers(CurrentUser user, boolean responsibleToMe) {
         return responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null;

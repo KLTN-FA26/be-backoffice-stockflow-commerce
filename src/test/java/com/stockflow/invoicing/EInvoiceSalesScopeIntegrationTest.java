@@ -12,6 +12,7 @@ import com.stockflow.invoicing.internal.repository.EInvoiceListingAdapter;
 import com.stockflow.invoicing.internal.service.EInvoiceIssuance;
 import com.stockflow.invoicing.internal.service.EInvoiceQueryService;
 import com.stockflow.invoicing.internal.service.FirstSend;
+import com.stockflow.notification.api.EInvoiceDirectory;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderSummary;
 import com.stockflow.order.api.ShipmentHandover;
@@ -94,6 +95,7 @@ class EInvoiceSalesScopeIntegrationTest {
     private static final String BASE = "/api/v1/einvoices";
 
     @Autowired MockMvc mvc;
+    @Autowired EInvoiceDirectory directory;
     @MockitoBean JwtDecoder decoder;
     /** The test profile's local store signs no browser URL; the spy answers an https one, as MinIO would. */
     @MockitoSpyBean FileStorage presigner;
@@ -304,6 +306,54 @@ class EInvoiceSalesScopeIntegrationTest {
         UUID picker = new StaffFixtures(jdbc, tx, entityManager).staff("WAREHOUSE_STAFF");
         http.asRole(Role.WAREHOUSE_STAFF, picker, post(BASE + "/" + world.owned().id() + "/email"))
                 .andExpect(status().isForbidden());
+    }
+
+    /**
+     * Review MINOR-3: resending is acting on the invoice, so it asks the invoice's read scope first, as every read of
+     * one invoice does - another salesperson's customer's invoice is neither mailed nor confirmed to exist.
+     */
+    @Test
+    @DisplayName("C-I: a Sale resends only an invoice they may read - another salesperson's customer's invoice is 404 "
+            + "EINVOICE_NOT_FOUND, as a missing one, and nothing is mailed; its owner and the Sales Manager resend it")
+    void salesResendOnlyTheInvoicesTheyMayRead() throws Exception {
+        String foreignMail = BASE + "/" + world.foreign().id() + "/email";
+        long requestedBefore = mailsRequested(world.foreign().id());
+
+        asSale(post(foreignMail)).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("EINVOICE_NOT_FOUND"));
+        asSale(post(BASE + "/" + UUID.randomUUID() + "/email")).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("EINVOICE_NOT_FOUND"));
+        assertThat(mailsRequested(world.foreign().id())).as("nothing mailed for the refused Sale")
+                .isEqualTo(requestedBefore);
+
+        http.asRole(Role.SALES_STAFF, world.otherSale(), post(foreignMail)).andExpect(status().isOk());
+        http.asRole(Role.SALES_MANAGER, world.manager(), post(foreignMail)).andExpect(status().isOk());
+    }
+
+    /**
+     * Review question 6, against the real rule: the "issued without a buyer e-mail" notice goes to the holders of
+     * einvoice-mails:UPDATE who may read the invoice ({@code EInvoiceDirectory.readers}, which the notice's listener
+     * asks); the unit side is {@code EInvoiceIssuedNotificationListenerTest}.
+     */
+    @Test
+    @DisplayName("C-I: an invoice's readers among staff - its customer's owner, the stand-in, the Sales Manager and the "
+            + "accountant; not another salesperson; none for an invoice that does not exist")
+    void theReadersOfAnInvoiceAreWhoMayOpenIt() {
+        List<UUID> staffAsked = List.of(world.sale(), world.otherSale(), world.manager(), world.accountant());
+
+        assertThat(directory.readers(world.foreign().id(), staffAsked))
+                .containsExactlyInAnyOrder(world.otherSale(), world.manager(), world.accountant());
+        assertThat(directory.readers(world.owned().id(), staffAsked))
+                .containsExactlyInAnyOrder(world.sale(), world.manager(), world.accountant());
+        assertThat(directory.readers(world.covered().id(), staffAsked)).as("the stand-in reads it")
+                .contains(world.sale()).doesNotContain(world.otherSale());
+        assertThat(directory.readers(UUID.randomUUID(), staffAsked)).isEmpty();
+    }
+
+    private long mailsRequested(UUID einvoiceId) {
+        return jdbc.queryForObject("""
+                SELECT count(*) FROM event_publication WHERE event_type LIKE '%EInvoiceMailRequested'
+                   AND serialized_event LIKE ?""", Long.class, "%" + einvoiceId + "%");
     }
 
     @Test

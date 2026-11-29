@@ -121,8 +121,8 @@ class AssistantCapabilitiesIntegrationTest {
 
     /**
      * The tools of {@link #KNOWN} each seeded persona may use (identity.role_permission of the baseline after the
-     * rescope, the read grants of V20261209000200, V20261222000100 and V20261227000400, plus V20270120000200 and
-     * V20270120000500).
+     * rescope, the read grants of V20261209000200, V20261222000100 and V20261227000400, plus V20270120000200,
+     * V20270120000500 and V20270130000100).
      */
     private static final Map<Persona, Set<String>> GRANTED = granted();
 
@@ -159,9 +159,11 @@ class AssistantCapabilitiesIntegrationTest {
         granted.put(new Persona(Role.WAREHOUSE_STAFF, true), Set.of("findFulfillmentTasks", "findGoodsReceipts",
                 "findPendingAdjustments", "findShipments", "getOrderPicking", "getStockLevels", "getStockLots",
                 "investigateCarton", "lookupScan", "searchCatalog", "searchKnowledge", "traceLot"));
-        // Sales and the coordinator read the lot trace report since V20261209000300.
-        granted.put(new Persona(Role.SALES_STAFF, false), Set.of("findOrder", "findOrders", "findProductionOrders",
-                "getCustomerPrice", "searchCatalog", "searchKnowledge", "traceLot"));
+        // Sales and the coordinator read the lot trace report since V20261209000300. Sales read e-invoices since
+        // V20270130000100 (role screens, QUYET-DINH F5), held to the customers they act for (C-I I-3), so
+        // findEInvoices is theirs too.
+        granted.put(new Persona(Role.SALES_STAFF, false), Set.of("findEInvoices", "findOrder", "findOrders",
+                "findProductionOrders", "getCustomerPrice", "searchCatalog", "searchKnowledge", "traceLot"));
         // The Sales Manager reads quotes and orders since QD14 (V20261227000400).
         granted.put(new Persona(Role.SALES_MANAGER, false), Set.of("findEInvoices", "findOrder", "findOrders",
                 "findProductionOrders", "getCustomerPrice", "getSalesSummary", "searchCatalog", "searchKnowledge"));

@@ -158,9 +158,12 @@ public class WorkQueueReads {
         ScopeGuards.requireBackOffice(narrowing.user());
         PageResponse<ProductionOrderQueries.FollowUp> page = productionOrders.followUps(narrowing.today(), null,
                 narrowing.warehouseId(), ITEMS);
+        // G-2 / B6: the producer's name only for production-dispatch:READ, as the production order screens send it.
+        boolean namesProducers = narrowing.user() != null
+                && narrowing.user().can(ToolPermissions.PRODUCTION_DISPATCH, Action.READ);
         List<Item> items = page.items().stream().map(followUp -> new Item(followUp.order().code(),
                 join(followUp.reason().name(), followUp.daysLate() == null ? null : "+" + followUp.daysLate() + "d",
-                        followUp.order().producerName()), null,
+                        namesProducers ? followUp.order().producerName() : null), null,
                 WorkLinks.productionOrder(followUp.order().id()))).toList();
         boolean late = !page.items().isEmpty()
                 && page.items().getFirst().reason() == ProductionOrderQueries.FollowUpReason.LATE;

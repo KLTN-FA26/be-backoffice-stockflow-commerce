@@ -1,14 +1,11 @@
 package com.stockflow;
 
-import com.stockflow.common.security.PermissionCode;
-import com.stockflow.common.security.RoleAuthorizationLookup;
 import com.stockflow.support.DemoData;
 import com.stockflow.support.SecuredIntegrationTest;
 import com.stockflow.support.TestTokens;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -17,14 +14,11 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -36,6 +30,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * that passes validation so the refusal is the guard's and not a 400. Permissions come from the role matrix in the
  * database (ADR-0008); only token decoding is stubbed.
  *
+ * <p>That the migration moves the version of every role it touched, and of no other, is pinned on a real upgrade by
+ * {@code RoleScreensPermissionsMigrationUpgradeTest} (ADR-0008).</p>
+ *
  * <p>Not here: the accountant resending an invoice e-mail ({@code POST /einvoices/{id}/email} under
  * {@code einvoice-mails:UPDATE}, 200/202) belongs to the invoicing tests once P-3 switches that guard (A4).</p>
  */
@@ -46,8 +43,6 @@ class RoleScreensPermissionsIntegrationTest {
     @MockitoBean JwtDecoder decoder;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
-    @Autowired StringRedisTemplate redis;
-    @Autowired RoleAuthorizationLookup roles;
 
     private String token(String role) {
         return TestTokens.bearer(decoder, UUID.randomUUID(), role);
@@ -177,7 +172,7 @@ class RoleScreensPermissionsIntegrationTest {
         as("SALES_STAFF", get("/api/v1/producers")).andExpect(status().isForbidden());
     }
 
-    // ---- tokens and caches from before the migration -----------------------------------------------------------------
+    // ---- tokens from before the migration ----------------------------------------------------------------------------
 
     @Test
     @DisplayName("ADR-0008: a token minted before V20270130000100, whose stale permissions claim still lists the old "
@@ -206,57 +201,5 @@ class RoleScreensPermissionsIntegrationTest {
                 Map.of("permissions", List.of("customer-legal-profiles:UPDATE")), "ACCOUNTANT");
         mvc.perform(json(put("/api/v1/customers/" + DemoData.CUSTOMER_ID + "/legal-profile"), "{}")
                 .header("Authorization", accountant)).andExpect(status().isForbidden());
-    }
-
-    /**
-     * The migration moved the version of every role it touched, so a grant set cached under the role's previous version
-     * - what a running instance held before the deploy - is never read again: the cache is keyed by role and version
-     * ({@code RoleAuthorizationCache}). The exact "+1 for every touched role, none for an untouched one" is pinned on a
-     * real upgrade by {@code RoleScreensPermissionsMigrationUpgradeTest}.
-     */
-    @Test
-    @DisplayName("Role versions moved: grants cached under a role's version from before the migration are not read; "
-            + "the roles resolve to the new grants")
-    void roleVersionsMovedSoTheCacheReadsTheNewGrants() throws Exception {
-        roles.resolve(List.of("SALES_MANAGER", "SALES_STAFF"));
-        String pointer = redis.keys("*authz:role-versions").iterator().next();
-        String prefix = pointer.substring(0, pointer.length() - "role-versions".length());
-        Map<String, List<String>> before = Map.of(
-                "SALES_MANAGER", List.of("customer-payment-schedules:UPDATE", "customer-credit-requests:CREATE"),
-                "SALES_STAFF", List.of("warehouse-capacity:READ", "sales-producers:READ"));
-        List<String> planted = new ArrayList<>();
-        try {
-            before.forEach((role, codes) -> {
-                long version = jdbc.queryForObject("SELECT version FROM identity.app_role WHERE code = ?", Long.class,
-                        role);
-                assertThat(version).as(role).isPositive();
-                String stale = prefix + "role:" + role + ":v" + (version - 1);
-                List<String> members = new ArrayList<>(List.of("~", "@ALL"));
-                members.addAll(codes);
-                redis.opsForSet().add(stale, members.toArray(String[]::new));
-                redis.expire(stale, Duration.ofMinutes(5));
-                planted.add(stale);
-            });
-
-            as("SALES_MANAGER", json(put("/api/v1/customers/" + DemoData.CUSTOMER_ID + "/payment-schedule"),
-                    ON_SIGNING)).andExpect(status().isForbidden());
-            as("SALES_STAFF", get("/api/v1/warehouse-capacity")).andExpect(status().isForbidden());
-            as("SALES_STAFF", get("/api/v1/producers")).andExpect(status().isForbidden());
-
-            assertThat(roles.resolve(List.of("SALES_MANAGER")).permissions())
-                    .contains(PermissionCode.parse("product-taxonomy:CREATE"),
-                            PermissionCode.parse("catalog-listings:UPDATE"),
-                            PermissionCode.parse("production-dispatch:READ"))
-                    .doesNotContain(PermissionCode.parse("customer-payment-schedules:UPDATE"),
-                            PermissionCode.parse("customer-credit-requests:CREATE"));
-            assertThat(roles.resolve(List.of("SALES_STAFF")).permissions())
-                    .contains(PermissionCode.parse("einvoices:READ"), PermissionCode.parse("einvoice-mails:UPDATE"))
-                    .doesNotContain(PermissionCode.parse("warehouse-capacity:READ"),
-                            PermissionCode.parse("sales-producers:READ"),
-                            PermissionCode.parse("product-taxonomy:CREATE"));
-        } finally {
-            // Test fixtures only: production never deletes an authorisation key (moving the version invalidates).
-            redis.delete(planted);
-        }
     }
 }

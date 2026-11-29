@@ -1086,8 +1086,77 @@ public class ShippingWarehouseService {
         return coverageOf(order, warehouse);
     }
 
+    /**
+     * What a coverage is worked out from besides the order: its live contract, the holds of its lines and of its
+     * batches as inventory has them now, whether a batch was released, and its window moves - read for one order
+     * ({@link #coverageOf(Order, WarehouseDirectory.Warehouse)}) or for many at once ({@link #coverages}), and then
+     * worked out by the one {@link #coverageOf(Order, WarehouseDirectory.Warehouse, CoverageFacts)}.
+     *
+     * @param holds every hold the order's lines or batches name, by reservation id
+     */
+    record CoverageFacts(SalesContract contract, Map<UUID, HoldView> holds, List<DeliveryBatchRecords.Hold> batchHolds,
+                         boolean released, List<DeliveryBatchRecords.WindowChange> windowChanges) {
+    }
+
     private Coverage coverageOf(Order order, WarehouseDirectory.Warehouse warehouse) {
-        Map<UUID, Integer> held = securedUnitsByLine(order);
+        UUID orderId = order.id().value();
+        SalesContract contract = contracts.findLiveByOrderId(orderId).orElse(null);
+        List<DeliveryBatchRecords.Hold> batchHolds = contract == null ? List.of() : batchRecords.holdsOf(orderId);
+        boolean released = contract != null && !batchRecords.releasesOf(orderId).isEmpty();
+        List<DeliveryBatchRecords.WindowChange> changes = contract == null ? List.of()
+                : batchRecords.windowChangesOf(orderId);
+        Set<UUID> named = reservationIdsOf(order);
+        batchHolds.forEach(h -> named.add(h.reservationId()));
+        return coverageOf(order, warehouse, new CoverageFacts(contract, holdsById(named), batchHolds, released,
+                changes));
+    }
+
+    /**
+     * {@link #coverage} of several orders, without their warehouse's name, in a fixed number of statements whatever
+     * their number (role screens G-1, review T-2): the holds, releases and window moves of all of them in one statement
+     * each, the holds' state in one call to inventory. Each is then worked out as one order's is.
+     *
+     * @param orders    the orders, read
+     * @param contracts their live contracts, by order; an order without one is worked out as one without a contract
+     */
+    @Transactional(readOnly = true)
+    public Map<UUID, Coverage> coverages(List<Order> orders, Map<UUID, SalesContract> contracts) {
+        List<UUID> contracted = orders.stream().map(o -> o.id().value()).filter(contracts::containsKey).toList();
+        Map<UUID, List<DeliveryBatchRecords.Hold>> batchHolds = batchRecords.holdsOfOrders(contracted);
+        Map<UUID, List<DeliveryBatchRecords.Release>> releases = batchRecords.releasesOfOrders(contracted);
+        Map<UUID, List<DeliveryBatchRecords.WindowChange>> changes = batchRecords.windowChangesOfOrders(contracted);
+        Set<UUID> named = new LinkedHashSet<>();
+        orders.forEach(order -> named.addAll(reservationIdsOf(order)));
+        batchHolds.values().forEach(list -> list.forEach(h -> named.add(h.reservationId())));
+        Map<UUID, HoldView> holds = holdsById(named);
+        Map<UUID, Coverage> coverages = new HashMap<>();
+        for (Order order : orders) {
+            UUID orderId = order.id().value();
+            requireContract(order);
+            coverages.put(orderId, coverageOf(order, null, new CoverageFacts(contracts.get(orderId), holds,
+                    batchHolds.getOrDefault(orderId, List.of()), !releases.getOrDefault(orderId, List.of()).isEmpty(),
+                    changes.getOrDefault(orderId, List.of()))));
+        }
+        return coverages;
+    }
+
+    private static Set<UUID> reservationIdsOf(Order order) {
+        Set<UUID> ids = new LinkedHashSet<>();
+        order.lines().forEach(line -> ids.addAll(line.reservationIds()));
+        return ids;
+    }
+
+    private Map<UUID, HoldView> holdsById(Set<UUID> reservationIds) {
+        Map<UUID, HoldView> byId = new HashMap<>();
+        if (!reservationIds.isEmpty()) {
+            inventory.holds(reservationIds).forEach(hold -> byId.put(hold.reservationId(), hold));
+        }
+        return byId;
+    }
+
+    /** The coverage worked out from {@code facts}: no read of its own. */
+    private static Coverage coverageOf(Order order, WarehouseDirectory.Warehouse warehouse, CoverageFacts facts) {
+        Map<UUID, Integer> held = securedUnitsByLine(order, facts.holds());
         List<OrderLine> lines = cartonLines(order);
         Map<UUID, Integer> heldCartons = new HashMap<>();
         List<LineCoverage> perLine = new ArrayList<>();
@@ -1100,13 +1169,12 @@ public class ShippingWarehouseService {
         Map<UUID, String> skuOf = new HashMap<>();
         lines.forEach(line -> skuOf.put(line.id(), line.sku().code()));
         List<BatchCoverage> batches = new ArrayList<>();
-        SalesContract contract = contracts.findLiveByOrderId(order.id().value()).orElse(null);
-        Map<UUID, Map<UUID, Integer>> byBatch = contract == null ? Map.of() : heldByBatch(order);
+        SalesContract contract = facts.contract();
+        Map<UUID, Map<UUID, Integer>> byBatch = contract == null ? Map.of() : heldByBatch(facts);
         // A released order's batches count what each holds, none included: the holds of cartons removed after the pick
         // (at the check station, or with a cancelled shipment - RTM-RTDCANCEL) left their batch and are short there,
         // though the line still lists them, picked (CONSUMED).
-        boolean perBatch = contract != null
-                && (!byBatch.isEmpty() || !batchRecords.releasesOf(order.id().value()).isEmpty());
+        boolean perBatch = contract != null && (!byBatch.isEmpty() || facts.released());
         if (perBatch) {
             // 4B-8: each batch counts the holds taken for it - picked ones too, so a batch on its way stays covered.
             Map<UUID, OrderLine> byId = linesById(order);
@@ -1118,7 +1186,7 @@ public class ShippingWarehouseService {
                     batchLines.add(new LineCoverage(line.orderLineId(), skuOf.get(line.orderLineId()), line.cartons(),
                             takes, line.cartons() - takes));
                 }
-                DeliveryBatchRecords.Window window = batchRecords.windowInForce(order.id().value(), batch);
+                DeliveryBatchRecords.Window window = DeliveryBatchRecords.windowInForce(facts.windowChanges(), batch);
                 batches.add(new BatchCoverage(batch.seq(), window.start(), window.end(),
                         batchLines.stream().allMatch(l -> l.shortCartons() == 0), batchLines));
             }
@@ -1134,7 +1202,7 @@ public class ShippingWarehouseService {
                     batchLines.add(new LineCoverage(line.orderLineId(), skuOf.get(line.orderLineId()), line.cartons(),
                             takes, line.cartons() - takes));
                 }
-                DeliveryBatchRecords.Window window = batchRecords.windowInForce(order.id().value(), batch);
+                DeliveryBatchRecords.Window window = DeliveryBatchRecords.windowInForce(facts.windowChanges(), batch);
                 batches.add(new BatchCoverage(batch.seq(), window.start(), window.end(),
                         batchLines.stream().allMatch(l -> l.shortCartons() == 0), batchLines));
             }
@@ -1176,22 +1244,27 @@ public class ShippingWarehouseService {
      * for batch 1 of an order released batch by batch are no longer held, but batch 1 does not lack them, and counting
      * them as short would ask for production of what is already on its way to the customer (4A-7 review).
      */
-    private Map<UUID, Integer> securedUnitsByLine(Order order) {
-        return unitsByLine(order, EnumSet.of(HoldView.Status.HELD, HoldView.Status.CONSUMED));
+    private static Map<UUID, Integer> securedUnitsByLine(Order order, Map<UUID, HoldView> holds) {
+        return unitsByLine(order, EnumSet.of(HoldView.Status.HELD, HoldView.Status.CONSUMED), holds);
     }
 
     private Map<UUID, Integer> unitsByLine(Order order, Set<HoldView.Status> counted) {
+        Set<UUID> ids = reservationIdsOf(order);
+        return ids.isEmpty() ? new HashMap<>() : unitsByLine(order, counted, holdsById(ids));
+    }
+
+    /** {@link #unitsByLine(Order, Set)} from the holds already read, by reservation id. */
+    private static Map<UUID, Integer> unitsByLine(Order order, Set<HoldView.Status> counted,
+                                                  Map<UUID, HoldView> holds) {
         Map<UUID, UUID> lineOf = new HashMap<>();
         order.lines().forEach(line -> line.reservationIds().forEach(id -> lineOf.put(id, line.id())));
         Map<UUID, Integer> units = new HashMap<>();
-        if (lineOf.isEmpty()) {
-            return units;
-        }
-        for (HoldView hold : inventory.holds(lineOf.keySet())) {
-            if (counted.contains(hold.status())) {
-                units.merge(lineOf.get(hold.reservationId()), hold.quantity(), Integer::sum);
+        lineOf.forEach((reservationId, lineId) -> {
+            HoldView hold = holds.get(reservationId);
+            if (hold != null && counted.contains(hold.status())) {
+                units.merge(lineId, hold.quantity(), Integer::sum);
             }
-        }
+        });
         return units;
     }
 
@@ -1201,15 +1274,25 @@ public class ShippingWarehouseService {
      */
     private Map<UUID, Map<UUID, Integer>> heldByBatch(Order order) {
         List<DeliveryBatchRecords.Hold> recorded = batchRecords.holdsOf(order.id().value());
-        Map<UUID, Map<UUID, Integer>> held = new HashMap<>();
         if (recorded.isEmpty()) {
-            return held;
+            return new HashMap<>();
         }
-        Map<UUID, DeliveryBatchRecords.Hold> byId = new HashMap<>();
-        recorded.forEach(h -> byId.put(h.reservationId(), h));
-        for (HoldView hold : inventory.holds(byId.keySet())) {
-            if (hold.status() == HoldView.Status.HELD || hold.status() == HoldView.Status.CONSUMED) {
-                DeliveryBatchRecords.Hold h = byId.get(hold.reservationId());
+        Set<UUID> ids = new LinkedHashSet<>();
+        recorded.forEach(h -> ids.add(h.reservationId()));
+        return heldByBatch(recorded, holdsById(ids));
+    }
+
+    /** {@link #heldByBatch(Order)} from the facts already read. */
+    private static Map<UUID, Map<UUID, Integer>> heldByBatch(CoverageFacts facts) {
+        return heldByBatch(facts.batchHolds(), facts.holds());
+    }
+
+    private static Map<UUID, Map<UUID, Integer>> heldByBatch(List<DeliveryBatchRecords.Hold> recorded,
+                                                            Map<UUID, HoldView> holds) {
+        Map<UUID, Map<UUID, Integer>> held = new HashMap<>();
+        for (DeliveryBatchRecords.Hold h : recorded) {
+            HoldView hold = holds.get(h.reservationId());
+            if (hold != null && (hold.status() == HoldView.Status.HELD || hold.status() == HoldView.Status.CONSUMED)) {
                 held.computeIfAbsent(h.batchId(), k -> new HashMap<>())
                         .merge(h.orderLineId(), hold.quantity(), Integer::sum);
             }
