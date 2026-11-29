@@ -49,9 +49,9 @@ SELECT pg_temp.expect_true('RS9 credit requests are asked for and recommended by
     pg_temp.holders('customer-credit-requests:CREATE') = ARRAY['CUSTOMER', 'SALES_STAFF', 'SYSTEM_ADMIN']
     AND pg_temp.holders('customer-credit-requests:UPDATE') = ARRAY['SALES_STAFF', 'SYSTEM_ADMIN']
     AND 'SALES_MANAGER' = ANY (pg_temp.holders('customer-credit-requests:READ')));
-SELECT pg_temp.expect_true('RS10 the Sales Manager reads designs and quote requests and writes neither',
-    pg_temp.holders('design-designs:CREATE') = ARRAY['CUSTOMER', 'SALES_STAFF', 'SYSTEM_ADMIN']
-    AND pg_temp.holders('design-designs:UPDATE') = ARRAY['CUSTOMER', 'SALES_STAFF', 'SYSTEM_ADMIN']
+SELECT pg_temp.expect_true('RS10 Sales read designs and quote requests; only the customer (and the admin) writes designs',
+    pg_temp.holders('design-designs:CREATE') = ARRAY['CUSTOMER', 'SYSTEM_ADMIN']
+    AND pg_temp.holders('design-designs:UPDATE') = ARRAY['CUSTOMER', 'SYSTEM_ADMIN']
     AND pg_temp.holders('design-quote-requests:UPDATE') = ARRAY['SALES_STAFF', 'SYSTEM_ADMIN']
     AND 'SALES_MANAGER' = ANY (pg_temp.holders('design-designs:READ'))
     AND 'SALES_MANAGER' = ANY (pg_temp.holders('design-quote-requests:READ')));
