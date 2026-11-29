@@ -344,7 +344,7 @@ class InventoryServiceImplReservationTest {
         @DisplayName("FIFO: the carton received first is drawn first, across bins; the reservation becomes ALLOCATED")
         void allocatesFifo() {
             StockPackage later = received("HCM-A01-1-A", "L2", 25, NOW.minusSeconds(60));
-            StockPackage sooner = received("HCM-A02-1-A", "L1", 25, NOW.minusSeconds(3600));
+            StockPackage sooner = received("HCM-A02-1-A", "L1", 25, NOW.minus(java.time.Duration.ofDays(2)));
             availabilityIs(later, sooner);
             SkuReservation reservation = hold("CUP-12OZ", 2, 25);
             when(skuReservations.findHeldForOrder(ORDER)).thenReturn(List.of(reservation));

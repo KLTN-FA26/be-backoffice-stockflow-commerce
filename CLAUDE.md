@@ -259,9 +259,10 @@ hold's carton and the new one in that same call. **The carton is the stock** (AD
 FIFO `received_at`, and it is taken exactly while a HELD allocation names it (`stock_reservation.stock_package_id`).
 A double allocation is stopped three times: the SKU advisory lock every allocator takes, the carton's row lock with
 refresh, and `uk_stock_reservation_live_carton`.
-The plan gives **whole sealed LPN cartons only**, N of them **of the hold's count**, FIFO by real `received_at`
-(undated last) for every SKU — there is no expiry, no FEFO, no loose or opened stock (kltn-docs 01 BR-17, 07 BR-03;
-team plan 5-1, 4C-2). A carton of another count is never taken, larger or smaller, and smaller ones are not added up
+The plan gives **whole sealed LPN cartons only**, N of them **of the hold's count**, FIFO by the **day** of
+`received_at` (Vietnam time, undated last) for every SKU, and among one day's cartons the nearest to the walk on the
+warehouse map (`WalkingRoutes`, decided 2026-11-29) — there is no expiry, no FEFO, no loose or opened stock (kltn-docs
+01 BR-17, 07 BR-03; team plan 5-1, 4C-2). A pick task's route is `GET /fulfillment/tasks/{id}/route`, putaway's walk. A carton of another count is never taken, larger or smaller, and smaller ones are not added up
 (until step 3c the plan counted units and skipped a carton larger than what was still needed). Allocations are
 `stock_reservation` rows with `allocated_from_id`, each **one carton** (`ck_stock_reservation_kind`) of a free AVAILABLE
 carton of its count, never one in a staging area (`tg_stock_reservation_carton`, which locks the carton before reading it); a pick line consumes exactly one. A delivery-scheduled order is released one batch at a time (17 BR-29).

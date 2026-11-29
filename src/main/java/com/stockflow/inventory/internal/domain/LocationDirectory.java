@@ -50,4 +50,10 @@ public interface LocationDirectory {
 
     /** Whether the location is a bin on a shelf, as opposed to a floor area: where goods are stored for picking. */
     boolean isBin(LocationId location);
+
+    /**
+     * Where a person stands on the warehouse map to reach each location, for the choice between cartons of one receipt
+     * day (nearest first); a location the map cannot place is absent.
+     */
+    java.util.Map<String, StockAllocator.Point> standPoints(java.util.Collection<String> locations);
 }
