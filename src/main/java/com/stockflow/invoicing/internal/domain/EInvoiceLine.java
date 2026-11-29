@@ -31,8 +31,12 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
      */
     public enum Kind { GOODS, FEE, NOTE }
 
-    /** The order's fee lines (kltn-docs 14 BR-17, BR-20), by the names the order module gives them. */
-    public enum FeeKind { PLATE_FEE, SHIPPING_FEE }
+    /**
+     * The order's fee lines (kltn-docs 14 BR-17, BR-20), by the names the order module gives them, and the shipping
+     * surcharge of a change of the delivery address after signing (HOP-DONG-API-2 §C3.2): a charge for carriage, taxed
+     * and invoiced as the shipping fee is. It names no SKU.
+     */
+    public enum FeeKind { PLATE_FEE, SHIPPING_FEE, ADDRESS_CHANGE_FEE }
 
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
 
@@ -54,6 +58,9 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
         }
         if (kind == Kind.FEE && (feeKind == null || orderLineId != null || unitsPerCarton != null)) {
             throw new IllegalArgumentException("A fee line says which fee, and names no order line or carton");
+        }
+        if (feeKind == FeeKind.ADDRESS_CHANGE_FEE && sku != null) {
+            throw new IllegalArgumentException("An address-change surcharge is for no SKU");
         }
         if (kind == Kind.NOTE && (feeKind != null || orderLineId != null || sku != null || unitsPerCarton != null
                 || quantity != 1 || unitPrice.signum() != 0 || taxRate.signum() != 0)) {

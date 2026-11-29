@@ -163,6 +163,9 @@ SELECT pg_temp.expect_fail('B3 a goods line that names no order line', $q$
     UPDATE invoicing.einvoice_line SET order_line_id = NULL WHERE id = md5('qa91:a:1')::uuid $q$);
 SELECT pg_temp.expect_fail('B4 a fee line of a fee nobody knows', $q$
     UPDATE invoicing.einvoice_line SET fee_kind = 'CANCELLATION_FEE' WHERE id = md5('qa91:a:2')::uuid $q$);
+-- HOP-DONG-API-2 §C3.2 (V20270131000320): the address-change surcharge is a fee line, never goods.
+SELECT pg_temp.expect_fail('B4a a goods line with the address-change fee kind', $q$
+    UPDATE invoicing.einvoice_line SET fee_kind = 'ADDRESS_CHANGE_FEE' WHERE id = md5('qa91:a:1')::uuid $q$);
 SELECT pg_temp.expect_fail('B5 a line below zero on an original', $q$
     UPDATE invoicing.einvoice_line SET quantity = -10, amount = -1000000, tax_amount = -100000
      WHERE id = md5('qa91:a:1')::uuid $q$);
@@ -378,6 +381,17 @@ SELECT pg_temp.expect_fail('K2 ... with a goods line on it', $q$
 SELECT pg_temp.expect_ok('K3 ... and a plate fee no delivery carried (BE-62)', $q$
     UPDATE invoicing.einvoice_line SET fee_kind = 'PLATE_FEE' WHERE id = md5('qa91:fee:1')::uuid;
     UPDATE invoicing.einvoice_line SET fee_kind = 'SHIPPING_FEE' WHERE id = md5('qa91:fee:1')::uuid $q$);
+-- HOP-DONG-API-2 §C3.2 (V20270131000320): the address-change surcharge no delivery carried goes on it as well; it
+-- names no SKU and no order line. Set back at once, as K3.
+SELECT pg_temp.expect_ok('K3a ... and an address-change surcharge, naming no SKU', $q$
+    UPDATE invoicing.einvoice_line SET fee_kind = 'ADDRESS_CHANGE_FEE', sku = NULL WHERE id = md5('qa91:fee:1')::uuid;
+    UPDATE invoicing.einvoice_line SET fee_kind = 'SHIPPING_FEE', sku = 'QA-EI-OWN'
+     WHERE id = md5('qa91:fee:1')::uuid $q$);
+SELECT pg_temp.expect_fail('K3b an address-change surcharge that names an SKU', $q$
+    UPDATE invoicing.einvoice_line SET fee_kind = 'ADDRESS_CHANGE_FEE' WHERE id = md5('qa91:fee:1')::uuid $q$);
+SELECT pg_temp.expect_fail('K3c an address-change surcharge that names an order line', $q$
+    UPDATE invoicing.einvoice_line SET fee_kind = 'ADDRESS_CHANGE_FEE', sku = NULL,
+           order_line_id = md5('qa91:line')::uuid WHERE id = md5('qa91:fee:1')::uuid $q$);
 SELECT pg_temp.expect_fail('K4 a second rest of the same order''s shipping fee', $q$
     SELECT pg_temp.draft('fee2', NULL, 300000, 24000);
     SELECT pg_temp.shipping_fee('fee2', 1) $q$);
