@@ -15,6 +15,14 @@ public interface CustomerSearchRepository {
                                  java.util.UUID salesOwnerId, com.stockflow.customer.api.SalesOwnerState salesOwnerState,
                                  boolean taxCodeMissing, Pageable pageable);
 
+    /**
+     * {@link #search} restricted to {@code customerIds} as well (role screens K-1); null matches everything, an empty
+     * set nothing.
+     */
+    Page<CustomerSummary> search(String search, String status, java.util.UUID segmentId,
+                                 java.util.UUID salesOwnerId, com.stockflow.customer.api.SalesOwnerState salesOwnerState,
+                                 boolean taxCodeMissing, java.util.Set<java.util.UUID> customerIds, Pageable pageable);
+
     /** Full names by customer id, in one query; unknown ids are absent. */
     java.util.Map<java.util.UUID, String> fullNames(java.util.Collection<java.util.UUID> customerIds);
 

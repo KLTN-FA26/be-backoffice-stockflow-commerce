@@ -218,6 +218,13 @@ class CustomerRepositoryAdapter implements CustomerRepository, CustomerSearchRep
     public Page<CustomerSummary> search(String search, String status, UUID segmentId, UUID salesOwnerId,
                                         com.stockflow.customer.api.SalesOwnerState salesOwnerState,
                                         boolean taxCodeMissing, Pageable pageable) {
+        return search(search, status, segmentId, salesOwnerId, salesOwnerState, taxCodeMissing, null, pageable);
+    }
+
+    @Override
+    public Page<CustomerSummary> search(String search, String status, UUID segmentId, UUID salesOwnerId,
+                                        com.stockflow.customer.api.SalesOwnerState salesOwnerState,
+                                        boolean taxCodeMissing, java.util.Set<UUID> customerIds, Pageable pageable) {
         Specification<CustomerJpaEntity> specification = Specification
                 .<CustomerJpaEntity>where(Specs.contains("fullName", search))
                 .or(Specs.contains("email", search))
@@ -225,6 +232,10 @@ class CustomerRepositoryAdapter implements CustomerRepository, CustomerSearchRep
                 // A tax code or personal id is matched whole, never by a part of it (review of #109, item 9): a
                 // search box must not let anyone walk the codes digit by digit.
                 .or(taxCodeIs(search));
+        if (customerIds != null) {
+            // Specs.in: an empty set matches nothing - a scope, never "no filter".
+            specification = specification.and(Specs.in("id", customerIds));
+        }
         if (segmentId != null) {
             specification = specification.and(Specs.eq("segmentId", segmentId));
         }
