@@ -10,8 +10,11 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -37,6 +40,22 @@ class DeliveryBatchRecordsAdapter implements DeliveryBatchRecords {
                          WHERE order_id = :order""")
                 .setParameter("order", orderId).getResultList();
         return rows.stream().map(r -> new Hold((UUID) r[0], (UUID) r[1], (UUID) r[2])).toList();
+    }
+
+    @Override
+    public Map<UUID, List<Hold>> holdsOfOrders(Collection<UUID> orderIds) {
+        Map<UUID, List<Hold>> byOrder = new HashMap<>();
+        if (orderIds.isEmpty()) {
+            return byOrder;
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT order_id, reservation_id, delivery_batch_id, order_line_id
+                          FROM ordering.delivery_batch_hold WHERE order_id IN (:orders)""")
+                .setParameter("orders", List.copyOf(orderIds)).getResultList();
+        rows.forEach(r -> byOrder.computeIfAbsent((UUID) r[0], k -> new ArrayList<>())
+                .add(new Hold((UUID) r[1], (UUID) r[2], (UUID) r[3])));
+        return byOrder;
     }
 
     @Override
@@ -84,6 +103,22 @@ class DeliveryBatchRecordsAdapter implements DeliveryBatchRecords {
     }
 
     @Override
+    public Map<UUID, List<Release>> releasesOfOrders(Collection<UUID> orderIds) {
+        Map<UUID, List<Release>> byOrder = new HashMap<>();
+        if (orderIds.isEmpty()) {
+            return byOrder;
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT order_id, delivery_batch_id, seq, warehouse_id, released_at, released_by
+                          FROM ordering.delivery_batch_release WHERE order_id IN (:orders) ORDER BY order_id, seq""")
+                .setParameter("orders", List.copyOf(orderIds)).getResultList();
+        rows.forEach(r -> byOrder.computeIfAbsent((UUID) r[0], k -> new ArrayList<>())
+                .add(new Release((UUID) r[1], ((Number) r[2]).intValue(), (UUID) r[3], instant(r[4]), (UUID) r[5])));
+        return byOrder;
+    }
+
+    @Override
     public List<com.stockflow.order.api.ReleasedBatchOfOrder> lastReleasePerPartiallyFulfilled(UUID warehouseId) {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
@@ -124,6 +159,27 @@ class DeliveryBatchRecordsAdapter implements DeliveryBatchRecords {
         return rows.stream().map(r -> new WindowChange((UUID) r[0], (UUID) r[1], date(r[2]), date(r[3]), date(r[4]),
                 date(r[5]), WindowChangeReason.valueOf((String) r[6]), (String) r[7], (String) r[8], (String) r[9],
                 (UUID) r[10], (UUID) r[11], instant(r[12]))).toList();
+    }
+
+    @Override
+    public Map<UUID, List<WindowChange>> windowChangesOfOrders(Collection<UUID> orderIds) {
+        Map<UUID, List<WindowChange>> byOrder = new HashMap<>();
+        if (orderIds.isEmpty()) {
+            return byOrder;
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT order_id, id, delivery_batch_id, old_window_start, old_window_end, new_window_start,
+                               new_window_end, reason_code, note, evidence_file_key, evidence_file_name,
+                               evidence_message_id, changed_by, changed_at
+                          FROM ordering.delivery_batch_window_change WHERE order_id IN (:orders)
+                         ORDER BY order_id, changed_at, id""")
+                .setParameter("orders", List.copyOf(orderIds)).getResultList();
+        rows.forEach(r -> byOrder.computeIfAbsent((UUID) r[0], k -> new ArrayList<>())
+                .add(new WindowChange((UUID) r[1], (UUID) r[2], date(r[3]), date(r[4]), date(r[5]), date(r[6]),
+                        WindowChangeReason.valueOf((String) r[7]), (String) r[8], (String) r[9], (String) r[10],
+                        (UUID) r[11], (UUID) r[12], instant(r[13]))));
+        return byOrder;
     }
 
     @Override

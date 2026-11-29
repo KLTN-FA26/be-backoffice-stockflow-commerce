@@ -6,6 +6,7 @@ import com.stockflow.common.domain.BusinessCalendar;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.Role;
 import com.stockflow.order.internal.domain.ProductionOrder;
+import com.stockflow.order.internal.domain.SampleRound;
 import com.stockflow.order.internal.service.ProductionProgressService;
 import com.stockflow.order.internal.service.ProductionSampleService;
 import com.stockflow.support.Await;
@@ -13,6 +14,7 @@ import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.PrintSamples;
 import com.stockflow.support.RedisContainer;
+import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SalesOwners;
 import com.stockflow.support.SecuredMvc;
 import org.hibernate.Session;
@@ -160,6 +162,43 @@ class ProductionProgressIntegrationTest extends ProductionOrderDispatchFixtures 
         assertThat(row.path("sampleRound").path("freeRounds").asInt()).isEqualTo(free);
         assertThat(row.path("sampleRound").path("freeRoundsExceeded").asBoolean()).isEqualTo(1 > free);
         assertNoProducer(found);
+
+        // KE-HOACH §2.4 (lead's question 5): the latest round's photos and, once answered, the customer's note, as the
+        // sample rounds read shows them - media references only, their bytes through that read's view-url.
+        JsonNode latest = row.path("latestSampleRound");
+        UUID roundId = UUID.fromString(latest.path("id").asText());
+        assertThat(latest.path("roundNo").asInt()).isEqualTo(1);
+        assertThat(latest.path("state").asText()).isEqualTo("WAITING");
+        assertThat(latest.path("openedAt").isMissingNode()).isFalse();
+        assertThat(latest.has("answeredAt")).isFalse();
+        assertThat(latest.has("customerNote")).isFalse();
+        assertThat(latest.path("media")).hasSize(1);
+        JsonNode photo = latest.path("media").get(0);
+        assertThat(photo.path("fileName").asText()).isEqualTo("sample-0.jpg");
+        assertThat(photo.path("contentType").asText()).isEqualTo("image/jpeg");
+        assertThat(photo.path("video").asBoolean()).isFalse();
+        assertThat(photo.path("sizeBytes").asLong()).isPositive();
+        assertThat(latest.toString()).as("no link in a list: links are signed on demand").doesNotContain("http",
+                "url", "storage");
+        UUID mediaId = UUID.fromString(photo.path("id").asText());
+        http.asRole(Role.SALES_STAFF, owner, get("/api/v1/production-orders/" + sent.id() + "/sample-rounds/"
+                + roundId + "/media/" + mediaId + "/view-url")).andExpect(status().isOk());
+
+        // The customer answers from its portal account (13 BR-13): the fixture's customer is given one.
+        UUID portal = tx.execute(s -> ReferenceRows.user(entityManager));
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE customer.customer SET user_id = ? WHERE id = ?", portal,
+                customerId));
+        samples.answer(customerId, portal, roundId, SampleRound.Result.REPRINT_REQUESTED, "Màu logo nhạt hơn mẫu");
+
+        JsonNode answered = ofOrder(Role.SALES_STAFF, owner, "ALL").path("rows").path("items").get(0);
+        assertThat(answered.path("batchSeq").asInt()).isEqualTo(1);
+        assertThat(answered.has("sampleRound")).as("nothing waits for the customer any more").isFalse();
+        JsonNode answeredRound = answered.path("latestSampleRound");
+        assertThat(answeredRound.path("id").asText()).isEqualTo(roundId.toString());
+        assertThat(answeredRound.path("state").asText()).isEqualTo("REPRINT_REQUESTED");
+        assertThat(answeredRound.path("customerNote").asText()).isEqualTo("Màu logo nhạt hơn mẫu");
+        assertThat(answeredRound.path("answeredAt").isMissingNode()).isFalse();
+        assertThat(answeredRound.path("media")).hasSize(1);
     }
 
     @Test
@@ -246,7 +285,53 @@ class ProductionProgressIntegrationTest extends ProductionOrderDispatchFixtures 
         assertThat(two).as("page of 2 vs page of 1").isEqualTo(one);
     }
 
+    /**
+     * Review T-2: the batch state of every matching order is needed before the page is cut (counts are exact), and it
+     * was read order by order - about fifteen statements more per order in progress, on every request, a home tile's
+     * {@code size=1} included. The schedules are now read for all the matching orders together.
+     */
+    @Test
+    @DisplayName("G-1, T-2: one matching order or five cost the same statements - the batch states of every match are "
+            + "read together, not order by order - and the counts stay exact")
+    void theStatementsDoNotGrowWithTheMatchingOrders() {
+        long forOne = statementsOfTheCustomer(2);
+        // The fixture's salesperson draws the contracts up: while they do, the customer waits for an owner, so anyone
+        // may act for it (BR-S12); then it is the owner's again.
+        tx.executeWithoutResult(s -> jdbc.update(
+                "UPDATE customer.customer SET sales_owner_state = 'NEEDS_ASSIGNMENT' WHERE id = ?", customerId));
+        for (int i = 0; i < 4; i++) {
+            confirmedOrder();
+        }
+        people.own(customerId, owner);
+        long forFive = statementsOfTheCustomer(10);
+
+        assertThat(forFive).as("five matching orders vs one").isEqualTo(forOne);
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
+
+    /**
+     * The statements one call to the service prepares on its own session, for a page of one row of every batch of the
+     * test's customer - {@code matching} of them, two per order, which the call must count exactly.
+     */
+    private long statementsOfTheCustomer(long matching) {
+        return tx.execute(status -> {
+            AtomicLong prepared = new AtomicLong();
+            entityManager.unwrap(Session.class).addEventListeners(new SessionEventListener() {
+                @Override
+                public void jdbcPrepareStatementStart() {
+                    prepared.incrementAndGet();
+                }
+            });
+            ProductionProgressService.Progress page = progress.progress(new ProductionProgressService.Query(
+                    ProductionProgressService.View.ALL, false, customerId, null, 0, 1, owner, true));
+            assertThat(page.rows().items()).hasSize(1);
+            assertThat(page.rows().totalElements()).isEqualTo(matching);
+            assertThat(page.orderCount()).isEqualTo(matching / 2);
+            status.setRollbackOnly();
+            return prepared.get();
+        });
+    }
 
     /** The statements one call to the service prepares on its own session, for a page of {@code size}. */
     private long statements(int size) {

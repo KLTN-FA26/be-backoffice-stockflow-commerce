@@ -46,17 +46,17 @@ import java.util.UUID;
  *
  * <p><b>Which rows.</b> One per delivery batch of an order CONFIRMED, AWAITING_STOCK, IN_PRODUCTION, READY_TO_FULFILL,
  * PICKING, PACKED, PARTIALLY_FULFILLED or ON_HOLD whose batch is waiting for stock, ready or on its way. The batch's
- * state is the one the order page shows, worked out by {@link DeliveryBatchService#schedule} from the order's holds and
+ * state is the one the order page shows, worked out by {@link DeliveryBatchService} from the order's holds and
  * shipments (17 §5.5) - asked, not computed again here, so the two screens never disagree. SQL narrows first by
- * everything it can decide (status, customer, order, warehouse, a sample waiting, an open alert); the schedule is then
- * read once per order left, and the rows are sorted and paged here, so {@code totalElements} and {@code orderCount}
- * count every match. That makes the cost grow with the orders that match, not with the page: a few statements per
- * order, which the narrowing keeps to the orders in progress of one Sales' customers, or of one view.</p>
+ * everything it can decide (status, customer, order, warehouse, a sample waiting, an open alert); the schedules of the
+ * orders left are then read together ({@link DeliveryBatchService#schedules}: a fixed number of statements whatever
+ * their number, review T-2), and the rows are sorted and paged here, so {@code totalElements} and {@code orderCount}
+ * count every match while the statements stay the same for one matching order or a hundred.</p>
  *
  * <p><b>Who sees what.</b> {@code production-schedule:READ}, back office; a warehouse-bound caller sees the orders
  * shipping from their warehouses, as on the schedule. {@code responsibleToMe}: the customers the caller owns or covers
- * today ({@link SalesReach}, read per request and never cached), none for a manager - an empty set answers an empty page
- * without a query. DELIVERY_LATE is an alert of the batch only for a caller who follows delivery
+ * today ({@link SalesReach}, read per request and never cached) - none for a manager who owns or covers none; an empty
+ * set answers an empty page without a query. DELIVERY_LATE is an alert of the batch only for a caller who follows delivery
  * ({@code delivery-delay-alerts:READ}), as on {@code GET /api/v1/delay-alerts}.</p>
  */
 @Service
@@ -126,6 +126,30 @@ public class ProductionProgressService {
                                      boolean freeRoundsExceeded) {
     }
 
+    /**
+     * A photo or video of a print sample round, as the sample rounds read lists it
+     * ({@code GET /api/v1/production-orders/{productionOrderId}/sample-rounds}): its bytes through that read's
+     * {@code .../sample-rounds/{roundId}/media/{id}/view-url}, signed on demand - never a link in this list.
+     */
+    public record SampleMedia(UUID id, String fileName, String contentType, long sizeBytes, boolean video,
+                              Instant uploadedAt) {
+    }
+
+    /**
+     * The latest print sample round of the batch's production order, waiting or answered (KE-HOACH §2.4: Sales keep
+     * the sample's photos and the customer's answer in view), as the sample rounds read shows it to Sales.
+     *
+     * @param state                WAITING for the customer, APPROVED, or REPRINT_REQUESTED
+     * @param physicalSampleSentOn the day a physical sample went to the customer; null when none did
+     * @param answeredAt           when the customer answered; null while it waits
+     * @param customerNote         the customer's note with the answer; null while it waits or when they wrote none
+     * @param media                its photos and videos, oldest first
+     */
+    public record LatestSampleRound(UUID id, int roundNo, String state, Instant openedAt,
+                                    LocalDate physicalSampleSentOn, Instant answeredAt, String customerNote,
+                                    List<SampleMedia> media) {
+    }
+
     /** An open delay alert of the batch, since when. */
     public record Alert(String type, Instant since) {
     }
@@ -139,13 +163,16 @@ public class ProductionProgressService {
      * @param late         DELIVERY_LATE: its window ended and not all of it was handed over
      * @param productionOrder null when none was made for it
      * @param sampleRound  null unless a print sample waits for the customer
+     * @param latestSampleRound the latest print sample round of its production order, waiting or answered, with its
+     *                     photos and the customer's note; null when no round was opened
      */
     public record ProgressRow(UUID orderId, String orderNumber, String orderStatus, UUID customerId,
                               String customerCode, String customerName, UUID salesOwnerId, String salesOwnerName,
                               UUID batchId, int batchSeq, LocalDate windowStart, LocalDate windowEnd,
                               String batchState, boolean late, UUID shippingWarehouseId, String shippingWarehouseName,
                               List<Line> lines, ProductionOrderProgress productionOrder,
-                              SampleRoundWaiting sampleRound, List<Alert> alerts) {
+                              SampleRoundWaiting sampleRound, List<Alert> alerts,
+                              LatestSampleRound latestSampleRound) {
     }
 
     /**
@@ -224,15 +251,18 @@ public class ProductionProgressService {
                 .filter(type -> followsDelivery || type != DelayAlertType.DELIVERY_LATE).map(Enum::name).toList();
     }
 
-    /** The candidates whose batch is in a state that shows, its schedule read once per order. */
+    /** The candidates whose batch is in a state that shows, the schedules of all their orders read together. */
     private List<Match> matches(List<ProductionProgressQueries.Candidate> candidates, View view) {
         Map<UUID, List<ProductionProgressQueries.Candidate>> byOrder = new LinkedHashMap<>();
         candidates.forEach(c -> byOrder.computeIfAbsent(c.orderId(), id -> new ArrayList<>()).add(c));
+        Map<UUID, DeliveryBatchService.Schedule> schedules = batches.schedules(byOrder.keySet());
         List<Match> matches = new ArrayList<>();
         byOrder.forEach((orderId, ofOrder) -> {
             Map<UUID, ProductionProgressQueries.Candidate> byBatch = new HashMap<>();
             ofOrder.forEach(c -> byBatch.put(c.batchId(), c));
-            for (DeliveryBatchService.BatchView batch : batches.schedule(orderId).batches()) {
+            DeliveryBatchService.Schedule schedule = schedules.get(orderId);
+            for (DeliveryBatchService.BatchView batch : schedule == null ? List.<DeliveryBatchService.BatchView>of()
+                    : schedule.batches()) {
                 ProductionProgressQueries.Candidate candidate = byBatch.get(batch.batchId());
                 if (candidate == null || !SHOWN.contains(batch.state())) {
                     continue;
@@ -268,6 +298,14 @@ public class ProductionProgressService {
         Map<UUID, List<ProductionProgressQueries.Round>> rounds = new HashMap<>();
         queries.roundsOf(production.values().stream().map(ProductionProgressQueries.BatchProduction::productionOrderId)
                 .toList()).forEach(r -> rounds.computeIfAbsent(r.productionOrderId(), id -> new ArrayList<>()).add(r));
+        Map<UUID, ProductionProgressQueries.Round> latest = new HashMap<>();
+        rounds.forEach((productionOrderId, ofOrder) -> latest.put(productionOrderId, ofOrder.stream()
+                .max(Comparator.comparingInt(ProductionProgressQueries.Round::roundNo)).orElseThrow()));
+        Map<UUID, List<SampleMedia>> media = new HashMap<>();
+        queries.mediaOf(latest.values().stream().map(ProductionProgressQueries.Round::id).toList())
+                .forEach(m -> media.computeIfAbsent(m.roundId(), id -> new ArrayList<>()).add(new SampleMedia(m.id(),
+                        m.fileName(), m.contentType(), m.sizeBytes(), m.contentType().startsWith("video/"),
+                        m.uploadedAt())));
         Map<UUID, List<Alert>> alerts = new HashMap<>();
         queries.openAlertsOf(batchIds, alertTypes).forEach(a -> alerts.computeIfAbsent(a.batchId(),
                 id -> new ArrayList<>()).add(new Alert(a.type(), a.since())));
@@ -294,7 +332,8 @@ public class ProductionProgressService {
                             made.status(), made.needByDate(), made.expectedCompletionDate(), made.cartons(),
                             made.receivedCartons()),
                     made == null ? null : waiting(made, rounds.getOrDefault(made.productionOrderId(), List.of())),
-                    List.copyOf(alerts.getOrDefault(batch.batchId(), List.of()))));
+                    List.copyOf(alerts.getOrDefault(batch.batchId(), List.of())),
+                    made == null ? null : latestRound(latest.get(made.productionOrderId()), media)));
         }
         return rows;
     }
@@ -319,6 +358,17 @@ public class ProductionProgressService {
         int free = made.freeSampleRounds() == null ? 0 : made.freeSampleRounds();
         return new SampleRoundWaiting(latest.roundNo(), latest.openedAt(), free, counted,
                 made.freeSampleRounds() != null && counted > free);
+    }
+
+    /** The round as the row shows it; null for none. */
+    private static LatestSampleRound latestRound(ProductionProgressQueries.Round round,
+                                                 Map<UUID, List<SampleMedia>> media) {
+        if (round == null) {
+            return null;
+        }
+        return new LatestSampleRound(round.id(), round.roundNo(), round.result() == null ? "WAITING" : round.result(),
+                round.openedAt(), round.physicalSampleSentOn(), round.answeredAt(), round.customerNote(),
+                List.copyOf(media.getOrDefault(round.id(), List.of())));
     }
 
     /** The working owner of each customer that has one: the owner, whether or not a cover acts today. */
