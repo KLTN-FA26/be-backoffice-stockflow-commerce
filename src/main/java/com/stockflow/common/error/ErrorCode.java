@@ -598,6 +598,11 @@ public enum ErrorCode {
     ORDER_NOT_CANCELLABLE("This order can no longer be cancelled; raise a return instead", 409),
     /** Audit of #109 (decision 2026-10-17): before printing a cancellation is refunded in full - nothing is kept. */
     CANCELLATION_FEE_BEFORE_PRINTING("Printing has not started: the order is refunded in full, no fee is kept", 409),
+    /**
+     * HOP-DONG-API-2 FB: a fee entered on a cancellation or a closure says who bears it - the customer pays it, the
+     * company absorbs it - and there is no default, so the choice is always someone's.
+     */
+    CANCELLATION_FEE_BEARER_REQUIRED("Choose who bears the fee: the customer or the company", 400),
     /** Work for an order that has been cancelled (printing started, a package completed) is refused. */
     ORDER_CANCELLED("This order is cancelled", 409),
     /** Decision 2026-10-17: once printing started, only staff cancel an order (fee, blanks, printed goods). */
@@ -762,6 +767,18 @@ public enum ErrorCode {
      * labelled, or the order is in a status where only something else changes (a contract sent, packed and later).
      */
     ORDER_ADDRESS_LOCKED("The delivery address of this order can no longer change", 409),
+    /**
+     * HOP-DONG-API-2 AC (QUYET-DINH C3): once the contract is signed, the delivery address changes only with the
+     * customer's consent on record - one file or one of the customer's chat messages, never both, never none.
+     */
+    ORDER_ADDRESS_CHANGE_EVIDENCE_REQUIRED("After signing, the delivery address changes with the customer's consent: "
+            + "attach exactly one file or one chat message", 400),
+    /**
+     * AC: a signed contract priced its shipping; a new address states the surcharge agreed with the customer, before
+     * VAT, 0 when there is none, so nobody forgets to ask or charges by accident.
+     */
+    ORDER_ADDRESS_CHANGE_SURCHARGE_REQUIRED("After signing, state the shipping surcharge agreed with the customer, "
+            + "before VAT, 0 for none", 400),
     /** SCRUM-466: a task is picked in one warehouse; the order's stock is held in more than one, or elsewhere. */
     FULFILLMENT_HOLDS_OUTSIDE_WAREHOUSE("Stock held for this order is in another warehouse", 409),
     /** SCRUM-267 (docs 07 step 6): the bin scanned is not the one this pick line takes its goods from. */
@@ -959,6 +976,13 @@ public enum ErrorCode {
     /** Docs 09 §4.0 step 1 (RTM-ESTWH, 18/11): an order is estimated only once its shipping warehouse is chosen. */
     LOAD_ESTIMATE_WAREHOUSE_NOT_CHOSEN("Choose the order's shipping warehouse before estimating its load", 409),
     LOAD_ESTIMATE_TOO_MANY_CARTONS("The order has too many cartons to estimate at once", 422),
+    /** HOP-DONG-API-2 LE: a delivery batch is estimated only while nothing of it was handed over and it is not closed. */
+    LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE("Only a delivery batch with nothing handed over and not closed can be estimated",
+            409),
+    /** HOP-DONG-API-2 SE: the Sales shipping estimate of a quote, before any order exists. */
+    QUOTE_SHIPPING_ESTIMATE_NOTHING_ESTIMABLE("No line has a carton with a size and weight to estimate", 422),
+    QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE("No active vehicle type to estimate with", 409),
+    QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS("Too many cartons to estimate at once", 422),
     VEHICLE_TYPE_INACTIVE("This vehicle type is no longer in use", 409),
     INVALID_LOAD_TRANSITION("The load cannot do that in its current status", 409),
     // ---- SCRUM-287 PR D load plans (kltn-docs 09 §4.2, §5, BR-09..BR-15)
