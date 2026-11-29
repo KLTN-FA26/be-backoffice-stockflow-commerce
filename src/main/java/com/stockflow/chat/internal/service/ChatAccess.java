@@ -14,6 +14,8 @@ import com.stockflow.customer.api.SalesOwnership;
 import com.stockflow.customer.api.SalesReach;
 import com.stockflow.identity.api.SalesStaff;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.LocalDate;
@@ -180,6 +182,29 @@ public class ChatAccess {
             to.add(agent);
         }
         return to;
+    }
+
+    /**
+     * {@link #rowRecipients} of the conversation as it is now, read afresh in a read-only transaction of its own: for a
+     * push after a commit, when the committed transaction's resources are still bound to the thread (review finding
+     * T-3). Empty for a conversation that is gone.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
+    public Set<UUID> rowRecipientsNow(UUID conversationId) {
+        return conversations.findById(conversationId).map(this::rowRecipients).orElse(Set.of());
+    }
+
+    /**
+     * Those of {@code people} who read the conversation as it is now ({@link #mayReadAs}), read afresh in a read-only
+     * transaction of its own: for a push after a commit (the colleagues a note mentions). Empty for a conversation
+     * that is gone.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
+    public Set<UUID> readersNow(UUID conversationId, Collection<UUID> people) {
+        return conversations.findById(conversationId)
+                .map(c -> people.stream().filter(id -> mayReadAs(id, c)).collect(
+                        java.util.stream.Collectors.toCollection(LinkedHashSet::new)))
+                .map(Set::copyOf).orElse(Set.of());
     }
 
     /** The business day ownership and covers are judged on. */

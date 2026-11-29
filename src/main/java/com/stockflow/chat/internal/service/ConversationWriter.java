@@ -38,7 +38,11 @@ import java.util.function.ToLongFunction;
  *
  * <p>Telling the staff ({@link #changed}) keeps to who may read (role screens §C-C, QUYET-DINH A5): the queue topic,
  * which every staff member follows, is told only that the conversation changed; the full row goes to the user queues of
- * the people who read it as theirs ({@link ChatAccess#rowRecipients}), worked out at the change.</p>
+ * the people who read it as theirs ({@link ChatAccess#rowRecipients}), worked out <i>after</i> the change committed,
+ * from the conversation and the ownership as they are then (review finding T-3): worked out inside the transaction, an
+ * owner change committing just before ours would still have the row pushed to the former owner. And when a change can
+ * take the conversation away from someone following it - it changed hands, or it ended - its live subscriptions are
+ * judged again after the commit ({@link SocketRevocations#afterCommit}).</p>
  */
 @Component
 public class ConversationWriter {
@@ -59,15 +63,17 @@ public class ConversationWriter {
     private final SalesOwnerNotices ownerNotices;
     private final AgentDirectory agents;
     private final ChatAccess access;
+    private final SocketRevocations revocations;
     private final Clock clock;
 
     public ConversationWriter(ConversationRepository conversations, ChatMessageRepository messages,
                               ReadMarkers markers, ConversationRouter router, ChatBroadcaster broadcaster,
                               ChatViews views, CustomerService customers, ChatProperties properties,
                               ChatNotifier notifier, SalesOwnerNotices ownerNotices, AgentDirectory agents,
-                              ChatAccess access, Clock clock) {
+                              ChatAccess access, SocketRevocations revocations, Clock clock) {
         this.agents = agents;
         this.access = access;
+        this.revocations = revocations;
         this.notifier = notifier;
         this.ownerNotices = ownerNotices;
         this.conversations = conversations;
@@ -246,15 +252,22 @@ public class ConversationWriter {
     /**
      * Tells the clients the conversation changed: both sides on its topic (the customer's view of it, with nothing
      * staff-only), the staff queue that something changed, and its full staff row to the people who read it as theirs.
+     * When it changed hands or is ended, someone following its topics may have stopped reading it: those subscriptions
+     * are judged again once this commits (a colleague who handed it back, the agent of one that ended, an agent it was
+     * taken from).
      *
-     * @param agentBefore the agent it had before the change; kept for the callers' symmetry - whoever it went to is
-     *                    told through {@link ChatAccess#rowRecipients} like everyone who reads it
+     * @param agentBefore the agent it had before the change; whoever it went to is told through
+     *                    {@link ChatAccess#rowRecipients} like everyone who reads it
      */
     public void changed(Conversation c, UUID agentBefore) {
         Instant now = clock.instant();
         broadcaster.conversation(c.id(), new ChatEvent(ChatEvent.CONVERSATION_UPDATED, c.id(),
                 views.rows(List.of(c), null, null).get(0), now));
         tellStaff(c, now);
+        if (!Objects.equals(agentBefore, c.assignedAgentId()) || c.status().isEnded()) {
+            revocations.afterCommit(c.id(), "conversation " + c.id()
+                    + (c.status().isEnded() ? " ended" : " changed hands"));
+        }
     }
 
     /** The customer's portal account, told of every message on its own queue. */
@@ -266,15 +279,14 @@ public class ConversationWriter {
     /**
      * The staff side of a change: the queue topic is told that it changed, with nothing of it (every staff member
      * follows it, QUYET-DINH A5); the full staff row - status, agent, last message, internal note included - goes only
-     * to the user queues of the agent, the customer's working owner and the cover in force today, who read it.
+     * to the user queues of the agent, the customer's working owner and the cover in force, who read it. Who they are
+     * is read once this transaction committed ({@link ChatAccess#rowRecipientsNow}), never before: a recipient worked
+     * out here, before the commit, could have lost the customer to a change that committed in between.
      */
     private void tellStaff(Conversation c, Instant now) {
         broadcaster.inbox(c.id(), now);
-        java.util.Set<UUID> readers = access.rowRecipients(c);
-        if (readers.isEmpty()) {
-            return;
-        }
         ChatEvent row = new ChatEvent(ChatEvent.CONVERSATION_UPDATED, c.id(), views.staffBroadcastRow(c), now);
-        readers.forEach(reader -> broadcaster.toUser(reader, row));
+        UUID conversationId = c.id();
+        broadcaster.toReaders(row, () -> access.rowRecipientsNow(conversationId));
     }
 }

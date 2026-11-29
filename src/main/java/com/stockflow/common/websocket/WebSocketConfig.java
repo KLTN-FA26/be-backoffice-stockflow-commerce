@@ -32,6 +32,14 @@ import org.springframework.web.socket.config.annotation.WebSocketTransportRegist
  * what each instance publishes to the others, or a STOMP broker such as RabbitMQ behind
  * {@code enableStompBrokerRelay} - and the chat's presence, which is in memory too, would move to Redis with it.</p>
  *
+ * <h2>Frames arrive in the order they were published</h2>
+ *
+ * <p>The outbound channel runs on a thread pool, which by itself may hand two frames for the same socket to two threads
+ * and deliver them swapped: a message's edit before the message, a conversation's newer row before its older one.
+ * {@code setPreservePublishOrder(true)} sends one socket's frames one at a time, in the order they were published (other
+ * sockets are not held up). It is also what lets a test prove that nothing was sent: a frame the subscriber may receive,
+ * published after the action, arrives after anything the action published to that socket.</p>
+ *
  * <h2>Origins</h2>
  *
  * <p>The handshake accepts the same origins as REST ({@code stockflow.security.cors.allowed-origin-patterns},
@@ -83,6 +91,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer, Dispos
                 .setTaskScheduler(heartbeats);
         registry.setApplicationDestinationPrefixes("/app");
         registry.setUserDestinationPrefix("/user");
+        registry.setPreservePublishOrder(true);
     }
 
     @Override

@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -28,6 +29,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -143,6 +145,82 @@ class ChatReadScopeIntegrationTest {
         notFound(as(Role.SALES_STAFF, otherSales, post("/api/v1/assistant/chat/conversations/" + conversation
                 + "/summary")));
         // The owner's draft and summary are AssistantSalesIntegrationTest's, with a scripted model.
+    }
+
+    @Test
+    @DisplayName("BLOCKER-1: the agent left on an ended conversation of a customer moved away gets 404 on claim and on "
+            + "assignment - not the conversation's detail with the new owner's note in it - and changes nothing")
+    void theAgentLeftOnAnEndedConversationGetsNotFoundOnClaimAndAssignment() throws Exception {
+        Portal alice = owned(owner);
+        UUID ended = open(alice, "Lan truoc");
+        reply(owner, ended, "Da xong");
+        move(owner, ended, "RESOLVED");
+        rows.change(alice, otherSales, manager);
+        String note = "Ghi chu sau khi chuyen " + UUID.randomUUID();
+        as(Role.SALES_STAFF, otherSales, post(STAFF + "/" + ended + "/notes").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"text\":\"" + note + "\"}")).andExpect(status().isCreated());
+        assertThat(rows.agentOf(ended)).as("an ended one stays with its agent").isEqualTo(owner);
+        notFound(as(Role.SALES_STAFF, owner, get(STAFF + "/" + ended)));
+
+        String claimed = body(notFound(as(Role.SALES_STAFF, owner, post(STAFF + "/" + ended + "/claim"))));
+        String handed = body(notFound(as(Role.SALES_STAFF, owner, post(STAFF + "/" + ended + "/assignment")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"agentId\":\"" + otherSales + "\"}"))));
+
+        assertThat(claimed).doesNotContain(note).doesNotContain(alice.customer().toString());
+        assertThat(handed).doesNotContain(note).doesNotContain(alice.customer().toString());
+        assertThat(rows.agentOf(ended)).as("not handed on").isEqualTo(owner);
+        assertThat(rows.statusOf(ended)).isEqualTo("RESOLVED");
+    }
+
+    @Test
+    @DisplayName("BLOCKER-1 / MINOR-2: every staff write on a conversation the caller may not read is 404 - answering, "
+            + "a file, a card, a transfer card, a status, a hand-over, taking it - whether it is open or ended, saying "
+            + "nothing of its status, its agent or its owner, and changing nothing")
+    void everyStaffWriteOnAConversationTheCallerMayNotReadIsNotFound() throws Exception {
+        Portal alice = owned(owner);
+        UUID active = open(alice, "Dang hoi");
+        UUID ended = open(alice, "Da dong");
+        reply(owner, ended, "Xong a");
+        move(owner, ended, "RESOLVED");
+        long messagesBefore = rows.count("SELECT count(*) FROM chat.message WHERE conversation_id IN (?, ?)", active,
+                ended);
+
+        for (UUID conversation : List.of(active, ended)) {
+            String statusBefore = rows.statusOf(conversation);
+            List<MockHttpServletRequestBuilder> writes = List.of(
+                    post(STAFF + "/" + conversation + "/messages").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"text\":\"Chen ngang\"}"),
+                    multipart(STAFF + "/" + conversation + "/attachments")
+                            .file(new MockMultipartFile("file", "a.png", "image/png", new byte[] {1, 2, 3})),
+                    post(STAFF + "/" + conversation + "/cards/" + UUID.randomUUID() + "/actions")
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"action\":\"CREATE_QUOTE\"}"),
+                    post(STAFF + "/" + conversation + "/cards/transfer-details")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"installmentId\":\"" + UUID.randomUUID() + "\"}"),
+                    post(STAFF + "/" + conversation + "/status").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"status\":\"WAITING_ON_CUSTOMER\"}"),
+                    post(STAFF + "/" + conversation + "/status").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"status\":\"ACTIVE\"}"),
+                    post(STAFF + "/" + conversation + "/assignment").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"agentId\":\"" + otherSales + "\"}"),
+                    post(STAFF + "/" + conversation + "/claim"));
+            for (MockHttpServletRequestBuilder write : writes) {
+                String answer = body(notFound(as(Role.SALES_STAFF, otherSales, write)));
+                assertThat(answer).as("nothing of the conversation in the refusal")
+                        .doesNotContain(statusBefore).doesNotContain(owner.toString())
+                        .doesNotContain(alice.customer().toString());
+            }
+            assertThat(rows.agentOf(conversation)).isEqualTo(owner);
+            assertThat(rows.statusOf(conversation)).isEqualTo(statusBefore);
+        }
+        assertThat(rows.count("SELECT count(*) FROM chat.message WHERE conversation_id IN (?, ?)", active, ended))
+                .as("nothing posted").isEqualTo(messagesBefore);
+        // The one refusal a conversation nobody has keeps (role screens §C-C C-4): case 18, naming the owner.
+        UUID queued = rows.queued(alice);
+        as(Role.SALES_STAFF, otherSales, post(STAFF + "/" + queued + "/claim")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CUSTOMER_UNASSIGNED_CLAIM_ONLY"));
+        // The agent in charge still answers.
+        reply(owner, active, "Em day a");
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -459,8 +537,8 @@ class ChatReadScopeIntegrationTest {
         return http.asRole(role, user, request);
     }
 
-    private static void notFound(ResultActions result) throws Exception {
-        result.andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value(NOT_FOUND));
+    private static ResultActions notFound(ResultActions result) throws Exception {
+        return result.andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value(NOT_FOUND));
     }
 
     private void total(ResultActions result, long expected) throws Exception {

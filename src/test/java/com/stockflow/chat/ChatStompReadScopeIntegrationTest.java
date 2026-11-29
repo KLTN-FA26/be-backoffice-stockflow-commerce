@@ -3,8 +3,18 @@ package com.stockflow.chat;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.chat.ChatScopeRows.Portal;
+import com.stockflow.chat.internal.domain.Actor;
+import com.stockflow.chat.internal.domain.ChatMessage;
+import com.stockflow.chat.internal.domain.Conversation;
+import com.stockflow.chat.internal.service.ConversationWriter;
+import com.stockflow.chat.internal.service.SocketRevocations;
+import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.Role;
 import com.stockflow.common.websocket.StaffSocketSessions;
+import com.stockflow.contracts.SalesOwnerChangeReason;
+import com.stockflow.customer.api.AssignSalesOwnerCommand;
+import com.stockflow.customer.api.SalesOwnership;
+import com.stockflow.identity.internal.service.StaffCoverService;
 import com.stockflow.support.Await;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
@@ -22,7 +32,9 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.messaging.converter.MappingJackson2MessageConverter;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompFrameHandler;
 import org.springframework.messaging.simp.stomp.StompHeaders;
@@ -34,6 +46,9 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.WebSocketExtension;
 import org.springframework.web.socket.WebSocketHandler;
@@ -45,28 +60,36 @@ import org.springframework.web.socket.messaging.WebSocketStompClient;
 
 import java.lang.reflect.Type;
 import java.net.URI;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The chat's socket keeps to who reads (role screens §C-6, §C-7; QUYET-DINH A4, A5), on a real port: the staff queue
- * topic says only that a conversation changed, its full row goes to the user queues of those who read it as theirs; a
- * salesperson who may not read a conversation cannot subscribe to its topics nor signal typing in it; when the
- * customer changes hands the former owner's socket is closed (4001) and nothing more reaches it, and a socket ends at
- * its token's expiry (4002); a mentioned reader is pushed the note.
+ * The chat's socket keeps to who reads (role screens §C-6, §C-7 as the lead extended it; QUYET-DINH A1, A3, A4, A5), on
+ * a real port: the staff queue topic says only that a conversation changed, its full row goes to the user queues of
+ * those who read it as theirs - worked out after the commit; a salesperson who may not read a conversation cannot
+ * subscribe to its topics nor signal typing in it; and whenever the access narrows - a customer changes hands or gets
+ * its first owner, a conversation is handed back or ends, a cover ends or is cancelled - every socket following a
+ * conversation its user no longer reads is closed (4001) and nothing more reaches it, while the others stay; a socket
+ * ends at its token's expiry (4002); a mentioned reader is pushed the note.
+ *
+ * <h2>No fixed waits (review finding T-6)</h2>
+ *
+ * <p>A subscription is known to have landed when a probe published to it after the SUBSCRIBE arrives ({@link #live}).
+ * "Nothing leaked" is asserted only once a probe published <i>after</i> the action has arrived on the same socket
+ * ({@link #quiet}): the broker keeps one socket's frames in publication order
+ * ({@code WebSocketConfig}: {@code setPreservePublishOrder}), so anything the action sent that socket came before it. A
+ * socket the server closed receives nothing after its close. Probes are left out of what the assertions look at.</p>
  *
  * <p>The context of {@link ChatStompIntegrationTest} (a real port, the secured test properties, only token decoding
  * stubbed), so the two share it.</p>
@@ -81,12 +104,18 @@ class ChatStompReadScopeIntegrationTest {
     private static final long WAIT_SECONDS = 20;
     private static final String MINE = "/api/v1/chat/me/conversations";
     private static final String STAFF = "/api/v1/chat/conversations";
+    private static final String INBOX = "/topic/chat.inbox";
+    private static final String USER_QUEUE = "/user/queue/chat";
+    private static final String PROBE = "test.probe";
 
     @LocalServerPort int port;
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
     @Autowired ObjectMapper json;
     @Autowired ApplicationContext context;
+    @Autowired SimpMessagingTemplate messaging;
+    @Autowired SocketRevocations revocations;
+    @Autowired JdbcTemplate jdbc;
 
     private final List<StompSession> sessions = new ArrayList<>();
     private SecuredMvc http;
@@ -120,12 +149,11 @@ class ChatStompReadScopeIntegrationTest {
         Portal alice = owned(owner);
         UUID conversation = rows.openThroughTheRouter(alice);
         Socket owners = connect(owner, Role.SALES_STAFF);
-        Frames ownersInbox = owners.subscribe("/topic/chat.inbox");
-        Frames ownersQueue = owners.subscribe("/user/queue/chat");
+        Frames ownersInbox = live(owners, INBOX);
+        Frames ownersQueue = live(owners, USER_QUEUE);
         Socket others = connect(otherSales, Role.SALES_STAFF);
-        Frames othersInbox = others.subscribe("/topic/chat.inbox");
-        Frames othersQueue = others.subscribe("/user/queue/chat");
-        settle();
+        Frames othersInbox = live(others, INBOX);
+        Frames othersQueue = live(others, USER_QUEUE);
 
         String text = "Noi dung rieng " + UUID.randomUUID();
         customerWrites(alice, conversation, text);
@@ -139,7 +167,9 @@ class ChatStompReadScopeIntegrationTest {
         assertThat(ping.has("data")).as("the field is there, and empty").isTrue();
         assertThat(ping.path("data").isNull()).isTrue();
         ownersInbox.await(frame -> conversation.toString().equals(frame.path("conversationId").asText()));
-        settle();
+        quiet(owners, ownersInbox, INBOX);
+        quiet(others, othersInbox, INBOX);
+        quiet(others, othersQueue, USER_QUEUE);
         assertThat(ownersInbox.all()).allMatch(frame -> frame.path("data").isNull());
         assertThat(othersInbox.all()).allMatch(frame -> frame.path("data").isNull());
         assertThat(othersQueue.all()).noneMatch(frame -> frame.toString().contains(conversation.toString()));
@@ -153,14 +183,10 @@ class ChatStompReadScopeIntegrationTest {
         Portal alice = owned(owner);
         UUID conversation = rows.openThroughTheRouter(alice);
 
-        assertThat(refused(otherSales, Role.SALES_STAFF, "/topic/chat.conversations." + conversation))
-                .as("the conversation's topic").isTrue();
-        assertThat(refused(otherSales, Role.SALES_STAFF, "/topic/chat.conversations." + conversation + ".staff"))
-                .as("its staff topic").isTrue();
-        assertThat(refused(owner, Role.SALES_STAFF, "/topic/chat.conversations." + conversation + ".staff"))
-                .as("the owner").isFalse();
-        assertThat(refused(manager, Role.SALES_MANAGER, "/topic/chat.conversations." + conversation + ".staff"))
-                .as("a chat supervisor").isFalse();
+        assertThat(refused(otherSales, Role.SALES_STAFF, topic(conversation))).as("the conversation's topic").isTrue();
+        assertThat(refused(otherSales, Role.SALES_STAFF, staffTopic(conversation))).as("its staff topic").isTrue();
+        assertThat(refused(owner, Role.SALES_STAFF, staffTopic(conversation))).as("the owner").isFalse();
+        assertThat(refused(manager, Role.SALES_MANAGER, staffTopic(conversation))).as("a chat supervisor").isFalse();
     }
 
     @Test
@@ -169,14 +195,13 @@ class ChatStompReadScopeIntegrationTest {
         Portal alice = owned(owner);
         UUID conversation = rows.openThroughTheRouter(alice);
         Socket owners = connect(owner, Role.SALES_STAFF);
-        Frames topic = owners.subscribe("/topic/chat.conversations." + conversation);
+        Frames topic = live(owners, topic(conversation));
         Socket others = connect(otherSales, Role.SALES_STAFF);
-        settle();
 
         others.session.send("/app/chat.conversations." + conversation + ".typing", Map.of("typing", true));
 
         assertThat(others.awaitRefusal()).isTrue();
-        settle();
+        quiet(owners, topic, topic(conversation));
         assertThat(topic.all()).noneMatch(frame -> "typing".equals(frame.path("type").asText()));
     }
 
@@ -190,21 +215,17 @@ class ChatStompReadScopeIntegrationTest {
         move(owner, ended, "RESOLVED");
         UUID active = rows.openThroughTheRouter(alice);
         Socket former = connect(owner, Role.SALES_STAFF);
-        former.subscribe("/topic/chat.conversations." + active);
-        settle();
+        live(former, topic(active));
 
         rows.change(alice, otherSales, manager);
 
         assertThat(former.awaitClose().getCode()).isEqualTo(StaffSocketSessions.ACCESS_CHANGED.getCode());
         Await.until("the open conversation follows the new owner", ChatScopeRows.WAIT,
                 () -> otherSales.equals(rows.agentOf(active)));
-        settle();
-        assertThat(refused(owner, Role.SALES_STAFF, "/topic/chat.conversations." + active))
-                .as("the moved conversation").isTrue();
-        assertThat(refused(owner, Role.SALES_STAFF, "/topic/chat.conversations." + ended + ".staff"))
-                .as("the ended one, still assigned to A").isTrue();
-        assertThat(refused(otherSales, Role.SALES_STAFF, "/topic/chat.conversations." + ended + ".staff"))
-                .as("B reads the history").isFalse();
+        assertThat(refused(owner, Role.SALES_STAFF, topic(active))).as("the moved conversation").isTrue();
+        assertThat(refused(owner, Role.SALES_STAFF, staffTopic(ended))).as("the ended one, still assigned to A")
+                .isTrue();
+        assertThat(refused(otherSales, Role.SALES_STAFF, staffTopic(ended))).as("B reads the history").isFalse();
     }
 
     @Test
@@ -214,8 +235,7 @@ class ChatStompReadScopeIntegrationTest {
         Portal alice = owned(owner);
         UUID conversation = rows.openThroughTheRouter(alice);
         Socket former = connect(owner, Role.SALES_STAFF);
-        Frames formerTopic = former.subscribe("/topic/chat.conversations." + conversation);
-        settle();
+        Frames formerTopic = live(former, topic(conversation));
         customerWrites(alice, conversation, "Truoc khi chuyen");
         formerTopic.await(frame -> "Truoc khi chuyen".equals(frame.path("data").path("body").asText(null)));
 
@@ -224,22 +244,209 @@ class ChatStompReadScopeIntegrationTest {
         Await.until("the conversation follows the new owner", ChatScopeRows.WAIT,
                 () -> otherSales.equals(rows.agentOf(conversation)));
         Socket next = connect(otherSales, Role.SALES_STAFF);
-        Frames nextTopic = next.subscribe("/topic/chat.conversations." + conversation);
-        settle();
+        Frames nextTopic = live(next, topic(conversation));
         customerWrites(alice, conversation, "Sau khi chuyen");
 
         nextTopic.await(frame -> "Sau khi chuyen".equals(frame.path("data").path("body").asText(null)));
-        settle();
-        assertThat(former.all()).noneMatch(frame -> frame.toString().contains("Sau khi chuyen"));
+        assertThat(former.all()).as("closed before the message").noneMatch(frame -> frame.toString()
+                .contains("Sau khi chuyen"));
+    }
+
+    @Test
+    @DisplayName("BLOCKER-2 / T-1 / BN-2: a salesperson following a conversation of a customer nobody owned loses the "
+            + "socket (4001) the moment the customer gets an owner; the new owner keeps following it")
+    void aSubscriptionMadeWhileTheCustomerHadNoOwnerIsCutWhenItGetsOne() throws Exception {
+        Portal bob = rows.portal();
+        UUID queued = rows.openThroughTheRouter(bob);
+        assertThat(rows.statusOf(queued)).isEqualTo("QUEUED");
+        Socket others = connect(otherSales, Role.SALES_STAFF);
+        live(others, topic(queued));
+        live(others, staffTopic(queued));
+        Socket owners = connect(owner, Role.SALES_STAFF);
+        Frames ownersStaff = live(owners, staffTopic(queued));
+
+        rows.own(bob, owner);
+
+        assertThat(others.awaitClose().getCode()).isEqualTo(StaffSocketSessions.ACCESS_CHANGED.getCode());
+        String note = "Chi chu moi doc " + UUID.randomUUID();
+        note(owner, queued, note);
+        ownersStaff.await(frame -> note.equals(frame.path("data").path("body").asText(null)));
+        assertThat(others.all()).noneMatch(frame -> frame.toString().contains(note));
+        assertThat(refused(otherSales, Role.SALES_STAFF, staffTopic(queued))).isTrue();
+    }
+
+    @Test
+    @DisplayName("BLOCKER-2: a salesperson following a queued conversation of an unowned customer loses the socket "
+            + "when a colleague claims it and becomes the owner")
+    void aSubscriptionMadeWhileUnownedIsCutWhenAColleagueClaimsTheConversation() throws Exception {
+        Portal bob = rows.portal();
+        UUID queued = rows.openThroughTheRouter(bob);
+        Socket others = connect(otherSales, Role.SALES_STAFF);
+        live(others, staffTopic(queued));
+
+        http.asRole(Role.SALES_STAFF, owner, post(STAFF + "/" + queued + "/claim")).andExpect(status().isOk());
+
+        assertThat(others.awaitClose().getCode()).isEqualTo(StaffSocketSessions.ACCESS_CHANGED.getCode());
+        assertThat(refused(otherSales, Role.SALES_STAFF, staffTopic(queued))).isTrue();
+        assertThat(refused(owner, Role.SALES_STAFF, staffTopic(queued))).isFalse();
+    }
+
+    @Test
+    @DisplayName("MAJOR-1: a colleague who hands the conversation back loses its subscription (4001) and receives no "
+            + "later internal note; the owner keeps it")
+    void aColleagueWhoHandsTheConversationBackLosesItsSubscription() throws Exception {
+        Portal alice = owned(owner);
+        UUID conversation = rows.openThroughTheRouter(alice);
+        hand(owner, conversation, otherSales);
+        Socket colleague = connect(otherSales, Role.SALES_STAFF);
+        live(colleague, staffTopic(conversation));
+        Socket owners = connect(owner, Role.SALES_STAFF);
+        Frames ownersStaff = live(owners, staffTopic(conversation));
+
+        hand(otherSales, conversation, owner);
+
+        assertThat(colleague.awaitClose().getCode()).isEqualTo(StaffSocketSessions.ACCESS_CHANGED.getCode());
+        String note = "Sau khi tra lai " + UUID.randomUUID();
+        note(owner, conversation, note);
+        ownersStaff.await(frame -> note.equals(frame.path("data").path("body").asText(null)));
+        assertThat(colleague.all()).noneMatch(frame -> frame.toString().contains(note));
+    }
+
+    @Test
+    @DisplayName("MAJOR-1 / A1: a colleague whose handed conversation ends loses its subscription (4001); the owner, "
+            + "who reads the history, keeps it")
+    void aColleagueWhoseHandedConversationEndsLosesItsSubscription() throws Exception {
+        Portal alice = owned(owner);
+        UUID conversation = rows.openThroughTheRouter(alice);
+        hand(owner, conversation, otherSales);
+        Socket colleague = connect(otherSales, Role.SALES_STAFF);
+        live(colleague, staffTopic(conversation));
+        Socket owners = connect(owner, Role.SALES_STAFF);
+        Frames ownersStaff = live(owners, staffTopic(conversation));
+
+        reply(otherSales, conversation, "Em xu ly xong");
+        move(otherSales, conversation, "RESOLVED");
+
+        assertThat(colleague.awaitClose().getCode()).isEqualTo(StaffSocketSessions.ACCESS_CHANGED.getCode());
+        quiet(owners, ownersStaff, staffTopic(conversation));
+        assertThat(owners.closed()).as("the owner still reads it").isFalse();
+    }
+
+    @Test
+    @DisplayName("BLOCKER-2 / MAJOR-1: a cover that ended keeps no subscription into the next business day - the "
+            + "rollover judges every live one again; the open conversation still assigned to the stand-in stays")
+    void aCoverThatEndedKeepsNoSubscriptionIntoTheNextDay() throws Exception {
+        UUID standIn = rows.staff("SALES_STAFF");
+        Portal alice = owned(owner);
+        UUID ownersOwn = rows.openThroughTheRouter(alice);
+        rows.cover(owner, standIn);
+        UUID routedToTheCover = rows.openThroughTheRouter(alice);
+        assertThat(rows.agentOf(routedToTheCover)).isEqualTo(standIn);
+        Socket onTheOwners = connect(standIn, Role.SALES_STAFF);
+        live(onTheOwners, staffTopic(ownersOwn));
+        Socket onItsOwn = connect(standIn, Role.SALES_STAFF);
+        Frames own = live(onItsOwn, staffTopic(routedToTheCover));
+
+        rows.coverEnded(owner);   // the clock is past the cover's last day
+        revocations.atDayRollover();
+
+        assertThat(onTheOwners.awaitClose().getCode()).isEqualTo(StaffSocketSessions.ACCESS_CHANGED.getCode());
+        quiet(onItsOwn, own, staffTopic(routedToTheCover));
+        assertThat(onItsOwn.closed()).as("F9: its open assigned conversation is still its to read").isFalse();
+    }
+
+    @Test
+    @DisplayName("C-7: a cover cancelled by hand takes the stand-in's subscriptions to the absent owner's customers at "
+            + "once (4001)")
+    void aCoverCancelledByHandLosesItsSubscriptionAtOnce() throws Exception {
+        UUID standIn = rows.staff("SALES_STAFF");
+        Portal alice = owned(owner);
+        UUID ownersOwn = rows.openThroughTheRouter(alice);
+        rows.cover(owner, standIn);
+        Socket cover = connect(standIn, Role.SALES_STAFF);
+        live(cover, staffTopic(ownersOwn));
+        UUID coverId = jdbc.queryForObject("SELECT id FROM identity.staff_cover WHERE user_id = ? AND status = 'ACTIVE'",
+                UUID.class, owner);
+
+        context.getBean(StaffCoverService.class).cancel(coverId, owner, false);
+
+        assertThat(cover.awaitClose().getCode()).isEqualTo(StaffSocketSessions.ACCESS_CHANGED.getCode());
+    }
+
+    @Test
+    @DisplayName("T-4: moving a salesperson's customers one after the other closes their socket once, for the "
+            + "conversation it followed; the socket they reconnect with, following none of the moved ones, stays")
+    void aBulkTransferDoesNotCloseAReconnectedSocketAgain() throws Exception {
+        Portal first = owned(owner);
+        Portal second = owned(owner);
+        Portal kept = owned(owner);
+        UUID firsts = rows.openThroughTheRouter(first);
+        rows.openThroughTheRouter(second);
+        UUID keptOne = rows.openThroughTheRouter(kept);
+        Socket before = connect(owner, Role.SALES_STAFF);
+        live(before, staffTopic(firsts));
+
+        rows.change(first, otherSales, manager);
+        assertThat(before.awaitClose().getCode()).isEqualTo(StaffSocketSessions.ACCESS_CHANGED.getCode());
+        // As the back office reconnects: the queue, its own queue, and the conversations it still reads.
+        Socket reconnected = connect(owner, Role.SALES_STAFF);
+        live(reconnected, INBOX);
+        Frames queue = live(reconnected, USER_QUEUE);
+        live(reconnected, staffTopic(keptOne));
+
+        rows.change(second, otherSales, manager);
+        Await.until("every listener of the second move ran", ChatScopeRows.WAIT,
+                () -> pendingOwnerChangesOf(second.customer()) == 0);
+
+        quiet(reconnected, queue, USER_QUEUE);
+        assertThat(reconnected.closed()).as("it follows nothing of the second customer").isFalse();
+    }
+
+    @Test
+    @DisplayName("T-3: a conversation's row committed just after its customer moved is pushed to the new owner, never "
+            + "to the former one - its readers are worked out after the commit")
+    void aRowCommittedJustAfterAnOwnerChangeIsNotPushedToTheFormerOwner() throws Exception {
+        Portal alice = owned(owner);
+        UUID conversation = rows.openThroughTheRouter(alice);
+        hand(owner, conversation, otherSales);   // its agent reads it whoever owns the customer
+        UUID next = rows.staff("SALES_STAFF");
+        Socket formers = connect(owner, Role.SALES_STAFF);
+        Frames formerQueue = live(formers, USER_QUEUE);
+        Socket nexts = connect(next, Role.SALES_STAFF);
+        Frames nextQueue = live(nexts, USER_QUEUE);
+        String text = "Ngay sau khi chuyen " + UUID.randomUUID();
+        SalesOwnership ownership = context.getBean(SalesOwnership.class);
+        ConversationWriter writer = context.getBean(ConversationWriter.class);
+        PlatformTransactionManager transactions = context.getBean(PlatformTransactionManager.class);
+        TransactionTemplate message = new TransactionTemplate(transactions);
+        TransactionTemplate change = new TransactionTemplate(transactions);
+        change.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        long version = ownership.ownerOf(alice.customer()).orElseThrow().version();
+
+        // The customer's message is written; then the customer moves, and that commits; then the message commits.
+        message.executeWithoutResult(outer -> {
+            Conversation c = writer.lock(conversation);
+            Actor customer = Actor.customer(alice.account());
+            Instant now = writer.now();
+            writer.post(c, customer, null, text, it -> it.acceptCustomerMessage(customer, now, writer.due(now)),
+                    seq -> ChatMessage.text(Identifiers.newId(), c.id(), seq, customer, text, null, null, now));
+            change.executeWithoutResult(inner -> ownership.assign(new AssignSalesOwnerCommand(alice.customer(), next,
+                    SalesOwnerChangeReason.WORKLOAD, "race test", false, version, manager)));
+        });
+
+        nextQueue.await(frame -> conversation.toString().equals(frame.path("conversationId").asText())
+                && text.equals(frame.path("data").path("lastMessage").path("body").asText(null)));
+        quiet(formers, formerQueue, USER_QUEUE);
+        assertThat(formerQueue.all()).noneMatch(frame -> frame.toString().contains(text));
     }
 
     @Test
     @DisplayName("C-7: a socket is closed at its token's expiry with 4002 token-expired")
     void aSocketIsClosedAtItsTokensExpiry() throws Exception {
         Instant expiry = Instant.now().plusSeconds(3);
-        Socket socket = connect(TestTokens.bearer(decoder, owner, Map.of(JwtClaimNames.EXP, expiry),
+        Socket socket = connect(owner, TestTokens.bearer(decoder, owner, Map.of(JwtClaimNames.EXP, expiry),
                 Role.SALES_STAFF.authority()));
-        socket.subscribe("/topic/chat.inbox");
+        socket.subscribe(INBOX);
 
         CloseStatus closed = socket.awaitClose();
 
@@ -253,8 +460,7 @@ class ChatStompReadScopeIntegrationTest {
         Portal alice = owned(owner);
         UUID conversation = rows.openThroughTheRouter(alice);
         Socket managers = connect(manager, Role.SALES_MANAGER);
-        Frames queue = managers.subscribe("/user/queue/chat");
-        settle();
+        Frames queue = live(managers, USER_QUEUE);
 
         String note = "Anh xem giup " + UUID.randomUUID();
         http.asRole(Role.SALES_STAFF, owner, post(STAFF + "/" + conversation + "/notes")
@@ -274,6 +480,14 @@ class ChatStompReadScopeIntegrationTest {
         return portal;
     }
 
+    private static String topic(UUID conversation) {
+        return "/topic/chat.conversations." + conversation;
+    }
+
+    private static String staffTopic(UUID conversation) {
+        return topic(conversation) + ".staff";
+    }
+
     private void customerWrites(Portal who, UUID conversation, String text) throws Exception {
         http.asCustomer(who.account(), post(MINE + "/" + conversation + "/messages")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"text\":\"" + text + "\"}"))
@@ -286,41 +500,108 @@ class ChatStompReadScopeIntegrationTest {
                 .andExpect(status().isCreated());
     }
 
+    private void note(UUID author, UUID conversation, String text) throws Exception {
+        http.asRole(Role.SALES_STAFF, author, post(STAFF + "/" + conversation + "/notes")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"text\":\"" + text + "\"}"))
+                .andExpect(status().isCreated());
+    }
+
     private void move(UUID agent, UUID conversation, String target) throws Exception {
         http.asRole(Role.SALES_STAFF, agent, post(STAFF + "/" + conversation + "/status")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"" + target + "\"}"))
                 .andExpect(status().isOk());
     }
 
-    /** Whether a fresh socket of {@code user} is refused the subscription (an ERROR frame, the socket closed). */
-    private boolean refused(UUID user, Role role, String destination) throws Exception {
-        Socket socket = connect(user, role);
-        socket.subscribe(destination);
-        return socket.awaitRefusal(Duration.ofSeconds(3));
+    private void hand(UUID from, UUID conversation, UUID to) throws Exception {
+        http.asRole(Role.SALES_STAFF, from, post(STAFF + "/" + conversation + "/assignment")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"agentId\":\"" + to + "\"}"))
+                .andExpect(status().isOk());
     }
 
-    /** SUBSCRIBE frames are handled on the broker's inbound executor: let them land before the first push. */
-    private static void settle() throws InterruptedException {
-        TimeUnit.MILLISECONDS.sleep(800);
+    /** The owner changes of the customer some listener has not finished with yet. */
+    private long pendingOwnerChangesOf(UUID customer) {
+        return jdbc.queryForObject("SELECT count(*) FROM event_publication WHERE completion_date IS NULL"
+                + " AND event_type LIKE '%CustomerSalesOwnerChanged' AND serialized_event LIKE ?", Long.class,
+                "%" + customer + "%");
+    }
+
+    /**
+     * Whether a fresh socket of {@code user} is refused the subscription: an ERROR frame (the socket then closes), or
+     * - not refused - a probe published to the destination arrives on it. No fixed wait either way.
+     */
+    private boolean refused(UUID user, Role role, String destination) throws Exception {
+        Socket socket = connect(user, role);
+        Frames frames = socket.subscribe(destination);
+        String id = UUID.randomUUID().toString();
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+        while (System.nanoTime() < until) {
+            if (socket.refusedYet()) {
+                return true;
+            }
+            publish(socket, destination, id);
+            if (frames.probed(id, 100)) {
+                return false;
+            }
+        }
+        throw new AssertionError("the SUBSCRIBE to " + destination + " was neither refused nor served");
+    }
+
+    /** Subscribes, and returns once the subscription is served: a probe published to it after the SUBSCRIBE arrived. */
+    private Frames live(Socket socket, String destination) throws InterruptedException {
+        Frames frames = socket.subscribe(destination);
+        String id = UUID.randomUUID().toString();
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+        while (System.nanoTime() < until) {
+            publish(socket, destination, id);
+            if (frames.probed(id, 100)) {
+                return frames;
+            }
+        }
+        throw new AssertionError("the subscription to " + destination + " never became live");
+    }
+
+    /**
+     * Returns once a probe published now has reached the subscription: whatever was published to this socket before
+     * - by the action under test - has arrived before it (one socket's frames keep their publication order).
+     */
+    private void quiet(Socket socket, Frames frames, String destination) throws InterruptedException {
+        String id = UUID.randomUUID().toString();
+        publish(socket, destination, id);
+        if (!frames.probed(id, TimeUnit.SECONDS.toMillis(WAIT_SECONDS))) {
+            throw new AssertionError("the probe to " + destination + " never arrived");
+        }
+    }
+
+    private void publish(Socket socket, String destination, String id) {
+        Map<String, Object> probe = Map.of("type", PROBE, "probe", id);
+        if (destination.startsWith("/user/")) {
+            messaging.convertAndSendToUser(socket.user.toString(), destination.substring("/user".length()), probe);
+        } else {
+            messaging.convertAndSend(destination, probe);
+        }
     }
 
     private Socket connect(UUID user, Role role) throws Exception {
-        return connect(TestTokens.bearer(decoder, user, role));
+        return connect(user, TestTokens.bearer(decoder, user, role));
     }
 
-    private Socket connect(String bearer) throws Exception {
+    private Socket connect(UUID user, String bearer) throws Exception {
         ClosingClient transport = new ClosingClient();
         WebSocketStompClient client = new WebSocketStompClient(transport);
         MappingJackson2MessageConverter converter = new MappingJackson2MessageConverter();
         converter.setObjectMapper(json);
         client.setMessageConverter(converter);
-        Socket socket = new Socket(transport);
+        Socket socket = new Socket(user, transport);
         StompHeaders headers = new StompHeaders();
         headers.add("Authorization", bearer);
         socket.session = client.connectAsync("ws://localhost:" + port + "/ws", new WebSocketHttpHeaders(), headers,
                 socket).get(WAIT_SECONDS, TimeUnit.SECONDS);
         sessions.add(socket.session);
         return socket;
+    }
+
+    private static boolean isProbe(JsonNode frame) {
+        return PROBE.equals(frame.path("type").asText());
     }
 
     /** A WebSocket client that remembers how the server closed the socket: STOMP's handler never sees the code. */
@@ -343,15 +624,17 @@ class ChatStompReadScopeIntegrationTest {
         }
     }
 
-    /** One socket: every frame it received, whether the server refused it something, how it was closed. */
+    /** One socket: every frame it received (probes aside), whether the server refused it something, how it closed. */
     private final class Socket extends StompSessionHandlerAdapter {
 
+        private final UUID user;
         private final ClosingClient transport;
         private final List<JsonNode> seen = new CopyOnWriteArrayList<>();
         private final CompletableFuture<Boolean> refused = new CompletableFuture<>();
         private StompSession session;
 
-        Socket(ClosingClient transport) {
+        Socket(UUID user, ClosingClient transport) {
+            this.user = user;
             this.transport = transport;
         }
 
@@ -382,14 +665,13 @@ class ChatStompReadScopeIntegrationTest {
             return byte[].class;
         }
 
-        boolean awaitRefusal() {
-            return awaitRefusal(Duration.ofSeconds(WAIT_SECONDS));
+        boolean refusedYet() {
+            return refused.isDone() || transport.closed.isDone();
         }
 
-        boolean awaitRefusal(Duration within) {
+        boolean awaitRefusal() {
             try {
-                return refused.get(within.toMillis(), TimeUnit.MILLISECONDS)
-                        || transport.closed.isDone();
+                return refused.get(WAIT_SECONDS, TimeUnit.SECONDS) || transport.closed.isDone();
             } catch (Exception none) {
                 return transport.closed.isDone();
             }
@@ -399,15 +681,18 @@ class ChatStompReadScopeIntegrationTest {
             return transport.closed.get(WAIT_SECONDS, TimeUnit.SECONDS);
         }
 
+        boolean closed() {
+            return transport.closed.isDone();
+        }
+
         List<JsonNode> all() {
-            return List.copyOf(seen);
+            return seen.stream().filter(frame -> !isProbe(frame)).toList();
         }
     }
 
     /** The frames of one subscription. */
     private static final class Frames implements StompFrameHandler {
 
-        private final BlockingQueue<JsonNode> received = new LinkedBlockingQueue<>();
         private final List<JsonNode> mine = new CopyOnWriteArrayList<>();
         private final List<JsonNode> socket;
 
@@ -423,25 +708,41 @@ class ChatStompReadScopeIntegrationTest {
         @Override
         public void handleFrame(StompHeaders headers, Object payload) {
             if (payload instanceof JsonNode node) {
-                received.add(node);
                 mine.add(node);
                 socket.add(node);
             }
         }
 
-        JsonNode await(java.util.function.Predicate<JsonNode> wanted) throws InterruptedException {
+        /** The first frame (probes aside) {@code wanted} accepts, as soon as it has arrived. */
+        JsonNode await(Predicate<JsonNode> wanted) throws InterruptedException {
             long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
             while (System.nanoTime() < until) {
-                JsonNode frame = received.poll(200, TimeUnit.MILLISECONDS);
-                if (frame != null && wanted.test(frame)) {
-                    return frame;
+                for (JsonNode frame : mine) {
+                    if (!isProbe(frame) && wanted.test(frame)) {
+                        return frame;
+                    }
                 }
+                TimeUnit.MILLISECONDS.sleep(20);
             }
-            throw new AssertionError("no such frame arrived; got " + mine);
+            throw new AssertionError("no such frame arrived; got " + all());
+        }
+
+        /** Whether probe {@code id} arrived within {@code millis}. */
+        boolean probed(String id, long millis) throws InterruptedException {
+            long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+            do {
+                for (JsonNode frame : mine) {
+                    if (isProbe(frame) && id.equals(frame.path("probe").asText())) {
+                        return true;
+                    }
+                }
+                TimeUnit.MILLISECONDS.sleep(10);
+            } while (System.nanoTime() < until);
+            return false;
         }
 
         List<JsonNode> all() {
-            return List.copyOf(mine);
+            return mine.stream().filter(frame -> !isProbe(frame)).toList();
         }
     }
 }
