@@ -159,12 +159,22 @@ public class InstallmentService {
     /** {@link com.stockflow.payment.api.PaymentService#dueBeforeHandover(UUID, UUID)}. */
     @Transactional(readOnly = true)
     public java.math.BigDecimal dueBeforeHandover(UUID orderId, UUID deliveryBatchId) {
-        return book.ofOrder(orderId).stream().filter(i -> i.status() != InstallmentStatus.CANCELLED)
-                .filter(i -> i.milestone() == InstallmentMilestone.ON_SIGNING
-                        || i.milestone() == InstallmentMilestone.BEFORE_DELIVERY
-                        && (deliveryBatchId == null || i.deliveryBatchId() == null
-                                || deliveryBatchId.equals(i.deliveryBatchId())))
+        return book.ofOrder(orderId).stream().filter(i -> holdsHandoverBack(i, deliveryBatchId))
                 .map(Installment::outstanding).reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+    }
+
+    /**
+     * 4B-8 (15 BR-08, 17 §4.5): whether {@code installment} is paid before the goods of {@code deliveryBatchId} leave -
+     * one on signing, or one before delivery tied to that batch or to none; not cancelled. Null batch: the order handed
+     * over whole, every one before delivery. The one rule {@link #dueBeforeHandover} and the schedule's view of it
+     * ({@link HandoverBlocksService}) share, so they never disagree.
+     */
+    static boolean holdsHandoverBack(Installment installment, UUID deliveryBatchId) {
+        return installment.status() != InstallmentStatus.CANCELLED
+                && (installment.milestone() == InstallmentMilestone.ON_SIGNING
+                        || installment.milestone() == InstallmentMilestone.BEFORE_DELIVERY
+                        && (deliveryBatchId == null || installment.deliveryBatchId() == null
+                                || deliveryBatchId.equals(installment.deliveryBatchId())));
     }
 
     /**

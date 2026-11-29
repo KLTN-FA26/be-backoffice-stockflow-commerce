@@ -17,6 +17,18 @@ final class PaymentWebMapper {
             com.stockflow.payment.internal.domain.Installment i,
             List<com.stockflow.payment.internal.domain.InstallmentBook.ReceiptOfInstallment> receipts,
             java.time.LocalDate today, java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels) {
+        return toResponse(i, receipts, today, labels, java.util.Map.of());
+    }
+
+    /**
+     * @param deliveredAt when the batches of the answer were delivered in full, by batch id (HOP-DONG-API-2 §C6 BS3),
+     *                    read once for the answer ({@code BatchDeliveries}); a batch not a key is not delivered yet
+     */
+    static com.stockflow.payment.internal.controller.dto.InstallmentResponse toResponse(
+            com.stockflow.payment.internal.domain.Installment i,
+            List<com.stockflow.payment.internal.domain.InstallmentBook.ReceiptOfInstallment> receipts,
+            java.time.LocalDate today, java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels,
+            java.util.Map<java.util.UUID, java.time.Instant> deliveredAt) {
         var label = labelOf(labels, i.customerId());
         return new com.stockflow.payment.internal.controller.dto.InstallmentResponse(i.id(), i.contractId(),
                 i.contractNumber(), i.orderId(), i.orderNumber(), i.customerId(),
@@ -28,12 +40,21 @@ final class PaymentWebMapper {
                 i.transferReference(), receipts == null ? null : receipts.stream()
                         .map(r -> new com.stockflow.payment.internal.controller.dto.InstallmentResponse.Receipt(
                                 r.receiptId(), r.reference(), r.receivedOn(), r.amount(), r.status().name(),
-                                r.recordedAt())).toList(), i.daysOverdue(today));
+                                r.recordedAt())).toList(), i.daysOverdue(today), i.deliveryBatchId(),
+                i.deliveryBatchId() == null ? null : deliveredAt.get(i.deliveryBatchId()));
     }
 
     static com.stockflow.payment.internal.controller.dto.OrderInstallmentsResponse toResponse(
             com.stockflow.payment.internal.service.InstallmentService.OrderInstallments o,
             java.time.LocalDate today, java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels) {
+        return toResponse(o, today, labels, java.util.Map.of());
+    }
+
+    /** As above, with when each tied batch was delivered in full ({@code deliveredAt}, by batch id). */
+    static com.stockflow.payment.internal.controller.dto.OrderInstallmentsResponse toResponse(
+            com.stockflow.payment.internal.service.InstallmentService.OrderInstallments o,
+            java.time.LocalDate today, java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels,
+            java.util.Map<java.util.UUID, java.time.Instant> deliveredAt) {
         var standing = o.standing();
         var first = o.installments().getFirst();
         return new com.stockflow.payment.internal.controller.dto.OrderInstallmentsResponse(standing.orderId(),
@@ -41,7 +62,7 @@ final class PaymentWebMapper {
                 standing.paymentStatus() == null ? null : standing.paymentStatus().name(), standing.total(),
                 standing.paid(), standing.outstanding(), standing.onSigningPaid(),
                 standing.beforeDeliveryUnpaid(), standing.dueBeforeHandover(), first.currency(),
-                o.installments().stream().map(i -> toResponse(i, null, today, labels)).toList());
+                o.installments().stream().map(i -> toResponse(i, null, today, labels, deliveredAt)).toList());
     }
 
     static com.stockflow.payment.internal.controller.dto.InstallmentTransferResponse toResponse(

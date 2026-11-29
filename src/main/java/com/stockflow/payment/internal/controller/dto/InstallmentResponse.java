@@ -62,7 +62,27 @@ public record InstallmentResponse(UUID installmentId, UUID contractId,
                                   List<Receipt> receipts,
                                   @Schema(description = "R5-12: days past dueDate it is still owing, today in the "
                                           + "business calendar; 0 when not overdue")
-                                  int daysOverdue) {
+                                  int daysOverdue,
+                                  @Schema(description = "The delivery batch it is tied to (17 §4.5); null when none")
+                                  UUID deliveryBatchId,
+                                  @Schema(description = "When the batch it is tied to was delivered in full (its last "
+                                          + "unit delivered, or closed after a delivery); null while it is not, and "
+                                          + "when it is tied to none")
+                                  Instant deliveryBatchDeliveredAt) {
+
+    /** Without the delivery batch's id and delivery: a reader that does not show them. */
+    public InstallmentResponse(UUID installmentId, UUID contractId, String contractNumber, UUID orderId,
+                               String orderNumber, UUID customerId, String customerName, String customerCode, int seq,
+                               String name, String milestone, Integer deliveryBatchSeq, BigDecimal amount,
+                               BigDecimal paidAmount, BigDecimal reducedAmount, BigDecimal outstanding, String currency,
+                               Integer dueDays, Instant reachedAt, LocalDate dueDate, String status, boolean overdue,
+                               Instant paidAt, Instant cancelledAt, String transferReference, List<Receipt> receipts,
+                               int daysOverdue) {
+        this(installmentId, contractId, contractNumber, orderId, orderNumber, customerId, customerName, customerCode,
+                seq, name, milestone, deliveryBatchSeq, amount, paidAmount, reducedAmount, outstanding, currency,
+                dueDays, reachedAt, dueDate, status, overdue, paidAt, cancelledAt, transferReference, receipts,
+                daysOverdue, null, null);
+    }
 
     /** A receipt with a line paying it. */
     public record Receipt(UUID receiptId, String reference, LocalDate receivedOn, BigDecimal amount,

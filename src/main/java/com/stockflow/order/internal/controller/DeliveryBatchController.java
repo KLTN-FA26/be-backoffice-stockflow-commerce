@@ -61,7 +61,9 @@ class DeliveryBatchController {
     @GetMapping("/{orderId}/delivery-batches")
     @Operation(summary = "The order's delivery schedule in force: each batch's window (the contract's and the one in "
             + "force), state (AWAITING_STOCK, READY, IN_DELIVERY, DELIVERED, CLOSED), late flag, cartons held, release "
-            + "and window changes")
+            + "and window changes; when it was delivered in full (deliveredAt) and what still holds its handover back "
+            + "(payment: dueBeforeHandover - what the handover itself checks - and the installments behind it; null "
+            + "for an order not paid by contract)")
     @RequiresPermission(resource = OrderResources.DELIVERY_BATCHES, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<DeliveryBatchService.Schedule> schedule(@PathVariable UUID orderId,
                                                                @AuthenticatedUser CurrentUser user) {
@@ -75,14 +77,16 @@ class DeliveryBatchController {
     }
 
     @GetMapping("/me/{orderId}/delivery-batches")
-    @Operation(summary = "The signed-in customer's order: its delivery schedule in force (17 BR-28)")
+    @Operation(summary = "The signed-in customer's order: its delivery schedule in force (17 BR-28) - each batch's "
+            + "windows, state, late flag, delivery and what it carries; not the cartons held for it, nor what holds its "
+            + "handover back (HOP-DONG-API-2 §C6 BS2)")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.OWN)
-    public ApiResponse<DeliveryBatchService.Schedule> mySchedule(@PathVariable UUID orderId,
-                                                                 @AuthenticatedUser CurrentUser user) {
+    public ApiResponse<DeliveryBatchService.CustomerSchedule> mySchedule(@PathVariable UUID orderId,
+                                                                         @AuthenticatedUser CurrentUser user) {
         UUID customerId = customers.findByUserId(user.userId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND))
                 .customerId();
-        return ApiResponse.ok(batches.scheduleOfCustomer(customerId, orderId));
+        return ApiResponse.ok(batches.customerSchedule(customerId, orderId));
     }
 
     @PostMapping("/{orderId}/delivery-batches/{batchId}/window-change/evidence/uploads")
