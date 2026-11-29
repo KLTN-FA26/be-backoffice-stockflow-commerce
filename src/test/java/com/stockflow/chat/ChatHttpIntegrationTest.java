@@ -2,9 +2,11 @@ package com.stockflow.chat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockflow.common.domain.BusinessCalendar;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.Role;
 import com.stockflow.support.ReferenceRows;
+import com.stockflow.support.SalesOwners;
 import com.stockflow.support.SecuredIntegrationTest;
 import com.stockflow.support.SecuredMvc;
 import com.stockflow.support.StaffFixtures;
@@ -13,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationContext;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
@@ -22,6 +25,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Clock;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -53,6 +57,8 @@ class ChatHttpIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired ObjectMapper json;
+    @Autowired ApplicationContext context;
+    @Autowired Clock clock;
 
     private SecuredMvc http;
     private Portal alice;
@@ -268,7 +274,8 @@ class ChatHttpIntegrationTest {
 
     @Test
     @DisplayName("BE-11: the mention picker lists active staff of any role by name, accents ignored; never a customer, "
-            + "never a disabled account; a note accepts whoever it offers")
+            + "never a disabled account; C-5: for a conversation, only its readers - a note mentioning anyone else is "
+            + "refused, naming them")
     void theMentionPickerOffersActiveStaffOfAnyRole() throws Exception {
         StaffFixtures people = new StaffFixtures(jdbc, tx, entityManager);
         String tag = "Zq" + Long.toString(ThreadLocalRandom.current().nextLong(1L << 40), 36);
@@ -307,15 +314,27 @@ class ChatHttpIntegrationTest {
 
         UUID conversation = openAsCustomer(alice, null, "Hoi cong no");
         claim(sales, conversation);
+        // The accountant and the warehouse manager hold no chat permission (QUYET-DINH A6): they read no
+        // conversation, so the picker of this one leaves them out and a note may not name them (A4).
+        perform(Role.SALES_STAFF, sales, get("/api/v1/chat/staff").param("q", tag)
+                .param("conversationId", conversation.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(0));
         perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/notes")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"text\":\"Chi ke toan xem giup\",\"mentions\":[\"" + accountant + "\",\"" + warehouse
                         + "\"]}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_MENTION_NOT_READER"))
+                .andExpect(jsonPath("$.details.userIds.length()").value(2));
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/notes")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"text\":\"Anh quan ly xem giup\",\"mentions\":[\"" + manager + "\"]}"))
                 .andExpect(status().isCreated());
     }
 
     @Test
-    @DisplayName("BE-19: a colleague who is not the assignee is offered no move and no reply; the assignee is")
+    @DisplayName("BE-19: a colleague who reads the conversation but is not the assignee is offered no move and no "
+            + "reply; the assignee is; C-C: once the customer is someone else's, another salesperson reads nothing")
     void theViewOffersOnlyWhatTheViewerMayDo() throws Exception {
         UUID conversation = openAsCustomer(alice, null, "Cho hoi");
         perform(Role.SALES_STAFF, otherSales, get(STAFF + "/" + conversation)).andExpect(status().isOk())
@@ -324,6 +343,11 @@ class ChatHttpIntegrationTest {
                 .andExpect(jsonPath("$.data.nextStatuses.length()").value(0));
         claim(sales, conversation);
         reply(sales, conversation, "Chao anh", null).andExpect(status().isCreated());
+        // The claim made sales her owner (16 BR-13): another salesperson no longer reads her conversations.
+        perform(Role.SALES_STAFF, otherSales, get(STAFF + "/" + conversation)).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_CONVERSATION_NOT_FOUND"));
+        // The owner's cover in force reads it, and is offered nothing of the assignee's.
+        new SalesOwners(context).cover(sales, otherSales, BusinessCalendar.date(clock.instant()));
         perform(Role.SALES_STAFF, otherSales, get(STAFF + "/" + conversation)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.canClaim").value(false))
                 .andExpect(jsonPath("$.data.canReply").value(false))
