@@ -32,7 +32,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -87,7 +86,7 @@ class ShippingAddressChangeServiceTest {
     private final ShippingAddressChangeService service = new ShippingAddressChangeService(orders, changes, customers,
             orderService, contracts, consentMessages, files, staged,
             new TransactionTemplate(mock(PlatformTransactionManager.class)), taxRates,
-            new StaticListableBeanFactory(Map.of("addressChangeFees", fees)).getBeanProvider(AddressChangeFees.class),
+            fees,
             Clock.fixed(NOW, ZoneOffset.UTC));
     private final CurrentUser sales = new CurrentUser(UUID.randomUUID(), "sales", Set.of(Role.SALES_STAFF), Set.of(),
             DataScope.ALL, Set.of(), Set.of());

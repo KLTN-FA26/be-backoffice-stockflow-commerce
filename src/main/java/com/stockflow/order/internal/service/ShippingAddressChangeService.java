@@ -36,7 +36,6 @@ import com.stockflow.order.internal.repository.OrderAddressChangeJpaRepository;
 import com.stockflow.payment.api.AddressChangeFees;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -84,17 +83,14 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
     private final StagedUploads staged;
     private final TransactionTemplate tx;
     private final TaxRates taxRates;
-    /**
-     * Payment's side of the surcharge. Looked up when a surcharge is charged, so a deployment without it starts and
-     * fails loudly only on the one request that needs it - never charging silently nothing.
-     */
-    private final ObjectProvider<AddressChangeFees> fees;
+    /** Payment's side of the surcharge: the fee item that collects it with its VAT. */
+    private final AddressChangeFees fees;
     private final Clock clock;
 
     ShippingAddressChangeService(OrderRepository repository, OrderAddressChangeJpaRepository changes,
                                  CustomerService customers, OrderService orders, SalesContractRepository contracts,
                                  ConsentMessages consentMessages, FileTransfers files, StagedUploads staged,
-                                 TransactionTemplate tx, TaxRates taxRates, ObjectProvider<AddressChangeFees> fees,
+                                 TransactionTemplate tx, TaxRates taxRates, AddressChangeFees fees,
                                  Clock clock) {
         this.repository = repository;
         this.changes = changes;
@@ -168,7 +164,7 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
         if (surcharge != null && surcharge.signum() > 0) {
             rate = surchargeTaxRate(now);
             tax = surchargeTax(surcharge, rate);
-            feeInstallmentId = fees.getObject().charge(new AddressChangeFees.ChargeAddressChange(orderId, changeId,
+            feeInstallmentId = fees.charge(new AddressChangeFees.ChargeAddressChange(orderId, changeId,
                     surcharge, tax, by, now));
         }
         String note = change.note() == null || change.note().isBlank() ? null : change.note().strip();
