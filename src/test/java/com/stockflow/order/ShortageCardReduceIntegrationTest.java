@@ -7,6 +7,8 @@ import com.stockflow.chat.internal.service.ChatMessageView;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
+import com.stockflow.order.api.CancelOrderCommand;
+import com.stockflow.order.api.CancellationReasonCode;
 import com.stockflow.order.api.HoldReason;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
@@ -330,5 +332,61 @@ class ShortageCardReduceIntegrationTest {
                 held.shortLine())).isEqualTo("CANCELLED");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.order_settlement WHERE source_id = ?", Long.class,
                 cardId)).as("no closure settlement for the card: it is the cancellation's").isZero();
+    }
+    /**
+     * Reduce the missing carton (the order stays open), then cancel the order: with {@code retainedPercent} (a share of
+     * what was collected, kept after mass printing started) or none. Returns the settlements of the order by kind.
+     */
+    private Map<String, Map<String, Object>> reduceThenCancel(BigDecimal retainedPercent) throws Exception {
+        Held held = heldForOneMissingCarton(4, 2);
+        UUID cardId = UUID.fromString(reduceChosen(held.orderId()).path("cardId").asText());
+        as(sales(), "SALES_STAFF", post(reduce(held.orderId(), cardId)).contentType("application/json")
+                .content("{\"version\":" + version(cardId) + "}")).andExpect(status().isOk());
+        if (retainedPercent != null) {
+            tx.executeWithoutResult(s -> jdbc.update(
+                    "UPDATE ordering.customer_order SET printing_started_at = NOW() WHERE id = ?", held.orderId()));
+        }
+        WithCurrentUser.run(confirmedOrders.sales(), DataScope.ALL, () -> orders.cancel(held.orderId(),
+                new CancelOrderCommand(CancellationReasonCode.OUT_OF_STOCK, null, retainedPercent,
+                        confirmedOrders.sales().userId())));
+        assertThat(orders.findById(held.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.CANCELLED);
+        Map<String, Map<String, Object>> byKind = new java.util.HashMap<>();
+        for (Map<String, Object> row : jdbc.queryForList("SELECT kind, collected_amount, refundable_amount, "
+                + "fee_amount, fee_covered_amount, fee_owed_amount FROM payment.order_settlement WHERE order_id = ?",
+                held.orderId())) {
+            byKind.put((String) row.get("kind"), row);
+        }
+        return byKind;
+    }
+
+    @Test
+    @DisplayName("BUG-1 1129: reduce the cartons, then cancel with no fee - the cancellation refunds what was collected "
+            + "minus what the reduction already made refundable; together exactly what was collected")
+    void cancelAfterReduceRefundsOnlyTheRest() throws Exception {
+        Map<String, Map<String, Object>> settlements = reduceThenCancel(null);
+        BigDecimal collected = (BigDecimal) settlements.get("ORDER_CANCELLED").get("collected_amount");
+        BigDecimal reduced = (BigDecimal) settlements.get("REMAINDER_CLOSED").get("refundable_amount");
+        BigDecimal cancelled = (BigDecimal) settlements.get("ORDER_CANCELLED").get("refundable_amount");
+        assertThat(reduced.signum()).isPositive();
+        assertThat(cancelled).isEqualByComparingTo(collected.subtract(reduced));
+        assertThat(cancelled.add(reduced)).as("never double-refunded").isEqualByComparingTo(collected);
+    }
+
+    @Test
+    @DisplayName("BUG-1 1129: reduce the cartons, then cancel keeping a 10% share (after mass printing) - the fee is on "
+            + "what was collected, paid first from the money left; refunds add up to at most what was collected")
+    void cancelAfterReduceWithAShareKept() throws Exception {
+        Map<String, Map<String, Object>> settlements = reduceThenCancel(BigDecimal.TEN);
+        Map<String, Object> cancel = settlements.get("ORDER_CANCELLED");
+        BigDecimal collected = (BigDecimal) cancel.get("collected_amount");
+        BigDecimal reduced = (BigDecimal) settlements.get("REMAINDER_CLOSED").get("refundable_amount");
+        BigDecimal fee = collected.multiply(BigDecimal.TEN).divide(BigDecimal.valueOf(100), 0,
+                java.math.RoundingMode.HALF_UP);
+        assertThat((BigDecimal) cancel.get("fee_amount")).isEqualByComparingTo(fee);
+        assertThat((BigDecimal) cancel.get("fee_owed_amount")).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat((BigDecimal) cancel.get("refundable_amount"))
+                .isEqualByComparingTo(collected.subtract(reduced).subtract(fee));
+        assertThat(((BigDecimal) cancel.get("refundable_amount")).add(reduced).add(fee))
+                .isEqualByComparingTo(collected);
     }
 }
