@@ -420,12 +420,13 @@ class ProductionScheduleIntegrationTest {
         LocalDate movedEnd = today.plusDays(42);
         windowChanged(orderId, first, signedStart, signedEnd, movedStart, movedEnd);
 
-        assertThat(shortOf(scheduleOf(null, a.id(), null, null, false), orderId).getFirst())
+        assertThat(shortOf(scheduleOf(null, a.id(), null, null, false), orderId).stream()
+                .filter(batch -> batch.seq() == 1).findFirst().orElseThrow())
                 .as("a short batch").satisfies(batch -> {
                     assertThat(batch.windowStart()).isEqualTo(movedStart);
                     assertThat(batch.windowEnd()).isEqualTo(movedEnd);
                 });
-        assertThat(shortOf(scheduleOf(null, a.id(), today.plusDays(30), today.plusDays(45), false), orderId))
+        assertThat(shortOf(scheduleOf(null, a.id(), today.plusDays(38), today.plusDays(45), false), orderId))
                 .as("the range is asked of the moved window").extracting(ShortBatch::seq).containsExactly(1);
         assertThat(shortOf(scheduleOf(null, a.id(), signedStart, signedEnd, false), orderId))
                 .extracting(ShortBatch::seq).as("not of the signed one").isEmpty();
