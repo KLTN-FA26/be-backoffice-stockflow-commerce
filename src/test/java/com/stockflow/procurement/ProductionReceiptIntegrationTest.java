@@ -808,7 +808,13 @@ class ProductionReceiptIntegrationTest {
         ProductionOrder current = reread(sent.id());
         assertThatThrownBy(() -> productionOrders.cancel(current.id(), current.version(), "Customer cancelled",
                 coordinator)).satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRODUCTION_ORDER_HAS_DRAFT_RECEIPTS))
-                .hasMessageContaining(draft.number());
+                .hasMessageContaining(draft.number())
+                .satisfies(e -> {
+                    // UNH-DRAFT-RCPT: the person reads the receipt's number and what to do (Vietnamese, from the bundle).
+                    com.stockflow.common.error.BusinessException refused = (com.stockflow.common.error.BusinessException) e;
+                    assertThat(refused.messageKey()).isEqualTo("refusal.productionOrder.draftReceipts");
+                    assertThat(refused.messageArguments()).containsExactly(current.code(), draft.number());
+                });
         assertThat(ErrorCode.PRODUCTION_ORDER_HAS_DRAFT_RECEIPTS.httpStatus()).isEqualTo(409);
         receipts.cancel(draft.id());
         assertThat(registration(draft.id())).isEqualTo("CANCELLED");

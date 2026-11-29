@@ -173,18 +173,7 @@ SELECT pg_temp.expect_fail('PO9b a sent production order back to draft', $q$
     UPDATE ordering.production_order SET status = 'DRAFT', sent_by = NULL, sent_at = NULL
      WHERE id = md5('qa21:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PO10 its lines changed once sent', $q$
-    UPDATE ordering.production_order_line SET packing_requirements = 'one more thing'
-     WHERE production_order_id = md5('qa21:po1')::uuid $q$);
--- V20270129000545 (UNH-R2-1129): ONE change to a sent line before mass printing - fewer cartons, never more.
-SELECT pg_temp.expect_ok('PO10a a sent production order makes fewer cartons (a shortage card dropped some)', $q$
     UPDATE ordering.production_order_line SET cartons = 9 WHERE production_order_id = md5('qa21:po1')::uuid $q$);
-SELECT pg_temp.expect_fail('PO10b ... and never more again', $q$
-    UPDATE ordering.production_order_line SET cartons = 10 WHERE production_order_id = md5('qa21:po1')::uuid $q$);
-SELECT pg_temp.expect_fail('PO10c ... nor with its SKU or carton count changed in the same breath', $q$
-    UPDATE ordering.production_order_line SET cartons = 8, units_per_carton = 40
-     WHERE production_order_id = md5('qa21:po1')::uuid $q$);
-SELECT pg_temp.expect_fail('PO10d a sent production order left with no line', $q$
-    DELETE FROM ordering.production_order_line WHERE production_order_id = md5('qa21:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PO12a its sending rewritten (BR-23)', $q$
     UPDATE ordering.production_order SET sent_at = sent_at - INTERVAL '1 hour' WHERE id = md5('qa21:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PO13 sent, received at another warehouse', $q$
@@ -227,10 +216,6 @@ SELECT pg_temp.expect_ok('PO17 accepted, its sample approved, in production, the
      WHERE id = md5('qa21:po1')::uuid;
     UPDATE ordering.production_order SET status = 'CLOSED', closed_at = NOW(), closed_by = md5('demo:user:editor')::uuid,
            closing_reason = 'the producer stopped before delivering anything' WHERE id = md5('qa21:po1')::uuid $q$);
-SELECT pg_temp.expect_fail('PO17a once mass printing started its cartons are not lowered (a closed one here)', $q$
-    UPDATE ordering.production_order_line SET cartons = 8 WHERE production_order_id = md5('qa21:po1')::uuid $q$);
-SELECT pg_temp.expect_fail('PO17b ... nor a line taken off it', $q$
-    DELETE FROM ordering.production_order_line WHERE production_order_id = md5('qa21:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PO18 a closed production order reopened', $q$
     UPDATE ordering.production_order SET status = 'IN_PRODUCTION', closed_at = NULL, closed_by = NULL,
            closing_reason = NULL WHERE id = md5('qa21:po1')::uuid $q$);

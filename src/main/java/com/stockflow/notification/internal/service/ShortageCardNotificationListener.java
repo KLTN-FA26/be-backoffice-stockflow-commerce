@@ -35,7 +35,7 @@ import java.util.UUID;
  *       the rest.</li>
  *   <li>"Giảm số thùng" dropped cartons that production orders were making (UNH-R2-1129,
  *       {@link ShortageProductionOrdersAffected}) - those who draw up production orders ({@value #PRODUCTION_AUDIENCE}): the
- *       orders before mass printing now make less (tell the producer), the ones already in production are theirs to decide.</li>
+ *       draft orders now make less, every other one is left as it is and is theirs to decide.</li>
  * </ul>
  * Sending a card is the customer's notice (the chat's, like any card); a card ending, replaced or carried out as "ship
  * part" at the closure, tells nobody here.

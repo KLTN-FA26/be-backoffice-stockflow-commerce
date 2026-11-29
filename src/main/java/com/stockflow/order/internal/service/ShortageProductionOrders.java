@@ -23,16 +23,15 @@ import java.util.UUID;
  * stopped by the closure's rule, D52, {@link SalesOrderCancellationListener}):
  *
  * <ul>
- *   <li>before mass printing (draft, sent, accepted, sample pending): the production order makes exactly the dropped
- *       cartons less - {@link ProductionOrderService#reduceCartons}; one left with nothing is cancelled as a cancellation
- *       stops it;</li>
- *   <li>from {@code IN_PRODUCTION} on, and any other open status (the legacy {@code PENDING_APPROVAL} rows): nothing is
- *       changed - the coordinator is told and decides; such an order never fails the card.</li>
+ *   <li>a draft (owner decision UNH-R2-SENT, 29/11): the production order makes exactly the dropped cartons less -
+ *       {@link ProductionOrderService#reduceCartons}; one left with nothing is cancelled as a cancellation stops it;</li>
+ *   <li>every other open status (sent, accepted, sample pending, in production, the legacy {@code PENDING_APPROVAL}
+ *       rows...): nothing is changed - the coordinator is told and decides; such an order never fails the card.</li>
  * </ul>
  *
- * <p>Per order line of the card: when any production order already in production covers it, the line is left to the
- * coordinator whole (no partial guess about which order's cartons are the dropped ones); otherwise the dropped cartons come
- * off the production orders before mass printing that make it, in the order they were drawn up, each by at most what it still
+ * <p>Per order line of the card: when any production order that is not a draft covers it, the line is left to the
+ * coordinator whole (no partial guess about which order's cartons are the dropped ones; UNH-R2-MIX); otherwise the dropped
+ * cartons come off the draft production orders that make it, in the order they were drawn up, each by at most what it still
  * has to make. A replacement production order (17 §4.13) makes up damaged cartons, not missing ones: never touched. Runs
  * in the card's transaction, under the sales order's lock; the coordinators are told after the commit
  * ({@link ShortageProductionOrdersAffected}).</p>
@@ -76,7 +75,7 @@ class ShortageProductionOrders {
             if (covering.isEmpty()) {
                 continue;
             }
-            List<ProductionOrder> started = covering.stream().filter(p -> !p.beforeMassPrinting()).toList();
+            List<ProductionOrder> started = covering.stream().filter(p -> !p.lowerable()).toList();
             if (!started.isEmpty()) {
                 started.stream().filter(p -> !decide.contains(p)).forEach(decide::add);
                 continue;

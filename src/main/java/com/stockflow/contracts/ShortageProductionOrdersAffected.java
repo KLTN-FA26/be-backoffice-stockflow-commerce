@@ -10,16 +10,16 @@ import java.util.UUID;
  * coordinators are told what happened to them. Published after commit; delivered at least once, so a listener must make a
  * repeat harmless.
  *
- * <p>Facts only: the codes of the production orders, never their lines. Before mass printing a production order was
+ * <p>Facts only: the codes of the production orders, never their lines. A draft production order was
  * made to make exactly that much less ({@code loweredCodes}; one left with nothing was cancelled, which is lowering it to
- * zero); from {@code IN_PRODUCTION} on nothing is changed by the system and the coordinator decides
+ * zero); any other one is left as it is: nothing is changed by the system and the coordinator decides
  * ({@code decideCodes}).</p>
  *
  * @param cardCode          the card's code "TT-yyyyMMdd-NNNN", for the notice's words
  * @param orderNumber       the order's number, for the same
  * @param droppedCartons    the cartons the card dropped
  * @param loweredCodes      production orders that now make fewer cartons (or none: cancelled); never null
- * @param decideCodes       production orders already in production that covered the part: the coordinator decides;
+ * @param decideCodes       production orders not drafts any more (sent, in production...) that covered the part: the coordinator decides;
  *                          never null
  * @param shippingWarehouseId the order's shipping warehouse, whose coordinators are told; null when the order has none
  */
