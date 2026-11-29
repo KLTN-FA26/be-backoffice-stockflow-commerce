@@ -44,11 +44,16 @@ import java.util.UUID;
  * <p>Every method starts with {@link ChatCallers#staff}, which refuses a portal account before anything is read or
  * validated: the CUSTOMER role holds the same {@code chat-conversations} permission for its own side. A staff member
  * reads only the conversations {@link ChatAccess} lets them read (role screens §C-C): the lists are filtered to them,
- * and a single conversation they may not read - looking at it, its log, writing a note in it, marking it read, editing
- * a message in it - answers {@code CHAT_CONVERSATION_NOT_FOUND}, the answer for one that does not exist. Answering the
- * customer and moving the conversation along stay the agent in charge's, or a chat supervisor's - the aggregate's
- * rule, which implies the read (an open conversation's assignee reads it); taking one from the queue keeps its own
- * rule ({@link #claim}).</p>
+ * and a single conversation they may not read answers {@code CHAT_CONVERSATION_NOT_FOUND}, the answer for one that does
+ * not exist (A2) - on every path, the writes included: looking at it, its log, writing a note in it, marking it read,
+ * editing a message in it, answering the customer, sending a file or a card, handing it on, moving its status, taking
+ * it when it is someone's already. The read is judged first, under the conversation's lock, before any rule of the
+ * write: a write's own refusal - not the assignee, ended, not a move from here - would otherwise tell a person who may
+ * not read the conversation that it exists and what state it is in, and a write that answers with the conversation
+ * would hand it over outright (review finding BLOCKER-1: the agent left on an ended conversation was not in charge of
+ * reading it, yet {@code claim} and {@code assignment} answered with its full detail). Answering the customer and moving
+ * the conversation along are then the agent in charge's, or a chat supervisor's - the aggregate's rule. Taking one
+ * nobody has keeps its own rule ({@link #claim}).</p>
  */
 @Service
 @Transactional
@@ -111,9 +116,19 @@ public class StaffChatService {
      * @param overdue    only those whose first answer or resolution is late (BR-09)
      * @param unread     only those in which the caller has an unread message, as the badge counts them
      *                   ({@link #unread}); every status unless {@code statuses} says otherwise
+     * @param awaitingReply only the open ones the caller answers for - assigned to them, or of a customer they own or
+     *                   cover today - with a message from the customer they have not read
+     *                   ({@link InboxFilter.AwaitingReply}): "Khách đang chờ trả lời"
      */
     public record InboxQuery(Set<ConversationStatus> statuses, boolean mine, boolean unassigned, boolean overdue,
-                             UUID customerId, ContextRef about, boolean unread, int page, Integer size) {
+                             UUID customerId, ContextRef about, boolean unread, boolean awaitingReply, int page,
+                             Integer size) {
+
+        /** Without {@code awaitingReply}. */
+        public InboxQuery(Set<ConversationStatus> statuses, boolean mine, boolean unassigned, boolean overdue,
+                          UUID customerId, ContextRef about, boolean unread, int page, Integer size) {
+            this(statuses, mine, unassigned, overdue, customerId, about, unread, false, page, size);
+        }
     }
 
     /**
@@ -127,8 +142,9 @@ public class StaffChatService {
         int page = Math.max(0, query.page());
         Slice<Conversation> slice = conversations.inbox(new InboxFilter(query.statuses(),
                 query.mine() ? user.userId() : null, query.unassigned(), query.overdue(), query.customerId(),
-                query.about(), access.scopeOf(user), query.unread() ? user.userId() : null), clock.instant(), page,
-                size);
+                query.about(), access.scopeOf(user), query.unread() ? user.userId() : null,
+                query.awaitingReply() ? new InboxFilter.AwaitingReply(user.userId(), access.answersFor(user)) : null),
+                clock.instant(), page, size);
         return PageResponse.of(views.rows(slice.items(), user.userId(), staff), page, size, slice.total());
     }
 
@@ -186,6 +202,7 @@ public class StaffChatService {
                                  UUID contextId, UUID cannedResponseId) {
         Actor staff = callers.staff(user);
         Conversation c = writer.lock(conversationId);
+        access.requireReadable(user, c);
         String said = text;
         if (cannedResponseId != null) {
             user.require(ChatCallers.CANNED_RESPONSES, com.stockflow.common.security.Action.READ);
@@ -219,8 +236,14 @@ public class StaffChatService {
                     named.isEmpty() ? null : "{\"mentions\":" + named.stream().map(id -> "\"" + id + "\"").toList()
                             + "}", clock.instant());
             conversations.append(c.pullLog());
-            named.stream().filter(id -> !id.equals(staff.userId())).forEach(id -> broadcaster.toUser(id,
-                    new ChatEvent(ChatEvent.MESSAGE_CREATED, c.id(), view, clock.instant())));
+            Set<UUID> told = named.stream().filter(id -> !id.equals(staff.userId())).collect(
+                    java.util.stream.Collectors.toUnmodifiableSet());
+            if (!told.isEmpty()) {
+                // Judged again once this commits: a colleague who stopped reading in between is not pushed the note.
+                UUID conversation = c.id();
+                broadcaster.toReaders(new ChatEvent(ChatEvent.MESSAGE_CREATED, c.id(), view, clock.instant()),
+                        () -> access.readersNow(conversation, told));
+            }
         }
         return view;
     }
@@ -230,10 +253,19 @@ public class StaffChatService {
      * active owner becomes the owner (16 BR-13, BR-S05); one of a customer another salesperson owns is refused
      * {@code CUSTOMER_UNASSIGNED_CLAIM_ONLY} (case 18) - see {@link ChatOwnership#claimed}. Taking one that is the
      * caller's already changes nothing.
+     *
+     * <p>A conversation the caller may not read answers {@code CHAT_CONVERSATION_NOT_FOUND} when it is someone's
+     * already - the caller's own included: the agent left on an ended conversation of a customer they no longer act for
+     * does not read it, and "taking" it again must not hand them its detail - and when it is closed. Only a
+     * conversation waiting for someone keeps the 409 of case 18 (role screens §C-C C-4 keeps that rule), which is the
+     * one answer a queue's conversation can give.</p>
      */
     public ChatConversationView claim(CurrentUser user, UUID conversationId) {
         Actor staff = callers.staff(user);
         Conversation c = writer.lock(conversationId);
+        if (c.assignedAgentId() != null || c.status() == ConversationStatus.CLOSED) {
+            access.requireReadable(user, c);
+        }
         UUID before = c.assignedAgentId();
         if (c.claim(staff, clock.instant())) {
             ownership.claimed(staff, c);
@@ -254,6 +286,7 @@ public class StaffChatService {
             throw new BusinessException(ErrorCode.CHAT_AGENT_NOT_AVAILABLE);
         }
         Conversation c = writer.lock(conversationId);
+        access.requireReadable(user, c);
         UUID before = c.assignedAgentId();
         c.handTo(staff, agentId, CustomerChatService.blankToNull(note), clock.instant());
         writer.save(c, before);
@@ -265,6 +298,7 @@ public class StaffChatService {
                                              String reason) {
         Actor staff = callers.staff(user);
         Conversation c = writer.lock(conversationId);
+        access.requireReadable(user, c);
         c.changeStatus(staff, target, reason, clock.instant(), properties.reopenWindow());
         writer.save(c, c.assignedAgentId());
         if (target == ConversationStatus.RESOLVED && c.csatSubmittedAt() == null) {

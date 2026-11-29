@@ -71,6 +71,21 @@ public final class ChatTopics {
     }
 
     /**
+     * The conversation a topic a client subscribes to belongs to - {@code /topic/chat.conversations.{id}} or its
+     * {@code .staff} topic; empty for any other destination. What the live subscriptions are judged again by when the
+     * access to a conversation narrows ({@link SocketRevocations}).
+     */
+    public static Optional<UUID> conversationOf(String destination) {
+        return parse(destination).filter(d -> !d.application() && !d.typing())
+                .map(ConversationDestination::conversationId);
+    }
+
+    /** Whether {@code destination} is the topic, or the staff topic, of a conversation ({@link #conversationOf}). */
+    public static boolean isConversationTopic(String destination) {
+        return conversationOf(destination).isPresent();
+    }
+
+    /**
      * @param application a destination the client sends to ({@code /app}), not one it subscribes to
      * @param staffOnly   the conversation's staff topic
      * @param typing      the typing destination

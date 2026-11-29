@@ -51,12 +51,20 @@ public class ChatCallers {
 
     /**
      * The signed-in staff member; a supervisor when they hold {@code chat-supervision:UPDATE} (assign, take
-     * escalations, 16 §2) - a permission, never a role name, so it follows the role matrix as it is edited.
+     * escalations, 16 §2) <i>and</i> {@code chat-supervision:READ} - permissions, never a role name, so it follows the
+     * role matrix as it is edited.
+     *
+     * <p>One rule for "chat supervisor" (review finding MINOR-1): reading every conversation is
+     * {@code chat-supervision:READ} (role screens §C-C, {@link ChatAccess}); acting on every one is that, plus
+     * {@code UPDATE}. Granted {@code UPDATE} alone, a role would be in charge of conversations it may not read - able
+     * to answer, hand on and resolve, each answering with the conversation. Every staff write judges the read first,
+     * so such a role gets 404 anyway; this keeps the aggregate from calling it a supervisor at all. The seeded roles
+     * (Sales Manager, System Admin) hold both.</p>
      *
      * @throws BusinessException {@code FORBIDDEN} for a portal account
      */
     public Actor staff(CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return Actor.agent(user.userId(), user.can(SUPERVISION, Action.UPDATE));
+        return Actor.agent(user.userId(), user.can(SUPERVISION, Action.UPDATE) && user.can(SUPERVISION, Action.READ));
     }
 }

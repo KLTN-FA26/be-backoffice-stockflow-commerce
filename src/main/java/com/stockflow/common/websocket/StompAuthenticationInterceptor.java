@@ -56,7 +56,9 @@ import java.util.Optional;
  *
  * <p>A socket can stay open for hours. The permissions are therefore resolved again on every SUBSCRIBE (cheap: the
  * matrix is cached per role and version), so a revoked grant takes effect at the next subscription, and a frame
- * arriving after the token expired is refused: the client reconnects with a fresh one. Whether the caller may read a
+ * arriving after the token expired is refused: the client reconnects with a fresh one. A subscription already made is
+ * judged again by the same rule ({@link #wouldAllow}) when a module says the access to it narrowed
+ * ({@link LiveSubscriptions}); every SUBSCRIBE is therefore kept in {@link StaffSocketSessions} before it is judged. Whether the caller may read a
  * destination is the owning module's {@link StompDestinationPolicy}; a destination nobody claims is refused, and a
  * client never sends straight to the broker ({@code /topic}, {@code /queue}) - only to {@code /app}. The policies are
  * looked up when a frame arrives, not injected: they are module services, and the broker configuration that holds this
@@ -83,19 +85,21 @@ public class StompAuthenticationInterceptor implements ChannelInterceptor {
     private final ObjectProvider<StompDestinationPolicy> policies;
     private final ObjectProvider<SessionValidator> sessions;
     private final SocketTickets tickets;
+    private final StaffSocketSessions sockets;
     private final Clock clock;
 
     public StompAuthenticationInterceptor(ObjectProvider<JwtDecoder> decoder,
                                           ObjectProvider<StockflowJwtAuthenticationConverter> converter,
                                           CurrentUserProvider users, ObjectProvider<StompDestinationPolicy> policies,
                                           ObjectProvider<SessionValidator> sessions, SocketTickets tickets,
-                                          Clock clock) {
+                                          StaffSocketSessions sockets, Clock clock) {
         this.decoder = decoder;
         this.converter = converter;
         this.users = users;
         this.policies = policies;
         this.sessions = sessions;
         this.tickets = tickets;
+        this.sockets = sockets;
         this.clock = clock;
     }
 
@@ -112,11 +116,22 @@ public class StompAuthenticationInterceptor implements ChannelInterceptor {
                     : authenticate(accessor.getFirstNativeHeader("Authorization")));
         } else if (command == StompCommand.SUBSCRIBE) {
             String destination = accessor.getDestination();
-            CurrentUser user = caller(accessor.getUser(), true);
-            if (destination == null || !(destination.startsWith(USER_QUEUES)
-                    || policyFor(destination).map(p -> p.maySubscribe(user, destination)).orElse(false))) {
-                throw new MessageDeliveryException("Not allowed to subscribe to " + destination);
+            String sessionId = accessor.getSessionId();
+            String subscriptionId = accessor.getSubscriptionId();
+            // Kept before it is judged: a narrowing that commits while this is judged on the older access still finds
+            // it when it judges the live subscriptions again (StaffSocketSessions, LiveSubscriptions).
+            sockets.subscribing(sessionId, subscriptionId, destination, accessor.getUser());
+            try {
+                CurrentUser user = caller(accessor.getUser(), true);
+                if (destination == null || !allowed(user, destination)) {
+                    throw new MessageDeliveryException("Not allowed to subscribe to " + destination);
+                }
+            } catch (RuntimeException refused) {
+                sockets.unsubscribed(sessionId, subscriptionId);
+                throw refused;
             }
+        } else if (command == StompCommand.UNSUBSCRIBE) {
+            sockets.unsubscribed(accessor.getSessionId(), accessor.getSubscriptionId());
         } else if (command == StompCommand.SEND) {
             String destination = accessor.getDestination();
             CurrentUser user = caller(accessor.getUser(), false);
@@ -201,6 +216,29 @@ public class StompAuthenticationInterceptor implements ChannelInterceptor {
             current = fresh;
         }
         return users.of(current).orElseThrow(() -> new MessageDeliveryException("Not authenticated"));
+    }
+
+    /**
+     * Whether a subscription to {@code destination} made on a socket authenticated as {@code principal} would be
+     * allowed now: SUBSCRIBE's own rule, with the permissions resolved again and the token's expiry checked, for
+     * {@link LiveSubscriptions} to ask of subscriptions already made. Never throws: anything that would refuse a
+     * SUBSCRIBE - an expired token, a policy that cannot answer - answers false.
+     */
+    public boolean wouldAllow(Principal principal, String destination) {
+        if (destination == null) {
+            return false;
+        }
+        try {
+            return allowed(caller(principal, true), destination);
+        } catch (RuntimeException refused) {
+            return false;
+        }
+    }
+
+    /** A user queue is anyone's own; anything else is the owning module's {@link StompDestinationPolicy}'s to say. */
+    private boolean allowed(CurrentUser user, String destination) {
+        return destination.startsWith(USER_QUEUES)
+                || policyFor(destination).map(p -> p.maySubscribe(user, destination)).orElse(false);
     }
 
     private Optional<StompDestinationPolicy> policyFor(String destination) {

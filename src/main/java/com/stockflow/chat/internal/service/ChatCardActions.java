@@ -72,13 +72,15 @@ public class ChatCardActions {
     private final QuoteRequestAnswers answers;
     private final SampleRoundCards samples;
     private final CustomerInstallments installments;
+    private final ChatAccess access;
     private final Clock clock;
 
     public ChatCardActions(ChatCallers callers, ConversationWriter writer, ChatMessageRepository messages,
                            ChatCards cards, DocumentCards documents, ChatViews views, QuoteCards quotes,
                            QuotesFromRequests fromRequests, QuoteRequestAnswers answers, SampleRoundCards samples,
-                           CustomerInstallments installments, Clock clock) {
+                           CustomerInstallments installments, ChatAccess access, Clock clock) {
         this.callers = callers;
+        this.access = access;
         this.writer = writer;
         this.messages = messages;
         this.cards = cards;
@@ -157,6 +159,7 @@ public class ChatCardActions {
     public ChatMessageView staffAct(CurrentUser user, UUID conversationId, UUID messageId, Action request) {
         Actor staff = callers.staff(user);
         Conversation c = writer.lock(conversationId);
+        access.requireReadable(user, c);
         ChatMessage card = cardOf(c, messageId, Audience.STAFF);
         String action = requireOffered(card, request, false);
         c.requireInCharge(staff, false);
@@ -206,6 +209,7 @@ public class ChatCardActions {
                                                boolean reminder) {
         Actor staff = callers.staff(user);
         Conversation c = writer.lock(conversationId);
+        access.requireReadable(user, c);
         c.requireInCharge(staff, false);
         CustomerInstallments.Transfer transfer = installments.transfer(installmentId)
                 .filter(t -> t.customerId().equals(c.customerId()))

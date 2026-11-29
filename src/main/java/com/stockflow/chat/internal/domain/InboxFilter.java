@@ -19,9 +19,35 @@ import java.util.UUID;
  * @param scope      the conversations the reader may read (role screens §C-C); never null - there is no default scope
  * @param unreadBy   only those in which this staff member has an unread message, counted as the badge counts them;
  *                   null for no such condition
+ * @param awaiting   only the open ones waiting for this staff member's answer ({@link AwaitingReply}); null for no
+ *                   such condition
  */
 public record InboxFilter(Set<ConversationStatus> statuses, UUID assignedTo, boolean unassigned, boolean overdue,
-                          UUID customerId, ContextRef about, ReadScope scope, UUID unreadBy) {
+                          UUID customerId, ContextRef about, ReadScope scope, UUID unreadBy, AwaitingReply awaiting) {
+
+    /**
+     * "Khách đang chờ trả lời" (the Sales home tile, KE-HOACH §2.3; lead decision on review finding BN-5): an open
+     * conversation the reader answers for - assigned to them, or of a customer they own or cover today (QUYET-DINH
+     * B4: not the customers nobody owns, which are everyone's) - in which a message <i>from the customer</i> is still
+     * unread by them. A system line or a colleague's internal note after their read marker does not make a customer
+     * wait. The badge ({@code unreadBy}) keeps its own meaning: every unread line, as role screens §C-1 defines it.
+     *
+     * @param reader    the staff member
+     * @param customers the customers {@code reader} owns or covers today; empty for none
+     */
+    public record AwaitingReply(UUID reader, Set<UUID> customers) {
+
+        public AwaitingReply {
+            Objects.requireNonNull(reader, "reader");
+            customers = customers == null ? Set.of() : Set.copyOf(customers);
+        }
+    }
+
+    /** Every condition but {@link #awaiting}: the queue as it was before the tile asked for its own filter. */
+    public InboxFilter(Set<ConversationStatus> statuses, UUID assignedTo, boolean unassigned, boolean overdue,
+                       UUID customerId, ContextRef about, ReadScope scope, UUID unreadBy) {
+        this(statuses, assignedTo, unassigned, overdue, customerId, about, scope, unreadBy, null);
+    }
 
     public InboxFilter {
         Objects.requireNonNull(scope, "A staff list states its read scope");

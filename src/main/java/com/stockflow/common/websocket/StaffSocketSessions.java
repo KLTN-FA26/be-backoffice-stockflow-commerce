@@ -19,35 +19,42 @@ import java.io.IOException;
 import java.security.Principal;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ScheduledFuture;
+import java.util.function.Predicate;
 
 /**
- * The open STOMP sockets, by the account that signed them in, so that a socket can be taken away from a person whose
- * access changed (role screens §C-7, QUYET-DINH A5).
+ * The open STOMP sockets, by the account that signed them in, and what each one is subscribed to - so that a socket can
+ * be taken away from a person whose access changed (role screens §C-7, QUYET-DINH A5).
  *
  * <h2>Why close the socket</h2>
  *
- * <p>A subscription is checked once, at SUBSCRIBE ({@link StompAuthenticationInterceptor}); the in-memory broker never
- * asks again. A salesperson whose customer moved to a colleague would keep receiving that customer's conversations on a
+ * <p>A subscription is checked at SUBSCRIBE ({@link StompAuthenticationInterceptor}); the in-memory broker never asks
+ * again. A salesperson whose customer moved to a colleague would keep receiving that customer's conversations on a
  * subscription made before the move, for as long as the socket lives - hours. Checking every outgoing frame is not
  * built; closing the socket is simpler and complete: the client reconnects, and every SUBSCRIBE after that is judged
  * on the access as it is now.</p>
  *
  * <ul>
- *   <li>{@link #closeAll} closes every socket of one account with {@link #ACCESS_CHANGED} (4001
- *       {@code access-changed}); the module that knows the access changed calls it (the chat, when a customer's Sales
- *       owner changes).</li>
+ *   <li>{@link LiveSubscriptions#recheck} judges the live subscriptions to some destinations again, as SUBSCRIBE judges
+ *       them, and closes with {@link #ACCESS_CHANGED} (4001 {@code access-changed}) each socket holding one that would
+ *       now be refused - only those, once each. The module that knows the access narrowed asks it (the chat: a
+ *       customer gets an owner, a conversation changes hands or ends, a cover ends). For that, every subscription is
+ *       kept here from the moment its SUBSCRIBE arrives ({@link #subscribing}): recorded <i>before</i> it is judged, so
+ *       a narrowing that commits while it is being judged on the older access still finds it when it asks again.</li>
+ *   <li>{@link #closeAll} closes every socket of one account with {@link #ACCESS_CHANGED}: for a person whose access
+ *       ended altogether (an account locked).</li>
  *   <li>Every socket is closed at its token's expiry with {@link #TOKEN_EXPIRED} (4002 {@code token-expired}). A frame
  *       after the expiry was already refused, but a socket that only listens sends none: without this it would keep
- *       receiving on the subscriptions of a token that ended - a cover past its last day, say, until the client
- *       happened to reconnect. With it, access that ended without any event to announce it is gone by the end of
- *       the token at the latest.</li>
+ *       receiving on the subscriptions of a token that ended. With it, access that ended without any event to
+ *       announce it is gone by the end of the token at the latest.</li>
  * </ul>
  *
  * <p>It is a {@link WebSocketHandlerDecoratorFactory} ({@link WebSocketConfig}): the decorator holds the transport
@@ -57,7 +64,7 @@ import java.util.concurrent.ScheduledFuture;
  * application clock), not a {@code @Scheduled} sweep, and cancelled when the socket closes first.</p>
  *
  * <p>In memory, like the broker: one instance of the application (see {@link WebSocketConfig}). Closing a socket that
- * is already closing, or one that is gone, does nothing.</p>
+ * is already closing, or one that is gone, does nothing; a socket's subscriptions are forgotten with it.</p>
  */
 @Component
 public class StaffSocketSessions implements WebSocketHandlerDecoratorFactory, DisposableBean {
@@ -67,6 +74,13 @@ public class StaffSocketSessions implements WebSocketHandlerDecoratorFactory, Di
     /** The close of a socket whose token expired: reconnect with a fresh one. */
     public static final CloseStatus TOKEN_EXPIRED = new CloseStatus(4002, "token-expired");
 
+    /**
+     * One live subscription: the socket, the client's subscription id, where to, and the principal of the socket that
+     * asked (the authentication its CONNECT produced), with which it is judged again.
+     */
+    public record Subscription(String sessionId, String subscriptionId, String destination, Principal principal) {
+    }
+
     private static final Logger log = LoggerFactory.getLogger(StaffSocketSessions.class);
 
     private final Object lock = new Object();
@@ -75,6 +89,8 @@ public class StaffSocketSessions implements WebSocketHandlerDecoratorFactory, Di
     private final Map<String, UUID> ownerOf = new HashMap<>();
     private final Map<UUID, Set<String>> sessionsOf = new HashMap<>();
     private final Map<String, ScheduledFuture<?>> expiries = new HashMap<>();
+    /** Session id, then subscription id. */
+    private final Map<String, Map<String, Subscription>> subscriptionsOf = new HashMap<>();
     private final ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
 
     public StaffSocketSessions(Clock clock) {
@@ -129,6 +145,54 @@ public class StaffSocketSessions implements WebSocketHandlerDecoratorFactory, Di
     }
 
     /**
+     * A SUBSCRIBE arrived and is about to be judged: kept from now on, until {@link #unsubscribed} (an UNSUBSCRIBE, or
+     * the SUBSCRIBE refused) or the socket closes. Called before the judgement, never after (see the class javadoc).
+     * Nothing is kept for a socket that is gone.
+     */
+    public void subscribing(String sessionId, String subscriptionId, String destination, Principal principal) {
+        if (sessionId == null || subscriptionId == null || destination == null || principal == null) {
+            return;
+        }
+        synchronized (lock) {
+            if (open.containsKey(sessionId)) {
+                subscriptionsOf.computeIfAbsent(sessionId, any -> new LinkedHashMap<>()).put(subscriptionId,
+                        new Subscription(sessionId, subscriptionId, destination, principal));
+            }
+        }
+    }
+
+    /** The subscription ended (UNSUBSCRIBE) or was refused. */
+    public void unsubscribed(String sessionId, String subscriptionId) {
+        if (sessionId == null || subscriptionId == null) {
+            return;
+        }
+        synchronized (lock) {
+            Map<String, Subscription> theirs = subscriptionsOf.get(sessionId);
+            if (theirs != null) {
+                theirs.remove(subscriptionId);
+                if (theirs.isEmpty()) {
+                    subscriptionsOf.remove(sessionId);
+                }
+            }
+        }
+    }
+
+    /** The live subscriptions whose destination {@code destinations} accepts, of every open socket. */
+    public List<Subscription> subscriptions(Predicate<String> destinations) {
+        List<Subscription> found = new ArrayList<>();
+        synchronized (lock) {
+            for (Map<String, Subscription> theirs : subscriptionsOf.values()) {
+                for (Subscription subscription : theirs.values()) {
+                    if (destinations.test(subscription.destination())) {
+                        found.add(subscription);
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
+    /**
      * Closes every open socket of {@code userId} with {@link #ACCESS_CHANGED}; the client reconnects and every
      * subscription is checked again. Never throws.
      *
@@ -151,6 +215,19 @@ public class StaffSocketSessions implements WebSocketHandlerDecoratorFactory, Di
         }
         if (closed > 0) {
             log.info("Closed {} socket(s) of account {}: {}", closed, userId, reason);
+        }
+        return closed;
+    }
+
+    /**
+     * Closes one socket with {@link #ACCESS_CHANGED}. Never throws.
+     *
+     * @return whether it was open and is now closing
+     */
+    public boolean closeSession(String sessionId, String reason) {
+        boolean closed = close(sessionId, ACCESS_CHANGED);
+        if (closed) {
+            log.info("Closed socket {}: {}", sessionId, reason);
         }
         return closed;
     }
@@ -182,6 +259,7 @@ public class StaffSocketSessions implements WebSocketHandlerDecoratorFactory, Di
     private void forget(String sessionId) {
         synchronized (lock) {
             open.remove(sessionId);
+            subscriptionsOf.remove(sessionId);
             UUID account = ownerOf.remove(sessionId);
             if (account != null) {
                 Set<String> theirs = sessionsOf.get(account);

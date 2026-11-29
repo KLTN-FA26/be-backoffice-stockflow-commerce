@@ -66,6 +66,16 @@ class ConversationRepositoryAdapter implements ConversationRepository {
             + " and m.visibility in (:unreadVisible) and m.deleted_at is null and m.seq > coalesce(r.last_read_seq, 0)"
             + " and (m.sender_id is null or m.sender_id <> :unreadBy))";
     private static final List<String> STAFF_SEES = Audience.STAFF.sees().stream().map(Enum::name).toList();
+    /**
+     * An open conversation the reader answers for (assigned to them, or of a customer they own or cover) in which a
+     * message from the customer is after their read marker: {@code InboxFilter.AwaitingReply}. Only the customer's
+     * own, not deleted, messages count - a system line or a colleague's note makes nobody wait.
+     */
+    private static final String AWAITING_REPLY = " and c.status not in " + ENDED + " and (c.assigned_agent_id ="
+            + " :awaitingReader or c.customer_id = any(cast(:awaitingCustomers as uuid[]))) and exists (select 1 from"
+            + " chat.message m left join chat.participant_read r on r.conversation_id = m.conversation_id and"
+            + " r.user_id = :awaitingReader where m.conversation_id = c.id and m.sender_type = 'CUSTOMER' and"
+            + " m.deleted_at is null and m.seq > coalesce(r.last_read_seq, 0))";
 
     private final ConversationJpaRepository conversations;
     private final ConversationContextJpaRepository contexts;
@@ -175,6 +185,11 @@ class ConversationRepositoryAdapter implements ConversationRepository {
             where.append(UNREAD);
             params.put("unreadBy", filter.unreadBy());
             params.put("unreadVisible", STAFF_SEES);
+        }
+        if (filter.awaiting() != null) {
+            where.append(AWAITING_REPLY);
+            params.put("awaitingReader", filter.awaiting().reader());
+            params.put("awaitingCustomers", ReadScopeSql.array(filter.awaiting().customers()));
         }
         return slice(where.toString(), " order by (c.requeued_at is not null) desc, " + OVERDUE
                 + " desc, coalesce(c.last_message_at, c.created_at) desc, c.id desc", params, page, size);

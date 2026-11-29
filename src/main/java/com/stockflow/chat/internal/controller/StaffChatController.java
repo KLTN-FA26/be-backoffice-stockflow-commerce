@@ -88,7 +88,10 @@ class StaffChatController {
     @Operation(summary = "The queue of the conversations the caller may read: by status (default: every status but "
             + "the ended ones), mine, unassigned, overdue (a late first response or resolution), unread (only those "
             + "with a message the caller has not read, counted as /unread-count counts them; every status unless "
-            + "status is given), customer or document; the overdue first (16 BR-09), then the most recent")
+            + "status is given), awaitingReply (\"Khách đang chờ trả lời\": the open ones the caller answers for - "
+            + "assigned to them, or of a customer they own or cover today - with a message from the customer they have "
+            + "not read; system lines and colleagues' notes do not count), customer or document; the overdue first "
+            + "(16 BR-09), then the most recent")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ApiResponse<PageResponse<ChatConversationView>> inbox(@AuthenticatedUser CurrentUser user,
             @RequestParam(required = false) Set<ConversationStatus> status,
@@ -98,9 +101,10 @@ class StaffChatController {
             @RequestParam(required = false) UUID customerId,
             @RequestParam(required = false) ContextKind contextKind, @RequestParam(required = false) UUID contextId,
             @RequestParam(defaultValue = "false") boolean unread,
+            @RequestParam(defaultValue = "false") boolean awaitingReply,
             @RequestParam(defaultValue = "0") int page, @RequestParam(required = false) Integer size) {
         return ApiResponse.ok(chat.inbox(user, new StaffChatService.InboxQuery(status, mine, unassigned, overdue,
-                customerId, CustomerChatService.ref(contextKind, contextId), unread, page, size)));
+                customerId, CustomerChatService.ref(contextKind, contextId), unread, awaitingReply, page, size)));
     }
 
     @PostMapping("/conversations")

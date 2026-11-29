@@ -7,8 +7,9 @@ import java.util.UUID;
  * Who acts on a conversation: a customer's portal account, a staff member, or the system.
  *
  * @param supervisor whether the staff member holds the chat supervision (16 §2: assigns conversations, takes escalated
- *                   ones). Decided by the caller from the permission ({@code chat-supervision:UPDATE}), never from a
- *                   role name, so ticking the permission for another role widens it with no code change.
+ *                   ones). Decided by the caller from the permissions ({@code chat-supervision:UPDATE} and
+ *                   {@code :READ}: one never acts on what it may not read), never from a role name, so ticking the
+ *                   permissions for another role widens it with no code change.
  */
 public record Actor(UUID userId, SenderType type, boolean supervisor) {
 

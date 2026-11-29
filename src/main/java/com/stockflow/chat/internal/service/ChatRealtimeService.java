@@ -23,9 +23,10 @@ import java.util.UUID;
  * customer moved to another salesperson or a cover past its last day is refused even on a socket opened long ago.</p>
  *
  * <p>A subscription already made is not asked again per frame (an outbound check is not built, role screens §G).
- * Instead the socket goes: a former owner's and their cover's sockets are closed when the customer changes hands
- * ({@link SocketRevocations}), and every socket at its token's expiry
- * ({@link com.stockflow.common.websocket.StaffSocketSessions}) - a client reconnects and is asked again.</p>
+ * Instead, whenever the access to a conversation narrows - its customer gets an owner, it changes hands or ends, a
+ * cover ends - its live subscriptions are asked {@link #mayFollow} again, and a socket holding one now refused is
+ * closed ({@link SocketRevocations}); every socket also goes at its token's expiry
+ * ({@link com.stockflow.common.websocket.StaffSocketSessions}). A client reconnects and is asked again.</p>
  */
 @Service
 public class ChatRealtimeService {

@@ -304,9 +304,10 @@ class ChatSalesOwnerIntegrationTest {
         String seen = body(http.asCustomer(alice.account(), get(MINE + "/" + newestOpen(alice) + "/messages")));
         assertThat(seen).contains("Từ nay anh/chị được").doesNotContain("Chuyển từ");
 
-        // Only the assignee answers (16 BR-12): the new owner now, not the old one.
-        reply(owner, active, "Em van o day").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CHAT_NOT_ASSIGNEE"));
+        // Only the assignee answers (16 BR-12): the new owner now, not the old one - who no longer reads it, so is
+        // answered as for a conversation that does not exist (role screens §C-C, A2).
+        reply(owner, active, "Em van o day").andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_CONVERSATION_NOT_FOUND"));
         reply(otherSales, active, "Em tiep nhan a").andExpect(status().isCreated());
 
         // Delivered again: the change is applied once.
@@ -439,8 +440,8 @@ class ChatSalesOwnerIntegrationTest {
                     + " type = 'TRANSFERRED' AND actor_type = 'SYSTEM' AND target_user_id = ? AND detail ->> 'reason'"
                     + " = 'REOPENED'", Long.class, reopened, otherSales)).isEqualTo(1L);
         }
-        reply(owner, second, "Em day").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CHAT_NOT_ASSIGNEE"));
+        reply(owner, second, "Em day").andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_CONVERSATION_NOT_FOUND"));
         reply(otherSales, second, "Em tiep nhan a").andExpect(status().isCreated());
     }
 

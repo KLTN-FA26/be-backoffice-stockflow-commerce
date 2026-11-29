@@ -197,10 +197,14 @@ class ChatHttpIntegrationTest {
         assertThat(statusOf(conversation)).isEqualTo("QUEUED");
         claim(sales, conversation);
         assertThat(statusOf(conversation)).isEqualTo("ASSIGNED");
+        // The claim made Sales the customer's owner: another salesperson no longer reads it, and every write of
+        // theirs is answered as for a conversation that does not exist (role screens §C-C, A2).
         perform(Role.SALES_STAFF, otherSales, post(STAFF + "/" + conversation + "/claim"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_ALREADY_ASSIGNED"));
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_CONVERSATION_NOT_FOUND"));
         reply(otherSales, conversation, "Em tra loi thay", null)
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_NOT_ASSIGNEE"));
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_CONVERSATION_NOT_FOUND"));
         reply(sales, conversation, "Chao anh", null).andExpect(status().isCreated());
         assertThat(statusOf(conversation)).isEqualTo("ACTIVE");
         move(sales, conversation, "CLOSED", null).andExpect(status().isConflict())

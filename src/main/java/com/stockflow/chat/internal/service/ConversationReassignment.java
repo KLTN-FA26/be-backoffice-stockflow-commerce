@@ -39,8 +39,9 @@ import java.util.UUID;
  * newest open conversation when the change says so ({@code notifyCustomer}, D3), on the bell when none is open. A
  * change is applied once ({@code chat.sales_owner_change_applied}), and not at all once it is stale - the customer has
  * another owner since: that later change carries the truth. The agents the conversations were taken from no longer
- * read them (role screens §C-C): their sockets are closed once the move commits ({@link SocketRevocations}), so a
- * subscription made while they still had them does not outlive it.</p>
+ * read them (role screens §C-C): each moved conversation's live subscriptions are judged again once the move commits
+ * ({@link ConversationWriter#changed}, {@link SocketRevocations}), so a subscription made while they still had them
+ * does not outlive it.</p>
  *
  * <p><b>An agent's account was locked or disabled</b>: their open conversations go back to the queue, flagged first
  * ({@link Conversation#requeueFrom}), and the supervisors hear how many. A redelivered event finds none left; one that
@@ -64,13 +65,11 @@ public class ConversationReassignment {
     private final SalesOwnerNotices notices;
     /** The owner read again once the conversations are locked: a statement of its own, never a cached entity. */
     private final ResponsibleSales responsible;
-    private final SocketRevocations sockets;
 
     public ConversationReassignment(ConversationRepository conversations, ConversationWriter writer,
                                     SalesOwnership ownership, AgentDirectory agents, SalesOwnerNotices notices,
-                                    ResponsibleSales responsible, SocketRevocations sockets) {
+                                    ResponsibleSales responsible) {
         this.responsible = responsible;
-        this.sockets = sockets;
         this.conversations = conversations;
         this.writer = writer;
         this.ownership = ownership;
@@ -110,18 +109,14 @@ public class ConversationReassignment {
                         + " moved", changed.customerId(), changed.at());
                 return 0;
             }
-            List<UUID> previousAgents = new ArrayList<>();
             for (Conversation c : locked) {
                 UUID before = c.assignedAgentId();
                 if (c.followOwner(changed.toUserId(), FOLLOWED_OWNER_NOTE, detail, now)) {
                     writer.save(c, before);
                     systemLine(c, line, Visibility.STAFF);
-                    previousAgents.add(before);
                     moved++;
                 }
             }
-            sockets.afterCommit(previousAgents, "the open conversations of customer " + changed.customerId()
-                    + " followed its new Sales owner");
         } else {
             log.warn("The new owner {} of customer {} does not answer customers: its conversations stay where they are",
                     changed.toUserId(), changed.customerId());
