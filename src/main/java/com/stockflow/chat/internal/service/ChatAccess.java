@@ -127,6 +127,15 @@ public class ChatAccess {
     }
 
     /**
+     * The customers {@code user} answers for today - owned, or covered for their owner (QUYET-DINH B4: "của tôi"); not
+     * those nobody owns, which anyone may pick up, and none for a manager, who answers for nobody in particular. Worked
+     * out afresh, never cached.
+     */
+    public Set<UUID> answersFor(CurrentUser user) {
+        return reach.reachOf(user.userId(), today()).responsible();
+    }
+
+    /**
      * Whether staff member {@code userId} - not the caller - may read {@code c}: the class's rule asked of the role
      * matrix for that account, plus {@code chat-conversations:READ} itself, which the caller's endpoint guard checks
      * for the caller but nobody checks for someone the caller names. For the colleagues a note mentions (A4) and the

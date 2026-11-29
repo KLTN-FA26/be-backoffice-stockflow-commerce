@@ -116,9 +116,19 @@ public class StaffChatService {
      * @param overdue    only those whose first answer or resolution is late (BR-09)
      * @param unread     only those in which the caller has an unread message, as the badge counts them
      *                   ({@link #unread}); every status unless {@code statuses} says otherwise
+     * @param awaitingReply only the open ones the caller answers for - assigned to them, or of a customer they own or
+     *                   cover today - with a message from the customer they have not read
+     *                   ({@link InboxFilter.AwaitingReply}): "Khách đang chờ trả lời"
      */
     public record InboxQuery(Set<ConversationStatus> statuses, boolean mine, boolean unassigned, boolean overdue,
-                             UUID customerId, ContextRef about, boolean unread, int page, Integer size) {
+                             UUID customerId, ContextRef about, boolean unread, boolean awaitingReply, int page,
+                             Integer size) {
+
+        /** Without {@code awaitingReply}. */
+        public InboxQuery(Set<ConversationStatus> statuses, boolean mine, boolean unassigned, boolean overdue,
+                          UUID customerId, ContextRef about, boolean unread, int page, Integer size) {
+            this(statuses, mine, unassigned, overdue, customerId, about, unread, false, page, size);
+        }
     }
 
     /**
@@ -132,8 +142,9 @@ public class StaffChatService {
         int page = Math.max(0, query.page());
         Slice<Conversation> slice = conversations.inbox(new InboxFilter(query.statuses(),
                 query.mine() ? user.userId() : null, query.unassigned(), query.overdue(), query.customerId(),
-                query.about(), access.scopeOf(user), query.unread() ? user.userId() : null), clock.instant(), page,
-                size);
+                query.about(), access.scopeOf(user), query.unread() ? user.userId() : null,
+                query.awaitingReply() ? new InboxFilter.AwaitingReply(user.userId(), access.answersFor(user)) : null),
+                clock.instant(), page, size);
         return PageResponse.of(views.rows(slice.items(), user.userId(), staff), page, size, slice.total());
     }
 
@@ -252,7 +263,9 @@ public class StaffChatService {
     public ChatConversationView claim(CurrentUser user, UUID conversationId) {
         Actor staff = callers.staff(user);
         Conversation c = writer.lock(conversationId);
-        access.requireReadable(user, c);
+        if (c.assignedAgentId() != null || c.status() == ConversationStatus.CLOSED) {
+            access.requireReadable(user, c);
+        }
         UUID before = c.assignedAgentId();
         if (c.claim(staff, clock.instant())) {
             ownership.claimed(staff, c);
@@ -273,9 +286,7 @@ public class StaffChatService {
             throw new BusinessException(ErrorCode.CHAT_AGENT_NOT_AVAILABLE);
         }
         Conversation c = writer.lock(conversationId);
-        if (c.assignedAgentId() != null || c.status() == ConversationStatus.CLOSED) {
-            access.requireReadable(user, c);
-        }
+        access.requireReadable(user, c);
         UUID before = c.assignedAgentId();
         c.handTo(staff, agentId, CustomerChatService.blankToNull(note), clock.instant());
         writer.save(c, before);

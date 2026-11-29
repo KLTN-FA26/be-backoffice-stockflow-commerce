@@ -276,6 +276,47 @@ class ChatReadScopeIntegrationTest {
         assertThat(ids(unread)).contains(waiting, resolved).doesNotContain(read);
     }
 
+    @Test
+    @DisplayName("BN-5: awaitingReply lists the open conversations the caller answers for - assigned to them, or of a "
+            + "customer they own or cover - with a message from the customer they have not read; a colleague's note, "
+            + "a system line, an ended one and an unowned customer's do not count; the tile's count is the list's")
+    void theAwaitingReplyTileCountsOnlyCustomersWaitingOnTheCaller() throws Exception {
+        UUID absent = rows.staff("SALES_STAFF");
+        Portal alice = owned(owner);
+        UUID asked = open(alice, "Khach dang hoi");
+        UUID noted = open(alice, "Da tra loi");
+        reply(owner, noted, "Em tra loi roi");
+        as(Role.SALES_MANAGER, manager, post(STAFF + "/" + noted + "/notes").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"text\":\"Nho xem lai gia\"}")).andExpect(status().isCreated());
+        UUID ended = open(alice, "Se dong");
+        reply(owner, ended, "Xong a");
+        move(owner, ended, "RESOLVED");
+        Portal carol = owned(absent);
+        UUID covered = open(carol, "Khach cua nguoi nghi");
+        rows.cover(absent, owner);
+        assertThat(rows.agentOf(covered)).as("still the absent owner's").isEqualTo(absent);
+        Portal dave = owned(otherSales);
+        UUID handed = open(dave, "Nho dong nghiep");
+        as(Role.SALES_STAFF, otherSales, post(STAFF + "/" + handed + "/assignment")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"agentId\":\"" + owner + "\"}"))
+                .andExpect(status().isOk());
+        Portal bob = rows.portal();
+        UUID unowned = open(bob, "Chua ai nhan");
+
+        JsonNode tile = data(as(Role.SALES_STAFF, owner, get(STAFF).param("awaitingReply", "true")
+                .param("page", "0").param("size", "1")));
+        JsonNode list = data(as(Role.SALES_STAFF, owner, get(STAFF).param("awaitingReply", "true")
+                .param("size", "100")));
+        JsonNode unread = data(as(Role.SALES_STAFF, owner, get(STAFF).param("mine", "true").param("unread", "true")
+                .param("size", "100")));
+
+        assertThat(ids(list)).containsExactlyInAnyOrder(asked, covered, handed);
+        assertThat(tile.path("totalElements").asLong()).as("the tile's count is the list's")
+                .isEqualTo(list.path("totalElements").asLong()).isEqualTo(ids(list).size());
+        assertThat(ids(unread)).as("the badge's unread keeps every unread line").contains(noted, ended)
+                .doesNotContain(unowned);
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // Who reads (A1, A3)
     // ---------------------------------------------------------------------------------------------------------------
