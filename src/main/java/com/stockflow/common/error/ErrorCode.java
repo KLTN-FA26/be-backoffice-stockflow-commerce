@@ -176,6 +176,12 @@ public enum ErrorCode {
     CHAT_CARD_ACTION_NOT_ALLOWED("This action is not available on this card", 409),
     /** 16 BR-11: a quote is drawn up from a quote request only once its design is approved. */
     CHAT_DESIGN_NOT_APPROVED("The design is not approved yet; a quote follows its approval", 409),
+    /**
+     * A staff note mentions someone who may not read the conversation (role screens §C-C, C-5): a mention would push the
+     * conversation's content to them. Nothing is stored; the details name them ({@code userIds}), and the answer is to
+     * hand the conversation over, which makes them a reader.
+     */
+    CHAT_MENTION_NOT_READER("Someone you mentioned cannot read this conversation; hand it over to them instead", 409),
     /** The inventory item already has a unit with this code (its base unit included). */
     UOM_CONVERSION_DUPLICATE("This SKU already has a unit of measure with this code", 409),
     /** 01 BR-03: one active carton per SKU ({@code uk_uom_conversions_one_carton}); the other is retired first. */

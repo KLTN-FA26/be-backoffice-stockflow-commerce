@@ -64,6 +64,14 @@ class StaffCoverRepositoryAdapter implements StaffCoverRepository {
     }
 
     @Override
+    public List<UUID> coveredOn(UUID coverUserId, LocalDate day) {
+        if (coverUserId == null || day == null) {
+            return List.of();
+        }
+        return covers.findCoveredOn(coverUserId, day, com.stockflow.identity.api.SalesStaff.SALES_ROLES);
+    }
+
+    @Override
     public List<StaffCover> activeStandingInForUpdate(UUID coverUserId) {
         return covers.lockActiveStandingIn(coverUserId).stream().map(StaffCoverRepositoryAdapter::toDomain).toList();
     }

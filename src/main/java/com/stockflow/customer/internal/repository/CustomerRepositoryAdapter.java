@@ -81,8 +81,29 @@ class CustomerRepositoryAdapter implements CustomerRepository, CustomerSearchRep
         if (ids.isEmpty()) {
             return java.util.Map.of();
         }
+        return salesOwnersOf(customers.findSalesOwners(ids));
+    }
+
+    @Override
+    public java.util.Set<UUID> assignedOwnerIds() {
+        return java.util.Set.copyOf(customers.findAssignedOwnerIds());
+    }
+
+    @Override
+    public java.util.Map<UUID, com.stockflow.customer.internal.domain.SalesOwner> salesOwnersUnassignedOrOf(
+            java.util.Collection<UUID> ownerIds) {
+        java.util.Set<UUID> ids = ownerIds == null ? java.util.Set.of() : ownerIds.stream()
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        // An empty IN list is not portable JPQL: with no owner named, only the customers anyone may act for.
+        return salesOwnersOf(ids.isEmpty() ? customers.findSalesOwnersUnassigned()
+                : customers.findSalesOwnersUnassignedOrOf(ids));
+    }
+
+    /** {@code [id, salesOwnerId, salesOwnerState, salesOwnerSince]} rows as each customer's stored owner. */
+    private static java.util.Map<UUID, com.stockflow.customer.internal.domain.SalesOwner> salesOwnersOf(
+            java.util.List<Object[]> rows) {
         java.util.Map<UUID, com.stockflow.customer.internal.domain.SalesOwner> owners = new HashMap<>();
-        for (Object[] row : customers.findSalesOwners(ids)) {
+        for (Object[] row : rows) {
             owners.put((UUID) row[0], new com.stockflow.customer.internal.domain.SalesOwner((UUID) row[1],
                     (com.stockflow.customer.api.SalesOwnerState) row[2], (java.time.Instant) row[3]));
         }

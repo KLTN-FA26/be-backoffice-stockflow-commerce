@@ -151,11 +151,17 @@ SELECT pg_temp.expect_true('B2 CUSTOMER holds no other action on einvoices and n
                   JOIN identity.permission p ON p.id = rp.permission_id
                  WHERE r.code = 'CUSTOMER' AND ((p.resource = 'einvoices' AND p.action <> 'READ')
                        OR p.resource = 'einvoice-settings')));
-SELECT pg_temp.expect_true('B3 no role but ACCOUNTANT, SALES_MANAGER, SYSTEM_ADMIN and CUSTOMER reads e-invoices',
+-- SALES_STAFF reads too since V20270130000100 (role screens F5), only the customers they act for (the application's
+-- read scope), and holds nothing else of einvoices.
+SELECT pg_temp.expect_true('B3 no role but ACCOUNTANT, SALES_MANAGER, SALES_STAFF, SYSTEM_ADMIN and CUSTOMER reads e-invoices',
     NOT EXISTS (SELECT 1 FROM identity.role_permission rp JOIN identity.app_role r ON r.id = rp.role_id
                   JOIN identity.permission p ON p.id = rp.permission_id
                  WHERE p.resource = 'einvoices'
-                   AND r.code NOT IN ('ACCOUNTANT', 'SALES_MANAGER', 'SYSTEM_ADMIN', 'CUSTOMER')));
+                   AND r.code NOT IN ('ACCOUNTANT', 'SALES_MANAGER', 'SALES_STAFF', 'SYSTEM_ADMIN', 'CUSTOMER'))
+    AND NOT EXISTS (SELECT 1 FROM identity.role_permission rp JOIN identity.app_role r ON r.id = rp.role_id
+                      JOIN identity.permission p ON p.id = rp.permission_id
+                     WHERE p.resource = 'einvoices' AND r.code = 'SALES_STAFF'
+                       AND p.action NOT IN ('READ', 'VIEW_PAGE')));
 SELECT pg_temp.expect_true('B4 the grant advanced the CUSTOMER role''s version (ADR-0008)',
     (SELECT version > 0 FROM identity.app_role WHERE code = 'CUSTOMER'));
 SELECT pg_temp.expect_true('B5 the administrator still holds every permission',

@@ -38,7 +38,7 @@ import java.util.UUID;
 @RequestMapping("/api/v1/customers")
 @PermissionResource(code = CustomerResources.CUSTOMERS, group = "Customer", label = "Customers",
         route = "/admin/customers", apiPath = "/api/v1/customers",
-        actions = {Action.VIEW_PAGE, Action.READ, Action.CREATE, Action.UPDATE, Action.APPROVE})
+        actions = {Action.VIEW_PAGE, Action.READ, Action.CREATE, Action.UPDATE})
 class CustomerController {
 
     private final CustomerService customers;

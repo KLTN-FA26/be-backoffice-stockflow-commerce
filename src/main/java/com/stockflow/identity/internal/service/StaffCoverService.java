@@ -23,6 +23,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -195,6 +196,15 @@ public class StaffCoverService implements StaffCovers {
                     cover.to()));
         }
         return found;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> coveredOwners(UUID coverUserId, LocalDate day) {
+        if (coverUserId == null || day == null) {
+            return Set.of();
+        }
+        return Set.copyOf(covers.coveredOn(coverUserId, day));
     }
 
     /** {@link CoverView}s as rows: the people named in one query, the phase from today's date. */

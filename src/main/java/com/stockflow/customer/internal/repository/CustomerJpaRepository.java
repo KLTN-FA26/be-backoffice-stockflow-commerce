@@ -33,6 +33,28 @@ interface CustomerJpaRepository extends BaseJpaRepository<CustomerJpaEntity> {
             + "from CustomerJpaEntity c where c.id in :ids")
     java.util.List<Object[]> findSalesOwners(@Param("ids") java.util.Collection<UUID> ids);
 
+    /** Everyone some customer is ASSIGNED to, each once. */
+    @org.springframework.data.jpa.repository.Query("select distinct c.salesOwnerId from CustomerJpaEntity c "
+            + "where c.salesOwnerState = com.stockflow.customer.api.SalesOwnerState.ASSIGNED "
+            + "and c.salesOwnerId is not null")
+    java.util.List<UUID> findAssignedOwnerIds();
+
+    /**
+     * {@code [id, salesOwnerId, salesOwnerState, salesOwnerSince]} of every customer not ASSIGNED, or ASSIGNED to one
+     * of {@code ownerIds}.
+     */
+    @org.springframework.data.jpa.repository.Query("select c.id, c.salesOwnerId, c.salesOwnerState, c.salesOwnerSince "
+            + "from CustomerJpaEntity c "
+            + "where c.salesOwnerState <> com.stockflow.customer.api.SalesOwnerState.ASSIGNED "
+            + "or c.salesOwnerId in :ownerIds")
+    java.util.List<Object[]> findSalesOwnersUnassignedOrOf(@Param("ownerIds") java.util.Collection<UUID> ownerIds);
+
+    /** {@code [id, salesOwnerId, salesOwnerState, salesOwnerSince]} of every customer not ASSIGNED. */
+    @org.springframework.data.jpa.repository.Query("select c.id, c.salesOwnerId, c.salesOwnerState, c.salesOwnerSince "
+            + "from CustomerJpaEntity c "
+            + "where c.salesOwnerState <> com.stockflow.customer.api.SalesOwnerState.ASSIGNED")
+    java.util.List<Object[]> findSalesOwnersUnassigned();
+
     @org.springframework.data.jpa.repository.Query("select c.id from CustomerJpaEntity c "
             + "where c.salesOwnerId = :userId and c.salesOwnerState = :state order by c.id")
     java.util.List<UUID> findIdsOwnedBy(@Param("userId") UUID userId,

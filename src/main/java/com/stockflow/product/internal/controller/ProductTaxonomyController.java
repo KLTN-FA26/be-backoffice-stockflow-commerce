@@ -4,6 +4,7 @@ import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.security.Action;
+import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.product.internal.controller.dto.BrandResponse;
 import com.stockflow.product.internal.controller.dto.CategoryResponse;
@@ -32,12 +33,22 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Brands and categories — the reference data a product points at. Guarded by the product resource:
- * whoever maintains products maintains what they are filed under, so no new grant is needed.
+ * Brands and categories — the reference data a product points at. Read with the product resource
+ * ({@code product-products:READ}), because every product form shows them; written with a resource of its own,
+ * {@code product-taxonomy} (V20270130000100), because maintaining a product no longer means maintaining what every
+ * product is filed under: Sales keep editing their customers' own products, the Sales Manager keeps the shared
+ * reference data (role screens, KE-HOACH §2.5, QUYET-DINH F3).
  */
 @RestController
 @RequestMapping("/api/v1")
 @Tag(name = "Brands and categories", description = "Product reference data")
+@PermissionResource(
+        code = ProductResources.TAXONOMY,
+        group = "Product",
+        label = "Brands and categories",
+        route = "/taxonomy",
+        apiPath = "/api/v1",
+        actions = {Action.CREATE, Action.UPDATE})
 class ProductTaxonomyController {
 
     private final ProductTaxonomyService taxonomy;
@@ -67,13 +78,13 @@ class ProductTaxonomyController {
 
     @PostMapping("/brands")
     @ResponseStatus(HttpStatus.CREATED)
-    @RequiresPermission(resource = ProductResources.PRODUCTS, action = Action.CREATE)
+    @RequiresPermission(resource = ProductResources.TAXONOMY, action = Action.CREATE)
     public ApiResponse<BrandResponse> createBrand(@Valid @RequestBody CreateBrandRequest request) {
         return ApiResponse.ok(mapper.toResponse(taxonomy.createBrand(request.code(), request.name(), request.logoUrl())));
     }
 
     @PutMapping("/brands/{brandId}")
-    @RequiresPermission(resource = ProductResources.PRODUCTS, action = Action.UPDATE)
+    @RequiresPermission(resource = ProductResources.TAXONOMY, action = Action.UPDATE)
     public ApiResponse<BrandResponse> updateBrand(@PathVariable UUID brandId,
                                                   @Valid @RequestBody UpdateBrandRequest request) {
         return ApiResponse.ok(mapper.toResponse(
@@ -103,7 +114,7 @@ class ProductTaxonomyController {
 
     @PostMapping("/categories")
     @ResponseStatus(HttpStatus.CREATED)
-    @RequiresPermission(resource = ProductResources.PRODUCTS, action = Action.CREATE)
+    @RequiresPermission(resource = ProductResources.TAXONOMY, action = Action.CREATE)
     public ApiResponse<CategoryResponse> createCategory(@Valid @RequestBody CreateCategoryRequest r) {
         return ApiResponse.ok(mapper.toResponse(taxonomy.createCategory(r.code(), r.parentId(),
                 new CategoryDetails(r.name(), Objects.requireNonNullElse(r.sortOrder(), 0), r.imageUrl(),
@@ -111,7 +122,7 @@ class ProductTaxonomyController {
     }
 
     @PutMapping("/categories/{categoryId}")
-    @RequiresPermission(resource = ProductResources.PRODUCTS, action = Action.UPDATE)
+    @RequiresPermission(resource = ProductResources.TAXONOMY, action = Action.UPDATE)
     public ApiResponse<CategoryResponse> updateCategory(@PathVariable UUID categoryId,
                                                         @Valid @RequestBody UpdateCategoryRequest r) {
         return ApiResponse.ok(mapper.toResponse(taxonomy.updateCategory(categoryId,
@@ -121,7 +132,7 @@ class ProductTaxonomyController {
 
     @PutMapping("/categories/{categoryId}/parent")
     @Operation(summary = "Move a category and its descendants under a different parent")
-    @RequiresPermission(resource = ProductResources.PRODUCTS, action = Action.UPDATE)
+    @RequiresPermission(resource = ProductResources.TAXONOMY, action = Action.UPDATE)
     public ApiResponse<CategoryResponse> moveCategory(@PathVariable UUID categoryId,
                                                        @Valid @RequestBody MoveCategoryRequest request) {
         return ApiResponse.ok(mapper.toResponse(taxonomy.moveCategory(categoryId, request.parentId())));

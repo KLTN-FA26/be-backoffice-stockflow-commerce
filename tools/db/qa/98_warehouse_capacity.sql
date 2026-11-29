@@ -81,25 +81,28 @@ SELECT pg_temp.expect_fail_by('a warehouse registered at 0%', 'ck_warehouse_util
 SELECT pg_temp.expect_true('warehouse-capacity:VIEW_PAGE and :READ exist',
     (SELECT count(*) = 2 FROM identity.permission
       WHERE code IN ('warehouse-capacity:VIEW_PAGE', 'warehouse-capacity:READ') AND resource = 'warehouse-capacity'));
-SELECT pg_temp.expect_true('READ: the warehouse manager, Sales, the Sales Manager, the coordinator, the administrator',
+-- Sales lost the board with V20270130000100 (role screens B3): the shipping-warehouse chooser gives them its one
+-- warning instead.
+SELECT pg_temp.expect_true('READ: the warehouse manager, the Sales Manager, the coordinator, the administrator',
     (SELECT array_agg(r.code::text ORDER BY r.code)
        FROM identity.role_permission rp
        JOIN identity.app_role r ON r.id = rp.role_id
        JOIN identity.permission p ON p.id = rp.permission_id
       WHERE p.code = 'warehouse-capacity:READ')
-    = ARRAY['PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SALES_STAFF', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']);
-SELECT pg_temp.expect_true('VIEW_PAGE: the same five',
+    = ARRAY['PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']);
+SELECT pg_temp.expect_true('VIEW_PAGE: the same four',
     (SELECT array_agg(r.code::text ORDER BY r.code)
        FROM identity.role_permission rp
        JOIN identity.app_role r ON r.id = rp.role_id
        JOIN identity.permission p ON p.id = rp.permission_id
       WHERE p.code = 'warehouse-capacity:VIEW_PAGE')
-    = ARRAY['PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SALES_STAFF', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']);
-SELECT pg_temp.expect_true('warehouse staff and the customer read no capacity',
+    = ARRAY['PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']);
+SELECT pg_temp.expect_true('warehouse staff, Sales, the accountant and the customer read no capacity',
     NOT EXISTS (SELECT 1
                   FROM identity.role_permission rp
                   JOIN identity.app_role r ON r.id = rp.role_id
                   JOIN identity.permission p ON p.id = rp.permission_id
-                 WHERE p.resource = 'warehouse-capacity' AND r.code IN ('WAREHOUSE_STAFF', 'CUSTOMER', 'ACCOUNTANT')));
+                 WHERE p.resource = 'warehouse-capacity'
+                   AND r.code IN ('WAREHOUSE_STAFF', 'SALES_STAFF', 'CUSTOMER', 'ACCOUNTANT')));
 
 ROLLBACK;

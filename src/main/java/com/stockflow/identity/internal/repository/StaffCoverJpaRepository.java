@@ -43,6 +43,21 @@ interface StaffCoverJpaRepository extends BaseJpaRepository<StaffCoverJpaEntity>
     List<StaffCoverJpaEntity> findActiveOn(@Param("userIds") Collection<UUID> userIds, @Param("day") LocalDate day,
                                            @Param("roleCodes") Collection<String> roleCodes);
 
+    /**
+     * {@link #findActiveOn} read the other way: the absent people whose cover in force on {@code day} is
+     * {@code coverUserId}, with the same conditions on the stand-in, so that the two can never disagree about a cover.
+     */
+    @Query("""
+            select c.userId from StaffCoverJpaEntity c
+            where c.coverUserId = :coverUserId and c.status = 'ACTIVE' and c.fromDate <= :day and c.toDate >= :day
+              and exists (select 1 from UserJpaEntity u where u.id = c.coverUserId
+                          and u.status = com.stockflow.identity.internal.domain.UserStatus.ACTIVE)
+              and exists (select 1 from UserRoleJpaEntity ur, RoleJpaEntity r
+                          where ur.userId = c.coverUserId and r.id = ur.roleId and r.code in :roleCodes)
+            """)
+    List<UUID> findCoveredOn(@Param("coverUserId") UUID coverUserId, @Param("day") LocalDate day,
+                             @Param("roleCodes") Collection<String> roleCodes);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select c from StaffCoverJpaEntity c where c.coverUserId = :coverUserId and c.status = 'ACTIVE' order by c.id")
     List<StaffCoverJpaEntity> lockActiveStandingIn(@Param("coverUserId") UUID coverUserId);

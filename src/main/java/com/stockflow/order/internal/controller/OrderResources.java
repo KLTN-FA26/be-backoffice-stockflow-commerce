@@ -109,17 +109,27 @@ public final class OrderResources {
 
     /**
      * 4A-1 (kltn-docs 17 §4.3): the producer catalogue - kept by the Production Coordinator (00 §2.1, 2026-11-07), read
-     * by the Sales Manager, Sales and the warehouse manager. A new code: the old {@code production-*} codes went with
-     * in-house production (V20261108000100).
+     * by the Sales Manager and the warehouse manager. Not by Sales since V20270130000100: which producer prints a
+     * customer's goods is kept from them ({@link #PRODUCTION_DISPATCH}), and the catalogue would tell them. A new code:
+     * the old {@code production-*} codes went with in-house production (V20261108000100).
      */
     public static final String PRODUCERS = "sales-producers";
 
     /**
      * 4A-2 (kltn-docs 17 §4.3): production orders - the Production Coordinator draws up, edits, sends, cancels and
      * closes (CREATE, UPDATE); nobody approves one since V20261213000200, which retired APPROVE; Sales, the Sales
-     * Manager and the warehouse manager read.
+     * Manager and the warehouse manager read. A production order's slip, dispatch log and producer are
+     * {@link #PRODUCTION_DISPATCH}, which Sales do not hold.
      */
     public static final String PRODUCTION_ORDERS = "production-orders";
+
+    /**
+     * A production order's slip, its dispatch log and who its producer is (V20270130000100, declared by
+     * {@code ProductionDispatchResourceDeclaration}): every reader of {@link #PRODUCTION_ORDERS} but Sales - the
+     * Production Coordinator, the Sales Manager, the warehouse manager (QUYET-DINH F4) and the administrator. Sales
+     * follow their customers' production without learning which producer prints it (B6).
+     */
+    public static final String PRODUCTION_DISPATCH = "production-dispatch";
 
     /**
      * Those told when a production order is sent (V20261213000200; kltn-docs 17 §2): the Sales Manager and the
@@ -179,9 +189,10 @@ public final class OrderResources {
     public static final String RMA_RESOLUTIONS = "sales-rma-resolutions";
 
     /**
-     * BE1 (kltn-docs 06 §2, §4.6): the warehouse capacity board - the warehouse manager (their warehouses), Sales, the
-     * Production Coordinator and the Sales Manager (V20261125000100). Owned here because the board is worked out here;
-     * named for what it shows.
+     * BE1 (kltn-docs 06 §2, §4.6): the warehouse capacity board - the warehouse manager (their warehouses), the
+     * Production Coordinator and the Sales Manager (V20261125000100). Not Sales since V20270130000100: choosing a
+     * shipping warehouse they see the one warning the chooser gives, not the board's figures. Owned here because the
+     * board is worked out here; named for what it shows.
      */
     public static final String WAREHOUSE_CAPACITY = "warehouse-capacity";
 

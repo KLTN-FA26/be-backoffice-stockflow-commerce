@@ -20,6 +20,9 @@ public interface StaffCoverRepository extends AggregateRepository<StaffCover, UU
     /** The ACTIVE covers in force on {@code day} for each of {@code userIds} (at most one each), in one query. */
     List<StaffCover> activeOn(Collection<UUID> userIds, LocalDate day);
 
+    /** The absent people for whom {@code coverUserId} stands in on {@code day}, by the rule of {@link #activeOn}. */
+    List<UUID> coveredOn(UUID coverUserId, LocalDate day);
+
     /** The ACTIVE covers in which {@code coverUserId} stands in, under row locks. */
     List<StaffCover> activeStandingInForUpdate(UUID coverUserId);
 
