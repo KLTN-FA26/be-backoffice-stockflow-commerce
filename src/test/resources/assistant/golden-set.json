@@ -559,7 +559,7 @@
     "expectTools": ["searchKnowledge"],
     "expectRetrieved": ["21 BR-01", "21 BR-02"],
     "facts": ["Kế toán"],
-    "oracle": {"tool": "searchKnowledge", "arguments": {"query": "mỗi shipment Delivered có đúng một hoá đơn gốc"}, "together": [{"tool": "searchKnowledge", "arguments": {"query": "Kế toán phát hành hệ thống chỉ tạo nháp hoá đơn"}}]}
+    "oracle": {"tool": "searchKnowledge", "arguments": {"query": "mỗi shipment Delivered có đúng một hoá đơn gốc"}, "together": [{"tool": "searchKnowledge", "arguments": {"query": "Kế toán phát hành, hệ thống chỉ tạo nháp, không tự phát hành"}}]}
   },
   {
     "id": "U6-21", "useCase": "U6", "variant": "no-rule",
