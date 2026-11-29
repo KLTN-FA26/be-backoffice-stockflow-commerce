@@ -102,6 +102,22 @@ class ShortageCardRepositoryAdapter implements ShortageCardRepository {
     }
 
     @Override
+    @SuppressWarnings("unchecked")
+    public Map<UUID, String> codesOf(java.util.Collection<UUID> ids) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        List<Object[]> rows = entityManager.createNativeQuery(
+                        "SELECT c.id, c.code FROM ordering.shortage_card c WHERE c.id IN (:ids)")
+                .setParameter("ids", ids).getResultList();
+        Map<UUID, String> codes = new java.util.HashMap<>();
+        for (Object[] row : rows) {
+            codes.put((UUID) row[0], (String) row[1]);
+        }
+        return codes;
+    }
+
+    @Override
     public void linkMessage(UUID cardId, UUID messageId) {
         entityManager.createNativeQuery("UPDATE ordering.shortage_card SET chat_message_id = :message WHERE id = :id")
                 .setParameter("message", messageId).setParameter("id", cardId).executeUpdate();
