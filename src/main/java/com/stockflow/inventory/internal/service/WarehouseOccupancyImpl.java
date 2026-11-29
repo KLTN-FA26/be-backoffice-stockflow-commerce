@@ -3,6 +3,7 @@ package com.stockflow.inventory.internal.service;
 import com.stockflow.inventory.api.CartonSpec;
 import com.stockflow.inventory.api.OccupiedVolume;
 import com.stockflow.inventory.api.WarehouseOccupancy;
+import com.stockflow.inventory.internal.domain.LocationDirectory;
 import com.stockflow.inventory.internal.repository.InventoryPolicyRepository;
 import com.stockflow.inventory.internal.repository.WarehouseOccupancyQuery;
 import org.springframework.stereotype.Service;
@@ -12,8 +13,10 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Inventory's half of the capacity board (kltn-docs 06 §4.6; BE1). Read-only, in the caller's transaction.
@@ -31,10 +34,13 @@ class WarehouseOccupancyImpl implements WarehouseOccupancy {
 
     private final WarehouseOccupancyQuery query;
     private final InventoryPolicyRepository policies;
+    private final LocationDirectory locations;
 
-    WarehouseOccupancyImpl(WarehouseOccupancyQuery query, InventoryPolicyRepository policies) {
+    WarehouseOccupancyImpl(WarehouseOccupancyQuery query, InventoryPolicyRepository policies,
+                           LocationDirectory locations) {
         this.query = query;
         this.policies = policies;
+        this.locations = locations;
     }
 
     @Override
@@ -44,12 +50,19 @@ class WarehouseOccupancyImpl implements WarehouseOccupancy {
         int cartons = 0;
         int withoutSize = 0;
         Map<String, BigDecimal> byLocation = new LinkedHashMap<>();
+        // 06 §4.6 step 3 (SCRUM-669): cartons picked into STAGING or DISPATCH never go back to a bin, so they take
+        // none of the warehouse's room; their area's own row still shows them.
+        Set<String> leaving = new HashSet<>(locations.stagingAreas());
+        leaving.addAll(locations.dispatchAreas());
         for (WarehouseOccupancyQuery.AtLocation at : query.inStockByLocation(warehousePrefix)) {
+            byLocation.put(at.locationCode(), at.volumeM3());
+            if (leaving.contains(at.locationCode())) {
+                continue;
+            }
             volume = volume.add(at.volumeM3());
             weight = weight.add(at.weightKg());
             cartons += at.cartons();
             withoutSize += at.cartonsWithoutSize();
-            byLocation.put(at.locationCode(), at.volumeM3());
         }
         return new OccupiedVolume(volume, weight, cartons, withoutSize, byLocation);
     }

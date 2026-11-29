@@ -33,6 +33,9 @@ public interface LocationDirectory {
      */
     java.util.Set<String> stagingAreas();
 
+    /** The location codes of every DISPATCH area, whatever their status. */
+    java.util.Set<String> dispatchAreas();
+
     /**
      * The locations among {@code locations} a picker may take stock from now (pickable and usable), each with its
      * warehouse id. Allocation chooses bins from these only (SCRUM-152, module 06 BR-12).

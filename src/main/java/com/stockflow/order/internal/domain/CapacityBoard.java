@@ -12,7 +12,8 @@ import java.util.Optional;
  * <ul>
  *   <li><b>Capacity</b> = the computed volume of the warehouse's usable bins x its utilization factor (C43; areas have
  *       no capacity, SCRUM-666).</li>
- *   <li><b>Occupied</b> = the cartons standing anywhere in it, areas included (C40).</li>
+ *   <li><b>Occupied</b> = the cartons in its bins and in its RECEIVING, QUARANTINE and OVERFLOW areas, not those in
+ *       STAGING or DISPATCH, which never go back to a bin (C40, SCRUM-669).</li>
  *   <li><b>Incoming</b> = what production orders sent to producers still have to deliver there (SENT, ACCEPTED,
  *       SAMPLE_PENDING, IN_PRODUCTION, PARTIALLY_RECEIVED - {@link ProductionOrder#sentAndOpen()}).</li>
  *   <li><b>Projected free</b> = capacity - occupied - incoming, negative when the warehouse is short of room.</li>

@@ -277,6 +277,46 @@ class WarehouseCapacityIntegrationTest extends ProductionOrderDispatchFixtures {
     }
 
     @Test
+    @DisplayName("06 §4.6 step 3, SCRUM-669: cartons in STAGING or DISPATCH are not occupied, their area shows them")
+    void leavingCartonsTakeNoRoom() {
+        Layout layout = layout();
+        Warehouse w = layout.warehouse();
+        UUID staging = area(w, "STG01", "STAGING", 30);
+        UUID dispatch = area(w, "DSP01", "DISPATCH", 40);
+        cartons(layout.binA(), 3);
+        cartons(layout.receiving(), 1);
+        cartons(w.code() + "-STG01", 5);
+        cartons(w.code() + "-DSP01", 2);
+
+        Board board = board(w);
+
+        m3(board.occupiedM3(), "0.336", "bin A's 3 and the receiving area's 1 x 0.084; not the 7 leaving");
+        m3(board.occupiedKg(), "16.8", "4 cartons x 4.2 kg");
+        m3(board.projectedFreeM3(), "10.064", "10.4 - 0.336");
+        Map<String, Group> groups = byKey(board);
+        m3(groups.get("AREA:" + staging).occupiedM3(), "0.42", "the staging row still shows its 5 cartons");
+        m3(groups.get("AREA:" + dispatch).occupiedM3(), "0.168", "the dispatch row its 2");
+    }
+
+    /** An ACTIVE area of {@code type} at x = {@code x}, clear of the layout's shelves and receiving area. */
+    private UUID area(Warehouse w, String code, String type, double x) {
+        UUID area = Identifiers.newId();
+        tx.executeWithoutResult(s -> {
+            UUID location = Identifiers.newId();
+            jdbc.update("""
+                    INSERT INTO warehouse.storage_location (id, warehouse_id, kind, location_code, is_pickable,
+                                                            is_putaway_target, status)
+                    VALUES (?, ?, 'AREA', ?, FALSE, FALSE, 'ACTIVE')""", location, w.id(), w.code() + "-" + code);
+            jdbc.update("""
+                    INSERT INTO warehouse.area (id, warehouse_id, location_id, code, type, name, x, y, width, length,
+                                                rotation, is_obstacle, status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 30, 5, 5, 0, FALSE, 'ACTIVE')""",
+                    area, w.id(), location, code, type, type, x);
+        });
+        return area;
+    }
+
+    @Test
     @DisplayName("the demo warehouse: the board agrees with the rows it is read from")
     void theDemoWarehouse() {
         Board board = capacity.board(DemoData.WAREHOUSE_HCM);

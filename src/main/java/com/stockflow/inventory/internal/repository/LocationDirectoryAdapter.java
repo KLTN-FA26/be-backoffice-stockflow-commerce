@@ -49,6 +49,11 @@ class LocationDirectoryAdapter implements LocationDirectory {
     }
 
     @Override
+    public java.util.Set<String> dispatchAreas() {
+        return warehouses.areaLocationCodes(com.stockflow.warehouse.api.StorageLocationView.AreaType.DISPATCH);
+    }
+
+    @Override
     public boolean isQuarantineArea(LocationId location) {
         return warehouses.findLocation(location.code())
                 .map(view -> view.areaType() == com.stockflow.warehouse.api.StorageLocationView.AreaType.QUARANTINE)
