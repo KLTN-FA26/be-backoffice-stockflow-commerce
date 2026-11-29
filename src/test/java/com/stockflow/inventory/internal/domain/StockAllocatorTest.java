@@ -157,4 +157,64 @@ class StockAllocatorTest {
                 new LocationId("HCM-A-01"), "L", StockStatus.AVAILABLE, 0, DAY_1))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    // ------------------------------------------------------------------ nearest within a day (decided 2026-11-29)
+
+    private static StockAllocator.Point at(int x, int y) {
+        return new StockAllocator.Point(java.math.BigDecimal.valueOf(x), java.math.BigDecimal.valueOf(y));
+    }
+
+    private static List<StockPackageId> chosen(StockAllocator.Plan plan) {
+        return plan.lines().stream().map(StockAllocator.AllocationLine::stockPackageId).toList();
+    }
+
+    @Test
+    @DisplayName("FIFO by day still decides: an older carton far away goes before a newer one next to the picker")
+    void anOlderDayBeatsANearerCarton() {
+        var olderFar = carton("HCM-Z-09", DAY_1, 1000);
+        var newerNear = carton("HCM-A-01", DAY_2, 1000);
+        var points = java.util.Map.of("HCM-Z-09", at(90, 90), "HCM-A-01", at(1, 1));
+
+        assertThat(chosen(StockAllocator.plan("CUP", List.of(newerNear, olderFar), 1, 1000, points, at(0, 0))))
+                .containsExactly(olderFar.stockPackageId());
+    }
+
+    @Test
+    @DisplayName("within one receipt day - whatever the hour - the carton nearest the picker goes first, then the one "
+            + "nearest that, and a carton the map cannot place last")
+    void nearestWithinADay() {
+        Instant morning = Instant.parse("2026-10-01T01:00:00Z");
+        Instant evening = Instant.parse("2026-10-01T12:00:00Z");
+        var far = carton("HCM-A-01", morning, 1000);
+        var near = carton("HCM-C-01", evening, 1000);
+        var nextToNear = carton("HCM-B-01", morning, 1000);
+        var unplaced = carton("HCM-0-00", morning, 1000);
+        var points = java.util.Map.of("HCM-A-01", at(50, 0), "HCM-C-01", at(5, 0), "HCM-B-01", at(8, 0));
+
+        assertThat(chosen(StockAllocator.plan("CUP", List.of(far, near, nextToNear, unplaced), 4, 1000, points,
+                at(0, 0)))).containsExactly(near.stockPackageId(), nextToNear.stockPackageId(), far.stockPackageId(),
+                unplaced.stockPackageId());
+    }
+
+    @Test
+    @DisplayName("days in Vietnam time: 23:00 on the 1st and 01:00 on the 2nd (local) are two days, FIFO between them")
+    void theDayIsTheBusinessDay() {
+        var lateFirst = carton("HCM-Z-09", Instant.parse("2026-10-01T16:00:00Z"), 1000);
+        var earlySecond = carton("HCM-A-01", Instant.parse("2026-10-01T18:00:00Z"), 1000);
+        var points = java.util.Map.of("HCM-Z-09", at(90, 90), "HCM-A-01", at(1, 1));
+
+        assertThat(chosen(StockAllocator.plan("CUP", List.of(earlySecond, lateFirst), 1, 1000, points, at(0, 0))))
+                .containsExactly(lateFirst.stockPackageId());
+    }
+
+    @Test
+    @DisplayName("with no start point the plan is the comparator's: by day, then location code")
+    void noStartNoChange() {
+        var b = carton("HCM-B-01", DAY_1, 1000);
+        var a = carton("HCM-A-01", DAY_1, 1000);
+        var points = java.util.Map.of("HCM-A-01", at(90, 90), "HCM-B-01", at(1, 1));
+
+        assertThat(chosen(StockAllocator.plan("CUP", List.of(b, a), 1, 1000, points, null)))
+                .containsExactly(a.stockPackageId());
+    }
 }

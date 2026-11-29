@@ -14,9 +14,21 @@ import org.springframework.stereotype.Repository;
 class LocationDirectoryAdapter implements LocationDirectory {
 
     private final WarehouseService warehouses;
+    private final com.stockflow.warehouse.api.WalkingRoutes walkingRoutes;
 
-    LocationDirectoryAdapter(WarehouseService warehouses) {
+    LocationDirectoryAdapter(WarehouseService warehouses, com.stockflow.warehouse.api.WalkingRoutes walkingRoutes) {
         this.warehouses = warehouses;
+        this.walkingRoutes = walkingRoutes;
+    }
+
+    @Override
+    public java.util.Map<String, com.stockflow.inventory.internal.domain.StockAllocator.Point> standPoints(
+            java.util.Collection<String> locations) {
+        java.util.Map<String, com.stockflow.inventory.internal.domain.StockAllocator.Point> points =
+                new java.util.HashMap<>();
+        walkingRoutes.standPoints(locations).forEach((code, point) -> points.put(code,
+                new com.stockflow.inventory.internal.domain.StockAllocator.Point(point.x(), point.y())));
+        return points;
     }
 
     @Override

@@ -27,6 +27,31 @@ public interface PickLists {
     PageResponse<PickLineView> lines(UUID taskId, int page, int size, CurrentUser actor);
 
     /**
+     * Where the task's OPEN lines are on the map, in walking order: nearest first from the bin of the last carton
+     * taken (before any, from a STAGING task's staging area), the line to walk drawn round shelves - putaway's route
+     * (issue #410). Advice only: lines may be picked in any order. Same readers as {@link #lines}; empty once nothing
+     * is left to pick.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code NOT_FOUND}, {@code OUT_OF_DATA_SCOPE}
+     */
+    List<PickRouteStop> route(UUID taskId, CurrentUser actor);
+
+    /**
+     * One place to stop at.
+     *
+     * @param x       where the picker stands ({@code y} too); null when the map cannot place it, and such a stop is last
+     * @param path    the line to walk to it; null when it cannot be drawn
+     * @param lineIds the OPEN lines whose cartons are there: one stop per bin, however many cartons
+     */
+    record PickRouteStop(int sequence, String locationCode, java.math.BigDecimal x, java.math.BigDecimal y,
+                         List<com.stockflow.warehouse.api.PutawayTripView.MapPoint> path, List<UUID> lineIds) {
+        public PickRouteStop {
+            path = path == null ? null : List.copyOf(path);
+            lineIds = List.copyOf(lineIds);
+        }
+    }
+
+    /**
      * The assignee scanned a line: its location, then its carton's LPN - nothing else is accepted, and no quantity is
      * entered (07 BR-04, BR-10). In the same transaction (in-process, {@code inventory :: consumption}), by the task's
      * destination: a DISPATCH task deducts the line's hold, the whole carton (PICKED); a STAGING task moves the carton
