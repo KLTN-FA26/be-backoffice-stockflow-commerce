@@ -129,6 +129,8 @@ class SalesContractService implements SalesContracts {
 
     /** CT2: the delivery plan of the quote the order was converted from. */
     private final com.stockflow.order.internal.repository.QuoteSearch quoteSearch;
+    /** AC: an address changed after signing is on the appendix too. */
+    private final ShippingAddressChanges addressChanges;
 
     SalesContractService(OrderRepository orders, SalesContractRepository contracts, CustomerService customers,
                          CustomerLegalProfiles legalProfiles, CustomerPaymentSchedules paymentSchedules,
@@ -148,13 +150,15 @@ class SalesContractService implements SalesContracts {
                          com.stockflow.order.internal.service.signing.ContractSignOtps otps,
                          @org.springframework.beans.factory.annotation.Value("${stockflow.order.contract.sign-days:7}")
                          int signDays,
-                         com.stockflow.order.internal.repository.QuoteSearch quoteSearch) {
+                         com.stockflow.order.internal.repository.QuoteSearch quoteSearch,
+                         ShippingAddressChanges addressChanges) {
         if (signDays < 1 || signDays > SalesContract.MAX_SIGN_DAYS_AHEAD) {
             throw new IllegalArgumentException("stockflow.order.contract.sign-days must be 1 to "
                     + SalesContract.MAX_SIGN_DAYS_AHEAD);
         }
         this.revisions = revisions;
         this.quoteSearch = quoteSearch;
+        this.addressChanges = addressChanges;
         this.contractList = contractList;
         this.identity = identity;
         this.evidence = evidence;
@@ -1395,7 +1399,7 @@ class SalesContractService implements SalesContracts {
                 schedule, plan, contract.sentAt(), contract.sentBy(), contract.signedOn(), contract.signedFileName(),
                 contract.signedAt(), contract.signedBy(), contract.cancelledAt(), contract.cancelledBy(),
                 contract.cancellationReason(), contract.completedAt(), contract.version(), warning,
-                contract.returnWindowDays(), appendixAvailable(contract),
+                contract.returnWindowDays(), appendixAvailable(contract, order),
                 contract.creditReviewPending() ? "PENDING" : "NONE",
                 creditReviews.latest(contract.id()).map(SalesContractService::creditReviewView).orElse(null),
                 contract.revision(), contract.signBy(), overdue, agreement.specialTerms(), agreement.penaltyPercent(),
@@ -1437,13 +1441,18 @@ class SalesContractService implements SalesContracts {
     /**
      * Whether {@code ContractPaperService.appendix} has something to draw for this contract: it is signed, and the
      * window in force of one of its batches - the latest move, else the one signed - differs from the window it was
-     * signed with. A window moved and moved back has no appendix, as the paper has none. One read of the order's moves,
-     * and only for a signed contract, so a contract's history costs at most one.
+     * signed with, or an address change after signing has a row (HOP-DONG-API-2 AC: the place as signed differs from
+     * the one in force, or a surcharge was agreed). A window moved and moved back has no appendix, as the paper has
+     * none. One read of the order's moves and one of its address changes, and only for a signed contract.
      */
-    private boolean appendixAvailable(SalesContract contract) {
+    private boolean appendixAvailable(SalesContract contract, Order order) {
         if (contract.signedOn() == null || contract.signedAt() == null
                 || contract.status() == SalesContractStatus.CANCELLED) {
             return false;
+        }
+        if (ContractPaperService.addressChanged(order.shippingAddress(),
+                addressChanges.signedChanges(contract.orderId()))) {
+            return true;
         }
         Map<UUID, com.stockflow.order.internal.domain.DeliveryBatchRecords.WindowChange> latest = new HashMap<>();
         batchRecords.windowChangesOf(contract.orderId()).forEach(change -> latest.put(change.batchId(), change));

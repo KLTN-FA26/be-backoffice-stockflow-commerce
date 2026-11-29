@@ -4991,12 +4991,20 @@ class FtlDispatchIntegrationTest {
                 "Kho Đa Kao", "0907654321", "9 Hai Bà Trưng", null, "26737", "Phường Đa Kao", "79", "TP. Hồ Chí Minh",
                 "VN", null, false, null)).addressId();
         String path = ORDERS + "/" + order.orderId() + "/shipping-address";
-        String toCorrected = "{\"shippingAddressId\":\"" + corrected + "\"}";
+        // HOP-DONG-API-2 AC: the contract is signed - the change carries a note, the customer's consent (one of their
+        // chat messages about the order) and the surcharge agreed before VAT, 0 here: nothing to charge.
+        UUID consent = ChatRows.message(jdbc, tx, order.customerId(), order.orderId(), "CUSTOMER");
+        java.util.function.Function<UUID, String> signed = address -> "{\"shippingAddressId\":\"" + address
+                + "\",\"note\":\"Khach doi kho nhan\",\"evidenceMessageId\":\"" + consent + "\",\"surcharge\":0}";
+        String toCorrected = signed.apply(corrected);
 
         // Sales' to change: not the warehouse's; an address not the customer's is not found.
         packer(body(put(path), toCorrected)).andExpect(status().isForbidden());
-        sales(body(put(path), "{\"shippingAddressId\":\"" + UUID.randomUUID() + "\"}"))
+        sales(body(put(path), signed.apply(UUID.randomUUID())))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("ADDRESS_NOT_FOUND"));
+        // After signing the consent and the surcharge are required.
+        sales(body(put(path), "{\"shippingAddressId\":\"" + corrected + "\"}")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("ORDER_ADDRESS_CHANGE_EVIDENCE_REQUIRED"));
 
         // 08 §6: caught before the first label - held ADDRESS, corrected, released.
         sales(body(post(ORDERS + "/" + order.orderId() + "/hold"), "{\"reasonCode\":\"ADDRESS\","
@@ -5027,7 +5035,7 @@ class FtlDispatchIntegrationTest {
         UUID task = picked(order);
         CartonStationSupport.startAndScanAll(this::packer, jdbc, task);
         CartonStationSupport.labelAll(this::packer, task);
-        sales(body(put(path), "{\"shippingAddressId\":\"" + firstAddress + "\"}")).andExpect(status().isConflict())
+        sales(body(put(path), signed.apply(firstAddress))).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("ORDER_ADDRESS_LOCKED"));
         assertThat(jdbc.queryForObject("SELECT shipping_line1 FROM ordering.customer_order WHERE id = ?", String.class,
                 order.orderId())).isEqualTo("9 Hai Bà Trưng");

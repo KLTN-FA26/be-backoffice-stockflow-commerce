@@ -257,7 +257,8 @@ public interface SalesContracts {
      *                         use the configured default
      * @param appendixAvailable whether the contract has an appendix to download - exactly when
      *                         {@code GET .../contract/appendix} answers 200 ({@code ContractPaperService}): signed, and a
-     *                         delivery window in force differs from the one signed (17 BR-28). Without it the back
+     *                         delivery window in force differs from the one signed (17 BR-28), or the delivery address
+     *                         was changed after signing (HOP-DONG-API-2 AC). Without it the back
      *                         office and the portal would show the button on every signed contract and explain a 404
      * @param creditReview     15 BR-11 (2026-11-26): PENDING while the draft waits for accounting - a send whose credit
      *                         check failed answers with it, the contract still a DRAFT - and NONE otherwise; NONE on the

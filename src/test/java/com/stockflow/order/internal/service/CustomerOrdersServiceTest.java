@@ -54,9 +54,10 @@ class CustomerOrdersServiceTest {
     private final com.stockflow.design.api.SkuDesigns skuDesigns = mock(com.stockflow.design.api.SkuDesigns.class);
     private final com.stockflow.order.internal.repository.DeliveredAndReturnedUnits deliveredAndReturned =
             mock(com.stockflow.order.internal.repository.DeliveredAndReturnedUnits.class);
+    private final ShippingAddressChanges addressChanges = mock(ShippingAddressChanges.class);
     private final CustomerOrdersService service = new CustomerOrdersService(search, orders, creditChecks, requests,
             orderRepository, allowances, deliveredAndReturned, java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC),
-            lineNames, skuDesigns);
+            lineNames, skuDesigns, addressChanges);
 
     private CustomerOrders.Query query(LocalDate from, LocalDate to) {
         return new CustomerOrders.Query(0, 20, List.of(OrderStatus.CONFIRMED), "SO-1", from, to, null);

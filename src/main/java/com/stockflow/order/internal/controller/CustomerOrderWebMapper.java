@@ -55,7 +55,7 @@ final class CustomerOrderWebMapper {
                 detail.charges().netTotal(), detail.charges().taxTotal(),
                 detail.charges().fees().stream().map(fee -> new CustomerOrderDetailResponse.Fee(fee.kind(), fee.sku(),
                         fee.amount(), fee.taxRate(), fee.taxAmount())).toList(),
-                extras.sourceQuoteId(), extras.sourceQuoteNumber());
+                extras.sourceQuoteId(), extras.sourceQuoteNumber(), detail.shippingAddressChangedAt());
     }
 
     private static CustomerOrderDetailResponse.Line toResponse(CustomerOrders.Line line,

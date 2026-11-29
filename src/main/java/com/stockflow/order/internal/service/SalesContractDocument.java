@@ -409,7 +409,7 @@ class SalesContractDocument {
         }
     }
 
-    private static String address(OrderAddressSnapshot a) {
+    static String address(OrderAddressSnapshot a) {
         StringJoiner joined = new StringJoiner(", ");
         for (String part : new String[] {a.line1(), a.line2(), a.wardName(), a.provinceName()}) {
             if (part != null && !part.isBlank()) {
