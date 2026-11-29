@@ -1,0 +1,53 @@
+package com.stockflow.order.spi;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Asks the module that plans truckloads how many vehicles a quote's cartons would fill (HOP-DONG-API-2 SE2): Sales put
+ * a figure on the shipping of an offer before any order exists. The vehicle types and the load planner are
+ * fulfillment's, and fulfillment already depends on {@code order :: api}; a dependency the other way would be a cycle.
+ * So the order declares the question here and fulfillment implements it ({@code allowedDependencies} names
+ * {@code "order :: spi"}).
+ *
+ * <p>An estimate, not a plan: a short search per vehicle type, every type at once, and no vehicle booked. The caller
+ * holds no transaction while it runs - the search takes seconds - and labels what it answers as an estimate.</p>
+ */
+public interface QuoteShippingEstimator {
+
+    /**
+     * Identical cartons of one quote line.
+     *
+     * @param ref      what the cartons are, unique in one call (the line's SKU); handed back by nothing, it keeps the
+     *                 cartons of a line apart
+     * @param weightKg one carton, positive
+     * @param count    how many such cartons, positive
+     */
+    record Carton(String ref, int lengthMm, int widthMm, int heightMm, BigDecimal weightKg, int count) {
+    }
+
+    /**
+     * How the cartons load on vehicles of one type.
+     *
+     * @param vehicles               vehicles of the type used
+     * @param lastVehicleFillPercent how full the last of them is, 0..100: the larger of its volume and weight fill,
+     *                               the one that decides whether a smaller type would have done
+     * @param unplacedCartons        cartons the type could not take (too big or heavy for it, or more than the vehicles
+     *                               of the type the catalogue allows)
+     * @param rentalPrice            the type's reference rental price for one vehicle, whole VND, or null
+     * @param currency               {@code VND} with a price, else null
+     * @param budgetExhausted        the search ran out of its time before it was done: the count may be above the best
+     */
+    record VehicleOption(UUID vehicleTypeId, String code, String name, int vehicles, int lastVehicleFillPercent,
+                         int unplacedCartons, BigDecimal rentalPrice, String currency, boolean budgetExhausted) {
+    }
+
+    /**
+     * One option per vehicle type tried - the first few active types by payload - in that order.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE} when no
+     *         vehicle type is active
+     */
+    List<VehicleOption> estimate(List<Carton> cartons);
+}

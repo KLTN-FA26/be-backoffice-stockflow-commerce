@@ -1,0 +1,125 @@
+package com.stockflow.order.internal.controller;
+
+import com.stockflow.common.api.ApiResponse;
+import com.stockflow.common.ratelimit.RateLimit;
+import com.stockflow.common.security.Action;
+import com.stockflow.common.security.AuthenticatedUser;
+import com.stockflow.common.security.CurrentUser;
+import com.stockflow.common.security.RequiresPermission;
+import com.stockflow.common.security.ScopeGuards;
+import com.stockflow.order.internal.controller.dto.QuoteShippingEstimateRequests;
+import com.stockflow.order.internal.controller.dto.QuoteShippingEstimateResponses;
+import com.stockflow.order.internal.service.QuoteShippingEstimateService;
+import com.stockflow.order.spi.QuoteShippingEstimator;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * The Sales shipping estimate of a quote (HOP-DONG-API-2 SE; QUYET-DINH C4): Sales price the shipping of an offer from
+ * how many cartons, m³ and kg its lines make (SE1, at every change of a line) and how many vehicles of each of the
+ * first active types they would fill (SE2, on request), and read what was kept for a quote (SE3). An estimate: the
+ * warehouse loads the real trucks and may combine orders. Staff only - a customer is refused even holding the
+ * permission - and never part of the customer's quote.
+ *
+ * <p>{@code sales-quote-shipping-estimates} is declared once, by {@code QuoteShippingEstimateResourceDeclaration}
+ * ({@code PermissionCatalog} refuses a code declared twice), so this controller guards its handlers with it and declares
+ * no resource of its own. SE3 sits under the quote's path; it is served here, beside the estimates it reads.</p>
+ */
+@RestController
+@Tag(name = "Quotes", description = "B2B quotes: the Sales shipping estimate")
+class QuoteShippingEstimateController {
+
+    private final QuoteShippingEstimateService estimates;
+
+    QuoteShippingEstimateController(QuoteShippingEstimateService estimates) {
+        this.estimates = estimates;
+    }
+
+    @PostMapping("/api/v1/quote-shipping-estimates/totals")
+    @Operation(summary = "SE1: cartons, m³ and kg of the lines, from each SKU's carton in the catalogue (sizes are never "
+            + "taken from the request); lines that cannot be measured are listed in missing (NO_CARTON, "
+            + "NO_CARTON_SIZE, UNKNOWN_SKU) and left out of the figures. Nothing is stored. Staff only; 400 "
+            + "VALIDATION_FAILED, 429 past 120 calls a minute")
+    @RequiresPermission(resource = OrderResources.QUOTE_SHIPPING_ESTIMATES, action = Action.CREATE)
+    @RateLimit(limit = 120, perSeconds = 60, key = RateLimit.Key.USER, bucket = "quote-shipping-totals")
+    public ApiResponse<QuoteShippingEstimateResponses.QuoteShippingTotals> totals(
+            @Valid @RequestBody QuoteShippingEstimateRequests.Totals request, @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(totals(estimates.totals(lines(request.lines()))));
+    }
+
+    @PostMapping("/api/v1/quote-shipping-estimates/vehicles")
+    @Operation(summary = "SE2: how many vehicles of each of the first active vehicle types (lightest payload first, "
+            + "at most quote-estimate-max-vehicle-types) the measurable lines fill, every type planned at once within "
+            + "a short budget - an estimate. With plannedDeliveryBatches > 1 also one even batch (each line's cartons "
+            + "over the batches, rounded up). With quoteId the answer is stored as the quote's on-demand estimate of "
+            + "its current revision; without, nothing is stored. Staff only; 404 NOT_FOUND (quoteId), 409 "
+            + "QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE, 422 QUOTE_SHIPPING_ESTIMATE_NOTHING_ESTIMABLE / "
+            + "QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS (above 3000), 429 past 20 calls a minute")
+    @RequiresPermission(resource = OrderResources.QUOTE_SHIPPING_ESTIMATES, action = Action.CREATE)
+    @RateLimit(limit = 20, perSeconds = 60, key = RateLimit.Key.USER, bucket = "quote-shipping-vehicles")
+    public ApiResponse<QuoteShippingEstimateResponses.QuoteShippingVehicles> vehicles(
+            @Valid @RequestBody QuoteShippingEstimateRequests.Vehicles request, @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(vehicles(estimates.vehicles(user, request.quoteId(), request.plannedDeliveryBatches(),
+                lines(request.lines()))));
+    }
+
+    @GetMapping("/api/v1/quotes/{quoteId}/shipping-estimates")
+    @Operation(summary = "SE3: the quote's latest on-demand shipping estimate (or null) and the snapshot kept at each "
+            + "send, newest first. Staff only; 404 NOT_FOUND")
+    @RequiresPermission(resource = OrderResources.QUOTE_SHIPPING_ESTIMATES, action = Action.READ)
+    public ApiResponse<QuoteShippingEstimateResponses.QuoteShippingEstimates> estimates(
+            @PathVariable UUID quoteId, @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        QuoteShippingEstimateService.Estimates found = estimates.estimates(quoteId);
+        return ApiResponse.ok(new QuoteShippingEstimateResponses.QuoteShippingEstimates(
+                found.latestOnDemand() == null ? null : vehicles(found.latestOnDemand()),
+                found.sent().stream().map(QuoteShippingEstimateController::snapshot).toList()));
+    }
+
+    // ---- wire format --------------------------------------------------------------------------------------------------
+
+    private static List<QuoteShippingEstimateService.Line> lines(List<QuoteShippingEstimateRequests.Line> lines) {
+        return lines.stream().map(l -> new QuoteShippingEstimateService.Line(l.sku(), l.cartons())).toList();
+    }
+
+    private static QuoteShippingEstimateResponses.QuoteShippingTotals totals(QuoteShippingEstimateService.Totals t) {
+        return new QuoteShippingEstimateResponses.QuoteShippingTotals(t.cartons(), t.volumeM3(), t.weightKg(),
+                t.lines().stream().map(l -> new QuoteShippingEstimateResponses.LineTotal(l.sku(), l.cartons(),
+                        l.volumeM3(), l.weightKg(), l.estimable())).toList(),
+                t.missing().stream().map(m -> new QuoteShippingEstimateResponses.Missing(m.sku(), m.reason().name()))
+                        .toList());
+    }
+
+    private static QuoteShippingEstimateResponses.QuoteShippingVehicles vehicles(
+            QuoteShippingEstimateService.Vehicles v) {
+        QuoteShippingEstimateService.BatchTotals b = v.perBatchTotals();
+        return new QuoteShippingEstimateResponses.QuoteShippingVehicles(v.estimateId(), v.quoteId(),
+                v.plannedDeliveryBatches(), totals(v.totals()), options(v.whole()), options(v.perBatch()),
+                b == null ? null : new QuoteShippingEstimateResponses.BatchTotals(b.cartons(), b.volumeM3(),
+                        b.weightKg()), v.computedAt(), v.computedByName());
+    }
+
+    private static QuoteShippingEstimateResponses.QuoteShippingSnapshot snapshot(
+            QuoteShippingEstimateService.Snapshot s) {
+        return new QuoteShippingEstimateResponses.QuoteShippingSnapshot(s.revision(), s.plannedDeliveryBatches(),
+                totals(s.totals()), options(s.whole()), options(s.perBatch()), s.sentAt(), s.sentByName());
+    }
+
+    private static List<QuoteShippingEstimateResponses.VehicleOption> options(
+            List<QuoteShippingEstimator.VehicleOption> options) {
+        return options == null ? null : options.stream().map(o -> new QuoteShippingEstimateResponses.VehicleOption(
+                o.vehicleTypeId(), o.code(), o.name(), o.vehicles(), o.lastVehicleFillPercent(), o.unplacedCartons(),
+                o.rentalPrice(), o.currency(), o.budgetExhausted())).toList();
+    }
+}

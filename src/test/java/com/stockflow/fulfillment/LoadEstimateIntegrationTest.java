@@ -5,15 +5,20 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.Role;
+import com.stockflow.fulfillment.internal.service.LoadEstimates;
+import com.stockflow.support.ConfirmedOrders;
+import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
 import com.stockflow.support.ReferenceRows;
-import com.stockflow.support.SecuredIntegrationTest;
+import com.stockflow.support.SecuredProductionReceiptTest;
 import com.stockflow.support.SecuredMvc;
+import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationContext;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -44,8 +49,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * with 422 naming that item; once its carton is, estimated into the viewer's Layout contract, repeatably, superseding the
  * previous estimate. Who may estimate is decided by permission codes and the warehouse scope alone: the warehouse
  * manager of the order's warehouse (Sales lost {@code fulfillment-load-estimates:*} with V20270130000100).
+ *
+ * <p>The secured context with the upload scanner off ({@link SecuredProductionReceiptTest}): an estimate of one delivery
+ * batch needs a signed contract, and signing stores the scan, which no ClamAV inspects in a test.</p>
  */
-@SecuredIntegrationTest
+@SecuredProductionReceiptTest
 class LoadEstimateIntegrationTest {
 
     private static final String BASE = "/api/v1/fulfillment/load-estimates";
@@ -57,6 +65,8 @@ class LoadEstimateIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired ObjectMapper json;
+    @Autowired ApplicationContext context;
+    @Autowired LoadEstimates loadEstimates;
 
     private SecuredMvc http;
     /** A warehouse manager of HCM: who estimates the orders of these tests. */
@@ -557,5 +567,109 @@ class LoadEstimateIntegrationTest {
         as(Role.WAREHOUSE_STAFF, staff, get(BASE + "/" + id)).andExpect(status().isForbidden());
         as(Role.SYSTEM_ADMIN, tx.execute(s -> ReferenceRows.user(entityManager)), get(BASE + "/" + id))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("HOP-DONG-API-2 LE: a delivery batch is estimated beside the whole order - one CURRENT per (order, "
+            + "batch), both read back by their own key, re-estimating a batch supersedes only it; a batch not of the "
+            + "order is 404 DELIVERY_BATCH_NOT_FOUND, a batch in delivery 409 LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE")
+    void perDeliveryBatch() throws Exception {
+        UUID buyer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        CustomerSkuRows.Issued sku = CustomerSkuRows.issue(jdbc, tx, entityManager, buyer, 10);
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE inventory.uom_conversions SET length_cm = 40, width_cm = 30, "
+                + "height_cm = 30, weight_kg = 5 WHERE id = ?", sku.uomConversionId()));
+        ConfirmedOrders contracts = new ConfirmedOrders(context);
+        UUID signed = contracts.pay(contracts.signedInBatches(buyer, 2,
+                ConfirmedOrders.Line.cartons(sku, 4, 40_000))).orderId();
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.customer_order SET shipping_warehouse_id = ?, "
+                + "shipping_warehouse_chosen_at = NOW(), shipping_warehouse_chosen_by = ? WHERE id = ?", HCM,
+                coordinator, signed));
+        List<UUID> batches = jdbc.queryForList("""
+                SELECT b.id FROM ordering.delivery_batch b JOIN ordering.sales_contract c ON c.id = b.contract_id
+                 WHERE c.order_id = ? AND c.status <> 'CANCELLED' ORDER BY b.seq""", UUID.class, signed);
+        assertThat(batches).hasSize(2);
+        UUID first = batches.get(0);
+        UUID second = batches.get(1);
+
+        JsonNode ofFirst = data(estimate(Role.WAREHOUSE_MANAGER, coordinator, batchBody(signed, first, container))
+                .andExpect(status().isCreated()));
+        assertThat(ofFirst.path("deliveryBatchId").asText()).isEqualTo(first.toString());
+        assertThat(ofFirst.path("deliveryBatchSeq").asInt()).isEqualTo(1);
+        assertThat(ofFirst.path("lines")).singleElement().satisfies(l -> assertThat(l.path("quantity").asInt())
+                .as("the batch's 2 cartons of 10, of the order's 4").isEqualTo(20));
+        JsonNode whole = data(estimate(Role.WAREHOUSE_MANAGER, coordinator, body(signed, "ORDER", container))
+                .andExpect(status().isCreated()));
+        assertThat(whole.hasNonNull("deliveryBatchId")).as("the whole order names no batch").isFalse();
+        assertThat(whole.path("lines").get(0).path("quantity").asInt()).isEqualTo(40);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.load_estimate WHERE source_id = ? AND "
+                + "status = 'CURRENT'", Integer.class, signed)).as("the batch's and the whole order's").isEqualTo(2);
+
+        as(Role.WAREHOUSE_MANAGER, coordinator, get(BASE + "?sourceType=ORDER&sourceId=" + signed
+                + "&deliveryBatchId=" + first)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(ofFirst.path("id").asText()));
+        as(Role.WAREHOUSE_MANAGER, coordinator, get(BASE + "?sourceType=ORDER&sourceId=" + signed))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.id").value(whole.path("id").asText()));
+        as(Role.WAREHOUSE_MANAGER, coordinator, get(BASE + "?sourceType=ORDER&sourceId=" + signed
+                + "&deliveryBatchId=" + second)).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_ESTIMATE_NOT_FOUND"));
+        as(Role.WAREHOUSE_MANAGER, coordinator, get(BASE + "/order-state?orderId=" + signed + "&deliveryBatchId="
+                + first)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.current.id").value(ofFirst.path("id").asText()));
+        // A load plan's reconciliation reads the whole order's estimate, and two CURRENT rows do not trouble it.
+        assertThat(WithCurrentUser.call(contracts.sales(), com.stockflow.common.security.DataScope.ALL,
+                () -> loadEstimates.currentOfOrders(List.of(signed))).get(signed).id().toString())
+                .isEqualTo(whole.path("id").asText());
+
+        JsonNode again = data(estimate(Role.WAREHOUSE_MANAGER, coordinator, batchBody(signed, first, container))
+                .andExpect(status().isCreated()));
+        assertThat(jdbc.queryForList("SELECT id::text || ':' || status FROM fulfillment.load_estimate WHERE "
+                + "source_id = ? ORDER BY created_at, id", String.class, signed)).containsExactly(
+                ofFirst.path("id").asText() + ":SUPERSEDED", whole.path("id").asText() + ":CURRENT",
+                again.path("id").asText() + ":CURRENT");
+
+        estimate(Role.WAREHOUSE_MANAGER, coordinator, batchBody(signed, UUID.randomUUID(), container))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("DELIVERY_BATCH_NOT_FOUND"));
+        estimate(Role.WAREHOUSE_MANAGER, coordinator, batchBody(order, first, container))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("DELIVERY_BATCH_NOT_FOUND"));
+
+        // Batch 1 released and handed over in part (its window opened today; batch 2's has not): in delivery, no longer
+        // estimated. Written as the release and the handover leave them; those flows are tested on their own.
+        UUID shipment = com.stockflow.support.ShipmentRows.ready(jdbc, tx, signed, Identifiers.newId());
+        UUID line = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ?", UUID.class, signed);
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO ordering.delivery_batch_release (delivery_batch_id, order_id, seq, warehouse_id,
+                        released_at, released_by)
+                    VALUES (?, ?, 1, ?, NOW(), ?)""", first, signed, HCM, coordinator);
+            jdbc.update("""
+                    INSERT INTO ordering.order_shipment (id, order_id, status, amount, handed_over_at, delivery_batch_id)
+                    VALUES (?, ?, 'HANDED_OVER', 1000, NOW(), ?)""", shipment, signed, first);
+            jdbc.update("INSERT INTO ordering.order_shipment_line (shipment_id, order_line_id, quantity) VALUES (?, ?, 10)",
+                    shipment, line);
+        });
+        estimate(Role.WAREHOUSE_MANAGER, coordinator, batchBody(signed, first, container))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE"));
+
+        // The database keeps one current estimate per (order, batch), the whole order being one more key.
+        String insert = """
+                INSERT INTO fulfillment.load_estimate (id, source_type, source_id, warehouse_id, mode, status,
+                    delivery_batch_id, delivery_batch_seq, created_at)
+                VALUES (?, 'ORDER', ?, ?, 'SINGLE_TYPE', 'CURRENT', ?, 1, NOW())""";
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> tx.executeWithoutResult(s ->
+                        jdbc.update(insert, Identifiers.newId(), signed, HCM, first)))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+    }
+
+    private String batchBody(UUID source, UUID batch, UUID... types) {
+        StringBuilder ids = new StringBuilder();
+        for (UUID t : types) {
+            ids.append(ids.isEmpty() ? "" : ",").append('"').append(t).append('"');
+        }
+        return """
+                {"sources":[{"type":"ORDER","id":"%s","deliveryBatchId":"%s"}],"vehicleTypeIds":[%s],\
+                "selectionMode":"SINGLE_TYPE"}""".formatted(source, batch, ids);
     }
 }

@@ -17,7 +17,8 @@ class LoadEstimateWebMapper {
 
     LoadEstimates.CreateEstimate toCommand(LoadEstimateRequest r) {
         List<LoadEstimates.Source> sources = r.sources().stream()
-                .map(s -> new LoadEstimates.Source(LoadEstimates.SourceType.valueOf(s.type()), s.id())).toList();
+                .map(s -> new LoadEstimates.Source(LoadEstimates.SourceType.valueOf(s.type()), s.id(),
+                        s.deliveryBatchId())).toList();
         return new LoadEstimates.CreateEstimate(sources, r.warehouseId(), r.vehicleTypeIds() == null ? List.of() : r.vehicleTypeIds(),
                 r.selectionMode() == null ? null : SelectionMode.valueOf(r.selectionMode()), r.fillOrderLineIds());
     }
@@ -25,7 +26,7 @@ class LoadEstimateWebMapper {
     LoadEstimateResponse toResponse(LoadEstimates.LoadEstimateView v) {
         return new LoadEstimateResponse(v.id(), v.sourceType().name(), v.sourceId(), v.warehouseId(), v.status(),
                 v.selectionMode().name(), v.vehicleTypeIds(), v.lines(), v.missing(), v.incomplete(), v.warnings(), v.vehicles(),
-                v.unplaced(), v.meta(), v.createdAt(), v.createdBy());
+                v.unplaced(), v.meta(), v.createdAt(), v.createdBy(), v.deliveryBatchId(), v.deliveryBatchSeq());
     }
 
     LoadEstimateOrderState toResponse(LoadEstimates.OrderEstimateState s) {
