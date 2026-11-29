@@ -751,31 +751,30 @@ class ProductionOrderIntegrationTest {
     }
 
     @Test
-    @DisplayName("UNH-R2-1129: a sent production order makes fewer cartons when a shortage card dropped some - written to "
-            + "the line, the slip as sent untouched; one left with no carton is cancelled by the caller, never emptied")
-    void aSentProductionOrderMakesFewerCartonsAfterAShortageCardDroppedSome() {
+    @DisplayName("UNH-R2-SENT: a draft production order makes fewer cartons when a shortage card dropped some - written "
+            + "to the line; one left with no carton is cancelled by the caller, never emptied; a sent one is refused")
+    void aDraftProductionOrderMakesFewerCartonsAfterAShortageCardDroppedSome() {
         UUID orderId = confirmedOrder();
         choose(orderId, a);
         UUID line = lineOf(orderId);
-        ProductionOrder sent = sent(drawUp(orderId, 1));
+        ProductionOrder draft = drawUp(orderId, 1);
         int before = jdbc.queryForObject("SELECT cartons FROM ordering.production_order_line WHERE production_order_id = ?",
-                Integer.class, sent.id());
+                Integer.class, draft.id());
 
-        ProductionOrder lowered = productionOrders.reduceCartons(sent.id(), Map.of(line, 2));
+        ProductionOrder lowered = productionOrders.reduceCartons(draft.id(), Map.of(line, 2));
 
-        assertThat(lowered.status()).isEqualTo(ProductionOrderStatus.SENT);
+        assertThat(lowered.status()).isEqualTo(ProductionOrderStatus.DRAFT);
         assertThat(jdbc.queryForObject("SELECT cartons FROM ordering.production_order_line WHERE production_order_id = ?",
-                Integer.class, sent.id())).as("exactly the dropped cartons less").isEqualTo(before - 2);
-        assertThat(slips(sent.id())).as("the slip as sent is kept as it was").isEqualTo(1);
-        assertThatThrownBy(() -> productionOrders.reduceCartons(sent.id(), Map.of(line, before - 2)))
+                Integer.class, draft.id())).as("exactly the dropped cartons less").isEqualTo(before - 2);
+        assertThatThrownBy(() -> productionOrders.reduceCartons(draft.id(), Map.of(line, before - 2)))
                 .as("nothing left: cancel it instead").extracting(ProductionOrderIntegrationTest::code)
                 .isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThatThrownBy(() -> productionOrders.reduceCartons(sent.id(), Map.of(line, before)))
+        assertThatThrownBy(() -> productionOrders.reduceCartons(draft.id(), Map.of(line, before)))
                 .as("more than it still makes").extracting(ProductionOrderIntegrationTest::code)
                 .isEqualTo(ErrorCode.VALIDATION_FAILED);
-        productionOrders.cancel(sent.id(), lowered.version(), "Khách giảm hết số thùng", coordinator);
+        ProductionOrder sent = sent(lowered);
         assertThatThrownBy(() -> productionOrders.reduceCartons(sent.id(), Map.of(line, 1)))
-                .as("cancelled: not lowered").extracting(ProductionOrderIntegrationTest::code)
+                .as("sent: not lowered, the coordinator decides").extracting(ProductionOrderIntegrationTest::code)
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID);
     }
 

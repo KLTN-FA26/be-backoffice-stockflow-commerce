@@ -381,29 +381,27 @@ public final class ProductionOrder {
         this.lines = edited;
     }
 
-    /** The statuses whose cartons a shortage choice may still lower: before mass printing (UNH-R2-1129). */
-    private static final java.util.Set<ProductionOrderStatus> BEFORE_MASS_PRINTING = java.util.EnumSet.of(
-            ProductionOrderStatus.DRAFT, ProductionOrderStatus.SENT, ProductionOrderStatus.ACCEPTED,
-            ProductionOrderStatus.SAMPLE_PENDING);
-
-    /** Whether mass printing has not started: the cartons it makes may still be lowered ({@link #reduceCartons}). */
-    public boolean beforeMassPrinting() {
-        return BEFORE_MASS_PRINTING.contains(status);
+    /**
+     * Whether a shortage choice may lower the cartons it makes ({@link #reduceCartons}): only a draft (owner decision
+     * UNH-R2-SENT, 29/11) - once sent, accepted, awaiting a sample, in production or anything else, the system changes
+     * nothing and the coordinator decides.
+     */
+    public boolean lowerable() {
+        return status == ProductionOrderStatus.DRAFT;
     }
 
     /**
-     * "Giảm số thùng" dropped cartons this production order was making (kltn-docs 17 §4.14 step 58; owner decision
-     * UNH-R2-1129): before mass printing it makes exactly that much less - per order line, {@code drops} cartons fewer, a
-     * line left with none leaves the order. A production order is never raised and never edited otherwise once sent: the
-     * database lets exactly this through ({@code check_production_order_line}).
+     * "Giảm số thùng" dropped cartons this production order was making (kltn-docs 17 §4.14 step 58; owner decisions
+     * UNH-R2-1129, UNH-R2-SENT): a draft makes exactly that much less - per order line, {@code drops} cartons fewer, a
+     * line left with none leaves the order. Only a draft: a sent one keeps its lines ({@code check_production_order_line}).
      *
      * @param drops cartons to take off, per order line; a line not named keeps its cartons; at most what the line still
      *              has to receive
-     * @throws BusinessException {@code PRODUCTION_ORDER_STATUS_INVALID} once mass printing started or for a replacement;
+     * @throws BusinessException {@code PRODUCTION_ORDER_STATUS_INVALID} unless it is a draft, or for a replacement;
      *         {@code VALIDATION_FAILED} for a drop past what is left, or one that would leave no line (cancel it then)
      */
     public void reduceCartons(Map<UUID, Integer> drops) {
-        if (!beforeMassPrinting() || replacement != null) {
+        if (!lowerable() || replacement != null) {
             throw new BusinessException(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID,
                     "Production order %s is %s and its cartons cannot be lowered".formatted(code, status));
         }

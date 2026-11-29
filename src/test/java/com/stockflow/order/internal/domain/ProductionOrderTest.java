@@ -246,33 +246,31 @@ class ProductionOrderTest {
     }
 
     @Test
-    @DisplayName("UNH-R2-1129: before mass printing a shortage card's dropped cartons come off its lines - a line left "
-            + "with none leaves it, an order left with no line is refused (cancel it); from IN_PRODUCTION nothing changes")
-    void reduceCartonsBeforeMassPrinting() {
-        for (ProductionOrderStatus before : EnumSet.of(ProductionOrderStatus.DRAFT, ProductionOrderStatus.SENT,
-                ProductionOrderStatus.ACCEPTED, ProductionOrderStatus.SAMPLE_PENDING)) {
-            ProductionOrder order = stored(before, false);
-            order.reduceCartons(Map.of(LINE, 3));
-            assertThat(order.lines()).as("%s: 3 of 8 cartons dropped", before).extracting(ProductionOrder.Line::cartons)
-                    .containsExactly(5, 2);
-        }
-        ProductionOrder order = stored(ProductionOrderStatus.SENT, false);
+    @DisplayName("UNH-R2-SENT: only a draft's cartons come off its lines - a line left with none leaves it, an order left "
+            + "with no line is refused (cancel it); sent or later nothing changes")
+    void reduceCartonsOfADraftOnly() {
+        ProductionOrder draft = stored(ProductionOrderStatus.DRAFT, false);
+        draft.reduceCartons(Map.of(LINE, 3));
+        assertThat(draft.lines()).as("3 of 8 cartons dropped").extracting(ProductionOrder.Line::cartons)
+                .containsExactly(5, 2);
+        ProductionOrder order = stored(ProductionOrderStatus.DRAFT, false);
         order.reduceCartons(Map.of(LINE, 8));
         assertThat(order.lines()).as("a line left with nothing leaves").extracting(ProductionOrder.Line::sku)
                 .containsExactly("LID-12OZ-ACME");
-        assertThatThrownBy(() -> stored(ProductionOrderStatus.SENT, false)
+        assertThatThrownBy(() -> stored(ProductionOrderStatus.DRAFT, false)
                 .reduceCartons(Map.of(LINE, 8, LINE_B_ORDER_LINE, 2)))
                 .as("nothing left: cancel it instead").extracting(ProductionOrderTest::code)
                 .isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThatThrownBy(() -> stored(ProductionOrderStatus.SENT, false).reduceCartons(Map.of(LINE, 9)))
+        assertThatThrownBy(() -> stored(ProductionOrderStatus.DRAFT, false).reduceCartons(Map.of(LINE, 9)))
                 .as("more than it makes").extracting(ProductionOrderTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        for (ProductionOrderStatus started : EnumSet.of(ProductionOrderStatus.IN_PRODUCTION,
+        for (ProductionOrderStatus later : EnumSet.of(ProductionOrderStatus.SENT, ProductionOrderStatus.ACCEPTED,
+                ProductionOrderStatus.SAMPLE_PENDING, ProductionOrderStatus.IN_PRODUCTION,
                 ProductionOrderStatus.PARTIALLY_RECEIVED, ProductionOrderStatus.CLOSED)) {
-            assertThatThrownBy(() -> stored(started, false).reduceCartons(Map.of(LINE, 1)))
-                    .as("%s: not lowered", started).extracting(ProductionOrderTest::code)
+            assertThatThrownBy(() -> stored(later, false).reduceCartons(Map.of(LINE, 1)))
+                    .as("%s: not lowered", later).extracting(ProductionOrderTest::code)
                     .isEqualTo(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID);
+            assertThat(stored(later, false).lowerable()).isFalse();
         }
-        assertThat(stored(ProductionOrderStatus.IN_PRODUCTION, false).beforeMassPrinting()).isFalse();
     }
 
     @Test

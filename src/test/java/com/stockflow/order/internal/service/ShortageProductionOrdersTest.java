@@ -93,9 +93,9 @@ class ShortageProductionOrdersTest {
     }
 
     @Test
-    @DisplayName("before mass printing the production order makes exactly the dropped cartons less; the coordinators are told")
-    void aSentProductionOrderIsLoweredByExactlyTheDroppedCartons() {
-        ProductionOrder sent = production("PRD-20261129-0001", ProductionOrderStatus.SENT, BATCH, 5);
+    @DisplayName("a draft production order makes exactly the dropped cartons less; the coordinators are told")
+    void aDraftProductionOrderIsLoweredByExactlyTheDroppedCartons() {
+        ProductionOrder sent = production("PRD-20261129-0001", ProductionOrderStatus.DRAFT, BATCH, 5);
         stored(sent);
 
         follower.follow(card(2), "SO-20261129-000001", WAREHOUSE, SALES);
@@ -123,6 +123,21 @@ class ShortageProductionOrdersTest {
     }
 
     @Test
+    @DisplayName("UNH-R2-SENT: sent, accepted or awaiting a sample is no draft - nothing is changed, the coordinator decides")
+    void aSentProductionOrderIsLeftToTheCoordinator() {
+        for (ProductionOrderStatus status : List.of(ProductionOrderStatus.SENT, ProductionOrderStatus.ACCEPTED,
+                ProductionOrderStatus.SAMPLE_PENDING)) {
+            org.mockito.Mockito.clearInvocations(events, service);
+            stored(production("PRD-20261129-0011", status, BATCH, 5));
+
+            follower.follow(card(2), "SO-20261129-000001", WAREHOUSE, SALES);
+
+            verifyNoInteractions(service);
+            assertThat(published().decideCodes()).as(status.name()).containsExactly("PRD-20261129-0011");
+        }
+    }
+
+    @Test
     @DisplayName("already in production: nothing is changed, the coordinator is told to decide")
     void aProductionOrderInProductionIsLeftToTheCoordinator() {
         ProductionOrder printing = production("PRD-20261129-0003", ProductionOrderStatus.IN_PRODUCTION, BATCH, 5);
@@ -141,8 +156,8 @@ class ShortageProductionOrdersTest {
             + "order's cartons were dropped")
     void anInProductionOrderHoldsBackTheLineWholly() {
         ProductionOrder printing = production("PRD-20261129-0004", ProductionOrderStatus.IN_PRODUCTION, BATCH, 3);
-        ProductionOrder sent = production("PRD-20261129-0005", ProductionOrderStatus.SENT, BATCH, 2);
-        stored(printing, sent);
+        ProductionOrder draft = production("PRD-20261129-0005", ProductionOrderStatus.DRAFT, BATCH, 2);
+        stored(printing, draft);
 
         follower.follow(card(2), "SO-20261129-000001", WAREHOUSE, SALES);
 
@@ -164,10 +179,10 @@ class ShortageProductionOrdersTest {
     }
 
     @Test
-    @DisplayName("several before mass printing: each is lowered in turn, by at most what it still makes")
+    @DisplayName("several drafts: each is lowered in turn, by at most what it still makes")
     void theDroppedCartonsComeOffInTurn() {
-        ProductionOrder first = production("PRD-20261129-0009", ProductionOrderStatus.ACCEPTED, BATCH, 1);
-        ProductionOrder second = production("PRD-20261129-0010", ProductionOrderStatus.SENT, BATCH, 4);
+        ProductionOrder first = production("PRD-20261129-0009", ProductionOrderStatus.DRAFT, BATCH, 1);
+        ProductionOrder second = production("PRD-20261129-0010", ProductionOrderStatus.DRAFT, BATCH, 4);
         stored(first, second);
 
         follower.follow(card(3), "SO-20261129-000001", WAREHOUSE, SALES);
