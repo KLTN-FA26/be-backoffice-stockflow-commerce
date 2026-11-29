@@ -55,7 +55,8 @@ class ProductionProgressController {
             + "lateness, cartons needed and held per line, its production order (no producer), the print sample "
             + "waiting for the customer and its open delay alerts. view: ALL (default), WAITING_STOCK, AWAITING_SAMPLE, "
             + "AT_RISK (an open delay alert; DELIVERY_LATE only for holders of delivery-delay-alerts:READ); "
-            + "responsibleToMe: the customers the caller owns or covers today (none for a manager); customerId; "
+            + "responsibleToMe: the customers the caller owns or covers today (none for a caller who owns or covers "
+            + "none); customerId; "
             + "salesOrderId. Ordered by window start, order number, batch. orderCount: distinct orders of every match. "
             + "size at most 100; 400 VALIDATION_FAILED for an unknown view")
     @RequiresPermission(resource = OrderResources.PRODUCTION_SCHEDULE, action = Action.READ, scope = DataScope.ALL)

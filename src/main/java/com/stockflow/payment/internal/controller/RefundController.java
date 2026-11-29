@@ -76,8 +76,8 @@ class RefundController {
     @GetMapping
     @Operation(summary = "Orders with money to refund, oldest debt first",
             description = "outstanding=true: only orders not refunded in full. responsibleToMe=true: only the orders "
-                    + "of the customers the caller owns or covers today (none for a caller who answers for no "
-                    + "customer, a manager included). Sorted by the first settlement that made something refundable, "
+                    + "of the customers the caller owns or covers today (none for a caller who owns or covers "
+                    + "none). Sorted by the first settlement that made something refundable, "
                     + "oldest first; remaining = refundable - refunded (never below zero) is what is still owed.")
     @RequiresPermission(resource = PaymentResources.REFUNDS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<OrderRefundResponse>> list(

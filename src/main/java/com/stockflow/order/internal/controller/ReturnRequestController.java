@@ -416,8 +416,8 @@ class ReturnRequestController {
     @GetMapping("/returns")
     @Operation(summary = "Every customer's returns: status (repeated, or comma-separated in one value), customer, "
             + "order, RMA or order number, vatAdjustment=true for resolved returns needing an adjustment invoice, "
-            + "responsibleToMe=true for the customers the caller owns or covers today (none for a caller who answers "
-            + "for no customer, a manager included)")
+            + "responsibleToMe=true for the customers the caller owns or covers today (none for a caller who owns or "
+            + "covers none)")
     @RequiresPermission(resource = OrderResources.RMAS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<ReturnRequestRowResponse>> list(
             @AuthenticatedUser CurrentUser user,

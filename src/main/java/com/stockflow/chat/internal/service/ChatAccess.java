@@ -128,8 +128,8 @@ public class ChatAccess {
 
     /**
      * The customers {@code user} answers for today - owned, or covered for their owner (QUYET-DINH B4: "của tôi"); not
-     * those nobody owns, which anyone may pick up, and none for a manager, who answers for nobody in particular. Worked
-     * out afresh, never cached.
+     * those nobody owns, which anyone may pick up. A manager gets the customers they own or cover too, if they also
+     * work as a salesperson, and none otherwise (review BN-3). Worked out afresh, never cached.
      */
     public Set<UUID> answersFor(CurrentUser user) {
         return reach.reachOf(user.userId(), today()).responsible();
