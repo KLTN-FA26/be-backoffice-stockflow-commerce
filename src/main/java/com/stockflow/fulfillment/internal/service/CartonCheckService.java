@@ -438,8 +438,7 @@ class CartonCheckService implements CartonChecks {
             // RTM-RTDCANCEL step 5 (09 §5.1; 08 §5.1): the replacements of a shipment cancelled before dispatch are
             // checked in full - requireWorkable let only that INVENTORY hold through - so the hold is resolved and the
             // order goes back to the status it was held from (PACKED), then on with the packing as ever.
-            orders.resolveHold(ctx.order().orderId(), ("Replacement cartons of the shipment cancelled before dispatch "
-                    + "checked and labelled"), actor.userId());
+            orders.resolveHold(ctx.order().orderId(), HoldNotes.replacementsChecked(), actor.userId());
         }
         OrderSummary after = completion.partial()
                 ? orders.markPartlyPacked(ctx.order().orderId(), actor.userId())
