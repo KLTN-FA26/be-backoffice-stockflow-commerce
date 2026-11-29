@@ -31,6 +31,20 @@ public class PutawayStopReader {
     @PersistenceContext
     private EntityManager entityManager;
 
+    /** The id of each location code that exists; an unknown code is absent. */
+    public Map<String, UUID> idsOf(Collection<String> locationCodes) {
+        Map<String, UUID> ids = new HashMap<>();
+        if (locationCodes.isEmpty()) {
+            return ids;
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery(
+                        "select location_code, id from warehouse.storage_location where location_code in (:codes)")
+                .setParameter("codes", locationCodes).getResultList();
+        rows.forEach(r -> ids.put((String) r[0], (UUID) r[1]));
+        return ids;
+    }
+
     /** The stop of each location that is a bin or a storage area; any other id is absent. */
     public Map<UUID, PutawayRoute.Stop> stopsOf(Collection<UUID> locationIds) {
         Map<UUID, PutawayRoute.Stop> stops = new HashMap<>();

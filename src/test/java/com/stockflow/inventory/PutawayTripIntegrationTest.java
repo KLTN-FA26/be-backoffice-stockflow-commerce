@@ -60,6 +60,7 @@ class PutawayTripIntegrationTest {
     @Autowired PutawayService putaway;
     @Autowired PutawayTasks putawayTasks;
     @Autowired PutawayTrips tripApi;
+    @Autowired com.stockflow.warehouse.api.WalkingRoutes walkingRoutes;
     @Autowired PutawayTripRepository tripRepository;
     @Autowired ProductionReceivables receivables;
     @Autowired JdbcTemplate jdbc;
@@ -322,6 +323,32 @@ class PutawayTripIntegrationTest {
             assertThat(stop.locationCode()).isEqualTo(a01);
             assertThat(stop.lpns()).containsExactlyInAnyOrder(lpn1, lpn2, lpn3);
         });
+    }
+
+    @Test
+    @DisplayName("the walking route other modules ask for: the putaway order by location code, the line drawn to "
+            + "each stop, and a code the map cannot place listed last with no point")
+    void theWalkingRouteByCode() {
+        // The same bins as the trip below: from RECEIVING A, B, C; from A, B before C.
+        String a = binAt("A01", "0.4", "0.5", 5, 10);
+        String b = binAt("B01", "0.4", "0.5", 5, 20);
+        String c = binAt("C01", "0.4", "0.5", 17, 5);
+        String nowhere = prefix + "-NOWHERE";
+
+        List<com.stockflow.warehouse.api.WalkingRoutes.Stop> fromDock =
+                walkingRoutes.route(warehouse, receiving, List.of(c, nowhere, b, a));
+        assertThat(fromDock).extracting(com.stockflow.warehouse.api.WalkingRoutes.Stop::locationCode)
+                .containsExactly(a, b, c, nowhere);
+        assertThat(fromDock).extracting(com.stockflow.warehouse.api.WalkingRoutes.Stop::sequence)
+                .containsExactly(1, 2, 3, 4);
+        assertPoint(fromDock.get(0).path().get(0), "3.5", "3.5");
+        assertThat(fromDock.get(0).x()).isEqualByComparingTo("5.2");
+        assertThat(fromDock.get(3).x()).isNull();
+        assertThat(fromDock.get(3).path()).isNull();
+
+        assertThat(walkingRoutes.route(warehouse, a, List.of(b, c)))
+                .extracting(com.stockflow.warehouse.api.WalkingRoutes.Stop::locationCode).containsExactly(b, c);
+        assertThat(walkingRoutes.standPoints(List.of(a, nowhere))).containsOnlyKeys(a);
     }
 
     @Test
