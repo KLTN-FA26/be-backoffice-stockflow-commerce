@@ -63,8 +63,7 @@ class DeliveryFailureController {
     private final com.stockflow.customer.api.SalesReach reach;
 
     private static final String RESPONSIBLE_TO_ME = "true: only the cases of orders of the customers the caller owns "
-            + "or covers today (role screens Q-6, Q-7; none for a caller who answers for no customer, a manager "
-            + "included)";
+            + "or covers today (role screens Q-6, Q-7; none for a caller who owns or covers none)";
 
     DeliveryFailureController(DeliveryFailureService failures, OrderWarehouseVisibility warehouseVisibility,
                               com.stockflow.identity.api.IdentityService identities,

@@ -150,7 +150,7 @@ class EInvoiceController {
             + "warning (invoices carrying that warning, e.g. ISSUED_LATE: issued after the day of their delivery). "
             + "Without einvoices-all-customers:READ only the invoices of the customers the caller acts for (owned, "
             + "covered today, or with no working owner); responsibleToMe: only those of the customers the caller owns "
-            + "or covers today, for every caller (none for a manager)")
+            + "or covers today, for every caller (none for a caller who owns or covers none)")
     @RequiresPermission(resource = InvoicingResources.EINVOICES, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<EInvoiceListItemResponse>> list(
             @RequestParam(required = false) EInvoiceStatus status,

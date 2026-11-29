@@ -1,6 +1,6 @@
 # Pick route on the warehouse map — design
 
-Date: 2026-11-29 · Size: small change · Status: draft, for the owner's approval (approach A and day-FIFO + nearest chosen 2026-11-29)
+Date: 2026-11-29 · Size: small change · Status: approved and built 2026-11-29 (branch feat/pick-route-map; frontend contract docs/pick-route-fe-contract.md)
 
 ## Intent
 

@@ -8,6 +8,7 @@ import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderNumber;
 import com.stockflow.order.internal.domain.OrderRepository;
 import com.stockflow.common.id.Identifiers;
+import com.stockflow.common.persistence.IdLists;
 import com.stockflow.common.persistence.Specs;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderStatusChange;
@@ -76,17 +77,22 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
     }
 
     /**
-     * Four statements whatever the number of orders (review T-2): the lines with their holds first, so the line's
-     * EAGER set of reservation ids is filled by that statement and not by one more per line when the orders' lines are
-     * read; then the orders with those lines, their fee lines (a second bag, so a second fetch), and their shipments
-     * with their quantities. Each order is then mapped exactly as {@link #findById} maps it.
+     * Four statements per {@value IdLists#CHUNK} orders, not per order (review T-2): the lines with their holds first,
+     * so the line's EAGER set of reservation ids is filled by that statement and not by one more per line when the
+     * orders' lines are read; then the orders with those lines, their fee lines (a second bag, so a second fetch), and
+     * their shipments with their quantities. Each order is then mapped exactly as {@link #findById} maps it. Chunked,
+     * as JPQL binds one parameter per id and the driver takes 32,767 at most (review N-4).
      */
     @Override
     public List<Order> findAllForReading(Collection<UUID> ids) {
-        if (ids.isEmpty()) {
-            return List.of();
+        List<Order> found = new java.util.ArrayList<>();
+        for (List<UUID> chunk : IdLists.chunks(new java.util.LinkedHashSet<>(ids))) {
+            found.addAll(readAll(chunk));
         }
-        List<UUID> asked = List.copyOf(new java.util.LinkedHashSet<>(ids));
+        return found;
+    }
+
+    private List<Order> readAll(List<UUID> asked) {
         entityManager.createQuery("""
                         select distinct l from OrderLineJpaEntity l left join fetch l.reservationIds
                          where l.order.id in :ids""", com.stockflow.order.internal.entity.OrderLineJpaEntity.class)

@@ -40,8 +40,8 @@ Hai lớp dữ liệu liên kết **1:1** theo từng SKU (quy cách và SKU ri�
 
 | Actor | Vai trò trong module |
 |-------|----------------------|
-| **Quản lý kinh doanh (Sales Manager)** | Toàn quyền trên sản phẩm, quy cách và từ điển thuộc tính: tạo, sửa, gửi duyệt; **duyệt / từ chối** sản phẩm của người khác; kích hoạt / ngừng dùng biến thể; **đăng ảnh** do người khác tải lên; **xuất bản / ẩn** sản phẩm trên catalog; xoá sản phẩm nháp. Quản lý danh mục, thương hiệu, thuộc tính. **Khai báo cấu hình in** của quy cách (khuôn 2D, vùng in, lề, model 3D, ràng buộc file — §4.10). Khoá / ngừng dùng SKU riêng. Khai báo **giá chuẩn** của quy cách ở [13](../../ecommerce/13-catalog/README.md) §4.2 — module này không lưu giá (BR-06, *✅ Đã chốt 2026-11-26*). |
-| **Nhân viên Sale (Sales Staff)** | Tạo, sửa và **gửi duyệt** sản phẩm; thêm, sửa, khoá quy cách; tải ảnh; xem từ điển thuộc tính; xem SKU riêng của khách mình phụ trách. Không duyệt, không xuất bản. |
+| **Quản lý kinh doanh (Sales Manager)** | Toàn quyền trên sản phẩm, quy cách và từ điển thuộc tính: tạo, sửa, gửi duyệt; **duyệt / từ chối** sản phẩm của người khác; kích hoạt / ngừng dùng biến thể; **đăng ảnh** do người khác tải lên; **xuất bản / ẩn** sản phẩm trên catalog; xoá sản phẩm nháp. Quản lý danh mục, thương hiệu, thuộc tính; sửa **slug / SEO** ([13](../../ecommerce/13-catalog/README.md) §4.1) — cùng System Admin là người duy nhất làm các việc này (BR-22, *✅ 2026-11-29*). **Khai báo cấu hình in** của quy cách (khuôn 2D, vùng in, lề, model 3D, ràng buộc file — §4.10). Khoá / ngừng dùng SKU riêng. Khai báo **giá chuẩn** của quy cách ở [13](../../ecommerce/13-catalog/README.md) §4.2 — module này không lưu giá (BR-06, *✅ Đã chốt 2026-11-26*). |
+| **Nhân viên Sale (Sales Staff)** | Tạo, sửa và **gửi duyệt** sản phẩm; thêm, sửa, khoá quy cách; tải ảnh; xem từ điển thuộc tính; xem SKU riêng của khách mình phụ trách. Không duyệt, không xuất bản. *(✅ Đã chốt 2026-11-29)* **Không** quản lý danh mục, thương hiệu, từ điển thuộc tính — chỉ chọn giá trị đang hoạt động khi tạo / sửa sản phẩm; **không** sửa slug / SEO (BR-22). |
 | **Quản trị hệ thống (System Admin)** | Mọi quyền trên. Thêm: **tạm ngưng / tiếp tục / ngừng kinh doanh** sản phẩm (chỉ System Admin). |
 | **Quản lý kho (Warehouse Manager)** | Cập nhật **quy cách thùng** (kích thước → thể tích thùng), **mã vạch** và **cờ cho phép xoay** trên Inventory Item ([20](../20-inventory-control/README.md)). Chính sách tồn cố định — luôn theo lô (§4.7), không cấu hình |
 | **Khách hàng sỉ (B2B Customer)** | Không thao tác trong module này. Trên cổng khách hàng thấy các quy cách của sản phẩm đang bán (quy cách có khuôn in thì tự thiết kế được — [12](../../ecommerce/12-product-design/README.md)) và **SKU riêng của chính mình** (số cái / thùng), **không hiện giá** — giá chỉ có trên báo giá / đơn / hợp đồng ([13](../../ecommerce/13-catalog/README.md), [14](../../ecommerce/14-cart-and-order/README.md)). |
@@ -91,6 +91,8 @@ Hai lớp dữ liệu liên kết **1:1** theo từng SKU (quy cách và SKU ri�
 ## 4. Luồng nghiệp vụ từng bước (Step-by-step)
 
 ### 4.1. Danh mục dùng chung
+
+> ✅ Đã chốt 2026-11-29: danh mục, thương hiệu và từ điển thuộc tính do **Quản lý kinh doanh / System Admin** quản lý — danh mục, thương hiệu bằng quyền ghi riêng tách khỏi quyền tạo / sửa sản phẩm, từ điển thuộc tính giữ quyền riêng vốn có; Sale chỉ đọc để chọn giá trị khi tạo sản phẩm (BR-22).
 
 1. **Cây danh mục** — mã danh mục (chữ in hoa, số, `_`, `-`; ≤ 50) **không đổi được**.
    - Cây sâu tối đa **11 cấp** (gốc + 10 cấp con).
@@ -146,7 +148,7 @@ Hai lớp dữ liệu liên kết **1:1** theo từng SKU (quy cách và SKU ri�
    - có **ít nhất một ảnh đã đăng** (bốn mắt).
 
    Không kiểm giá: giá chuẩn của quy cách không bắt buộc, chỉ dùng nội bộ và không hiện trên sàn ([13](../../ecommerce/13-catalog/README.md) §4.2); giá bán chỉ có ở SKU riêng, trên báo giá / đơn / hợp đồng (§4.8).
-2. **Slug** (đường dẫn trên cổng khách hàng) mặc định là mã sản phẩm viết thường; **khoá sau lần xuất bản đầu tiên**. SEO và slug (trước lần đầu) sửa được ở mọi trạng thái trừ `Discontinued`.
+2. **Slug** (đường dẫn trên cổng khách hàng) mặc định là mã sản phẩm viết thường; **khoá sau lần xuất bản đầu tiên**. SEO và slug (trước lần đầu) sửa được ở mọi trạng thái trừ `Discontinued` — chỉ Quản lý kinh doanh / System Admin sửa (BR-22, *✅ 2026-11-29*).
 3. **Ẩn khỏi catalog** — `Published` → `Approved`. Chi tiết hiển thị: [13 · Catalog](../../ecommerce/13-catalog/README.md).
 4. Sản phẩm `Published` hiển thị các quy cách cho mọi khách (không giá). SKU riêng **không hiện cho khách khác**; chỉ khách sở hữu thấy SKU của mình (BR-20). Sàn **không hiển thị giá**, kể cả với SKU riêng (BR-06).
 
@@ -169,7 +171,7 @@ Hai lớp dữ liệu liên kết **1:1** theo từng SKU (quy cách và SKU ri�
 2. **Mã vạch và cờ xoay.** *(✅ Chốt lại 2026-11-22: không khai khối lượng, kích thước một đơn vị — chỉ thùng có số đo, BR-03.)* **Đơn vị cơ sở không đổi được khi SKU còn tồn.**
 3. **Chính sách tồn** — *(✅ Đã chốt 2026-11-05)* **mọi SKU riêng bắt buộc theo dõi theo lô**; chính sách cố định, không cấu hình. Không có chế độ không ghi lô, không theo dõi serial.
    - **Lô** là **lô sản xuất** = **mã Đơn sản xuất** của phiếu nhập; hệ thống **tự gán** khi nhập kho theo Đơn sản xuất ([03](../03-receipt/README.md) BR-03), người dùng không nhập / sửa. Thùng hàng hoàn **giữ lô gốc**. Lô dùng để truy vết ([20](../20-inventory-control/README.md)).
-   - *(Đã chốt 2026-11-05)* Ly / bao bì **không có hạn dùng**: không theo dõi hạn dùng, không có cách xuất để chọn — phân bổ thùng luôn theo **FIFO** (ngày nhập).
+   - *(Đã chốt 2026-11-05)* Ly / bao bì **không có hạn dùng**: không theo dõi hạn dùng, không có cách xuất để chọn — phân bổ thùng luôn theo **FIFO** (ngày nhập); các thùng cùng ngày nhập thì chọn thùng gần nhất trên bản đồ kho (✅ 2026-11-29, [07](../07-picking/README.md) BR-03).
 4. **Đơn vị quy đổi** — hệ số nguyên ≥ 1. Thôi dùng bằng cách ngưng. Đơn vị cơ sở (cái) là thuộc tính của Inventory Item, không phải một đơn vị quy đổi, nên không có gì để ngưng (*✅ Chốt lại 2026-11-25*). Khi đã có chứng từ dùng đơn vị đó, **hệ số và tên của đơn vị bị khoá**.
 
 ### 4.8. Sinh SKU thành phẩm theo mẫu của khách
@@ -341,6 +343,7 @@ stateDiagram-v2
 - **BR-19:** **Một loại sản phẩm** *(Đã chốt 2026-11-04)*: mọi sản phẩm là `CUSTOMIZABLE`. **Quy cách chỉ là khuôn để in**: không tồn, không giá bán (chỉ có giá chuẩn nội bộ làm giá tham chiếu — BR-06, *✅ Chốt lại 2026-11-26*), không báo giá / đặt trực tiếp. Tồn, nhập, xuất, báo giá và đặt **chỉ qua SKU riêng**.
 - **BR-20:** **SKU riêng** *(Đã chốt 2026-11-04; cập nhật 2026-11-05)*: sinh tự động khi bản thiết kế được duyệt ở [12](../../ecommerce/12-product-design/README.md); gắn **đúng một khách** và **đúng một design snapshot**, không đổi được. Chỉ khách sở hữu thấy; chỉ báo giá / đơn / Đơn sản xuất của khách sở hữu được dùng SKU này. Mỗi lần một bản thiết kế được duyệt (kể cả bản sửa) sinh một SKU mới; nhiều SKU riêng được phép có cùng giá trị trục trong một sản phẩm.
 - **BR-21:** **Cấu hình in** *(✅ Đã chốt 2026-11-05)*: do **Quản lý kinh doanh** khai báo theo từng quy cách (khuôn 2D, vùng in, lề an toàn, lề tràn, model 3D, ràng buộc file — §4.10). Quy cách chưa có khuôn 2D + vùng in thì khách không thiết kế được; sửa cấu hình in không làm đổi snapshot / SKU riêng đã sinh. Kỹ thuật in là phạm vi sau.
+- **BR-22:** **Quyền ghi danh mục, thương hiệu, thuộc tính và nội dung sàn** *(✅ Đã chốt 2026-11-29)*. Tạo / sửa danh mục, thương hiệu (kể cả chuyển cha) và **slug / SEO** ([13](../../ecommerce/13-catalog/README.md) BR-18) chỉ **Quản lý kinh doanh / System Admin** làm, bằng quyền ghi riêng — **không** đi theo quyền tạo / sửa sản phẩm. Từ điển thuộc tính vốn đã có quyền riêng của Quản lý kinh doanh / System Admin, giữ như cũ. Khi tách quyền, mọi vai trò làm được các việc này trước khi tách (kể cả vai trò tự tạo) **giữ** quyền mới, **trừ Sale**. Sale vẫn tạo, sửa, gửi duyệt sản phẩm nháp và đọc các danh mục dùng chung để chọn giá trị; bốn mắt khi duyệt sản phẩm giữ nguyên (BR-12).
 
 ### Edge case cần lưu ý
 

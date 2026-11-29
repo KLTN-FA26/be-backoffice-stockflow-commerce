@@ -278,7 +278,7 @@ class InventoryServiceImplAvailabilityTest {
             StockPackage newer = InventoryFixtures.availableReceived("CUP-12OZ", "HCM-A01-1-A", "L2", 10,
                     NOW.minusSeconds(60));
             StockPackage older = InventoryFixtures.availableReceived("CUP-12OZ", "HCM-A02-1-A", "L1", 10,
-                    NOW.minusSeconds(3600));
+                    NOW.minus(java.time.Duration.ofDays(2)));
             when(repository.findAvailableBySku(CUP)).thenReturn(List.of(newer, older));
 
             assertThat(service.availabilityOf(CUP)).extracting(StockAvailability::lotNumber).containsExactly("L1", "L2");

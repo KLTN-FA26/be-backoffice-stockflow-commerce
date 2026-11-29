@@ -77,8 +77,7 @@ class InstallmentController {
             + "not a status: status=OVERDUE is refused with 400 INSTALLMENT_OVERDUE_IS_A_FLAG) and whether they are "
             + "owing: owing=true keeps what is due and still owed - the milestone came and it is DUE or PARTIALLY_PAID, "
             + "fee items and overdue ones included; owing=false or absent filters nothing; responsibleToMe=true keeps "
-            + "the customers the caller owns or covers today (none for a caller who answers for no customer, a manager "
-            + "included)")
+            + "the customers the caller owns or covers today (none for a caller who owns or covers none)")
     @RequiresPermission(resource = PaymentResources.INSTALLMENTS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<InstallmentResponse>> list(
             @RequestParam(required = false) UUID customerId,

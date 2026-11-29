@@ -15,6 +15,7 @@ import com.stockflow.inventory.api.DamagedWriteOff;
 import com.stockflow.inventory.api.DamagedWriteOffs;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.DeliveryBatch;
+import com.stockflow.order.internal.domain.DeliveryBatchRecords;
 import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderLine;
@@ -127,6 +128,7 @@ public class ProductionOrderService {
     private final com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords;
     private final WarehouseCapacityService capacity;
     private final DamagedWriteOffs damagedWriteOffs;
+    private final com.stockflow.order.internal.domain.ProductionScheduleQuery schedule;
 
     ProductionOrderService(ProductionOrderRepository productionOrders, ProductionOrderReceiptRepository receipts,
                            ProductionOrderSearch search, OrderRepository orders, SalesContractRepository contracts,
@@ -134,7 +136,9 @@ public class ProductionOrderService {
                            WarehouseDirectory warehouses, CustomerSkus customerSkus, DesignService designs,
                            ProductionOrderDispatch dispatch, Clock clock, PlatformTransactionManager transactions,
                            com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords,
-                           WarehouseCapacityService capacity, DamagedWriteOffs damagedWriteOffs) {
+                           WarehouseCapacityService capacity, DamagedWriteOffs damagedWriteOffs,
+                           com.stockflow.order.internal.domain.ProductionScheduleQuery schedule) {
+        this.schedule = schedule;
         this.capacity = capacity;
         this.damagedWriteOffs = damagedWriteOffs;
         this.batchRecords = batchRecords;
@@ -537,11 +541,18 @@ public class ProductionOrderService {
         return new Detail(production, productionOrders.history(id));
     }
 
+    /**
+     * The production orders, filtered; a warehouse-bound caller sees those received at their warehouses. With
+     * {@code alertsOnly}, only those carrying an open delay flag of their own, or open with a DELIVERY_LATE on their
+     * batch - the production schedule's rule - so the list can stand in for the schedule's tab of open production
+     * orders, paged by the database.
+     */
     @Transactional(readOnly = true)
     public PageResponse<ProductionOrder> list(UUID receivingWarehouseId, ProductionOrderStatus status, UUID producerId,
-                                              UUID salesOrderId, int page, int size, String sort) {
+                                              UUID salesOrderId, boolean alertsOnly, int page, int size, String sort) {
         return Pages.toResponse(search.search(receivingWarehouseId, status, producerId, salesOrderId,
                 WarehouseScope.restriction().map(AssignedWarehouses::ids).orElse(null),
+                alertsOnly ? schedule.productionOrdersWithOpenAlerts() : null,
                 Pages.of(page, size, SORT.parse(sort))));
     }
 
@@ -576,6 +587,29 @@ public class ProductionOrderService {
      */
     private Map<Integer, Map<UUID, Integer>> lackingPerBatch(Order order, List<DeliveryBatch> schedule,
                                                              UUID excluding) {
+        Map<Integer, Map<UUID, Integer>> lacking = new LinkedHashMap<>();
+        breakdown(order, schedule, excluding).perSeq().forEach((seq, lines) -> {
+            Map<UUID, Integer> cartons = lacking.computeIfAbsent(seq, key -> new LinkedHashMap<>());
+            lines.forEach((lineId, line) -> cartons.put(lineId, line.lacking()));
+        });
+        return lacking;
+    }
+
+    /**
+     * How one line of a delivery batch's shortage is counted (17 §4.3 step 6), in cartons: what the batch needs, what is
+     * held for it at the shipping warehouse, what open production orders bring that counts for it - their own batch's
+     * cartons plus what earlier batches did not need, never more than the batch still lacks once held stock counts - and
+     * what is left, so {@code lacking == needed - held - arriving}, never below zero.
+     */
+    public record LineShortage(int needed, int held, int arriving, int lacking) {
+    }
+
+    /** The coverage's batches with each line's {@link LineShortage}, by batch number, and the coverage itself. */
+    private record Breakdown(Map<Integer, Map<UUID, LineShortage>> perSeq,
+                             ShippingWarehouseService.Coverage coverage) {
+    }
+
+    private Breakdown breakdown(Order order, List<DeliveryBatch> schedule, UUID excluding) {
         Map<UUID, Integer> seqOf = new HashMap<>();
         schedule.forEach(b -> seqOf.put(b.id(), b.seq()));
         Map<Integer, Map<UUID, Integer>> coming = new HashMap<>();
@@ -589,19 +623,33 @@ public class ProductionOrderService {
                     Integer::sum));
         }
         ShippingWarehouseService.Coverage coverage = shippingWarehouses.coverage(order.id().value());
+        return new Breakdown(count(coverage.batches(), coming), coverage);
+    }
+
+    /**
+     * The pure count of {@link #breakdown}: walking the batches in order, a line's arriving cartons are its own batch's
+     * plus what earlier batches did not need; each batch takes what it still lacks once held stock counts, and the rest
+     * goes on.
+     *
+     * @param coming per batch number, per order line, the cartons open production orders of that batch still bring
+     */
+    static Map<Integer, Map<UUID, LineShortage>> count(List<ShippingWarehouseService.BatchCoverage> batches,
+                                                       Map<Integer, Map<UUID, Integer>> coming) {
         Map<UUID, Integer> carried = new HashMap<>();
-        Map<Integer, Map<UUID, Integer>> lacking = new LinkedHashMap<>();
-        for (ShippingWarehouseService.BatchCoverage covered : coverage.batches().stream()
+        Map<Integer, Map<UUID, LineShortage>> perSeq = new LinkedHashMap<>();
+        for (ShippingWarehouseService.BatchCoverage covered : batches.stream()
                 .sorted(Comparator.comparingInt(ShippingWarehouseService.BatchCoverage::seq)).toList()) {
             Map<UUID, Integer> here = coming.getOrDefault(covered.seq(), Map.of());
-            Map<UUID, Integer> lines = lacking.computeIfAbsent(covered.seq(), seq -> new LinkedHashMap<>());
+            Map<UUID, LineShortage> lines = perSeq.computeIfAbsent(covered.seq(), seq -> new LinkedHashMap<>());
             for (ShippingWarehouseService.LineCoverage line : covered.lines()) {
                 int arriving = carried.getOrDefault(line.lineId(), 0) + here.getOrDefault(line.lineId(), 0);
                 carried.put(line.lineId(), Math.max(0, arriving - line.shortCartons()));
-                lines.merge(line.lineId(), Math.max(0, line.shortCartons() - arriving), Integer::sum);
+                // One entry per order line: uk_delivery_batch_line.
+                lines.put(line.lineId(), new LineShortage(line.cartons(), line.heldCartons(),
+                        Math.min(arriving, line.shortCartons()), Math.max(0, line.shortCartons() - arriving)));
             }
         }
-        return lacking;
+        return perSeq;
     }
 
     private Map<UUID, Integer> lacking(Locked locked) {
@@ -711,8 +759,14 @@ public class ProductionOrderService {
         return shortage == null ? new LinkedHashMap<>() : shortage.lackingByBatch();
     }
 
-    /** An order of a contract, its live schedule, and per batch (by id) the cartons each line still lacks. */
-    public record Shortage(Order order, List<DeliveryBatch> schedule, Map<UUID, Map<UUID, Integer>> lackingByBatch) {
+    /**
+     * An order of a contract, its live schedule, and per batch (by id) the cartons each line still lacks; with how each
+     * line's shortage was counted ({@code linesByBatch}) and each batch's window in force (17 BR-28), the one the
+     * production schedule shows and filters on.
+     */
+    public record Shortage(Order order, List<DeliveryBatch> schedule, Map<UUID, Map<UUID, Integer>> lackingByBatch,
+                           Map<UUID, Map<UUID, LineShortage>> linesByBatch,
+                           Map<UUID, DeliveryBatchRecords.Window> windows) {
     }
 
     /**
@@ -726,12 +780,24 @@ public class ProductionOrderService {
         if (order == null || contract == null || !order.paidByContract()) {
             return null;
         }
-        Map<Integer, Map<UUID, Integer>> perSeq = lackingPerBatch(order, contract.schedule(), null);
+        Breakdown breakdown = breakdown(order, contract.schedule(), null);
+        Map<Integer, ShippingWarehouseService.BatchCoverage> coverageOf = new HashMap<>();
+        breakdown.coverage().batches().forEach(covered -> coverageOf.put(covered.seq(), covered));
         Map<UUID, Map<UUID, Integer>> lacking = new LinkedHashMap<>();
+        Map<UUID, Map<UUID, LineShortage>> lines = new LinkedHashMap<>();
+        Map<UUID, DeliveryBatchRecords.Window> windows = new HashMap<>();
         for (DeliveryBatch batch : contract.schedule().stream().sorted(Comparator.comparingInt(DeliveryBatch::seq))
                 .toList()) {
-            lacking.put(batch.id(), perSeq.getOrDefault(batch.seq(), new LinkedHashMap<>()));
+            Map<UUID, LineShortage> counted = breakdown.perSeq().getOrDefault(batch.seq(), new LinkedHashMap<>());
+            Map<UUID, Integer> cartons = new LinkedHashMap<>();
+            counted.forEach((lineId, line) -> cartons.put(lineId, line.lacking()));
+            lacking.put(batch.id(), cartons);
+            lines.put(batch.id(), counted);
+            ShippingWarehouseService.BatchCoverage covered = coverageOf.get(batch.seq());
+            // The coverage read each window in force already; a batch it does not list keeps the signed one.
+            windows.put(batch.id(), covered == null ? new DeliveryBatchRecords.Window(batch.windowStart(),
+                    batch.windowEnd()) : new DeliveryBatchRecords.Window(covered.windowStart(), covered.windowEnd()));
         }
-        return new Shortage(order, contract.schedule(), lacking);
+        return new Shortage(order, contract.schedule(), lacking, lines, windows);
     }
 }

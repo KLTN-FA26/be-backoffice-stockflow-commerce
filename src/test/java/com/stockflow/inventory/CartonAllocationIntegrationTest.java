@@ -149,6 +149,23 @@ class CartonAllocationIntegrationTest {
     }
 
     @Test
+    @DisplayName("one receipt day: after the first carton the next is the nearest on the demo map, not the next by "
+            + "code (decided 2026-11-29)")
+    void sameDayNearestOnTheMap() {
+        // Demo HCM shelves face south: A01-1-A stands at (7.5, 6.2), A01-1-B at (12.5, 6.2), A02-1-A at (7.5, 10.2).
+        // By code A01-1-B follows A01-1-A; on the map A02-1-A is nearer to it (4 m against 5 m).
+        Instant day = Instant.parse("2026-01-03T02:00:00Z");
+        String start = tx.execute(s -> CartonRows.stock(jdbc, sku, "HCM-A01-1-A", 1, FACTOR, null, day)).getFirst().lpn();
+        String byCode = tx.execute(s -> CartonRows.stock(jdbc, sku, "HCM-A01-1-B", 1, FACTOR, null, day)).getFirst()
+                .lpn();
+        String nearest = tx.execute(s -> CartonRows.stock(jdbc, sku, "HCM-A02-1-A", 1, FACTOR, null,
+                day.plusSeconds(3600))).getFirst().lpn();
+
+        assertThat(release(reserved(20))).extracting(HoldView::lpn).containsExactlyInAnyOrder(start, nearest)
+                .doesNotContain(byCode);
+    }
+
+    @Test
     @DisplayName("k < N: two pickable cartons for a three-carton line refuse the release whole, holding nothing")
     void shortCartonsRefuseTheRelease() {
         carton(2);

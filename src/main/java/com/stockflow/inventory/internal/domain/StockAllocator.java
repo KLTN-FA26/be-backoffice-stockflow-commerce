@@ -1,9 +1,15 @@
 package com.stockflow.inventory.internal.domain;
 
 
+import com.stockflow.common.domain.BusinessCalendar;
+
+import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -26,7 +32,8 @@ import java.util.Objects;
  *
  * <p><b>FIFO, k &lt; N.</b> Cartons go received first, first out, for every SKU (kltn-docs 01 BR-17, 07 BR-03.3): cups
  * and packaging have no expiry, so there is no earliest-expiry order to prefer and no expired carton to skip, and the
- * removal order is not configurable (team plan 5-1). When the warehouse has only k of the N cartons, the plan lists
+ * removal order is not configurable (team plan 5-1). FIFO is by receipt day; among one day's cartons the nearest
+ * to the walk goes first (decided 2026-11-29). When the warehouse has only k of the N cartons, the plan lists
  * those k and reports the rest short ({@link Plan#shortCartons}); it holds nothing itself. No caller holds k &lt; N
  * yet: a release and a reallocation both refuse or drop a short plan until the order can wait for the rest
  * ({@code AWAITING_STOCK}, team plan 4A-6, which sends the shortfall to a Production Order, 07 BR-03.4).</p>
@@ -79,15 +86,34 @@ public final class StockAllocator {
     }
 
     /**
-     * The removal order, as a comparator: FIFO by receipt time. A carton with no receipt time (stock that predates
-     * timed receipts; ADR-0011 keeps the date unknown rather than invent one) sorts after every timed one. The final
+     * The removal order, as a comparator: FIFO by receipt <b>day</b> in the business's zone (decided 2026-11-29: the
+     * cartons of one day are the same goods, and which of them goes is the walk's choice, see
+     * {@link #plan(String, List, int, int, Map, Point)}). A carton with no receipt time (stock that predates timed
+     * receipts; ADR-0011 keeps the date unknown rather than invent one) sorts after every timed one. The final
      * tie-breaks on location code and id make the plan deterministic: without them, two runs over the same data could
      * produce different orders, and a test asserting on the plan would be flaky.
      */
     public static Comparator<Candidate> comparator() {
-        return Comparator.comparing(Candidate::receivedAt, Comparator.nullsLast(Comparator.<Instant>naturalOrder()))
+        return Comparator.comparing(StockAllocator::dayOf, Comparator.nullsLast(Comparator.<LocalDate>naturalOrder()))
                 .thenComparing(c -> c.location().code())
                 .thenComparing(c -> c.stockPackageId().value());
+    }
+
+    private static LocalDate dayOf(Candidate candidate) {
+        return candidate.receivedAt() == null ? null : LocalDate.ofInstant(candidate.receivedAt(), BusinessCalendar.ZONE);
+    }
+
+    /** Where a person stands on the warehouse map to reach a location, in metres. */
+    public record Point(BigDecimal x, BigDecimal y) {
+        public Point {
+            Objects.requireNonNull(x, "x");
+            Objects.requireNonNull(y, "y");
+        }
+
+        /** |dx| + |dy|: the putaway route's measure, so a picker and a clerk are walked alike. */
+        public BigDecimal distanceTo(Point other) {
+            return x.subtract(other.x).abs().add(y.subtract(other.y).abs());
+        }
     }
 
     /** Whether {@code candidate} is a sellable carton of {@code unitsPerCarton}: the only stock a hold of that count takes. */
@@ -96,20 +122,58 @@ public final class StockAllocator {
     }
 
     /**
-     * {@code cartons} whole cartons of {@code unitsPerCarton}, FIFO. Never throws for a shortage: a plan of k &lt; N
-     * cartons says so in {@link Plan#shortCartons}.
+     * {@code cartons} whole cartons of {@code unitsPerCarton}, FIFO by day, with no map: within a day by location code.
+     * Never throws for a shortage: a plan of k &lt; N cartons says so in {@link Plan#shortCartons}.
      */
     public static Plan plan(String sku, List<Candidate> candidates, int cartons, int unitsPerCarton) {
+        return plan(sku, candidates, cartons, unitsPerCarton, Map.of(), null);
+    }
+
+    /**
+     * {@code cartons} whole cartons of {@code unitsPerCarton}: the oldest receipt day first, always; within a day the
+     * carton nearest where the picker will be - {@code from} for the first, then each carton chosen - so a task's
+     * cartons lie close together (decided 2026-11-29). A carton the map cannot place comes after the day's placed
+     * ones; with no {@code from}, the order is {@link #comparator()}'s. Never throws for a shortage.
+     *
+     * @param points the stand point of each location code; an absent code cannot be placed
+     * @param from   where the walk starts; null when unknown
+     */
+    public static Plan plan(String sku, List<Candidate> candidates, int cartons, int unitsPerCarton,
+                            Map<String, Point> points, Point from) {
         if (cartons < 1 || unitsPerCarton < 1) {
             throw new IllegalArgumentException("A plan is for at least one carton of at least one unit, not %d of %d"
                     .formatted(cartons, unitsPerCarton));
         }
-        List<AllocationLine> lines = candidates.stream()
+        List<Candidate> pool = new ArrayList<>(candidates.stream()
                 .filter(c -> isCartonOf(c, unitsPerCarton))
                 .sorted(comparator())
-                .limit(cartons)
-                .map(AllocationLine::new)
-                .toList();
+                .toList());
+        List<AllocationLine> lines = new ArrayList<>();
+        Point here = from;
+        while (lines.size() < cartons && !pool.isEmpty()) {
+            Candidate next = pool.get(0);
+            if (here != null) {
+                LocalDate day = dayOf(next);
+                BigDecimal best = null;
+                // pool is in comparator order, so only a strictly nearer carton of the same day moves the choice.
+                for (Candidate candidate : pool) {
+                    if (!Objects.equals(dayOf(candidate), day)) {
+                        break;
+                    }
+                    Point at = points.get(candidate.location().code());
+                    if (at != null && (best == null || at.distanceTo(here).compareTo(best) < 0)) {
+                        best = at.distanceTo(here);
+                        next = candidate;
+                    }
+                }
+            }
+            pool.remove(next);
+            lines.add(new AllocationLine(next));
+            Point at = points.get(next.location().code());
+            if (at != null) {
+                here = at;
+            }
+        }
         return new Plan(sku, cartons, unitsPerCarton, lines);
     }
 

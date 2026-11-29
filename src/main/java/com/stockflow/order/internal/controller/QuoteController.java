@@ -146,7 +146,7 @@ class QuoteController {
 
     /**
      * QUYET-DINH B4: the customers the caller owns or covers today - not whoever owned one when a quote was drawn up -
-     * when {@code responsibleToMe}; null (no filter) otherwise. A manager answers for none in particular: empty.
+     * when {@code responsibleToMe}; null (no filter) otherwise. A caller who owns or covers none: empty.
      */
     private Set<UUID> responsibleCustomers(CurrentUser user, boolean responsibleToMe) {
         return responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null;

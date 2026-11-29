@@ -3,6 +3,8 @@
 > ✅ Đã chốt 2026-11-06: hệ thống **tự phát hành hoá đơn VAT điện tử** cho khách bằng cách **tích hợp API của nhà cung cấp hoá đơn điện tử** — thay quyết định ngày 2026-11-05 "hoá đơn điện tử xuất ở phần mềm hoá đơn ngoài hệ thống, hệ thống chỉ cung cấp số liệu" ([open-questions G6](../../open-questions/README.md)). Hoá đơn gom **theo lần giao thành công** (mỗi shipment `Delivered` một hoá đơn), không theo đợt thanh toán. **Kế toán bấm phát hành**; hệ thống không tự phát hành khi giao xong.
 >
 > **Nhà cung cấp dịch vụ hoá đơn điện tử** nằm **ngoài hệ thống**: ký số hoá đơn, nộp cơ quan thuế, cấp số hoá đơn. Hệ thống gọi API của nhà cung cấp và lưu kết quả.
+>
+> ✅ Chốt lại 2026-11-29 (thay ghi chú "backend chưa cấp quyền `einvoices` cho Sales Staff — hiện chỉ Sales Manager xem được" của 2026-11-14): **Nhân viên Sale xem hoá đơn của khách mình phụ trách, đang lo thay, hoặc khách chưa có người phụ trách** — danh sách, chi tiết, tải XML / PDF, gửi thẻ hoá đơn; không xem nhật ký gọi nhà cung cấp, không phát hành / điều chỉnh / thay thế (BR-13). **Kế toán chỉ đọc thông tin pháp lý** của khách: thiếu hay sai thì nhờ Sale bổ sung trên hồ sơ, rồi làm mới thông tin bên mua trên nháp ([18](../18-customer-information/README.md) BR-28). **Gửi lại email hoá đơn** có quyền riêng, Kế toán vẫn giữ (BR-14).
 
 ## 1. Mục đích (Purpose)
 
@@ -23,7 +25,7 @@ Hoá đơn **không quyết định thanh toán**: các đợt thanh toán, côn
 |-------|---------|
 | **Kế toán (Accountant)** | Xem hoá đơn nháp, **phát hành** (hoặc phát hành lại khi lỗi), **tra lại** kết quả khi nhà cung cấp chưa xác nhận được; lập **hoá đơn điều chỉnh / thay thế**; xem lịch sử gửi email của nhà cung cấp và lượt phát hành còn lại |
 | **Quản trị hệ thống (System Admin)** | Cấu hình **kết nối nhà cung cấp hoá đơn điện tử**: môi trường (thử nghiệm / production), thông tin xác thực (client id, client secret — không hiển thị lại sau khi lưu), tài khoản nhà cung cấp, **mẫu số** và **ký hiệu hoá đơn**, ngưỡng cảnh báo lượt phát hành |
-| **Nhân viên Sale (Sales Staff)** | Xem hoá đơn của đơn mình phụ trách (⚠️ backend chưa cấp quyền `einvoices` cho Sales Staff — hiện chỉ **Sales Manager** xem được *(✅ Cập nhật 2026-11-14 — đồng bộ code backend, WF-05)*); gửi **thẻ hoá đơn** cho khách qua [chat](../16-sales-chat/README.md); bổ sung mã số thuế / email nhận hoá đơn của khách khi hoá đơn bị chặn vì thiếu ([18](../18-customer-information/README.md)) |
+| **Nhân viên Sale (Sales Staff)** | Xem hoá đơn của **khách mình phụ trách, đang lo thay, hoặc khách chưa có người phụ trách** — danh sách, chi tiết, file XML / PDF (BR-13) *(✅ Chốt lại 2026-11-29 — thay ghi chú "backend chưa cấp quyền `einvoices` cho Sales Staff — hiện chỉ **Sales Manager** xem được" của 2026-11-14)*; không xem nhật ký gọi nhà cung cấp; gửi **thẻ hoá đơn** cho khách qua [chat](../16-sales-chat/README.md); bổ sung mã số thuế / email nhận hoá đơn của khách khi hoá đơn bị chặn vì thiếu ([18](../18-customer-information/README.md)) |
 | **Khách hàng sỉ** | Xem và tải **XML / PDF** các hoá đơn đã phát hành trên trang đơn ở cổng ([17](../17-order-management/README.md) §5.2); nhận thông báo hoá đơn đã phát hành; nhận thẻ hoá đơn trong chat |
 | **Hệ thống** | Tạo hoá đơn nháp khi shipment `Delivered`; huỷ nháp khi kết quả giao bị sửa trước khi phát hành; gọi nhà cung cấp khi Kế toán phát hành; **hỏi lại kết quả** theo mã theo dõi; lưu số hoá đơn, ký hiệu, file XML / PDF; kiểm lượt phát hành còn lại; nhắc Kế toán nháp tồn đọng |
 | **Nhà cung cấp hoá đơn điện tử (ngoài hệ thống)** | Nhận dữ liệu hoá đơn, **ký số**, nộp cơ quan thuế, cấp số hoá đơn, trả kết quả và file; tự thử lại khi lỗi hạ tầng. Không gửi kết quả về qua webhook — hệ thống phải tự hỏi lại |
@@ -37,7 +39,7 @@ Hoá đơn **không quyết định thanh toán**: các đợt thanh toán, côn
 | Trường | Mô tả | Bắt buộc |
 |--------|-------|----------|
 | **Shipment `Delivered`** | Từ [09](../../warehouse/09-shipping/README.md): mã shipment (thuộc đúng một đơn — [08](../../warehouse/08-packing/README.md) BR-03), các thùng LPN đã giao theo dòng đơn, **ngày giao thành công** (thời điểm hãng báo giao thành công — từ webhook, hoặc Quản lý kho ghi theo hãng báo lại) | Có |
-| **Dòng đơn & dòng phí** | Từ [14](../14-cart-and-order/README.md): SKU, tên hàng, số cái / thùng, **đơn giá / cái**, **thuế suất VAT** đã chốt của dòng (thuế suất của hợp đồng — dùng để đối chiếu); dòng phí khuôn / bản in, dòng phí vận chuyển (nếu có) kèm thuế suất | Có |
+| **Dòng đơn & dòng phí** | Từ [14](../14-cart-and-order/README.md): SKU, tên hàng, số cái / thùng, **đơn giá / cái**, **thuế suất VAT** đã chốt của dòng (thuế suất của hợp đồng — dùng để đối chiếu); dòng phí khuôn / bản in, dòng phí vận chuyển (nếu có) kèm thuế suất; *(✅ 2026-11-29)* **phụ phí vận chuyển** của các phụ lục đổi địa chỉ giao ([17](../17-order-management/README.md) BR-34): số tiền chưa thuế và thuế suất ghi trên phụ lục | Có |
 | **Thông tin bên mua** | Từ hồ sơ khách ([18](../18-customer-information/README.md)), chụp lại lúc tạo nháp: tên công ty, **mã số thuế**, địa chỉ trên hoá đơn, **email nhận hoá đơn** | Có (mã số thuế, email: bắt buộc trước khi phát hành — BR-06) |
 | **Cấu hình kết nối nhà cung cấp hoá đơn điện tử** | Môi trường, thông tin xác thực, tài khoản nhà cung cấp, mẫu số, ký hiệu hoá đơn | Có (cấu hình) |
 | Yêu cầu điều chỉnh / thay thế | Hoá đơn gốc, loại (điều chỉnh tăng / giảm / thông tin, thay thế), các dòng và số tiền chênh lệch (điều chỉnh) hoặc toàn bộ nội dung mới (thay thế), lý do | Khi điều chỉnh / thay thế |
@@ -47,7 +49,7 @@ Hoá đơn **không quyết định thanh toán**: các đợt thanh toán, côn
 
 | Kết quả | Dùng bởi |
 |---------|----------|
-| **Hoá đơn** (mã hoá đơn nội bộ, loại, trạng thái, shipment & đơn tham chiếu, bên mua, các dòng, thuế suất, tiền thuế, tổng chưa thuế, tổng tiền thuế, tổng có thuế, ngày lập; khi đã phát hành: số hoá đơn, ký hiệu, mẫu số, file XML / PDF) | Kế toán, Sale, khách |
+| **Hoá đơn** (mã hoá đơn nội bộ, loại, trạng thái, shipment & đơn tham chiếu, bên mua, các dòng, thuế suất, tiền thuế, tổng chưa thuế, tổng tiền thuế, tổng có thuế, ngày lập; khi đã phát hành: số hoá đơn, ký hiệu, mẫu số, file XML / PDF) | Kế toán, Quản lý kinh doanh (mọi khách); Sale (khách mình phụ trách / đang lo thay / chưa có người phụ trách — BR-13); khách |
 | **Danh sách hoá đơn của đơn** (gốc, điều chỉnh, thay thế) | Trang đơn ở cổng khách ([17](../17-order-management/README.md)), [15](../15-payment/README.md) (tham chiếu khi xem công nợ) |
 | **Thẻ hoá đơn** (số, ký hiệu, ngày, tổng có thuế, link tải XML / PDF) | [16 Sales Chat](../16-sales-chat/README.md) |
 | **Thông báo**: hoá đơn nháp chờ phát hành, phát hành lỗi / chưa xác nhận, sắp hết lượt (cho Kế toán); hoá đơn đã phát hành (cho khách) | Hộp thông báo ([00 §6](../../00-system-overview/README.md)) |
@@ -73,6 +75,7 @@ Hoá đơn **không quyết định thanh toán**: các đợt thanh toán, côn
    - **bên mua**: chụp từ hồ sơ khách ([18](../18-customer-information/README.md)) — tên công ty, mã số thuế, địa chỉ trên hoá đơn, email nhận hoá đơn;
    - **dòng hàng**: gom các thùng của shipment theo dòng đơn — tên hàng (tên SKU), đơn vị tính **cái**, số lượng = số thùng × số cái / thùng, đơn giá / cái của dòng đơn và **thuế suất có hiệu lực tại ngày lập hoá đơn**; thuế suất này khác thuế suất đã chốt của dòng đơn ([14](../14-cart-and-order/README.md) BR-21) thì hoá đơn nháp gắn cờ `TAX_RATE_DIFFERS_FROM_CONTRACT` để Kế toán xem; tiền thuế = thành tiền dòng × thuế suất, làm tròn tới đồng; ghi chú số thùng;
    - **dòng phí** khuôn / bản in và phí vận chuyển của đơn (nếu có): đưa vào **hoá đơn gốc đầu tiên** của đơn;
+   - *(✅ 2026-11-29)* **phụ phí vận chuyển** của phụ lục đổi địa chỉ giao (nếu có): một **dòng phí** "Phụ phí vận chuyển do đổi địa điểm giao hàng", thuế như dòng phí vận chuyển, cũng trên **hoá đơn gốc đầu tiên** của đơn (BR-15);
    - **ngày lập** = ngày giao thành công của shipment, theo **thời điểm hãng báo giao thành công** (không phải thời điểm hệ thống nhận sự kiện).
 
    > ✅ Đã chốt 2026-11-06: thời điểm chuyển giao hàng — và là **ngày lập hoá đơn** — là khi **hãng vận chuyển báo giao thành công cho khách**: lấy thời điểm hãng báo trong sự kiện webhook; hãng không có webhook thì lấy ngày giao do Quản lý kho ghi theo thông tin hãng báo lại ([09](../../warehouse/09-shipping/README.md) §4.3, §4.5). Webhook về trễ không làm đổi ngày lập. Xem [open-questions G8](../../open-questions/README.md).
@@ -87,7 +90,7 @@ Hoá đơn **không quyết định thanh toán**: các đợt thanh toán, côn
 ### 4.2. Phát hành qua nhà cung cấp hoá đơn điện tử
 
 4. Kế toán mở nháp, kiểm tra, bấm **Phát hành**. Hệ thống kiểm trước khi gọi nhà cung cấp:
-   - bên mua có **mã số thuế** và **email nhận hoá đơn** (BR-06) — thiếu thì chặn, báo Sale bổ sung ở [18](../18-customer-information/README.md), Kế toán **làm mới thông tin bên mua** trên nháp rồi phát hành;
+   - bên mua có **mã số thuế** và **email nhận hoá đơn** (BR-06) — thiếu thì chặn, báo Sale bổ sung ở [18](../18-customer-information/README.md), Kế toán **làm mới thông tin bên mua** trên nháp rồi phát hành — Kế toán chỉ đọc hồ sơ pháp lý, không tự sửa ([18](../18-customer-information/README.md) BR-28, *✅ 2026-11-29*);
    - còn **lượt phát hành** ở nhà cung cấp (BR-09);
    - cấu hình kết nối nhà cung cấp hoá đơn điện tử đầy đủ.
 5. Hệ thống gửi hoá đơn sang nhà cung cấp (tạo và phát hành, không qua bước nháp ở nhà cung cấp), dùng **mã hoá đơn nội bộ** làm mã tham chiếu (BR-04) → nhận **mã theo dõi** → hoá đơn `Submitting`.
@@ -108,7 +111,7 @@ Hoá đơn **không quyết định thanh toán**: các đợt thanh toán, côn
 9. Hoá đơn `Issued` → hệ thống:
    - hiển thị trên **trang đơn** ở cổng khách: số, ký hiệu, ngày lập, tổng có thuế, tải **XML** và **PDF** ([17](../17-order-management/README.md) §5.2);
    - gửi **thông báo "hoá đơn đã phát hành"** vào hộp thông báo của tài khoản khách;
-   - cho Sale gửi **thẻ hoá đơn** vào hội thoại của đơn ([16](../16-sales-chat/README.md)).
+   - cho Sale gửi **thẻ hoá đơn** vào hội thoại của đơn ([16](../16-sales-chat/README.md)) — Sale phụ trách / đang lo thay khách, hoặc bất kỳ Sale khi khách chưa có người phụ trách (BR-13, *✅ 2026-11-29*).
 10. **Email hoá đơn** cho khách: email nhận hoá đơn được gửi kèm dữ liệu sang nhà cung cấp; Kế toán xem **lịch sử gửi email** (đã gửi / lỗi) do nhà cung cấp trả về.
 
     > ⚠️ Giả định: **Nhà cung cấp hoá đơn điện tử gửi email hoá đơn** tới email nhận hoá đơn của bên mua sau khi phát hành; hệ thống không tự gửi email. Tài liệu API của nhà cung cấp chưa nói rõ khi nào email được gửi. Xem [open-questions G11](../../open-questions/README.md).
@@ -205,11 +208,22 @@ stateDiagram-v2
 
   > ⚠️ Giả định: phí huỷ là tiền bồi thường / phạt vi phạm hợp đồng, thuộc diện **không phải kê khai, tính nộp thuế (KKKNT)**, nên không lập hoá đơn GTGT. Xem [open-questions G10](../../open-questions/README.md).
 
+- **BR-13:** **Ai xem hoá đơn** *(✅ Đã chốt 2026-11-29)*. **Nhân viên Sale** chỉ xem hoá đơn của khách **mình phụ trách**, **đang lo thay** trong lịch người thay ([18](../18-customer-information/README.md) §4.5), hoặc khách **chưa có người phụ trách** (cùng quy tắc với báo giá) — ở mọi lối: danh sách, chi tiết, tải file, thẻ hoá đơn trong chat, bảng kê; không xem **nhật ký gọi nhà cung cấp**, không phát hành, điều chỉnh, thay thế, huỷ nháp. Kế toán và Quản lý kinh doanh xem hoá đơn của mọi khách; nhật ký gọi nhà cung cấp chỉ Kế toán (và System Admin) xem. Khách được chuyển cho Sale khác thì Sale cũ thôi xem hoá đơn của khách đó.
+- **BR-14:** **Gửi lại email hoá đơn là quyền riêng** *(✅ Đã chốt 2026-11-29)*. Gửi lại email hoá đơn đã phát hành không đi theo quyền sửa thông tin pháp lý của khách; quyền này cấp cho các vai trò gửi lại được trước khi tách quyền, gồm **Kế toán** — nên thu quyền sửa thông tin pháp lý của Kế toán ([18](../18-customer-information/README.md) BR-28) không làm mất nút gửi lại. Thông báo **"hoá đơn chưa gửi được email"** gửi cho người giữ quyền gửi lại; thông báo **"thiếu thông tin bên mua"** vẫn gửi cho người sửa được thông tin pháp lý (Sale).
+- **BR-15:** **Phụ phí vận chuyển khi đổi địa chỉ sau khi ký** ([15](../15-payment/README.md) BR-24, [17](../17-order-management/README.md) BR-34) *(✅ Đã chốt 2026-11-29 — thay "như phí huỷ")*: là tiền **dịch vụ vận chuyển**, không phải tiền bồi thường (khác BR-12), nên **chịu thuế GTGT và được xuất hoá đơn như dòng phí vận chuyển** của đơn:
+  - **thuế**: nhóm `STANDARD` như dòng phí vận chuyển (⚠️ [open-questions D31](../../open-questions/README.md)); số Sale nhập là **chưa gồm thuế**; trên hoá đơn dùng thuế suất có hiệu lực **ngày lập hoá đơn**, khác thuế suất ghi trên phụ lục thì gắn cờ `TAX_RATE_DIFFERS_FROM_CONTRACT`, khoản thu ở [15](../15-payment/README.md) không tính lại (như D34);
+  - **hoá đơn nào**: phụ phí nằm **trọn** (không chia theo lần giao) trên **hoá đơn gốc đầu tiên** của đơn lập sau khi phụ lục có hiệu lực — phụ lục chỉ lập được trước khi thùng đầu tiên dán nhãn, nên đó luôn là hoá đơn gốc đầu tiên của đơn, giống dòng phí khuôn / bản in. Một đơn có nhiều phụ lục có phụ phí thì một dòng phí mang tổng các phụ phí;
+  - hoá đơn đã mang phụ phí bị huỷ nháp hoặc **điều chỉnh giảm toàn bộ** (kết quả giao sửa thành thất bại — §4.4, §4.5) thì **hoá đơn gốc lập sau** của đơn mang lại phụ phí;
+  - phụ phí bằng 0 → không có dòng; đơn bị huỷ → không có hoá đơn (phần chưa trả của phụ phí được huỷ — [15](../15-payment/README.md) §4.9 bước 28).
+
+  > ⚠️ Giả định: đơn **đã hết giao** (không còn gì để giao) mà chưa hoá đơn gốc còn hiệu lực nào mang phụ phí — ví dụ mọi chuyến hoàn về — thì phụ phí nằm trên **một hoá đơn gốc riêng không gắn lần giao**, chỉ gồm khoản phí còn lại của đơn, ngày lập và thuế suất là ngày đơn hết giao (cùng cách hệ thống đưa phí khuôn / bản in và phần phí vận chuyển chưa lên hoá đơn nào khi đơn hết giao). Xem [open-questions D54](../../open-questions/README.md).
+
 ### Edge case
 
 | Tình huống | Hướng xử lý |
 |------------|-------------|
-| Khách thiếu mã số thuế hoặc email nhận hoá đơn khi phát hành | Chặn phát hành (BR-06); Sale bổ sung ở [18](../18-customer-information/README.md); Kế toán làm mới thông tin bên mua trên nháp rồi phát hành |
+| Khách thiếu mã số thuế hoặc email nhận hoá đơn khi phát hành | Chặn phát hành (BR-06); Sale bổ sung ở [18](../18-customer-information/README.md); Kế toán làm mới thông tin bên mua trên nháp rồi phát hành (Kế toán không tự sửa hồ sơ pháp lý — [18](../18-customer-information/README.md) BR-28) |
+| Sale mở hoá đơn của khách không do mình phụ trách / lo thay, khách đã có người phụ trách *(✅ 2026-11-29)* | Không xem được (BR-13); nhờ người phụ trách hoặc Kế toán |
 | Nhà cung cấp từ chối vì sai thông tin bên mua / ký hiệu | `Rejected` kèm thông điệp; mở lại thành nháp, sửa nguồn (hồ sơ khách / cấu hình), làm mới nháp, phát hành lại cùng mã (BR-04) |
 | Nhà cung cấp không phản hồi / lỗi mạng khi gửi | Giữ `Draft`; Kế toán phát hành lại — hệ thống tra theo mã trước, không gửi trùng (BR-04) |
 | Nhà cung cấp báo không nhận được giao dịch, quá thời gian lưu mã | Giữ `Submitting` kèm cờ, không tự gửi lại (BR-05); Kế toán liên hệ nhà cung cấp, tra lại hoặc gửi như giao dịch mới khi được xác nhận |
@@ -217,6 +231,8 @@ stateDiagram-v2
 | Một xe chở nhiều đơn | Mỗi shipment thuộc một đơn ([08](../../warehouse/08-packing/README.md) BR-03), mỗi shipment `Delivered` một hoá đơn |
 | Đơn giao nhiều lần (theo **lịch giao nhiều đợt** — [14](../14-cart-and-order/README.md) BR-23 — hoặc giao một phần) | Mỗi lần giao thành công (mỗi shipment) một hoá đơn; một đợt giao đi nhiều xe thì có nhiều hoá đơn; dòng phí nằm ở hoá đơn đầu tiên (⚠️ §4.1) |
 | Đóng phần còn lại ([17](../17-order-management/README.md) §4.8) | Phần không giao chưa có hoá đơn, không phải điều chỉnh |
+| Đơn có phụ lục đổi địa chỉ kèm phụ phí vận chuyển *(✅ 2026-11-29)* | Phụ phí (chưa thuế) là một dòng phí trên hoá đơn gốc đầu tiên của đơn, thuế suất nhóm `STANDARD` ngày lập hoá đơn như dòng phí vận chuyển (BR-15); không như phí huỷ (BR-12) |
+| Hoá đơn gốc đầu tiên mang phụ phí bị điều chỉnh giảm toàn bộ vì kết quả giao sửa thành thất bại | Hoá đơn gốc lập sau của đơn mang lại phụ phí (BR-15) |
 | Kết quả giao sửa từ thành công sang thất bại, hoá đơn còn `Draft` | Hệ thống tự huỷ nháp (§4.5) |
 | Kết quả giao sửa từ thành công sang thất bại, hoá đơn đã `Issued` | Hệ thống tạo nháp **điều chỉnh giảm toàn bộ**, báo Kế toán (⚠️ §4.4) |
 | Shipment giao thất bại rồi giao lại thành công | Hoá đơn tạo khi lần đầu `Delivered`; trước đó không có hoá đơn |
@@ -235,8 +251,8 @@ stateDiagram-v2
 |--------|---------|
 | [09 · Shipping](../../warehouse/09-shipping/README.md) | Shipment `Delivered` (kèm ngày giao thành công) sinh hoá đơn nháp; kết quả giao bị sửa tay → huỷ nháp hoặc điều chỉnh giảm |
 | [14 · Quote, Order & Contract](../14-cart-and-order/README.md) | Dòng đơn (SKU, số cái / thùng, đơn giá / cái), dòng phí khuôn / bản in và phí vận chuyển, **thuế suất đã chốt** từng dòng (BR-21) — dùng để đối chiếu với thuế suất tại ngày lập hoá đơn |
-| [15 · Payment](../15-payment/README.md) | Hoá đơn không ảnh hưởng đợt thanh toán, công nợ (BR-11); phí huỷ không xuất hoá đơn GTGT (BR-12); 15 xem danh sách hoá đơn của đơn để tham chiếu |
-| [17 · Order Management](../17-order-management/README.md) | Trả hàng được duyệt hoàn tiền → nháp điều chỉnh giảm; trang đơn ở cổng khách hiển thị hoá đơn và cho tải XML / PDF |
+| [15 · Payment](../15-payment/README.md) | Hoá đơn không ảnh hưởng đợt thanh toán, công nợ (BR-11); phí huỷ không xuất hoá đơn GTGT (BR-12); phụ phí vận chuyển của phụ lục đổi địa chỉ thì có, như dòng phí vận chuyển (BR-15, *✅ 2026-11-29*); 15 xem danh sách hoá đơn của đơn để tham chiếu |
+| [17 · Order Management](../17-order-management/README.md) | Trả hàng được duyệt hoàn tiền → nháp điều chỉnh giảm; trang đơn ở cổng khách hiển thị hoá đơn và cho tải XML / PDF; phụ lục đổi địa chỉ cho phụ phí vận chuyển (số chưa thuế, thuế suất) lên hoá đơn (BR-15) |
 | [18 · Customer Information](../18-customer-information/README.md) | Thông tin bên mua: tên công ty, mã số thuế, địa chỉ xuất hoá đơn / đăng ký kinh doanh, **email nhận hoá đơn** |
 | [16 · Sales Chat](../16-sales-chat/README.md) | Thẻ hoá đơn Sale gửi khách |
 | [08 · Kiểm thùng & Dán nhãn](../../warehouse/08-packing/README.md) | Mỗi shipment thuộc đúng một đơn (BR-03) — cơ sở để mỗi shipment một hoá đơn |
