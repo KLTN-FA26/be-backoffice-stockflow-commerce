@@ -8,6 +8,7 @@ import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.DelayAlert;
 import com.stockflow.order.internal.domain.DelayAlertType;
 import com.stockflow.order.internal.domain.DeliveryBatch;
+import com.stockflow.order.internal.domain.DeliveryBatchRecords;
 import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderLine;
 import com.stockflow.order.internal.domain.WarehouseDirectory;
@@ -89,9 +90,12 @@ public class ProductionScheduleService {
     private final ProductionOrderService productionOrders;
     private final WarehouseDirectory warehouses;
     private final DelayAlertService alerts;
+    private final DeliveryBatchRecords batchRecords;
 
     ProductionScheduleService(ProductionScheduleQuery query, ProductionOrderService productionOrders,
-                              WarehouseDirectory warehouses, DelayAlertService alerts) {
+                              WarehouseDirectory warehouses, DelayAlertService alerts,
+                              DeliveryBatchRecords batchRecords) {
+        this.batchRecords = batchRecords;
         this.query = query;
         this.productionOrders = productionOrders;
         this.warehouses = warehouses;
@@ -188,18 +192,20 @@ public class ProductionScheduleService {
             Order order = shortage.order();
             Map<UUID, String> skus = new HashMap<>();
             order.lines().forEach(line -> skus.put(line.id(), line.sku().code()));
-            for (DeliveryBatch batch : shortage.schedule()) {
-                Map<UUID, Integer> lines = lacking.getOrDefault(batch.id(), Map.of());
+            for (DeliveryBatch signed : shortage.schedule()) {
+                Map<UUID, Integer> lines = lacking.getOrDefault(signed.id(), Map.of());
                 int cartons = lines.values().stream().mapToInt(Integer::intValue).sum();
-                if (cartons <= 0 || !within(batch.windowStart(), from, to)) {
+                // The window in force (17 BR-28), not the one the contract was signed with.
+                DeliveryBatchRecords.Window window = batchRecords.windowInForce(followed.salesOrderId(), signed);
+                if (cartons <= 0 || !within(window.start(), from, to)) {
                     continue;
                 }
                 List<ShortLine> shortLines = order.lines().stream().map(OrderLine::id)
                         .filter(id -> lines.getOrDefault(id, 0) > 0)
                         .map(id -> new ShortLine(id, skus.get(id), lines.get(id))).toList();
                 found.add(new ShortBatch(followed.salesOrderId(), followed.orderNumber(), followed.customerId(),
-                        followed.shippingWarehouseId(), null, batch.id(), batch.seq(), batch.windowStart(),
-                        batch.windowEnd(), cartons, shortLines, List.of()));
+                        followed.shippingWarehouseId(), null, signed.id(), signed.seq(), window.start(), window.end(),
+                        cartons, shortLines, List.of()));
             }
         }
         found.sort(Comparator.comparing(ShortBatch::windowStart, Comparator.nullsLast(Comparator.naturalOrder()))
