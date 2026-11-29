@@ -13,6 +13,7 @@ import com.stockflow.chat.internal.domain.ConversationEventType;
 import com.stockflow.chat.internal.domain.ConversationRepository;
 import com.stockflow.chat.internal.domain.ConversationStatus;
 import com.stockflow.chat.internal.domain.InboxFilter;
+import com.stockflow.chat.internal.domain.ReadScope;
 import com.stockflow.chat.internal.domain.Slice;
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.error.BusinessException;
@@ -20,7 +21,9 @@ import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.customer.api.CustomerService;
+import com.stockflow.identity.api.IdentityService;
 import com.stockflow.identity.api.SalesStaff;
+import com.stockflow.identity.api.StaffMember;
 import com.stockflow.payment.api.PaymentService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,9 +42,13 @@ import java.util.UUID;
  * it, answering, internal notes, taking and handing conversations on, and the moves of 16 §5.
  *
  * <p>Every method starts with {@link ChatCallers#staff}, which refuses a portal account before anything is read or
- * validated: the CUSTOMER role holds the same {@code chat-conversations} permission for its own side. Any staff member
- * with the permission may look at any conversation ("người khác ở chế độ xem"); only the agent in charge, or a chat
- * supervisor, answers the customer and moves it along - the aggregate's rule.</p>
+ * validated: the CUSTOMER role holds the same {@code chat-conversations} permission for its own side. A staff member
+ * reads only the conversations {@link ChatAccess} lets them read (role screens §C-C): the lists are filtered to them,
+ * and a single conversation they may not read - looking at it, its log, writing a note in it, marking it read, editing
+ * a message in it - answers {@code CHAT_CONVERSATION_NOT_FOUND}, the answer for one that does not exist. Answering the
+ * customer and moving the conversation along stay the agent in charge's, or a chat supervisor's - the aggregate's
+ * rule, which implies the read (an open conversation's assignee reads it); taking one from the queue keeps its own
+ * rule ({@link #claim}).</p>
  */
 @Service
 @Transactional
@@ -65,6 +72,7 @@ public class StaffChatService {
     private final CannedResponses canned;
     private final PaymentService payments;
     private final ChatOwnership ownership;
+    private final ChatAccess access;
     private final SalesStaff salesStaff;
     private final Clock clock;
 
@@ -73,8 +81,9 @@ public class StaffChatService {
                             ChatPresence presence, ChatViews views, CustomerService customers,
                             ChatBroadcaster broadcaster, ChatProperties properties, ChatCards cards,
                             ChatMessageRepository messages, CannedResponses canned, PaymentService payments,
-                            ChatOwnership ownership, SalesStaff salesStaff, Clock clock) {
+                            ChatOwnership ownership, ChatAccess access, SalesStaff salesStaff, Clock clock) {
         this.ownership = ownership;
+        this.access = access;
         this.salesStaff = salesStaff;
         this.cards = cards;
         this.messages = messages;
@@ -100,12 +109,17 @@ public class StaffChatService {
      * @param mine       only the caller's own conversations
      * @param unassigned only those nobody has
      * @param overdue    only those whose first answer or resolution is late (BR-09)
+     * @param unread     only those in which the caller has an unread message, as the badge counts them
+     *                   ({@link #unread}); every status unless {@code statuses} says otherwise
      */
     public record InboxQuery(Set<ConversationStatus> statuses, boolean mine, boolean unassigned, boolean overdue,
-                             UUID customerId, ContextRef about, int page, Integer size) {
+                             UUID customerId, ContextRef about, boolean unread, int page, Integer size) {
     }
 
-    /** The queue: the overdue first (a late first answer or resolution, BR-09), then the most recently active. */
+    /**
+     * The queue, of the conversations the caller may read ({@link ChatAccess#scopeOf}): the overdue first (a late
+     * first answer or resolution, BR-09), then the most recently active.
+     */
     @Transactional(readOnly = true)
     public PageResponse<ChatConversationView> inbox(CurrentUser user, InboxQuery query) {
         Actor staff = callers.staff(user);
@@ -113,7 +127,8 @@ public class StaffChatService {
         int page = Math.max(0, query.page());
         Slice<Conversation> slice = conversations.inbox(new InboxFilter(query.statuses(),
                 query.mine() ? user.userId() : null, query.unassigned(), query.overdue(), query.customerId(),
-                query.about()), clock.instant(), page, size);
+                query.about(), access.scopeOf(user), query.unread() ? user.userId() : null), clock.instant(), page,
+                size);
         return PageResponse.of(views.rows(slice.items(), user.userId(), staff), page, size, slice.total());
     }
 
@@ -143,14 +158,14 @@ public class StaffChatService {
     @Transactional(readOnly = true)
     public ChatConversationView get(CurrentUser user, UUID conversationId) {
         Actor staff = callers.staff(user);
-        return views.detail(find(conversationId), user.userId(), staff);
+        return views.detail(access.requireReadable(user, conversationId), user.userId(), staff);
     }
 
     /** Messages for the staff: internal notes included. */
     @Transactional(readOnly = true)
     public ChatMessagePage messages(CurrentUser user, UUID conversationId, Long before, Long since, Integer limit) {
         callers.staff(user);
-        return reading.page(find(conversationId), Audience.STAFF, before, since, limit);
+        return reading.page(access.requireReadable(user, conversationId), Audience.STAFF, before, since, limit);
     }
 
     /**
@@ -180,14 +195,19 @@ public class StaffChatService {
     }
 
     /**
-     * An internal note (16 BR-07: never shown to the customer), naming the colleagues it asks (16 §4.6 step 16: the
-     * accountant, the warehouse manager...). Any staff member may write one, at any time; each one mentioned is told.
+     * An internal note (16 BR-07: never shown to the customer), naming the colleagues it asks (16 §4.6 step 16). Anyone
+     * who reads the conversation may write one, at any time. Only colleagues who read it themselves may be mentioned
+     * (QUYET-DINH A4): a mention pushes them the note, and a mention is no way around the read rule - anyone else
+     * refuses the whole note {@code CHAT_MENTION_NOT_READER}, naming them, and nothing is stored; the conversation is
+     * handed to them instead. Each one mentioned is told on their own queue.
      */
     public ChatMessageView note(CurrentUser user, UUID conversationId, String text, List<UUID> mentions,
                                 String clientMessageId, UUID contextId) {
         Actor staff = callers.staff(user);
-        Set<UUID> named = mentioned(mentions);
         Conversation c = writer.lock(conversationId);
+        access.requireReadable(user, c);
+        Set<UUID> named = mentioned(mentions);
+        access.requireReaders(c, named);
         UUID about = requireContext(c, contextId);
         ConversationWriter.Posted posted = writer.post(c, staff, clientMessageId, text,
                 conversation -> conversation.acceptInternalNote(staff, clock.instant()),
@@ -259,10 +279,11 @@ public class StaffChatService {
      */
     public ChatConversationView attachContext(CurrentUser user, UUID conversationId, ContextRef ref) {
         Actor staff = callers.staff(user);
+        Conversation c = writer.lock(conversationId);
+        access.requireReadable(user, c);
         if (ref == null) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Name the document: a kind and an id").localized("refusal.chat.contextIncomplete");
         }
-        Conversation c = writer.lock(conversationId);
         contexts.requireOwnedBy(ref, c.customerId(), false);
         if (conversations.findContext(c.id(), ref).isEmpty()) {
             boolean first = conversations.contextsOf(c.id()).isEmpty();
@@ -276,31 +297,37 @@ public class StaffChatService {
 
     public ChatReadMarkerView markRead(CurrentUser user, UUID conversationId, Long seq) {
         Actor staff = callers.staff(user);
-        return reading.markRead(writer.lock(conversationId), staff, seq);
+        Conversation c = writer.lock(conversationId);
+        access.requireReadable(user, c);
+        return reading.markRead(c, staff, seq);
     }
 
     /** The conversation's log (16 BR-01), the oldest first. */
     @Transactional(readOnly = true)
     public List<ChatLogEntryView> log(CurrentUser user, UUID conversationId) {
         callers.staff(user);
-        return views.log(conversations.logOf(find(conversationId).id()));
+        return views.log(conversations.logOf(access.requireReadable(user, conversationId).id()));
     }
 
     /**
-     * The agent's badge: in the conversations in their charge, how many have something unread and how many messages;
-     * and how many wait in the queue for someone to take them.
+     * The agent's badge: in the conversations in their charge that they still read, how many have something unread and
+     * how many messages; and how many of the queue's conversations they may read wait for someone to take them. The
+     * conversations counted are exactly those {@code GET /conversations?mine=true&unread=true} lists. One read scope
+     * for both counts.
      */
     @Transactional(readOnly = true)
     public StaffUnread unread(CurrentUser user) {
         callers.staff(user);
+        ReadScope scope = access.scopeOf(user);
         ChatMessageRepository.UnreadTotal mine = messages.unreadTotal(user.userId(), Audience.STAFF, null,
-                user.userId());
+                user.userId(), scope);
         long queued = conversations.inbox(new InboxFilter(java.util.Set.of(ConversationStatus.NEW,
-                ConversationStatus.QUEUED), null, true, false, null, null), clock.instant(), 0, 1).total();
+                ConversationStatus.QUEUED), null, true, false, null, null, scope, null), clock.instant(), 0, 1)
+                .total();
         return new StaffUnread(mine.conversations(), mine.messages(), queued);
     }
 
-    /** The staff badge: unread in the caller's conversations, and the unassigned queue. */
+    /** The staff badge: unread in the caller's conversations, and the unassigned queue they may read. */
     public record StaffUnread(long conversations, long messages, long queued) {
     }
 
@@ -339,15 +366,28 @@ public class StaffChatService {
     private static final int STAFF_PICKED = 20;
 
     /**
-     * Colleagues a note may mention (16 §4.6 step 16), by name: every active staff member, the same people
-     * {@link #note} accepts in {@code mentions} (an account that is not a customer's). At most {@code limit} -
-     * {@value #STAFF_PICKED} when not given, never more than {@link com.stockflow.identity.api.IdentityService#MAX_STAFF_PICKED}:
-     * the picker narrows by typing.
+     * Colleagues a note may mention (16 §4.6 step 16), by name: every active staff member (an account that is not a
+     * customer's). At most {@code limit} - {@value #STAFF_PICKED} when not given, never more than
+     * {@link IdentityService#MAX_STAFF_PICKED}: the picker narrows by typing.
+     *
+     * <p>With {@code conversationId}, only those who read that conversation - the people {@link #note} accepts in
+     * {@code mentions} there (QUYET-DINH A4) - and {@code CHAT_CONVERSATION_NOT_FOUND} when the caller does not read it
+     * either. The readers are picked from the first {@link IdentityService#MAX_STAFF_PICKED} matching names, each
+     * asked {@link ChatAccess#mayReadAs}: a few statements per name, bounded by that cap.</p>
      */
     @Transactional(readOnly = true)
-    public List<ChatStaffView> staff(CurrentUser user, String nameQuery, Integer limit) {
+    public List<ChatStaffView> staff(CurrentUser user, String nameQuery, Integer limit, UUID conversationId) {
         callers.staff(user);
-        return agents.staff(nameQuery, limit == null ? STAFF_PICKED : limit).stream()
+        int wanted = Math.max(1, Math.min(limit == null ? STAFF_PICKED : limit, IdentityService.MAX_STAFF_PICKED));
+        List<StaffMember> found;
+        if (conversationId == null) {
+            found = agents.staff(nameQuery, wanted);
+        } else {
+            Conversation c = access.requireReadable(user, conversationId);
+            found = agents.staff(nameQuery, IdentityService.MAX_STAFF_PICKED).stream()
+                    .filter(member -> access.mayReadAs(member.userId(), c)).limit(wanted).toList();
+        }
+        return found.stream()
                 .map(member -> {
                     List<ChatStaffView.Role> roles = member.roles().stream()
                             .map(role -> new ChatStaffView.Role(role.code(), role.name())).toList();
@@ -428,8 +468,4 @@ public class StaffChatService {
         return Set.copyOf(named);
     }
 
-    private Conversation find(UUID conversationId) {
-        return conversations.findById(conversationId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.CHAT_CONVERSATION_NOT_FOUND));
-    }
 }

@@ -19,11 +19,17 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionCode;
 import com.stockflow.common.security.Role;
 import com.stockflow.customer.api.CustomerService;
+import com.stockflow.customer.api.ResponsibleSales;
+import com.stockflow.customer.api.SalesOwnership;
+import com.stockflow.customer.api.SalesReach;
+import com.stockflow.identity.api.SalesStaff;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -41,8 +47,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * The assistant's read of a conversation ({@code chat :: api} {@code ChatTranscripts}): the staff screen's access, the
- * side asked for filtered in the query, the newest messages oldest first, and no staff names.
+ * The assistant's read of a conversation ({@code chat :: api} {@code ChatTranscripts}): the staff screen's access - the
+ * permission, then the screen's read rule ({@link ChatAccess}, role screens §C-8) - the side asked for filtered in the
+ * query, the newest messages oldest first, and no staff names.
  */
 class ChatTranscriptReaderTest {
 
@@ -52,8 +59,11 @@ class ChatTranscriptReaderTest {
 
     private final ConversationRepository conversations = mock(ConversationRepository.class);
     private final ChatMessageRepository messages = mock(ChatMessageRepository.class);
+    private final SalesOwnership ownership = mock(SalesOwnership.class);
+    private final ChatAccess access = new ChatAccess(conversations, ownership, mock(SalesReach.class),
+            mock(ResponsibleSales.class), mock(SalesStaff.class), Clock.fixed(NOW, ZoneOffset.UTC));
     private final ChatTranscriptReader reader = new ChatTranscriptReader(new ChatCallers(mock(CustomerService.class)),
-            conversations, messages);
+            access, conversations, messages);
     private final Conversation conversation = Conversation.open(UUID.randomUUID(), CUSTOMER, "Hỏi lịch giao", null,
             Actor.customer(CUSTOMER_USER), null, NOW, Duration.ofHours(1));
 
@@ -62,6 +72,7 @@ class ChatTranscriptReaderTest {
     void customerSide() {
         CurrentUser sales = staff("chat-conversations:READ");
         when(conversations.findById(conversation.id())).thenReturn(Optional.of(conversation));
+        when(ownership.mayActFor(eq(sales.userId()), eq(CUSTOMER), any())).thenReturn(true);
         when(messages.before(eq(conversation.id()), eq(Audience.CUSTOMER), isNull(), eq(3))).thenReturn(List.of(
                 text(5, Actor.agent(sales.userId(), false), "Dạ em kiểm tra"),
                 text(4, Actor.customer(CUSTOMER_USER), "Đơn của tôi đâu?"),
@@ -86,9 +97,22 @@ class ChatTranscriptReaderTest {
     void staffSide() {
         when(conversations.findById(conversation.id())).thenReturn(Optional.of(conversation));
 
-        reader.recent(conversation.id(), 10, true, staff("chat-conversations:READ"));
+        reader.recent(conversation.id(), 10, true, staff("chat-conversations:READ", "chat-supervision:READ"));
 
         verify(messages).before(conversation.id(), Audience.STAFF, null, 11);
+    }
+
+    @Test
+    @DisplayName("C-8: a conversation the caller may not read on the screen - another salesperson's customer - is "
+            + "CHAT_CONVERSATION_NOT_FOUND, and no message is read")
+    void aConversationTheCallerMayNotReadIsNotFound() {
+        when(conversations.findById(conversation.id())).thenReturn(Optional.of(conversation));
+        when(ownership.mayActFor(any(), eq(CUSTOMER), any())).thenReturn(false);
+
+        assertThatThrownBy(() -> reader.recent(conversation.id(), 10, true, staff("chat-conversations:READ")))
+                .extracting(failure -> ((BusinessException) failure).errorCode())
+                .isEqualTo(ErrorCode.CHAT_CONVERSATION_NOT_FOUND);
+        verifyNoInteractions(messages);
     }
 
     @Test

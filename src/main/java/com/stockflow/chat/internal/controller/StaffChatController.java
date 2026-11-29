@@ -54,12 +54,17 @@ import java.util.UUID;
  * notes, claiming and handing on, the moves of 16 §5, and the customer beside it.
  *
  * <p>The CUSTOMER role holds {@code chat-conversations} too, for its own side ({@link CustomerChatController}); every
- * handler here refuses a portal account (403) through the service before it reads or validates anything. Who may answer
- * and move a conversation - the agent in charge, or a holder of {@code chat-supervision:UPDATE} - is the aggregate's
- * rule, answered with {@code CHAT_NOT_ASSIGNEE}.</p>
+ * handler here refuses a portal account (403) through the service before it reads or validates anything. A staff
+ * member reads only the conversations of the customers they act for today and the open ones assigned to them (a chat
+ * supervisor reads all, role screens §C-C): the lists leave the others out, and a single one they may not read is
+ * {@code 404 CHAT_CONVERSATION_NOT_FOUND}, the answer for one that does not exist. Who may answer and move a
+ * conversation - the agent in charge, or a holder of {@code chat-supervision:UPDATE} - is the aggregate's rule,
+ * answered with {@code CHAT_NOT_ASSIGNEE}.</p>
  *
- * <p>Realtime: subscribe to {@code /topic/chat.inbox}, {@code /topic/chat.conversations.{id}} and
- * {@code /topic/chat.conversations.{id}.staff} (internal notes) over STOMP at {@code /ws}.</p>
+ * <p>Realtime over STOMP at {@code /ws}: {@code /topic/chat.inbox} says only that a conversation changed (no content:
+ * fetch what you may read), {@code /user/queue/chat} carries the full rows of the conversations one answers for, and
+ * {@code /topic/chat.conversations.{id}} and {@code /topic/chat.conversations.{id}.staff} (internal notes) are
+ * subscribed by those who read the conversation.</p>
  */
 @RestController
 @RequestMapping("/api/v1/chat")
@@ -80,9 +85,10 @@ class StaffChatController {
     }
 
     @GetMapping("/conversations")
-    @Operation(summary = "The queue: by status (default: every status but the ended ones), mine, unassigned, overdue "
-            + "(a late first response or resolution), customer or document; the overdue first (16 BR-09), then the "
-            + "most recent")
+    @Operation(summary = "The queue of the conversations the caller may read: by status (default: every status but "
+            + "the ended ones), mine, unassigned, overdue (a late first response or resolution), unread (only those "
+            + "with a message the caller has not read, counted as /unread-count counts them; every status unless "
+            + "status is given), customer or document; the overdue first (16 BR-09), then the most recent")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ApiResponse<PageResponse<ChatConversationView>> inbox(@AuthenticatedUser CurrentUser user,
             @RequestParam(required = false) Set<ConversationStatus> status,
@@ -91,9 +97,10 @@ class StaffChatController {
             @RequestParam(defaultValue = "false") boolean overdue,
             @RequestParam(required = false) UUID customerId,
             @RequestParam(required = false) ContextKind contextKind, @RequestParam(required = false) UUID contextId,
+            @RequestParam(defaultValue = "false") boolean unread,
             @RequestParam(defaultValue = "0") int page, @RequestParam(required = false) Integer size) {
         return ApiResponse.ok(chat.inbox(user, new StaffChatService.InboxQuery(status, mine, unassigned, overdue,
-                customerId, CustomerChatService.ref(contextKind, contextId), page, size)));
+                customerId, CustomerChatService.ref(contextKind, contextId), unread, page, size)));
     }
 
     @PostMapping("/conversations")
@@ -112,7 +119,8 @@ class StaffChatController {
 
     @GetMapping("/conversations/{conversationId}")
     @Operation(summary = "A conversation: its contexts with their numbers and statuses, the agent, the clocks, the read "
-            + "markers, and the moves open to the caller")
+            + "markers, and the moves open to the caller. 404 CHAT_CONVERSATION_NOT_FOUND for one the caller may not "
+            + "read, as for none")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ApiResponse<ChatConversationView> get(@PathVariable UUID conversationId,
                                                  @AuthenticatedUser CurrentUser user) {
@@ -144,7 +152,8 @@ class StaffChatController {
 
     @PostMapping("/conversations/{conversationId}/notes")
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "An internal note, never shown to the customer (16 BR-07), with @mentions of staff")
+    @Operation(summary = "An internal note, never shown to the customer (16 BR-07), with @mentions of staff who read "
+            + "the conversation: anyone else is 409 CHAT_MENTION_NOT_READER, details.userIds, and nothing is stored")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.UPDATE)
     @RateLimit(limit = 120, perSeconds = 60, key = RateLimit.Key.USER, bucket = "chat-messages")
     public ApiResponse<ChatMessageView> note(@PathVariable UUID conversationId, @AuthenticatedUser CurrentUser user,
@@ -170,7 +179,8 @@ class StaffChatController {
     }
 
     @GetMapping("/conversations/{conversationId}/attachments/{attachmentId}/link")
-    @Operation(summary = "A short-lived link to download a file of the conversation")
+    @Operation(summary = "A short-lived link to download a file of the conversation (404 unless the caller reads the "
+            + "conversation and the file is in it)")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ResponseEntity<ApiResponse<DownloadLink>> link(@PathVariable UUID conversationId,
                                                           @PathVariable UUID attachmentId,
@@ -255,17 +265,20 @@ class StaffChatController {
 
     @GetMapping("/staff")
     @Operation(summary = "Colleagues an internal note may mention, by name: active staff (any role, never a customer) "
-            + "whose name contains q, case and accents ignored; at most limit (default 20, at most 50)")
+            + "whose name contains q, case and accents ignored; with conversationId, only those who read that "
+            + "conversation (404 CHAT_CONVERSATION_NOT_FOUND when the caller does not); at most limit (default 20, at "
+            + "most 50)")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ApiResponse<List<ChatStaffView>> staff(@AuthenticatedUser CurrentUser user,
                                                   @RequestParam(required = false) String q,
-                                                  @RequestParam(required = false) Integer limit) {
-        return ApiResponse.ok(chat.staff(user, q, limit));
+                                                  @RequestParam(required = false) Integer limit,
+                                                  @RequestParam(required = false) UUID conversationId) {
+        return ApiResponse.ok(chat.staff(user, q, limit, conversationId));
     }
 
     @GetMapping("/customers/{customerId}/overview")
     @Operation(summary = "The customer beside the conversation: profile, recent orders, quotes, contracts, production "
-            + "orders, open instalments, designs and conversations, each from its own module")
+            + "orders, open instalments, designs and the conversations the caller may read, each from its own module")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ApiResponse<ChatCustomerOverview> overview(@PathVariable UUID customerId,
                                                       @AuthenticatedUser CurrentUser user) {

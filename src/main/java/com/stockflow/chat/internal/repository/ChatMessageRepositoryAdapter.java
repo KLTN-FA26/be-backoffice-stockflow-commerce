@@ -9,6 +9,7 @@ import com.stockflow.chat.internal.domain.CardState;
 import com.stockflow.chat.internal.domain.ChatMessage;
 import com.stockflow.chat.internal.domain.ChatMessageRepository;
 import com.stockflow.chat.internal.domain.ContextRef;
+import com.stockflow.chat.internal.domain.ReadScope;
 import com.stockflow.chat.internal.domain.Slice;
 import com.stockflow.chat.internal.entity.MessageAttachmentJpaEntity;
 import com.stockflow.chat.internal.entity.MessageJpaEntity;
@@ -149,20 +150,28 @@ class ChatMessageRepositoryAdapter implements ChatMessageRepository {
         return counts;
     }
 
+    /** The staff's badge counts what {@code ConversationRepositoryAdapter}'s unread filter shows: the same predicate. */
     @Override
-    public UnreadTotal unreadTotal(UUID readerId, Audience audience, UUID customerId, UUID assignedTo) {
-        String whose = customerId != null ? "c.customer_id = :whose" : "c.assigned_agent_id = :whose";
-        Object[] row = (Object[]) entityManager.createNativeQuery("""
+    public UnreadTotal unreadTotal(UUID readerId, Audience audience, UUID customerId, UUID assignedTo,
+                                   ReadScope scope) {
+        StringBuilder where = new StringBuilder(customerId != null ? "c.customer_id = :whose"
+                : "c.assigned_agent_id = :whose");
+        Map<String, Object> params = new HashMap<>();
+        params.put("whose", customerId != null ? customerId : assignedTo);
+        params.put("reader", readerId);
+        params.put("visible", names(audience));
+        ReadScopeSql.append(where, params, scope);
+        jakarta.persistence.Query query = entityManager.createNativeQuery("""
                         select count(distinct m.conversation_id), count(*) from chat.message m
                           join chat.conversation c on c.id = m.conversation_id
                           left join chat.participant_read r on r.conversation_id = m.conversation_id
                                                            and r.user_id = :reader
-                         where\s""" + whose + """
+                         where\s""" + where + """
                             and m.visibility in (:visible) and m.deleted_at is null
                            and m.seq > coalesce(r.last_read_seq, 0)
-                           and (m.sender_id is null or m.sender_id <> :reader)""")
-                .setParameter("whose", customerId != null ? customerId : assignedTo)
-                .setParameter("reader", readerId).setParameter("visible", names(audience)).getSingleResult();
+                           and (m.sender_id is null or m.sender_id <> :reader)""");
+        params.forEach(query::setParameter);
+        Object[] row = (Object[]) query.getSingleResult();
         return new UnreadTotal(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
     }
 
@@ -217,7 +226,7 @@ class ChatMessageRepositoryAdapter implements ChatMessageRepository {
      */
     @Override
     public Slice<ChatMessage> search(String query, Audience audience, UUID customerId, UUID conversationId,
-                                     int page, int size) {
+                                     ReadScope scope, int page, int size) {
         StringBuilder where = new StringBuilder(" ").append("""
                 where m.deleted_at is null and m.body is not null and m.visibility in (:visible)
                    and (to_tsvector('simple', public.unaccent(m.body)) @@ plainto_tsquery('simple', public.unaccent(:q))
@@ -234,6 +243,7 @@ class ChatMessageRepositoryAdapter implements ChatMessageRepository {
             where.append(" and m.conversation_id = :conversation");
             params.put("conversation", conversationId);
         }
+        ReadScopeSql.append(where, params, scope);
         String from = " from chat.message m join chat.conversation c on c.id = m.conversation_id";
         jakarta.persistence.Query select = entityManager.createNativeQuery("select m.id" + from + where
                 + " order by m.sent_at desc, m.id desc limit :size offset :offset");
