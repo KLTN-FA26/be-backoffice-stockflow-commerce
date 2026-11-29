@@ -353,6 +353,13 @@ class ShortageCardExecutionIntegrationTest {
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("Kho chưa kiểm xong")));
         assertThat(card(cardId)).containsEntry("status", "ANSWERED");
         assertThat(orders.findById(held.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        // UNH-CR-ORDER: the order's own "Đóng phần còn lại" waits for the same check.
+        as(sales(), "SALES_STAFF", post("/api/v1/orders/" + held.orderId() + "/remainder-closure")
+                .contentType("application/json").content(closeRest))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SHORTAGE_CARD_STATE_CONFLICT"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("Kho chưa kiểm xong")));
+        assertThat(orders.findById(held.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
 
         checkInPart(held.task());
         Await.until("Sales told to close the rest", ASYNC, () -> notified(sales(), cardId, "CLOSE_REST_DUE"));
