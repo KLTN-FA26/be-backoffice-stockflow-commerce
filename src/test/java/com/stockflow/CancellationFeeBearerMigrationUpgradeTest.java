@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class CancellationFeeBearerMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270129000545";
+    private static final String BEFORE = "20270129000546";
     private static final String MIGRATION = "20270129000550";
     private static final String CUSTOMER = "c0000000-0000-4000-8000-000000000001";
 
