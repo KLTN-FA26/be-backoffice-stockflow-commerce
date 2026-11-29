@@ -2,6 +2,7 @@ package com.stockflow.customer;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockflow.common.domain.BusinessCalendar;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
@@ -436,6 +437,39 @@ class DefaultPaymentScheduleIntegrationTest {
                 .andExpect(jsonPath("$.data.items").isEmpty())
                 .andExpect(jsonPath("$.data.totalElements").value(0));
         queue(accountant, "ACCOUNTANT", "?size=101").andExpect(status().isBadRequest());
+    }
+
+    /**
+     * Review BN-4: the row names the customer's working owner today, as the order progress read does
+     * ({@code ResponsibleSales}), not the id stored on the customer - which still names an owner who left.
+     */
+    @Test
+    @DisplayName("S-3: the queue names no owner for a customer whose owner left (locked), and the owner while a cover "
+            + "acts for them")
+    void theQueueNamesTheWorkingOwnerOnly() throws Exception {
+        SalesOwners people = people();
+        UUID gone = people.salesperson();
+        UUID away = people.salesperson();
+        UUID ofTheGone = customerOnCredit();
+        UUID ofTheAway = customerOnCredit();
+        people.own(ofTheGone, gone);
+        people.own(ofTheAway, away);
+        save(ofTheGone, gone, "SALES_STAFF", ON_CREDIT).andExpect(status().isOk());
+        save(ofTheAway, away, "SALES_STAFF", ON_CREDIT).andExpect(status().isOk());
+        setAt(ofTheGone, "2001-01-01T00:00:00Z");
+        setAt(ofTheAway, "2001-01-01T00:00:01Z");
+        people.cover(away, people.salesperson(), BusinessCalendar.date(java.time.Instant.now()));
+        people.lock(gone);
+        assertThat(jdbc.queryForObject("SELECT sales_owner_id FROM customer.customer WHERE id = ?", UUID.class,
+                ofTheGone)).as("the stored owner still names who left").isEqualTo(gone);
+
+        List<JsonNode> rows = rowsOf(queue(user(), "ACCOUNTANT", "?size=100"), List.of(ofTheGone, ofTheAway));
+
+        assertThat(customerIds(rows)).containsExactly(ofTheGone, ofTheAway);
+        assertThat(rows.get(0).path("salesOwnerId").asText(null)).as("an owner who left answers for nobody").isNull();
+        assertThat(rows.get(0).path("salesOwnerName").asText(null)).isNull();
+        assertThat(rows.get(1).path("salesOwnerId").asText()).as("the owner, though a cover acts today")
+                .isEqualTo(away.toString());
     }
 
     @Test

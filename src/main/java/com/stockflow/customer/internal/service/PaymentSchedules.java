@@ -67,7 +67,9 @@ public interface PaymentSchedules extends CustomerPaymentSchedules {
     /**
      * A schedule in accounting's queue, with what the row shows of its customer.
      *
-     * @param salesOwnerId the customer's stored owner (or the one who left it); null when unassigned
+     * @param salesOwnerId the customer's working owner today (OWNER or COVER in {@code ResponsibleSales}, whether or
+     *                     not a cover acts); null when it has none - unassigned, waiting for an owner, or the owner
+     *                     left or is no longer a salesperson (review BN-4)
      */
     record QueueEntry(UUID customerId, String customerCode, String customerName, UUID salesOwnerId,
                       DefaultPaymentSchedule schedule) { }
