@@ -339,6 +339,9 @@ class ReturnReceivingProgressIntegrationTest {
         ReturnReceiptView history = view(first.id());
         assertThat(history.cartons()).extracting(ReturnReceiptService.CartonView::lpn).containsExactly(d.a(0));
         assertThat(progressOfA(history)).isEqualTo(new ReturnProgress(skuA.sku(), 40, 20, 20, 0));
+        assertThat(history.expectedCartons()).filteredOn(c -> c.lpn().equals(d.a(4))).singleElement()
+                .satisfies(c -> assertThat(c.receivedEarlier()).as("back on a later receipt, not an earlier one")
+                        .isFalse());
     }
 
     @Test
@@ -397,5 +400,13 @@ class ReturnReceivingProgressIntegrationTest {
                 .satisfies(c -> assertThat(c.receivedEarlier()).isTrue());
         assertThat(second.expectedCartons()).filteredOn(c -> c.lpn().equals(rto.lpns().get(1))).singleElement()
                 .satisfies(c -> assertThat(c.receivedEarlier()).isFalse());
+
+        // The first receipt, read after the second trip is confirmed, still says what it said when it was confirmed.
+        scan(second.id(), rto.lpns().get(1), null);
+        asHcm(clerk, () -> returnReceipts.confirm(second.id(), clerk, false));
+        assertThat(view(first.id()).expectedCartons()).filteredOn(c -> c.lpn().equals(rto.lpns().get(1)))
+                .singleElement().satisfies(c -> assertThat(c.receivedEarlier()).as("came back after it").isFalse());
+        assertThat(view(second.id()).expectedCartons()).filteredOn(c -> c.lpn().equals(rto.lpns().getFirst()))
+                .singleElement().satisfies(c -> assertThat(c.receivedEarlier()).isTrue());
     }
 }

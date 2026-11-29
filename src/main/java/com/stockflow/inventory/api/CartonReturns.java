@@ -27,9 +27,11 @@ public interface CartonReturns {
     Optional<ReturnedCarton> find(String lpn);
 
     /**
-     * {@link #find} for many LPNs at once, in a fixed number of queries whatever their count (WF-05: the return receipt
-     * screen classifies every carton of its source): each carton found, with whether it came back opened and its
-     * ownership; an LPN with no carton is absent. The return it last came back on is not read. A read, not a decision.
+     * {@link #find} for many LPNs at once, not one lookup per carton (WF-05: the return receipt screen classifies every
+     * carton of its source): the cartons, their opened state and their ownership in three queries, and the cartons'
+     * holds batched fifty at a time as every carton read is mapped. Each carton found, with whether it came back opened
+     * and its ownership; an LPN with no carton is absent. The return it last came back on is not read. A read, not a
+     * decision.
      */
     List<ReturnedCarton> findAll(Collection<String> lpns);
 

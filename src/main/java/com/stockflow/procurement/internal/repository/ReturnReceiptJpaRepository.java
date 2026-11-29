@@ -6,6 +6,7 @@ import com.stockflow.procurement.internal.entity.ReturnReceiptJpaEntity;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -32,6 +33,24 @@ interface ReturnReceiptJpaRepository extends BaseJpaRepository<ReturnReceiptJpaE
              where c.receipt.returnRequestId = :id and c.receipt.status = :status""")
     List<String> lpnsOnReturnRequestReceipts(@Param("id") UUID returnRequestId,
                                              @Param("status") GoodsReceiptStatus status);
+
+    /** {@link #lpnsOnShipmentReceipts}, of the receipts closed before {@code before} only. */
+    @Query("""
+            select c.lpn from ReturnReceiptCartonJpaEntity c
+             where c.receipt.returnShipmentId = :id and c.receipt.status = :status
+               and c.receipt.closedAt < :before""")
+    List<String> lpnsOnShipmentReceiptsClosedBefore(@Param("id") UUID shipmentId,
+                                                    @Param("status") GoodsReceiptStatus status,
+                                                    @Param("before") Instant before);
+
+    /** {@link #lpnsOnReturnRequestReceipts}, of the receipts closed before {@code before} only. */
+    @Query("""
+            select c.lpn from ReturnReceiptCartonJpaEntity c
+             where c.receipt.returnRequestId = :id and c.receipt.status = :status
+               and c.receipt.closedAt < :before""")
+    List<String> lpnsOnReturnRequestReceiptsClosedBefore(@Param("id") UUID returnRequestId,
+                                                         @Param("status") GoodsReceiptStatus status,
+                                                         @Param("before") Instant before);
 
     /** {@code procurement.return_units_received}: units of the SKU back for the return on its receipts not cancelled. */
     @Query(value = "SELECT procurement.return_units_received(:returnId, :sku, NULL, :exceptLoose)", nativeQuery = true)

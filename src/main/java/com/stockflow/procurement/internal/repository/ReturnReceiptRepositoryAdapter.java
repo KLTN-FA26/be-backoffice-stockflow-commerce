@@ -159,8 +159,18 @@ class ReturnReceiptRepositoryAdapter implements ReturnReceiptRepository, ReturnR
     }
 
     @Override
-    public Set<String> lpnsReceivedForReturn(UUID returnRequestId) {
-        return new java.util.HashSet<>(jpa.lpnsOnReturnRequestReceipts(returnRequestId, GoodsReceiptStatus.CLOSED));
+    public Set<String> lpnsReceivedForShipment(UUID shipmentId, java.time.Instant closedBefore) {
+        return closedBefore == null ? lpnsReceivedForShipment(shipmentId)
+                : new java.util.HashSet<>(jpa.lpnsOnShipmentReceiptsClosedBefore(shipmentId,
+                        GoodsReceiptStatus.CLOSED, closedBefore));
+    }
+
+    @Override
+    public Set<String> lpnsReceivedForReturn(UUID returnRequestId, java.time.Instant closedBefore) {
+        return new java.util.HashSet<>(closedBefore == null
+                ? jpa.lpnsOnReturnRequestReceipts(returnRequestId, GoodsReceiptStatus.CLOSED)
+                : jpa.lpnsOnReturnRequestReceiptsClosedBefore(returnRequestId, GoodsReceiptStatus.CLOSED,
+                        closedBefore));
     }
 
     @Override

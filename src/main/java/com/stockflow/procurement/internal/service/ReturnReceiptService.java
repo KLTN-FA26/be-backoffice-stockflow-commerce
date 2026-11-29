@@ -146,7 +146,8 @@ public class ReturnReceiptService {
     /**
      * A carton the source carried (03 §4.2 step 11: what was scanned against what was shipped), {@code scanned} when
      * it is on the receipt, {@code receivedEarlier} when it is on another confirmed receipt of the same shipment or
-     * return already - came back on an earlier trip or parcel, so not missing (WF-05 Q-11, TH-3).
+     * return already - came back on an earlier trip or parcel, so not missing (WF-05 Q-11, TH-3). For a CLOSED receipt
+     * only the receipts closed before it count: a later trip's carton is not earlier.
      */
     public record ExpectedCarton(String lpn, String sku, String lotNumber, int quantity, boolean scanned,
                                  boolean receivedEarlier) {
@@ -765,12 +766,15 @@ public class ReturnReceiptService {
         List<ReturnProgress> progress = List.of();
         List<CandidateCarton> candidates = List.of();
         Set<String> scanned = receipt.cartons().stream().map(ReturnReceipt.Carton::lpn).collect(Collectors.toSet());
+        // "Earlier" is earlier than this receipt: once it is confirmed, a carton back on a later trip is not earlier, and
+        // the confirmed receipt reads the same however many trips follow it.
+        Instant closedBefore = receipt.status() == GoodsReceiptStatus.CLOSED ? receipt.closedAt() : null;
         if (receipt.shipmentId() != null) {
             Optional<ShippedCartons> shipment = shipments.ofShipment(receipt.shipmentId());
             shipmentCode = shipment.map(ShippedCartons::code).orElse(null);
             expected = shipment.map(ShippedCartons::cartons).orElse(List.of());
             // WF-05 Q-11: a carrier's return may come back in several trips; a carton of an earlier trip is not missing.
-            backEarlier = receipts.lpnsReceivedForShipment(receipt.shipmentId());
+            backEarlier = receipts.lpnsReceivedForShipment(receipt.shipmentId(), closedBefore);
         } else {
             Optional<ReturnRequestReference> request = returnRequests.find(receipt.returnRequestId());
             rmaNumber = request.map(ReturnRequestReference::rmaNumber).orElse(null);
@@ -779,10 +783,10 @@ public class ReturnReceiptService {
             // screen listing them all invited taking another return's cartons.
             expected = source.stream()
                     .filter(c -> request.map(r -> r.approvedOf(c.sku()) > 0).orElse(false)).toList();
-            backEarlier = receipts.lpnsReceivedForReturn(receipt.returnRequestId());
+            backEarlier = receipts.lpnsReceivedForReturn(receipt.returnRequestId(), closedBefore);
             if (request.isPresent()) {
                 Map<String, long[]> units = unitsBySku(receipt);
-                progress = progressOf(receipt, request.get(), units);
+                progress = progressOf(request.get(), units);
                 if (receipt.status() == GoodsReceiptStatus.DRAFT) {
                     candidates = candidatesOf(source, request.get(), units, receipt);
                 }
@@ -851,8 +855,7 @@ public class ReturnReceiptService {
     }
 
     /** What the return approved, per SKU, and what of it is back, on this receipt and still to come. */
-    private static List<ReturnProgress> progressOf(ReturnReceipt receipt, ReturnRequestReference request,
-                                                   Map<String, long[]> units) {
+    private static List<ReturnProgress> progressOf(ReturnRequestReference request, Map<String, long[]> units) {
         return request.claimedLines().stream().filter(line -> line.approvedQuantity() > 0).map(line -> {
             long[] of = units.getOrDefault(line.sku(), new long[3]);
             return new ReturnProgress(line.sku(), line.approvedQuantity(), of[0], of[2],

@@ -27,6 +27,13 @@ public interface ReturnReceiptRepository {
     java.util.Set<String> lpnsReceivedForShipment(UUID shipmentId);
 
     /**
+     * {@link #lpnsReceivedForShipment}, of the receipts closed before {@code closedBefore} only - every one when it is
+     * null: what had come back before a receipt was confirmed, so the receipt read later does not call a carton of a
+     * later trip "received earlier" (WF-05 Q-11).
+     */
+    java.util.Set<String> lpnsReceivedForShipment(UUID shipmentId, java.time.Instant closedBefore);
+
+    /**
      * The units of {@code sku} back for return request {@code returnRequestId} on its receipts not cancelled - cartons
      * by their count, and loose units - leaving out the loose line {@code exceptLooseLine} (being recounted; null for
      * none). What WF-05 Q-18 caps at what the return approved.
@@ -47,8 +54,11 @@ public interface ReturnReceiptRepository {
      */
     java.util.List<ReceiptUnits> unitsOnOtherReceipts(UUID returnRequestId, UUID exceptReceipt);
 
-    /** The LPNs on this return request's CLOSED receipts: what of it came back so far. */
-    java.util.Set<String> lpnsReceivedForReturn(UUID returnRequestId);
+    /**
+     * The LPNs on this return request's CLOSED receipts closed before {@code closedBefore} - every one when it is null:
+     * what of it had come back before a receipt was confirmed, or so far for a receipt not confirmed.
+     */
+    java.util.Set<String> lpnsReceivedForReturn(UUID returnRequestId, java.time.Instant closedBefore);
 
     /**
      * The draft receipt of this return request, if any ({@code uk_goods_receipts_return_request_draft}). A return may
