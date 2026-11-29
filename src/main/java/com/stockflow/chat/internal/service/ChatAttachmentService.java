@@ -38,7 +38,9 @@ import java.util.function.ToLongFunction;
  *
  * <p>Who may send is checked <b>before</b> the file is read: a file for another customer's conversation is refused
  * with the same 404 as one for no conversation, and never scanned or stored. A file is downloaded through a short-lived
- * signed link, asked for per file, and only by someone who may see its message.</p>
+ * signed link, asked for per file, and only by someone who may see its message: on the staff side, someone who reads
+ * the conversation ({@link ChatAccess}), and only for a file of that conversation - a readable conversation's id does
+ * not open another conversation's file, nor a file's id another conversation's (both 404).</p>
  */
 @Service
 public class ChatAttachmentService {
@@ -46,6 +48,7 @@ public class ChatAttachmentService {
     private static final Duration LINK_VALID_FOR = Duration.ofMinutes(10);
 
     private final ChatCallers callers;
+    private final ChatAccess access;
     private final ConversationRepository conversations;
     private final ChatMessageRepository messages;
     private final ConversationWriter writer;
@@ -55,10 +58,11 @@ public class ChatAttachmentService {
     private final TransactionTemplate tx;
     private final Clock clock;
 
-    public ChatAttachmentService(ChatCallers callers, ConversationRepository conversations,
+    public ChatAttachmentService(ChatCallers callers, ChatAccess access, ConversationRepository conversations,
                                  ChatMessageRepository messages, ConversationWriter writer, ChatViews views,
                                  FileTransfers files, FileStorage storage, TransactionTemplate tx, Clock clock) {
         this.callers = callers;
+        this.access = access;
         this.conversations = conversations;
         this.messages = messages;
         this.writer = writer;
@@ -117,6 +121,7 @@ public class ChatAttachmentService {
     @Transactional(readOnly = true)
     public DownloadLink linkForStaff(CurrentUser user, UUID conversationId, UUID attachmentId) {
         callers.staff(user);
+        access.requireReadable(user, conversationId);
         return link(conversationId, attachmentId, Audience.STAFF);
     }
 

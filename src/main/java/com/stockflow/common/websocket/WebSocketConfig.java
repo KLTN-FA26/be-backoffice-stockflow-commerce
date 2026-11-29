@@ -21,7 +21,9 @@ import org.springframework.web.socket.config.annotation.WebSocketTransportRegist
 /**
  * The application's STOMP socket: endpoint {@code /ws}, an in-memory broker for {@code /topic} and {@code /queue},
  * application destinations under {@code /app}, user destinations under {@code /user}. Authentication and the
- * subscription checks are {@link StompAuthenticationInterceptor}'s.
+ * subscription checks are {@link StompAuthenticationInterceptor}'s; {@link StaffSocketSessions} decorates the transport
+ * so a socket can be closed when its account's access changes and is closed when its token expires - a subscription
+ * is checked once, and the broker never asks again.
  *
  * <h2>One instance, in-memory broker</h2>
  *
@@ -56,11 +58,14 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer, Dispos
 
     private final CorsProperties cors;
     private final StompAuthenticationInterceptor authentication;
+    private final StaffSocketSessions sessions;
     private final ThreadPoolTaskScheduler heartbeats = new ThreadPoolTaskScheduler();
 
-    public WebSocketConfig(CorsProperties cors, StompAuthenticationInterceptor authentication) {
+    public WebSocketConfig(CorsProperties cors, StompAuthenticationInterceptor authentication,
+                           StaffSocketSessions sessions) {
         this.cors = cors;
         this.authentication = authentication;
+        this.sessions = sessions;
         heartbeats.setPoolSize(1);
         heartbeats.setThreadNamePrefix("stomp-heartbeat-");
         heartbeats.initialize();
@@ -85,10 +90,14 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer, Dispos
         registration.interceptors(authentication);
     }
 
-    /** Small frames only: a typing signal or a heartbeat. Messages and files go over REST. */
+    /**
+     * Small frames only: a typing signal or a heartbeat. Messages and files go over REST. Every transport session is
+     * known to {@link StaffSocketSessions}, which closes it on an access change or at its token's expiry.
+     */
     @Override
     public void configureWebSocketTransport(WebSocketTransportRegistration registration) {
-        registration.setMessageSizeLimit(16 * 1024).setSendTimeLimit(15_000).setSendBufferSizeLimit(512 * 1024);
+        registration.setMessageSizeLimit(16 * 1024).setSendTimeLimit(15_000).setSendBufferSizeLimit(512 * 1024)
+                .addDecoratorFactory(sessions);
     }
 
     /**

@@ -17,7 +17,8 @@ import java.util.UUID;
  * <p>A customer's portal account and Sales hold the same {@code chat-conversations} permission, and the CUSTOMER role's
  * data scope is ALL: what keeps a customer to their own conversations is that the customer endpoints resolve the
  * customer from the sign-in (never from the request) and the staff endpoints refuse a portal account
- * ({@link ScopeGuards#requireBackOffice}) before anything else.</p>
+ * ({@link ScopeGuards#requireBackOffice}) before anything else. The permission does not open every conversation to the
+ * staff either: which ones a staff member reads is {@link ChatAccess}'s rule, asked after this.</p>
  */
 @Component
 public class ChatCallers {

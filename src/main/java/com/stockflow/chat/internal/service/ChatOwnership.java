@@ -34,8 +34,8 @@ import java.util.UUID;
  *       {@link ChatProperties#claimMakesOwner} off, nobody becomes an owner by claiming.</li>
  *   <li><b>Opening</b> a conversation with a customer: the owner, the cover in force, a manager (who may act for any
  *       customer) and a chat supervisor; anyone when the customer has no active owner. Another salesperson is refused
- *       {@code CUSTOMER_OWNED_BY_OTHER_SALES}, naming the owner; they still read the customer's conversations (BR-S11).
- *       </li>
+ *       {@code CUSTOMER_OWNED_BY_OTHER_SALES}, naming the owner - they may not read the customer's conversations either
+ *       (role screens §C-C, {@link ChatAccess}), which a list or a detail answers as if there were none.</li>
  * </ul>
  */
 @Component

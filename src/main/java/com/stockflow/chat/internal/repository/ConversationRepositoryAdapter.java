@@ -3,12 +3,14 @@ package com.stockflow.chat.internal.repository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockflow.chat.internal.domain.Audience;
 import com.stockflow.chat.internal.domain.ContextRef;
 import com.stockflow.chat.internal.domain.Conversation;
 import com.stockflow.chat.internal.domain.ConversationContext;
 import com.stockflow.chat.internal.domain.ConversationRepository;
 import com.stockflow.chat.internal.domain.InboxFilter;
 import com.stockflow.chat.internal.domain.LogEntry;
+import com.stockflow.chat.internal.domain.ReadScope;
 import com.stockflow.chat.internal.domain.Slice;
 import com.stockflow.chat.internal.entity.ConversationContextJpaEntity;
 import com.stockflow.chat.internal.entity.ConversationEventJpaEntity;
@@ -40,7 +42,8 @@ import java.util.stream.Collectors;
 @Repository
 class ConversationRepositoryAdapter implements ConversationRepository {
 
-    private static final String ENDED = "('RESOLVED', 'AUTO_CLOSED', 'CLOSED')";
+    /** The ended statuses ({@code ConversationStatus#isEnded}), as SQL; shared with {@link ReadScopeSql}. */
+    static final String ENDED = "('RESOLVED', 'AUTO_CLOSED', 'CLOSED')";
     /**
      * BR-09 in the queue: the first answer is late, or the resolution is (Conversation#firstResponseOverdueAt,
      * #resolutionOverdueAt). One predicate for the overdue filter and the order, so the two never disagree.
@@ -52,6 +55,17 @@ class ConversationRepositoryAdapter implements ConversationRepository {
             + "x.quote_id, x.order_id, x.contract_id, x.production_order_id, x.einvoice_id)";
     private static final String ABOUT = " and exists (select 1 from chat.conversation_context x where x.conversation_id"
             + " = c.id and x.kind = :aboutKind and " + REFERENCE + " = :aboutId)";
+
+    /**
+     * The staff reader has a message they have not read in the conversation: the predicate of the badge
+     * ({@code ChatMessageRepositoryAdapter#unreadTotal}) - seen by the staff, not deleted, after their read marker,
+     * sent by someone else - so the unread view and the badge count the same conversations.
+     */
+    private static final String UNREAD = " and exists (select 1 from chat.message m left join chat.participant_read r"
+            + " on r.conversation_id = m.conversation_id and r.user_id = :unreadBy where m.conversation_id = c.id"
+            + " and m.visibility in (:unreadVisible) and m.deleted_at is null and m.seq > coalesce(r.last_read_seq, 0)"
+            + " and (m.sender_id is null or m.sender_id <> :unreadBy))";
+    private static final List<String> STAFF_SEES = Audience.STAFF.sees().stream().map(Enum::name).toList();
 
     private final ConversationJpaRepository conversations;
     private final ConversationContextJpaRepository contexts;
@@ -125,11 +139,12 @@ class ConversationRepositoryAdapter implements ConversationRepository {
     }
 
     @Override
-    public Slice<Conversation> ofCustomer(UUID customerId, ContextRef about, int page, int size) {
+    public Slice<Conversation> ofCustomer(UUID customerId, ContextRef about, ReadScope scope, int page, int size) {
         StringBuilder where = new StringBuilder(" where c.customer_id = :customer");
         Map<String, Object> params = new HashMap<>();
         params.put("customer", customerId);
         about(where, params, about);
+        ReadScopeSql.append(where, params, scope);
         return slice(where.toString(), " order by coalesce(c.last_message_at, c.created_at) desc, c.id desc", params,
                 page, size);
     }
@@ -155,8 +170,19 @@ class ConversationRepositoryAdapter implements ConversationRepository {
             params.put("customer", filter.customerId());
         }
         about(where, params, filter.about());
+        ReadScopeSql.append(where, params, filter.scope());
+        if (filter.unreadBy() != null) {
+            where.append(UNREAD);
+            params.put("unreadBy", filter.unreadBy());
+            params.put("unreadVisible", STAFF_SEES);
+        }
         return slice(where.toString(), " order by (c.requeued_at is not null) desc, " + OVERDUE
                 + " desc, coalesce(c.last_message_at, c.created_at) desc, c.id desc", params, page, size);
+    }
+
+    @Override
+    public List<Conversation> findAllById(Collection<UUID> ids) {
+        return ids.isEmpty() ? List.of() : load(List.copyOf(new java.util.LinkedHashSet<>(ids)));
     }
 
     @Override

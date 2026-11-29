@@ -26,12 +26,20 @@ public interface ConversationRepository extends AggregateRepository<Conversation
      */
     Optional<Conversation> findOpenAbout(UUID customerId, ContextRef ref);
 
-    /** The customer's conversations, any status, the most recently active first; only those about {@code about}. */
-    Slice<Conversation> ofCustomer(UUID customerId, ContextRef about, int page, int size);
+    /**
+     * The customer's conversations, any status, the most recently active first; only those about {@code about}, and
+     * only those {@code scope} lets the reader see (the customer's own side reads its own with {@link ReadScope#all}:
+     * the customer id is its scope).
+     */
+    Slice<Conversation> ofCustomer(UUID customerId, ContextRef about, ReadScope scope, int page, int size);
+
+    /** The conversations of {@code ids} that exist, in no particular order; one statement however many. */
+    List<Conversation> findAllById(Collection<UUID> ids);
 
     /**
      * The staff's queue: first those put back because their agent's account stopped working (BR-S08), then the overdue
-     * (a late first answer or a late resolution, BR-09), then the most recently active.
+     * (a late first answer or a late resolution, BR-09), then the most recently active; only what the filter's read
+     * scope lets the reader see.
      */
     Slice<Conversation> inbox(InboxFilter filter, Instant now, int page, int size);
 

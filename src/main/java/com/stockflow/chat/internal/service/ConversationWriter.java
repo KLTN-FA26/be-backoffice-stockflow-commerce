@@ -35,6 +35,10 @@ import java.util.function.ToLongFunction;
  * <p>Called inside the use case's transaction, never on its own. The order of the stores matters and is kept here:
  * the conversation, then the message, then the log - a log line names the message, and the database checks it exists.
  * </p>
+ *
+ * <p>Telling the staff ({@link #changed}) keeps to who may read (role screens §C-C, QUYET-DINH A5): the queue topic,
+ * which every staff member follows, is told only that the conversation changed; the full row goes to the user queues of
+ * the people who read it as theirs ({@link ChatAccess#rowRecipients}), worked out at the change.</p>
  */
 @Component
 public class ConversationWriter {
@@ -54,14 +58,16 @@ public class ConversationWriter {
     private final ChatNotifier notifier;
     private final SalesOwnerNotices ownerNotices;
     private final AgentDirectory agents;
+    private final ChatAccess access;
     private final Clock clock;
 
     public ConversationWriter(ConversationRepository conversations, ChatMessageRepository messages,
                               ReadMarkers markers, ConversationRouter router, ChatBroadcaster broadcaster,
                               ChatViews views, CustomerService customers, ChatProperties properties,
                               ChatNotifier notifier, SalesOwnerNotices ownerNotices, AgentDirectory agents,
-                              Clock clock) {
+                              ChatAccess access, Clock clock) {
         this.agents = agents;
+        this.access = access;
         this.notifier = notifier;
         this.ownerNotices = ownerNotices;
         this.conversations = conversations;
@@ -199,7 +205,7 @@ public class ConversationWriter {
         if (before != c.status() || !Objects.equals(agentBefore, c.assignedAgentId())) {
             changed(c, agentBefore);
         } else {
-            broadcaster.inbox(new ChatEvent(ChatEvent.CONVERSATION_UPDATED, c.id(), staffRow(c), clock.instant()));
+            tellStaff(c, clock.instant());
         }
         return new Posted(stored, false);
     }
@@ -239,17 +245,16 @@ public class ConversationWriter {
 
     /**
      * Tells the clients the conversation changed: both sides on its topic (the customer's view of it, with nothing
-     * staff-only), the staff queue, and the agent it went to on their own queue.
+     * staff-only), the staff queue that something changed, and its full staff row to the people who read it as theirs.
+     *
+     * @param agentBefore the agent it had before the change; kept for the callers' symmetry - whoever it went to is
+     *                    told through {@link ChatAccess#rowRecipients} like everyone who reads it
      */
     public void changed(Conversation c, UUID agentBefore) {
         Instant now = clock.instant();
         broadcaster.conversation(c.id(), new ChatEvent(ChatEvent.CONVERSATION_UPDATED, c.id(),
                 views.rows(List.of(c), null, null).get(0), now));
-        ChatEvent staff = new ChatEvent(ChatEvent.CONVERSATION_UPDATED, c.id(), staffRow(c), now);
-        broadcaster.inbox(staff);
-        if (c.assignedAgentId() != null && !c.assignedAgentId().equals(agentBefore)) {
-            broadcaster.toUser(c.assignedAgentId(), staff);
-        }
+        tellStaff(c, now);
     }
 
     /** The customer's portal account, told of every message on its own queue. */
@@ -258,7 +263,18 @@ public class ConversationWriter {
                 .map(List::of).orElse(List.of());
     }
 
-    private ChatConversationView staffRow(Conversation c) {
-        return views.staffBroadcastRow(c);
+    /**
+     * The staff side of a change: the queue topic is told that it changed, with nothing of it (every staff member
+     * follows it, QUYET-DINH A5); the full staff row - status, agent, last message, internal note included - goes only
+     * to the user queues of the agent, the customer's working owner and the cover in force today, who read it.
+     */
+    private void tellStaff(Conversation c, Instant now) {
+        broadcaster.inbox(c.id(), now);
+        java.util.Set<UUID> readers = access.rowRecipients(c);
+        if (readers.isEmpty()) {
+            return;
+        }
+        ChatEvent row = new ChatEvent(ChatEvent.CONVERSATION_UPDATED, c.id(), views.staffBroadcastRow(c), now);
+        readers.forEach(reader -> broadcaster.toUser(reader, row));
     }
 }

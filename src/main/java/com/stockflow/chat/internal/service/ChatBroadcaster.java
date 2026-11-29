@@ -22,7 +22,10 @@ import java.util.UUID;
  *
  * <p>Where a message goes is decided here, once, by its visibility: a customer-visible one to the conversation's topic
  * (and the customer's own queue), a staff-only one to the staff topic alone. Nothing staff-only is ever published where
- * a customer can subscribe (16 BR-07).</p>
+ * a customer can subscribe (16 BR-07). And nothing of a conversation is published where a staff member who may not
+ * read it can subscribe (role screens §C-C): the staff queue topic, which every staff member follows, carries only
+ * that a conversation changed ({@link #inbox}); its content goes to the conversation's own topics, whose subscribers
+ * were checked, and to the user queues of the people who read it.</p>
  */
 @Component
 public class ChatBroadcaster {
@@ -59,12 +62,17 @@ public class ChatBroadcaster {
         afterCommit(() -> send(ChatTopics.conversation(conversationId), event));
     }
 
-    /** An event for the staff's queue. */
-    public void inbox(ChatEvent event) {
+    /**
+     * Tells the staff's queue that conversation {@code conversationId} changed - and nothing else: no row, no message,
+     * not even its customer ({@link ChatEvent#changed}). Taking an id rather than an event, so no content can be put on
+     * the one topic every staff member follows.
+     */
+    public void inbox(UUID conversationId, java.time.Instant at) {
+        ChatEvent event = ChatEvent.changed(conversationId, at);
         afterCommit(() -> send(ChatTopics.INBOX, event));
     }
 
-    /** An event for one person ({@code /user/queue/chat}). */
+    /** An event for one person ({@code /user/queue/chat}): only someone who may read what it carries. */
     public void toUser(UUID userId, ChatEvent event) {
         afterCommit(() -> sendToUser(userId, event));
     }
