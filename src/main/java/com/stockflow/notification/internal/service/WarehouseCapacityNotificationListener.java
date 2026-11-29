@@ -31,7 +31,8 @@ import java.util.UUID;
  * <p><b>A role, not a permission.</b> The notices of this module go to the holders of a permission (who is told follows
  * the role matrix), but C42 decided this one goes to the warehouse manager of the receiving warehouse and to nobody
  * else - not Sales, not the Sales Manager - and no permission singles them out: {@code warehouse-capacity:READ} is held
- * by Sales and the Production Coordinator as well, {@code warehouse-warehouses:UPDATE} by the System Admin of every
+ * by the Sales Manager and the Production Coordinator as well (Sales lost it in V20270130000100: they read the capacity
+ * warning of the shipping-warehouse options, not the board), {@code warehouse-warehouses:UPDATE} by the System Admin of every
  * warehouse. So the recipients are the ACTIVE warehouse managers who can see that warehouse (assigned to it, or of
  * every warehouse). A redelivered event tells nobody twice ({@code capacity-negative:<warehouse>:<production order>}).</p>
  */

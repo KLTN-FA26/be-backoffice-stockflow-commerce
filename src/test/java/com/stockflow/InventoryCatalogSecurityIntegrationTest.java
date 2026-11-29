@@ -168,10 +168,15 @@ values (?,?,'Table',?,'DRAFT')
                 .andExpect(status().isForbidden());
     }
 
+    /**
+     * Role screens P-2 (V20270130000100): the slug and SEO are {@code catalog-listings:UPDATE}, the Sales Manager's,
+     * no longer every product editor's - so a holder of that edits a draft's listing, still cannot publish it, and the
+     * draft stays off the storefront.
+     */
     @Test
     void updateCanEditButCannotPublishAndDraftRemainsPrivate() throws Exception {
         UUID id = product();
-        String update = token("product-products:UPDATE");
+        String update = token("catalog-listings:UPDATE");
         String slug = "private-" + id;
         mvc.perform(
                         put("/api/v1/products/" + id + "/ecommerce")
@@ -220,10 +225,11 @@ values (?,?,'Table',?,'DRAFT')
                 .andExpect(status().isOk());
     }
 
+    /** ADR-0008: a {@code permissions} claim is never read, so naming the very code the guard asks for grants nothing. */
     @Test
     void obsoletePermissionClaimCannotGrantCatalogWriteAccess() throws Exception {
         String authorization = TestTokens.bearer(decoder, UUID.randomUUID(),
-                java.util.Map.of("permissions", List.of("product-products:UPDATE")));
+                java.util.Map.of("permissions", List.of("catalog-listings:UPDATE", "product-products:UPDATE")));
         String token = authorization.substring("Bearer ".length());
         mvc.perform(
                         put("/api/v1/products/" + product() + "/ecommerce")

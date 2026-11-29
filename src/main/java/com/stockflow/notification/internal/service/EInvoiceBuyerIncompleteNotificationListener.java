@@ -35,7 +35,11 @@ class EInvoiceBuyerIncompleteNotificationListener {
 
     static final String CATEGORY = "EINVOICE_BUYER_INCOMPLETE";
     static final String SOURCE_TYPE = "CUSTOMER_PROFILE";
-    /** Who records what is missing: the customer's legal profile, invoice e-mail included. */
+    /**
+     * Who records what is missing: the customer's legal profile, invoice e-mail included - Sales, the Sales Manager and
+     * the administrator since the accountant stopped correcting it (V20270130000100, QUYET-DINH F1). Kept on the legal
+     * profile, unlike the missing-e-mail notice of an issued invoice, because what this notice asks is the profile edit.
+     */
     static final String AUDIENCE = "customer-legal-profiles:UPDATE";
 
     private final StaffDirectory staff;

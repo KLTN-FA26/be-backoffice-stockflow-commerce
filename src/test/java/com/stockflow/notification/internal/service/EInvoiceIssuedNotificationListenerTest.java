@@ -114,7 +114,7 @@ class EInvoiceIssuedNotificationListenerTest {
         UUID sales = UUID.randomUUID();
         when(customers.portalAccount(customer)).thenReturn(Optional.empty());
         when(einvoices.mail(event.einvoiceId())).thenReturn(Optional.of(mailTo(null)));
-        when(staff.activeHolders(EInvoiceIssuedNotificationListener.EMAIL_MISSING_AUDIENCE, null))
+        when(staff.activeHolders("einvoice-mails:UPDATE", null))
                 .thenReturn(List.of(new StaffContact(sales, "sale@example.com")));
         when(inbox.post(any(), any())).thenReturn(1);
 
@@ -132,6 +132,23 @@ class EInvoiceIssuedNotificationListenerTest {
         assertThat(sent.sourceId()).isEqualTo(event.einvoiceId().toString());
         assertThat(sent.dedupeKey()).isEqualTo("einvoice-buyer-email-missing:" + event.einvoiceId());
         verify(delivery).deliver(any());
+    }
+
+    @Test
+    @DisplayName("QUYET-DINH F1 (P-7): the missing-e-mail notice goes to whoever may resend the invoice "
+            + "(einvoice-mails:UPDATE), no longer to the legal-profile editors, whose notice keeps its own audience")
+    void theEmailMissingNoticeGoesToWhoMayResendNotToTheLegalProfileEditors() {
+        assertThat(EInvoiceIssuedNotificationListener.EMAIL_MISSING_AUDIENCE).isEqualTo("einvoice-mails:UPDATE");
+        assertThat(EInvoiceBuyerIncompleteNotificationListener.AUDIENCE)
+                .as("F1: completing the buyer is still the legal profile's job")
+                .isEqualTo("customer-legal-profiles:UPDATE");
+        when(customers.portalAccount(customer)).thenReturn(Optional.empty());
+        when(einvoices.mail(event.einvoiceId())).thenReturn(Optional.of(mailTo(" ")));
+
+        listener.on(event);
+
+        verify(staff).activeHolders("einvoice-mails:UPDATE", null);
+        verify(staff, never()).activeHolders("customer-legal-profiles:UPDATE", null);
     }
 
     @Test
