@@ -418,6 +418,12 @@
       <artifactId>junit-jupiter</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- The launcher API, for support/TestShardFilter (CI splits the suite across runners); version from the Boot BOM. -->
+    <dependency>
+      <groupId>org.junit.platform</groupId>
+      <artifactId>junit-platform-launcher</artifactId>
+      <scope>test</scope>
+    </dependency>
 
     <!--
       A carrier's HTTP API, and an e-invoice provider's (Viettel SInvoice), played back over a real socket (WF-05 fix
@@ -577,6 +583,25 @@
             <goals>
               <goal>report</goal>
             </goals>
+          </execution>
+          <!-- CI only (jacoco:merge@merge-shards): the test shards' coverage, downloaded under target/shards, as one. -->
+          <execution>
+            <id>merge-shards</id>
+            <phase>none</phase>
+            <goals>
+              <goal>merge</goal>
+            </goals>
+            <configuration>
+              <fileSets>
+                <fileSet>
+                  <directory>${project.build.directory}/shards</directory>
+                  <includes>
+                    <include>**/*.exec</include>
+                  </includes>
+                </fileSet>
+              </fileSets>
+              <destFile>${project.build.directory}/jacoco.exec</destFile>
+            </configuration>
           </execution>
         </executions>
         <configuration>

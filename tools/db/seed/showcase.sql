@@ -1109,9 +1109,9 @@ CREATE TEMP TABLE h_contract ON COMMIT DROP AS SELECT * FROM h_order WHERE st >=
 
 -- Who signs for each side (contract e-signing plan, BE-A): the Sales Director under the company's standing
 -- authorization, the customer's director. About one contract in eight carries an article of its own ("Thoả thuận
--- khác") and a higher penalty: non-standard, so the Sales Manager approved its terms on the draft before it was sent
--- (QĐ-4). sales_owner_id is the customer's owner when it was drawn up (14 BR-26); drawn_up_by may not sign for the
--- company (four eyes).
+-- khác") and a lower penalty (5% against the default 8%): non-standard, so the Sales Manager approved its terms on
+-- the draft before it was sent (QĐ-4). sales_owner_id is the customer's owner when it was drawn up (14 BR-26);
+-- drawn_up_by may not sign for the company (four eyes).
 CREATE TEMP TABLE h_contract_terms ON COMMIT DROP AS
 SELECT o.key, pg_temp.rnd('contract-terms:' || o.key) < 0.125 AS non_standard FROM h_contract o;
 
@@ -2803,7 +2803,7 @@ SET CONSTRAINTS ALL DEFERRED;
 
 -- Which order plays which part (stage, i of h_order).
 CREATE TEMP TABLE x_ox_o ON COMMIT DROP AS
-SELECT r.role, o.*, CASE o.sales WHEN 'sf.sales' THEN 'sales1' ELSE o.sales END AS sl
+SELECT r.role, o.*, o.sales AS sl
   FROM (VALUES ('credit_open', 'PENDING_CONTRACT', 1), ('credit_ok', 'PENDING_CONTRACT', 2),
                ('cr_approved', 'PENDING_CONTRACT', 7), ('cr_rejected', 'PENDING_PAYMENT', 7),
                ('cr_pending', 'IN_PRODUCTION', 8),
@@ -8706,7 +8706,10 @@ WITH quiet AS (
      WHERE c.status = 'ACTIVE'
        AND NOT EXISTS (SELECT 1 FROM ordering.quote q WHERE q.customer_id = c.id AND q.created_at > pg_temp.at(11, '00:00'))
        AND NOT EXISTS (SELECT 1 FROM ordering.sales_contract k JOIN ordering.customer_order o ON o.id = k.order_id
-                        WHERE o.customer_id = c.id AND k.created_at > pg_temp.at(11, '00:00')))
+                        WHERE o.customer_id = c.id AND k.created_at > pg_temp.at(11, '00:00'))
+       -- An open chat would follow the new owner (BR-S06), which this seed does not replay: pick customers with none.
+       AND NOT EXISTS (SELECT 1 FROM chat.conversation v
+                        WHERE v.customer_id = c.id AND v.status NOT IN ('RESOLVED', 'CLOSED', 'AUTO_CLOSED')))
 SELECT q.*, r.role, r.to_owner
   FROM quiet q
   JOIN (VALUES ('sales1', 1, 'moved', 'sales3'), ('sales1', 2, 'moved', 'sales3'),
@@ -8801,7 +8804,7 @@ UPDATE identity.staff_cover
 CREATE TEMP TABLE x_lead ON COMMIT DROP AS
 SELECT pg_temp.sid('lead:' || t.code) AS id, t.*
   FROM (VALUES
-    ('L01', 'Công ty TNHH Cà Phê Muối Xứ Huế', '0401234561', 'Trần Thị Muối', 'Chủ quán', '0905112233', 'caphemuoi@khachhang.example', 'Thừa Thiên Huế', '{CUP}', '5.000 ly/tháng', 'Cần ly giấy 12oz in logo, giao Huế.', 'NEW', 0, NULL, NULL),
+    ('L01', 'Công ty TNHH Cà Phê Muối Xứ Huế', '0401234561', 'Trần Thị Muối', 'Chủ quán', '0905112233', 'caphemuoi@khachhang.example', 'Thừa Thiên Huế', '{CUP}', '5.000 ly/tháng', 'Cần ly giấy 12oz in logo, giao Huế.', 'NEW', 1, NULL, NULL),
     ('L02', 'Hộ kinh doanh Trà Sữa Mây', NULL, 'Nguyễn Văn Mây', NULL, '0977445566', NULL, 'Cần Thơ', '{CUP,BAG}', '2.000 ly/tháng', NULL, 'NEW', 1, NULL, NULL),
     ('L03', 'Công ty CP Bánh Ngọt Sáng Sớm', '0401234578', 'Lê Thị Sớm', 'Trưởng phòng mua hàng', '0913556677', 'muahang@sangsom.example', 'TP. Hồ Chí Minh', '{BOX,BAG}', '10.000 hộp/tháng', 'Hộp bánh kem 2 cỡ, túi giấy quai xoắn.', 'NEW', 2, NULL, NULL),
     ('L04', 'Công ty TNHH Cơm Văn Phòng 247', '0401234585', 'Phạm Quốc Cơm', 'Giám đốc', '0938778899', 'com247@khachhang.example', 'TP. Hồ Chí Minh', '{BOWL,BAG}', '20.000 tô/tháng', 'Tô giấy kraft có nắp.', 'ASSIGNED', 5, 'sales2', NULL),
@@ -8855,7 +8858,7 @@ SELECT pg_temp.sid('lead-history:' || l.code || ':' || h.step), l.id, h.from_sta
         CASE l.code WHEN 'L09' THEN pg_temp.staff('sales3') ELSE pg_temp.staff('truongkd') END,
         pg_temp.at(l.days - 1, '16:00'), 'CHANGE', l.status = 'DISQUALIFIED'),
     (5, 'NEW', 'NEW', NULL, NULL, 'Gửi lại form: cần thêm ly nhựa PET 16oz, khoảng 3.000 ly/tháng.', NULL,
-        pg_temp.at(0, '07:50'), 'RESUBMITTED', l.code = 'L03'))
+        pg_temp.at(1, '07:50'), 'RESUBMITTED', l.code = 'L03'))
     AS h (step, from_status, to_status, from_user, to_user, note, by, at, kind, applies)
  WHERE h.applies;
 

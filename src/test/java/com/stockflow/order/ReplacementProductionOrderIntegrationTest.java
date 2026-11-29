@@ -86,14 +86,11 @@ class ReplacementProductionOrderIntegrationTest {
         tx.executeWithoutResult(s -> inventory.reclassifyStockPackages(new ReclassifyStockPackagesCommand(received,
                 BIN, StockDisposition.AVAILABLE, MoveReference.PUTAWAY_TASK, Identifiers.newId(), clerk, "putaway")));
         String[] array = received.toArray(new String[0]);
-        try {
-            Await.until("a putaway task for every carton", Duration.ofSeconds(30), () -> jdbc.queryForObject("""
-                    SELECT count(*) FROM warehouse.putaway_task
-                     WHERE stock_package_id IN (SELECT id FROM inventory.stock_package WHERE lpn = ANY (?))""",
-                    Long.class, (Object) array) == array.length);
-        } catch (AssertionError none) {
-            // no task was opened for them: nothing stands in the way of a write-off
-        }
+        // The putaway listener opens a task only for a carton still INBOUND, so after the move above it often opens none:
+        // wait for it to have run (the receipt's events handled), not for tasks that may never come.
+        Await.until("the receipt's events handled", Duration.ofSeconds(30), () -> jdbc.queryForObject(
+                "SELECT count(*) FROM event_publication WHERE completion_date IS NULL AND serialized_event LIKE ?",
+                Long.class, "%" + receipt.id() + "%") == 0);
         tx.executeWithoutResult(s -> jdbc.update("""
                 UPDATE warehouse.putaway_task SET status = 'CANCELLED'
                  WHERE stock_package_id IN (SELECT id FROM inventory.stock_package WHERE lpn = ANY (?))""",
