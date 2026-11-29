@@ -16,6 +16,7 @@ import com.stockflow.inventory.api.PackagingRequest;
 import com.stockflow.inventory.api.PackagingSpec;
 import com.stockflow.inventory.api.PackagingSpecResolver;
 import com.stockflow.inventory.api.RuleLevel;
+import com.stockflow.order.api.DeliveryBatchEstimates;
 import com.stockflow.order.api.OrderHoldState;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
@@ -62,12 +63,13 @@ class LoadEstimateServiceTest {
     private final LoadEstimateJpaRepository estimates = mock(LoadEstimateJpaRepository.class);
     private final VehicleTypeJpaRepository vehicleTypes = mock(VehicleTypeJpaRepository.class);
     private final OrderService orders = mock(OrderService.class);
+    private final DeliveryBatchEstimates batches = mock(DeliveryBatchEstimates.class);
     private final WarehouseService warehouses = mock(WarehouseService.class);
     private final PackagingSpecResolver packaging = mock(PackagingSpecResolver.class);
     private final InventoryService inventory = mock(InventoryService.class);
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
-    private final LoadEstimateService service = new LoadEstimateService(estimates, vehicleTypes, orders,
+    private final LoadEstimateService service = new LoadEstimateService(estimates, vehicleTypes, orders, batches,
             packaging, inventory, warehouses, json, transactions, Duration.ofSeconds(2), Duration.ofSeconds(12));
 
     private final UUID orderId = UUID.randomUUID();
@@ -128,10 +130,10 @@ class LoadEstimateServiceTest {
     @Test
     @DisplayName("a solver budget that is not positive is refused at start-up")
     void budgetMustBePositive() {
-        assertThatThrownBy(() -> new LoadEstimateService(estimates, vehicleTypes, orders, packaging, inventory,
+        assertThatThrownBy(() -> new LoadEstimateService(estimates, vehicleTypes, orders, batches, packaging, inventory,
                 warehouses, json, transactions, Duration.ZERO, Duration.ofSeconds(12)))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new LoadEstimateService(estimates, vehicleTypes, orders, packaging, inventory,
+        assertThatThrownBy(() -> new LoadEstimateService(estimates, vehicleTypes, orders, batches, packaging, inventory,
                 warehouses, json, transactions, null, Duration.ofSeconds(12)))
                 .isInstanceOf(IllegalArgumentException.class);
     }
@@ -391,7 +393,8 @@ class LoadEstimateServiceTest {
             LoadEstimateJpaEntity earlier = new LoadEstimateJpaEntity(UUID.randomUUID(), "ORDER", orderId, WAREHOUSE,
                     json.createArrayNode(), "SINGLE_TYPE", json.createArrayNode(), json.createObjectNode(),
                     json.createArrayNode(), json.createArrayNode());
-            when(estimates.findAllBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT")).thenReturn(List.of(earlier));
+            when(estimates.findBySourceTypeAndSourceIdAndDeliveryBatchIdIsNullAndStatus("ORDER", orderId, "CURRENT"))
+                    .thenReturn(Optional.of(earlier));
 
             service.create(create());
 
@@ -504,7 +507,7 @@ class LoadEstimateServiceTest {
                 + "order's shipping warehouse: its manager is told 'none', the old warehouse's manager is refused")
         void currentIsOfTheShippingWarehouse() {
             LoadEstimateJpaEntity old = rowAt(OTHER_WAREHOUSE);
-            when(estimates.findBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT")).thenReturn(Optional.of(old));
+            when(estimates.findBySourceTypeAndSourceIdAndDeliveryBatchIdIsNullAndStatus("ORDER", orderId, "CURRENT")).thenReturn(Optional.of(old));
 
             assertThat(refusal(() -> service.current(LoadEstimates.SourceType.ORDER, orderId)).errorCode())
                     .isEqualTo(ErrorCode.LOAD_ESTIMATE_NOT_FOUND);
@@ -525,8 +528,8 @@ class LoadEstimateServiceTest {
         @DisplayName("W-5: the order state names the current estimate of the shipping warehouse, else the newest "
                 + "estimate of another one as stale, with that warehouse's code and name and no figures")
         void orderState() {
-            when(estimates.findBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT")).thenReturn(Optional.empty());
-            when(estimates.findFirstBySourceTypeAndSourceIdOrderByCreatedAtDescIdDesc("ORDER", orderId))
+            when(estimates.findBySourceTypeAndSourceIdAndDeliveryBatchIdIsNullAndStatus("ORDER", orderId, "CURRENT")).thenReturn(Optional.empty());
+            when(estimates.findFirstBySourceTypeAndSourceIdAndDeliveryBatchIdIsNullOrderByCreatedAtDescIdDesc("ORDER", orderId))
                     .thenReturn(Optional.empty());
             var none = service.orderState(orderId);
             assertThat(none.shippingWarehouseId()).isEqualTo(WAREHOUSE);
@@ -535,7 +538,7 @@ class LoadEstimateServiceTest {
 
             LoadEstimateJpaEntity old = rowAt(OTHER_WAREHOUSE);
             old.supersede();
-            when(estimates.findFirstBySourceTypeAndSourceIdOrderByCreatedAtDescIdDesc("ORDER", orderId))
+            when(estimates.findFirstBySourceTypeAndSourceIdAndDeliveryBatchIdIsNullOrderByCreatedAtDescIdDesc("ORDER", orderId))
                     .thenReturn(Optional.of(old));
             when(warehouses.findWarehouse(OTHER_WAREHOUSE)).thenReturn(Optional.of(new WarehouseView(OTHER_WAREHOUSE,
                     "HN", "North warehouse", "somewhere", true)));
@@ -546,13 +549,13 @@ class LoadEstimateServiceTest {
 
             LoadEstimateJpaEntity mine = rowAt(WAREHOUSE);
             mine.supersede();
-            when(estimates.findFirstBySourceTypeAndSourceIdOrderByCreatedAtDescIdDesc("ORDER", orderId))
+            when(estimates.findFirstBySourceTypeAndSourceIdAndDeliveryBatchIdIsNullOrderByCreatedAtDescIdDesc("ORDER", orderId))
                     .thenReturn(Optional.of(mine));
             assertThat(service.orderState(orderId).stale()).as("the newest is of the shipping warehouse: nothing "
                     + "stale to name").isNull();
 
             LoadEstimateJpaEntity current = rowAt(WAREHOUSE);
-            when(estimates.findBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT"))
+            when(estimates.findBySourceTypeAndSourceIdAndDeliveryBatchIdIsNullAndStatus("ORDER", orderId, "CURRENT"))
                     .thenReturn(Optional.of(current));
             var withCurrent = service.orderState(orderId);
             assertThat(withCurrent.current().id()).isEqualTo(current.getId());
@@ -582,7 +585,7 @@ class LoadEstimateServiceTest {
         @DisplayName("currentOfOrders reads every order's CURRENT row in one statement, and nothing for no order")
         void currentOfOrders() {
             LoadEstimateJpaEntity row = rowAt(OTHER_WAREHOUSE);
-            when(estimates.findAllBySourceTypeAndSourceIdInAndStatus("ORDER", java.util.Set.of(orderId), "CURRENT"))
+            when(estimates.findAllBySourceTypeAndSourceIdInAndDeliveryBatchIdIsNullAndStatus("ORDER", java.util.Set.of(orderId), "CURRENT"))
                     .thenReturn(List.of(row));
 
             assertThat(service.currentOfOrders(List.of(orderId))).containsOnlyKeys(orderId)
@@ -599,12 +602,12 @@ class LoadEstimateServiceTest {
             assertThat(refusal(() -> service.current(LoadEstimates.SourceType.ORDER, null)).fieldErrors())
                     .extracting(f -> f.field()).containsExactly("sourceId");
 
-            when(estimates.findBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT")).thenReturn(Optional.empty());
+            when(estimates.findBySourceTypeAndSourceIdAndDeliveryBatchIdIsNullAndStatus("ORDER", orderId, "CURRENT")).thenReturn(Optional.empty());
             assertThat(refusal(() -> service.current(LoadEstimates.SourceType.ORDER, orderId)).errorCode())
                     .isEqualTo(ErrorCode.LOAD_ESTIMATE_NOT_FOUND);
 
             LoadEstimateJpaEntity row = row();
-            when(estimates.findBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT")).thenReturn(Optional.of(row));
+            when(estimates.findBySourceTypeAndSourceIdAndDeliveryBatchIdIsNullAndStatus("ORDER", orderId, "CURRENT")).thenReturn(Optional.of(row));
             assertThat(service.current(LoadEstimates.SourceType.ORDER, orderId).id()).isEqualTo(row.getId());
         }
     }
@@ -937,6 +940,152 @@ class LoadEstimateServiceTest {
 
             assertThat(view.lines()).singleElement().satisfies(l -> assertThat(l.cartons()).isEqualTo(2));
             assertThat(labels(view)).containsOnly("CUP-12OZ");
+        }
+    }
+
+
+    @Nested
+    @DisplayName("a delivery batch (HOP-DONG-API-2 LE): estimated beside the whole order, under its own lock")
+    class DeliveryBatch {
+
+        private final UUID batchId = UUID.randomUUID();
+
+        private LoadEstimates.CreateEstimate ofBatch() {
+            return new LoadEstimates.CreateEstimate(List.of(new LoadEstimates.Source(LoadEstimates.SourceType.ORDER,
+                    orderId, batchId)), null, List.of(truckId), null);
+        }
+
+        private void batch(String state, int units) {
+            when(batches.batch(orderId, batchId)).thenReturn(Optional.of(new DeliveryBatchEstimates.BatchToEstimate(
+                    batchId, 2, state, java.util.Map.of(lineId, units))));
+        }
+
+        private LoadEstimateJpaEntity row(UUID batch, Integer seq, UUID warehouse) {
+            return new LoadEstimateJpaEntity(UUID.randomUUID(), "ORDER", orderId, batch, seq, warehouse,
+                    json.createArrayNode(), "SINGLE_TYPE", json.createArrayNode(), json.createObjectNode(),
+                    json.createArrayNode(), json.createArrayNode());
+        }
+
+        @Test
+        @DisplayName("loads the batch's units only, is stored with the batch and its number under the batch's lock, "
+                + "and supersedes the batch's current estimate - never the whole order's")
+        void estimatesTheBatch() {
+            batch("READY", 4);
+            LoadEstimateJpaEntity earlier = row(batchId, 2, WAREHOUSE);
+            when(estimates.findBySourceTypeAndSourceIdAndDeliveryBatchIdAndStatus("ORDER", orderId, batchId,
+                    "CURRENT")).thenReturn(Optional.of(earlier));
+
+            var view = service.create(ofBatch());
+
+            assertThat(view.deliveryBatchId()).isEqualTo(batchId);
+            assertThat(view.deliveryBatchSeq()).isEqualTo(2);
+            assertThat(view.lines()).singleElement().satisfies(l -> assertThat(l.quantity()).as("the batch's 4 of "
+                    + "the order's 10").isEqualTo(4));
+            assertThat(earlier.getStatus()).isEqualTo("SUPERSEDED");
+            verify(estimates).lockSource("ORDER:" + orderId + ":" + batchId);
+            verify(estimates, never()).lockSource("ORDER:" + orderId);
+            verify(estimates, never()).findBySourceTypeAndSourceIdAndDeliveryBatchIdIsNullAndStatus(any(), any(),
+                    any());
+        }
+
+        @Test
+        @DisplayName("a batch not of the order is DELIVERY_BATCH_NOT_FOUND; one handed over, delivered or closed is "
+                + "LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE")
+        void onlyAnOpenBatchOfTheOrder() {
+            when(batches.batch(orderId, batchId)).thenReturn(Optional.empty());
+            assertThat(refusal(() -> service.create(ofBatch())).errorCode())
+                    .isEqualTo(ErrorCode.DELIVERY_BATCH_NOT_FOUND);
+            for (String state : List.of("IN_DELIVERY", "DELIVERED", "CLOSED")) {
+                batch(state, 4);
+                assertThat(refusal(() -> service.create(ofBatch())).errorCode()).as(state)
+                        .isEqualTo(ErrorCode.LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE);
+            }
+            verify(estimates, never()).saveAndFlush(any());
+            batch("AWAITING_STOCK", 4);
+            assertThat(service.create(ofBatch()).deliveryBatchId()).isEqualTo(batchId);
+        }
+
+        @Test
+        @DisplayName("a batch handed over while it was planned is refused under the order's lock; one whose units "
+                + "changed too; nothing is saved")
+        void batchChangedMeanwhile() {
+            when(batches.batch(orderId, batchId)).thenReturn(
+                    Optional.of(new DeliveryBatchEstimates.BatchToEstimate(batchId, 2, "READY",
+                            java.util.Map.of(lineId, 4))),
+                    Optional.of(new DeliveryBatchEstimates.BatchToEstimate(batchId, 2, "IN_DELIVERY",
+                            java.util.Map.of(lineId, 4))));
+            assertThat(refusal(() -> service.create(ofBatch())).errorCode())
+                    .isEqualTo(ErrorCode.LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE);
+
+            when(batches.batch(orderId, batchId)).thenReturn(
+                    Optional.of(new DeliveryBatchEstimates.BatchToEstimate(batchId, 2, "READY",
+                            java.util.Map.of(lineId, 4))),
+                    Optional.of(new DeliveryBatchEstimates.BatchToEstimate(batchId, 2, "READY",
+                            java.util.Map.of(lineId, 2))));
+            assertThat(refusal(() -> service.create(ofBatch())).errorCode())
+                    .isEqualTo(ErrorCode.LOAD_ESTIMATE_SOURCE_NOT_ELIGIBLE);
+            verify(estimates, never()).saveAndFlush(any());
+        }
+
+        @Test
+        @DisplayName("the current estimate and the order state are read per part: the batch's, not the whole order's")
+        void readsPerBatch() {
+            LoadEstimateJpaEntity ofBatch = row(batchId, 2, WAREHOUSE);
+            when(estimates.findBySourceTypeAndSourceIdAndDeliveryBatchIdAndStatus("ORDER", orderId, batchId,
+                    "CURRENT")).thenReturn(Optional.of(ofBatch));
+            when(estimates.findBySourceTypeAndSourceIdAndDeliveryBatchIdIsNullAndStatus("ORDER", orderId, "CURRENT"))
+                    .thenReturn(Optional.empty());
+
+            assertThat(service.current(LoadEstimates.SourceType.ORDER, orderId, batchId).id())
+                    .isEqualTo(ofBatch.getId());
+            assertThat(refusal(() -> service.current(LoadEstimates.SourceType.ORDER, orderId)).errorCode())
+                    .isEqualTo(ErrorCode.LOAD_ESTIMATE_NOT_FOUND);
+            assertThat(service.orderState(orderId, batchId).current().deliveryBatchSeq()).isEqualTo(2);
+
+            LoadEstimateJpaEntity old = row(batchId, 2, OTHER_WAREHOUSE);
+            when(estimates.findBySourceTypeAndSourceIdAndDeliveryBatchIdAndStatus("ORDER", orderId, batchId,
+                    "CURRENT")).thenReturn(Optional.of(old));
+            when(estimates.findFirstBySourceTypeAndSourceIdAndDeliveryBatchIdOrderByCreatedAtDescIdDesc("ORDER",
+                    orderId, batchId)).thenReturn(Optional.of(old));
+            var stale = service.orderState(orderId, batchId);
+            assertThat(stale.current()).as("a batch estimate of another warehouse is no current one").isNull();
+            assertThat(stale.stale().estimateId()).isEqualTo(old.getId());
+        }
+
+        @Test
+        @DisplayName("a load plan's reconciliation reads the whole order's estimates only")
+        void currentOfOrdersIsWholeOrderOnly() {
+            service.currentOfOrders(List.of(orderId));
+
+            verify(estimates).findAllBySourceTypeAndSourceIdInAndDeliveryBatchIdIsNullAndStatus("ORDER",
+                    java.util.Set.of(orderId), "CURRENT");
+        }
+
+        @Test
+        @DisplayName("a warehouse change takes the order's lock, then each batch's in one order, before it reads, and "
+                + "supersedes the batches' estimates of the old warehouse too")
+        void warehouseChangeSupersedesBatchEstimates() {
+            UUID secondBatch = UUID.randomUUID();
+            LoadEstimateJpaEntity whole = row(null, null, OTHER_WAREHOUSE);
+            LoadEstimateJpaEntity ofBatch = row(batchId, 1, OTHER_WAREHOUSE);
+            LoadEstimateJpaEntity ofSecond = row(secondBatch, 2, WAREHOUSE);
+            when(estimates.findBatchIdsBySourceAndStatus("ORDER", orderId, "CURRENT"))
+                    .thenReturn(List.of(secondBatch, batchId));
+            when(estimates.findAllBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT"))
+                    .thenReturn(List.of(whole, ofBatch, ofSecond));
+
+            assertThat(service.supersedeAwayFrom(orderId, WAREHOUSE)).isEqualTo(2);
+
+            assertThat(whole.getStatus()).isEqualTo("SUPERSEDED");
+            assertThat(ofBatch.getStatus()).isEqualTo("SUPERSEDED");
+            assertThat(ofSecond.getStatus()).as("already of the new warehouse").isEqualTo("CURRENT");
+            List<String> keys = java.util.stream.Stream.of(batchId, secondBatch)
+                    .map(b -> "ORDER:" + orderId + ":" + b).sorted().toList();
+            var order = inOrder(estimates);
+            order.verify(estimates).lockSource("ORDER:" + orderId);
+            order.verify(estimates).lockSource(keys.get(0));
+            order.verify(estimates).lockSource(keys.get(1));
+            order.verify(estimates).findAllBySourceTypeAndSourceIdAndStatus("ORDER", orderId, "CURRENT");
         }
     }
 }

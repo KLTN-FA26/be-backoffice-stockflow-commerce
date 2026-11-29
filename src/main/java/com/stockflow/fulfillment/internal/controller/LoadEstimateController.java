@@ -52,8 +52,10 @@ class LoadEstimateController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Estimate how an order's remaining units load (advisory; synchronous within the solver "
-            + "budget) and make it the source's current estimate. The order must have its shipping warehouse "
-            + "(409 LOAD_ESTIMATE_WAREHOUSE_NOT_CHOSEN). Lines without size or "
+            + "budget) and make it the source's current estimate - or, with sources[0].deliveryBatchId, how one delivery "
+            + "batch's units load, the batch's current estimate beside the whole order's (404 DELIVERY_BATCH_NOT_FOUND "
+            + "for a batch not of the order, 409 LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE unless AWAITING_STOCK or READY). The "
+            + "order must have its shipping warehouse (409 LOAD_ESTIMATE_WAREHOUSE_NOT_CHOSEN). Lines without size or "
             + "weight are listed in missing (incomplete=true). 400 VALIDATION_FAILED, 404, 409 LOAD_ESTIMATE_SOURCE_NOT_ELIGIBLE / VEHICLE_TYPE_INACTIVE, 422 "
             + "LOAD_ESTIMATE_PACKAGING_MISSING when no line resolves (field inventoryItems[<itemId>] per line) / "
             + "LOAD_ESTIMATE_TOO_MANY_CARTONS")
@@ -84,24 +86,27 @@ class LoadEstimateController {
     }
 
     @GetMapping
-    @Operation(summary = "The current load estimate of a source (sourceType ORDER) at the order's shipping warehouse; "
-            + "404 LOAD_ESTIMATE_NOT_FOUND when it has none there (an estimate of the warehouse the order shipped from "
-            + "before is not current, see /order-state); 403 OUT_OF_DATA_SCOPE when the order ships from a warehouse "
-            + "the caller is not assigned to")
+    @Operation(summary = "The current load estimate of a source (sourceType ORDER) at the order's shipping warehouse: "
+            + "of the delivery batch deliveryBatchId, or of the whole order when it is absent (the two are not each "
+            + "other's); 404 LOAD_ESTIMATE_NOT_FOUND when it has none there (an estimate of the warehouse the order "
+            + "shipped from before is not current, see /order-state); 403 OUT_OF_DATA_SCOPE when the order ships from a "
+            + "warehouse the caller is not assigned to")
     @RequiresPermission(resource = FulfillmentResources.LOAD_ESTIMATES, action = Action.READ)
     public ApiResponse<LoadEstimateResponse> current(@RequestParam LoadEstimates.SourceType sourceType,
-                                                     @RequestParam UUID sourceId) {
-        return ApiResponse.ok(mapper.toResponse(estimates.current(sourceType, sourceId)));
+                                                     @RequestParam UUID sourceId,
+                                                     @RequestParam(required = false) UUID deliveryBatchId) {
+        return ApiResponse.ok(mapper.toResponse(estimates.current(sourceType, sourceId, deliveryBatchId)));
     }
 
     @GetMapping("/order-state")
-    @Operation(summary = "An order's load estimate at its shipping warehouse: current (or absent), and stale - the "
-            + "estimate of another warehouse a change of shipping warehouse left behind (code, name, when, by whom; no "
-            + "figures) - when there is no current one. 404 NOT_FOUND (unknown order), 409 "
-            + "LOAD_ESTIMATE_WAREHOUSE_NOT_CHOSEN, 403 OUT_OF_DATA_SCOPE when the order ships from a warehouse the "
-            + "caller is not assigned to")
+    @Operation(summary = "An order's load estimate at its shipping warehouse - of the delivery batch deliveryBatchId, "
+            + "or of the whole order when it is absent: current (or absent), and stale - the estimate of another "
+            + "warehouse a change of shipping warehouse left behind (code, name, when, by whom; no figures) - when "
+            + "there is no current one. 404 NOT_FOUND (unknown order), 409 LOAD_ESTIMATE_WAREHOUSE_NOT_CHOSEN, 403 "
+            + "OUT_OF_DATA_SCOPE when the order ships from a warehouse the caller is not assigned to")
     @RequiresPermission(resource = FulfillmentResources.LOAD_ESTIMATES, action = Action.READ)
-    public ApiResponse<LoadEstimateOrderState> orderState(@RequestParam UUID orderId) {
-        return ApiResponse.ok(mapper.toResponse(estimates.orderState(orderId)));
+    public ApiResponse<LoadEstimateOrderState> orderState(@RequestParam UUID orderId,
+                                                          @RequestParam(required = false) UUID deliveryBatchId) {
+        return ApiResponse.ok(mapper.toResponse(estimates.orderState(orderId, deliveryBatchId)));
     }
 }

@@ -12,7 +12,7 @@ import java.util.UUID;
 /**
  * Estimate how a source loads before it is packed (SCRUM-287 PR EST; advisory, LP2-1).
  *
- * @param sources        exactly one for now: {@code {type: ORDER, id}}
+ * @param sources        exactly one for now: {@code {type: ORDER, id}}, and the delivery batch when one is estimated
  * @param warehouseId    optional, and never a choice: the estimate is of the order's own shipping warehouse - the one
  *                       it was released to, or the one Sales chose while it is CONFIRMED (09 §4.0 step 1, RTM-ESTWH).
  *                       An order with none chosen yet is refused (409 LOAD_ESTIMATE_WAREHOUSE_NOT_CHOSEN) whatever
@@ -31,5 +31,16 @@ public record LoadEstimateRequest(@NotEmpty @Size(max = 1) List<@Valid @NotNull 
                                   String selectionMode,
                                   @Size(max = 500) List<@NotNull UUID> fillOrderLineIds) {
 
-    public record SourceRef(@NotNull @Pattern(regexp = "ORDER") String type, @NotNull UUID id) { }
+    /**
+     * @param deliveryBatchId optional: one delivery batch of the order (HOP-DONG-API-2 LE1) - of its signed schedule
+     *                        (404 DELIVERY_BATCH_NOT_FOUND), with nothing handed over and not closed (409
+     *                        LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE); absent: the whole order
+     */
+    public record SourceRef(@NotNull @Pattern(regexp = "ORDER") String type, @NotNull UUID id, UUID deliveryBatchId) {
+
+        /** The whole order. */
+        public SourceRef(String type, UUID id) {
+            this(type, id, null);
+        }
+    }
 }

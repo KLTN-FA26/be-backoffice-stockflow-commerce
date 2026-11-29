@@ -31,6 +31,7 @@ import com.stockflow.inventory.api.InventoryService;
 import com.stockflow.inventory.api.PackagingRequest;
 import com.stockflow.inventory.api.PackagingSpec;
 import com.stockflow.inventory.api.PackagingSpecResolver;
+import com.stockflow.order.api.DeliveryBatchEstimates;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderSummary;
@@ -72,8 +73,9 @@ import java.util.UUID;
  *   <li><b>Store</b> (one short transaction): the order's row lock is taken and the order checked again - still in a
  *       state that may be estimated, same shipping warehouse, same units left to ship - so an order cancelled,
  *       shipped, packed further or moved to another warehouse while it was planned is answered 409 and nothing is
- *       saved. Then, under an advisory lock on the source, the current estimate is superseded and the new one
- *       inserted, so the one-current index never sees two. The answer is read back as stored.</li>
+ *       saved. Then, under an advisory lock on the source - the order's, or the batch's for a batch's estimate - the
+ *       current estimate of the same part is superseded and the new one inserted, so the one-current index never sees
+ *       two. The answer is read back as stored.</li>
  * </ol>
  *
  * <p>Changing the shipping warehouse takes the order's row lock too, so the store step either commits before the change
@@ -104,6 +106,13 @@ class LoadEstimateService implements LoadEstimates {
     private static final Set<OrderStatus> ESTIMABLE = EnumSet.of(OrderStatus.CONFIRMED, OrderStatus.AWAITING_STOCK,
             OrderStatus.READY_TO_FULFILL, OrderStatus.PICKING, OrderStatus.PACKED, OrderStatus.PARTIALLY_FULFILLED);
 
+    /**
+     * The delivery batches that may be estimated (HOP-DONG-API-2 LE): nothing of them handed over and the order not
+     * closed, so every unit of the batch is still to ship and the batch's units are what its trucks load. A batch in
+     * delivery is on its load plan already.
+     */
+    private static final Set<String> ESTIMABLE_BATCH = Set.of("AWAITING_STOCK", "READY");
+
     private static final TypeReference<List<EstimateLine>> LINES = new TypeReference<>() { };
     private static final TypeReference<List<EstimateWarning>> WARNINGS = new TypeReference<>() { };
     private static final TypeReference<List<MissingLine>> MISSING = new TypeReference<>() { };
@@ -114,6 +123,8 @@ class LoadEstimateService implements LoadEstimates {
     private final LoadEstimateJpaRepository estimates;
     private final VehicleTypeJpaRepository vehicleTypes;
     private final OrderService orders;
+    /** A delivery batch's state and units (HOP-DONG-API-2 LE). */
+    private final DeliveryBatchEstimates batches;
     private final PackagingSpecResolver packaging;
     /** The LPN cartons allocated to an order's lines (09 §4.0 step 2). */
     private final InventoryService inventory;
@@ -127,7 +138,7 @@ class LoadEstimateService implements LoadEstimates {
     private final LoadPlanner planner = new LoadPlanner();
 
     LoadEstimateService(LoadEstimateJpaRepository estimates, VehicleTypeJpaRepository vehicleTypes,
-                        OrderService orders, PackagingSpecResolver packaging,
+                        OrderService orders, DeliveryBatchEstimates batches, PackagingSpecResolver packaging,
                         InventoryService inventory, WarehouseService warehouses, ObjectMapper json,
                         PlatformTransactionManager transactionManager,
                         @Value("${stockflow.fulfillment.load-planning.solver-budget:PT5S}") Duration budget,
@@ -135,6 +146,7 @@ class LoadEstimateService implements LoadEstimates {
         this.estimates = estimates;
         this.vehicleTypes = vehicleTypes;
         this.orders = orders;
+        this.batches = batches;
         this.packaging = packaging;
         this.inventory = inventory;
         this.warehouses = warehouses;
@@ -153,10 +165,16 @@ class LoadEstimateService implements LoadEstimates {
         this.wallLimit = wallLimit;
     }
 
-    /** What the read step hands the planner, and what the store step needs from it. */
-    private record Prepared(UUID warehouseId, Map<UUID, Integer> remaining, List<UUID> vehicleTypeIds,
-                            SelectionMode mode, LoadPlanRequest request, EstimateCartons.Built built,
-                            List<EstimateLine> lines, List<MissingLine> missing, List<EstimateWarning> warnings) { }
+    /**
+     * What the read step hands the planner, and what the store step needs from it.
+     *
+     * @param batchSeq  the estimated batch's place in the schedule, null for the whole order
+     * @param remaining what is still to ship per line: the whole order's, or the batch's units
+     */
+    private record Prepared(UUID warehouseId, Integer batchSeq, Map<UUID, Integer> remaining,
+                            List<UUID> vehicleTypeIds, SelectionMode mode, LoadPlanRequest request,
+                            EstimateCartons.Built built, List<EstimateLine> lines, List<MissingLine> missing,
+                            List<EstimateWarning> warnings) { }
 
     @Override
     public LoadEstimateView create(CreateEstimate command) {
@@ -168,8 +186,8 @@ class LoadEstimateService implements LoadEstimates {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Filler lines are chosen only for PRIORITY_FILL",
                     List.of(new FieldError("fillOrderLineIds", "only with PRIORITY_FILL", "FILL_NOT_IN_MODE")));
         }
-        Prepared prepared = reads.execute(s -> prepare(source.id(), command.warehouseId(), command.vehicleTypeIds(),
-                mode, fillLines));
+        Prepared prepared = reads.execute(s -> prepare(source.id(), source.deliveryBatchId(), command.warehouseId(),
+                command.vehicleTypeIds(), mode, fillLines));
 
         LoadPlanResult result = planner.plan(prepared.request());
         Layouts.Mapped mapped = Layouts.of(prepared.request(), result,
@@ -180,16 +198,17 @@ class LoadEstimateService implements LoadEstimates {
         layout.set("unplaced", json.valueToTree(mapped.unplaced()));
         layout.set("meta", json.valueToTree(meta(result)));
 
+        UUID batchId = source.deliveryBatchId();
         UUID id = writes.execute(s -> {
-            recheck(source.id(), prepared);
-            estimates.lockSource(source.type() + ":" + source.id());
-            List<LoadEstimateJpaEntity> current = estimates.findAllBySourceTypeAndSourceIdAndStatus(
-                    source.type().name(), source.id(), LoadEstimateJpaEntity.CURRENT);
+            recheck(source.id(), batchId, prepared);
+            estimates.lockSource(lockKey(source.id(), batchId));
+            // Only the same part's estimate: a batch's estimate and the whole order's live side by side.
+            List<LoadEstimateJpaEntity> current = currentRow(source.id(), batchId).stream().toList();
             current.forEach(LoadEstimateJpaEntity::supersede);
             // Hibernate flushes inserts before updates: the old row must leave CURRENT first.
             estimates.saveAllAndFlush(current);
             LoadEstimateJpaEntity row = estimates.saveAndFlush(new LoadEstimateJpaEntity(Identifiers.newId(),
-                    source.type().name(), source.id(), prepared.warehouseId(),
+                    source.type().name(), source.id(), batchId, prepared.batchSeq(), prepared.warehouseId(),
                     json.valueToTree(prepared.vehicleTypeIds()), prepared.mode().name(),
                     json.valueToTree(prepared.lines()), layout, json.valueToTree(prepared.warnings()),
                     json.valueToTree(prepared.missing())));
@@ -268,21 +287,45 @@ class LoadEstimateService implements LoadEstimates {
      * units left to ship as when it was read. Otherwise the plan answers a question nobody asks any more: 409, nothing
      * saved. The shipping warehouse is the one it was released to or, before release, the one Sales chose: comparing
      * only the released one let an estimate planned while Sales changed a CONFIRMED order's warehouse be stored current
-     * for the old warehouse (decision B2).
+     * for the old warehouse (decision B2). A batch is read again too: handed over or closed meanwhile, it is no longer
+     * one to estimate; its units changed (the rest of a line closed), the plan loads the wrong cartons.
      */
-    private void recheck(UUID orderId, Prepared prepared) {
+    private void recheck(UUID orderId, UUID batchId, Prepared prepared) {
         OrderStatus status = orders.lockedStatus(orderId).orElse(null);
         OrderSummary order = status == null ? null : orders.findById(orderId).orElse(null);
         if (order == null || !ESTIMABLE.contains(status)) {
             throw new BusinessException(ErrorCode.LOAD_ESTIMATE_SOURCE_NOT_ELIGIBLE, "The order became " + status
                     + " while it was estimated; nothing was saved");
         }
-        if (!prepared.warehouseId().equals(shippingWarehouse(order))
-                || !remaining(order).equals(prepared.remaining())) {
+        Map<UUID, Integer> remainingNow;
+        if (batchId == null) {
+            remainingNow = remaining(order);
+        } else {
+            remainingNow = remaining(batches.batch(orderId, batchId)
+                    .filter(b -> ESTIMABLE_BATCH.contains(b.state()))
+                    .orElseThrow(() -> new BusinessException(ErrorCode.LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE, "The "
+                            + "delivery batch was handed over or closed while it was estimated; nothing was saved")));
+        }
+        if (!prepared.warehouseId().equals(shippingWarehouse(order)) || !remainingNow.equals(prepared.remaining())) {
             throw new BusinessException(ErrorCode.LOAD_ESTIMATE_SOURCE_NOT_ELIGIBLE, "Order " + order.orderNumber()
                     + " changed while it was estimated (shipping warehouse changed, released elsewhere, shipped or "
                     + "closed in part); estimate again");
         }
+    }
+
+    /** The advisory lock storing an estimate takes: the order's for the whole order, the batch's for a batch. */
+    static String lockKey(UUID orderId, UUID batchId) {
+        String order = SourceType.ORDER + ":" + orderId;
+        return batchId == null ? order : order + ":" + batchId;
+    }
+
+    /** The CURRENT estimate of the whole order ({@code batchId} null) or of one of its batches. */
+    private Optional<LoadEstimateJpaEntity> currentRow(UUID orderId, UUID batchId) {
+        return batchId == null
+                ? estimates.findBySourceTypeAndSourceIdAndDeliveryBatchIdIsNullAndStatus(SourceType.ORDER.name(),
+                        orderId, LoadEstimateJpaEntity.CURRENT)
+                : estimates.findBySourceTypeAndSourceIdAndDeliveryBatchIdAndStatus(SourceType.ORDER.name(), orderId,
+                        batchId, LoadEstimateJpaEntity.CURRENT);
     }
 
     /** The warehouse the order ships from: the one it was released to, else the one Sales chose; null when none. */
@@ -302,7 +345,7 @@ class LoadEstimateService implements LoadEstimates {
 
     @Override
     @Transactional(readOnly = true)
-    public LoadEstimateView current(SourceType sourceType, UUID sourceId) {
+    public LoadEstimateView current(SourceType sourceType, UUID sourceId, UUID deliveryBatchId) {
         if (sourceType == null || sourceId == null) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "sourceType and sourceId are required",
                     List.of(new FieldError(sourceType == null ? "sourceType" : "sourceId", "is required",
@@ -314,14 +357,15 @@ class LoadEstimateService implements LoadEstimates {
         if (shipping != null) {
             WarehouseScope.requireWarehouse(shipping);
         }
-        return currentAt(sourceId, shipping).map(this::view)
+        return currentAt(sourceId, deliveryBatchId, shipping).map(this::view)
                 .orElseThrow(() -> new BusinessException(ErrorCode.LOAD_ESTIMATE_NOT_FOUND,
-                        "No current load estimate of " + sourceType + " " + sourceId));
+                        "No current load estimate of " + sourceType + " " + sourceId
+                                + (deliveryBatchId == null ? "" : " batch " + deliveryBatchId)));
     }
 
     @Override
     @Transactional(readOnly = true)
-    public OrderEstimateState orderState(UUID orderId) {
+    public OrderEstimateState orderState(UUID orderId, UUID deliveryBatchId) {
         UUID shipping = orders.shippingWarehouseId(orderId).orElse(null);
         if (shipping == null) {
             if (orders.holdStates(List.of(orderId)).isEmpty()) {
@@ -331,14 +375,18 @@ class LoadEstimateService implements LoadEstimates {
                     + "warehouse yet: choose it before estimating its load");
         }
         WarehouseScope.requireWarehouse(shipping);
-        Optional<LoadEstimateJpaEntity> current = currentAt(orderId, shipping);
+        Optional<LoadEstimateJpaEntity> current = currentAt(orderId, deliveryBatchId, shipping);
         if (current.isPresent()) {
             return new OrderEstimateState(orderId, shipping, view(current.get()), null);
         }
         // The newest estimate, whatever its status: superseded by the warehouse change, or still CURRENT while the
         // change's listener has not run. One of the shipping warehouse itself is no stale estimate to name.
-        StaleEstimate stale = estimates.findFirstBySourceTypeAndSourceIdOrderByCreatedAtDescIdDesc(
+        Optional<LoadEstimateJpaEntity> newest = deliveryBatchId == null
+                ? estimates.findFirstBySourceTypeAndSourceIdAndDeliveryBatchIdIsNullOrderByCreatedAtDescIdDesc(
                         SourceType.ORDER.name(), orderId)
+                : estimates.findFirstBySourceTypeAndSourceIdAndDeliveryBatchIdOrderByCreatedAtDescIdDesc(
+                        SourceType.ORDER.name(), orderId, deliveryBatchId);
+        StaleEstimate stale = newest
                 .filter(row -> !shipping.equals(row.getWarehouseId()))
                 .map(this::stale)
                 .orElse(null);
@@ -352,8 +400,9 @@ class LoadEstimateService implements LoadEstimates {
             return Map.of();
         }
         Map<UUID, LoadEstimateView> out = new LinkedHashMap<>();
-        estimates.findAllBySourceTypeAndSourceIdInAndStatus(SourceType.ORDER.name(), Set.copyOf(orderIds),
-                LoadEstimateJpaEntity.CURRENT).forEach(row -> out.put(row.getSourceId(), view(row)));
+        estimates.findAllBySourceTypeAndSourceIdInAndDeliveryBatchIdIsNullAndStatus(SourceType.ORDER.name(),
+                Set.copyOf(orderIds), LoadEstimateJpaEntity.CURRENT)
+                .forEach(row -> out.put(row.getSourceId(), view(row)));
         return out;
     }
 
@@ -362,8 +411,14 @@ class LoadEstimateService implements LoadEstimates {
     public int supersedeAwayFrom(UUID orderId, UUID warehouseId) {
         Objects.requireNonNull(orderId, "orderId");
         Objects.requireNonNull(warehouseId, "warehouseId");
-        estimates.lockSource(SourceType.ORDER + ":" + orderId);
-        // Read after the lock: an estimate stored meanwhile is seen. The warehouse the order ships from now is spared
+        estimates.lockSource(lockKey(orderId, null));
+        // A batch's estimate is stored under the batch's own lock: take that of every batch with a current estimate,
+        // in one order, before reading any row - a row read before its lock could be superseded by the store holding
+        // it and then saved stale here. A batch estimated for the first time meanwhile is of the warehouse the order
+        // ships from now (its store read that under the order's row lock), which is spared anyway.
+        estimates.findBatchIdsBySourceAndStatus(SourceType.ORDER.name(), orderId, LoadEstimateJpaEntity.CURRENT)
+                .stream().map(batchId -> lockKey(orderId, batchId)).sorted().forEach(estimates::lockSource);
+        // Read after the locks: an estimate stored meanwhile is seen. The warehouse the order ships from now is spared
         // as well as the event's: when the order went back to its first warehouse before this ran, the estimate of
         // that warehouse answers for it again, and the later change's own event supersedes the rest.
         UUID shippingNow = orders.shippingWarehouseId(orderId).orElse(null);
@@ -377,14 +432,15 @@ class LoadEstimateService implements LoadEstimates {
         return away.size();
     }
 
-    /** The order's CURRENT estimate when it is of {@code warehouseId}: one of another warehouse answers nothing. */
-    private Optional<LoadEstimateJpaEntity> currentAt(UUID orderId, UUID warehouseId) {
+    /**
+     * The CURRENT estimate of the order ({@code batchId} null) or of one of its batches, when it is of
+     * {@code warehouseId}: one of another warehouse answers nothing.
+     */
+    private Optional<LoadEstimateJpaEntity> currentAt(UUID orderId, UUID batchId, UUID warehouseId) {
         if (warehouseId == null) {
             return Optional.empty();
         }
-        return estimates.findBySourceTypeAndSourceIdAndStatus(SourceType.ORDER.name(), orderId,
-                        LoadEstimateJpaEntity.CURRENT)
-                .filter(row -> warehouseId.equals(row.getWarehouseId()));
+        return currentRow(orderId, batchId).filter(row -> warehouseId.equals(row.getWarehouseId()));
     }
 
     private StaleEstimate stale(LoadEstimateJpaEntity row) {
@@ -405,8 +461,8 @@ class LoadEstimateService implements LoadEstimates {
         return sources.getFirst();
     }
 
-    private Prepared prepare(UUID orderId, UUID requestedWarehouse, List<UUID> requestedTypes, SelectionMode mode,
-                             List<UUID> fillOrderLineIds) {
+    private Prepared prepare(UUID orderId, UUID batchId, UUID requestedWarehouse, List<UUID> requestedTypes,
+                             SelectionMode mode, List<UUID> fillOrderLineIds) {
         OrderSummary order = orders.findById(orderId).orElseThrow(() -> new NotFoundException("Order", orderId));
         UUID warehouseId = warehouseOf(order, requestedWarehouse);
         WarehouseScope.requireWarehouse(warehouseId);
@@ -414,10 +470,11 @@ class LoadEstimateService implements LoadEstimates {
             throw new BusinessException(ErrorCode.LOAD_ESTIMATE_SOURCE_NOT_ELIGIBLE, "Order " + order.orderNumber()
                     + " is " + order.status() + "; an estimate is made from confirmation until everything shipped");
         }
-        Map<UUID, Integer> remaining = remaining(order);
+        DeliveryBatchEstimates.BatchToEstimate batch = batchId == null ? null : batchToEstimate(order, batchId);
+        Map<UUID, Integer> remaining = batch == null ? remaining(order) : remaining(batch);
         if (remaining.isEmpty()) {
             throw new BusinessException(ErrorCode.LOAD_ESTIMATE_SOURCE_NOT_ELIGIBLE, "Order " + order.orderNumber()
-                    + " has nothing left to ship");
+                    + (batch == null ? "" : " batch " + batch.seq()) + " has nothing left to ship");
         }
         List<VehicleSpec> types = vehicleSpecs(requestedTypes);
 
@@ -426,7 +483,9 @@ class LoadEstimateService implements LoadEstimates {
         List<PackagingSpec> specs = packaging.resolveAll(lines.stream()
                 .map(l -> new PackagingRequest(new Sku(l.sku()), remaining.get(l.lineId()))).toList());
 
-        Map<UUID, Map<String, Integer>> allocated = allocatedCartons(lines);
+        // A batch loads the cartons allocated to it only: another batch's holds go on another truck.
+        Set<UUID> holdsOfBatch = batch == null ? null : orders.holdsOfBatch(orderId, batchId);
+        Map<UUID, Map<String, Integer>> allocated = allocatedCartons(lines, holdsOfBatch);
 
         List<MissingLine> missing = new ArrayList<>();
         List<EstimateCartons.Line> resolved = new ArrayList<>();
@@ -482,8 +541,36 @@ class LoadEstimateService implements LoadEstimates {
                 .map(c -> fill.contains(c.sourceRef()) ? c.asFill() : c).toList();
         LoadPlanRequest request = new LoadPlanRequest(cartons, types, mode, built.kits(),
                 KitDistribution.AUTO, false, null, SEED, budget, wallLimit);
-        return new Prepared(warehouseId, remaining, types.stream().map(VehicleSpec::typeId).toList(), mode, request,
-                built, estimateLines, List.copyOf(missing), warnings);
+        return new Prepared(warehouseId, batch == null ? null : batch.seq(), remaining,
+                types.stream().map(VehicleSpec::typeId).toList(), mode, request, built, estimateLines,
+                List.copyOf(missing), warnings);
+    }
+
+    /**
+     * The batch to estimate: one of the order's signed schedule ({@code DELIVERY_BATCH_NOT_FOUND}), with nothing handed
+     * over and the order not closed ({@code LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE}).
+     */
+    private DeliveryBatchEstimates.BatchToEstimate batchToEstimate(OrderSummary order, UUID batchId) {
+        DeliveryBatchEstimates.BatchToEstimate batch = batches.batch(order.orderId(), batchId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.DELIVERY_BATCH_NOT_FOUND, "Order "
+                        + order.orderNumber() + " has no delivery batch " + batchId));
+        if (!ESTIMABLE_BATCH.contains(batch.state())) {
+            throw new BusinessException(ErrorCode.LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE, "Batch " + batch.seq()
+                    + " of order " + order.orderNumber() + " is " + batch.state() + "; only a batch with nothing "
+                    + "handed over and not closed is estimated");
+        }
+        return batch;
+    }
+
+    /** A batch's units per line, lines with none left out: all still to ship, since nothing of it was handed over. */
+    private static Map<UUID, Integer> remaining(DeliveryBatchEstimates.BatchToEstimate batch) {
+        Map<UUID, Integer> out = new HashMap<>();
+        batch.unitsByOrderLine().forEach((line, units) -> {
+            if (units != null && units > 0) {
+                out.put(line, units);
+            }
+        });
+        return out;
     }
 
     /**
@@ -654,9 +741,13 @@ class LoadEstimateService implements LoadEstimates {
      * 09 §4.0 step 2, 07 BR-03: the LPN cartons allocated to each line and still on the shelf or staged (a live hold on
      * a carton), with the units each holds. A carton already picked is no longer held; its units count as the line's
      * remaining quantity does.
+     *
+     * @param onlyHolds a batch's holds, when a batch is estimated; null: every hold of the lines
      */
-    private Map<UUID, Map<String, Integer>> allocatedCartons(List<OrderSummary.LineSummary> lines) {
-        List<UUID> ids = lines.stream().flatMap(l -> l.reservationIds().stream()).distinct().toList();
+    private Map<UUID, Map<String, Integer>> allocatedCartons(List<OrderSummary.LineSummary> lines,
+                                                             Set<UUID> onlyHolds) {
+        List<UUID> ids = lines.stream().flatMap(l -> l.reservationIds().stream())
+                .filter(id -> onlyHolds == null || onlyHolds.contains(id)).distinct().toList();
         if (ids.isEmpty()) {
             return Map.of();
         }
@@ -666,7 +757,7 @@ class LoadEstimateService implements LoadEstimates {
         for (OrderSummary.LineSummary line : lines) {
             Map<String, Integer> lpns = new LinkedHashMap<>();
             for (UUID id : line.reservationIds()) {
-                HoldView h = holds.get(id);
+                HoldView h = onlyHolds == null || onlyHolds.contains(id) ? holds.get(id) : null;
                 if (h != null && h.lpn() != null && h.status() == HoldView.Status.HELD) {
                     lpns.merge(h.lpn(), h.quantity(), Integer::sum);
                 }
@@ -705,7 +796,7 @@ class LoadEstimateService implements LoadEstimates {
                 row.isIncomplete(), read(row.getWarnings(), WARNINGS), read(layout.get("vehicles"), VEHICLES),
                 read(layout.get("unplaced"), UNPLACED),
                 layout.hasNonNull("meta") ? json.convertValue(layout.get("meta"), EstimateMeta.class) : null,
-                row.getCreatedAt(), row.getCreatedBy());
+                row.getCreatedAt(), row.getCreatedBy(), row.getDeliveryBatchId(), row.getDeliveryBatchSeq());
     }
 
     private <T> List<T> read(JsonNode node, TypeReference<List<T>> type) {

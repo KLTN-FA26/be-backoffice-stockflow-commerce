@@ -179,6 +179,31 @@ class LoadPlanEstimateComparisonTest {
     }
 
     @Test
+    @DisplayName("HOP-DONG-API-2 LE: an order holding a current estimate of a delivery batch beside its whole-order "
+            + "one is compared with the whole order's only - two CURRENT rows no longer throw - and a batch's estimate "
+            + "alone is no estimate of the plan's order")
+    void onlyTheWholeOrderEstimateIsCompared() {
+        OrderSummary order = order(UUID.randomUUID());
+        OrderSummary batchOnly = order(UUID.randomUUID());
+        UUID whole = estimate(order.orderId(), 2, 1, false);
+        estimate(batchOnly.orderId(), 1, 1, false);
+        LoadEstimates.LoadEstimateView v = current.get(batchOnly.orderId());
+        current.put(batchOnly.orderId(), new LoadEstimates.LoadEstimateView(v.id(), v.sourceType(), v.sourceId(),
+                v.warehouseId(), v.status(), v.selectionMode(), v.vehicleTypeIds(), v.lines(), v.missing(),
+                v.incomplete(), v.warnings(), v.vehicles(), v.unplaced(), v.meta(), v.createdAt(), v.createdBy(),
+                UUID.randomUUID(), 1));
+
+        LoadPlans.EstimateComparison c = comparison.compare(List.of(order, batchOnly),
+                List.of(parcel(order, 500, "10"), parcel(order, 500, "10"), parcel(batchOnly, 500, "10")),
+                List.of(PLAN_TRUCK));
+
+        assertThat(c.estimateIds()).containsExactly(whole);
+        assertThat(c.notEstimated()).containsExactly(batchOnly.orderId());
+        verify(estimates).currentOfOrders(any());
+        verify(estimates, never()).current(any(), any(), any());
+    }
+
+    @Test
     @DisplayName("no order has an estimate: only NO_ESTIMATE, nothing compared")
     void nothingToCompare() {
         OrderSummary order = order(UUID.randomUUID());
