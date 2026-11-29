@@ -100,6 +100,8 @@ WITH reviewed(col, why) AS (
     ('ordering.return_request_receipt.receipt_number', 'counted in section 1'),
     ('ordering.delivery_failure_case_carton.sku', 'counted in section 1'),
     ('ordering.delivery_failure_case_carton.lpn', 'counted in section 1'),
+    ('ordering.order_carton_removal.package_id', 'history row: the removed package''s id as a correlation key, no foreign key by design (WF4-F2C)'),
+    ('ordering.order_carton_removal.lpn', 'history row: the removed carton''s LPN as it was, kept even if the stock row goes (WF4-F2C)'),
     ('fulfillment.carrier_event.carrier_code', 'counted in section 1'),
     ('fulfillment.pick.order_number', 'counted in section 1'),
     ('inventory.stock_movement.order_number', 'counted in section 1'),
@@ -197,7 +199,8 @@ WITH reviewed(col, why) AS (
     ('assistant.tool_call.call_id', 'the language model''s own id for one call in its turn, pairing the call with its result'),
     ('payment.bank_transaction.provider_transaction_id', 'an external system''s id: SePay''s, for one transfer'),
     ('payment.bank_transaction.account_number', 'the bank account SePay reported, kept verbatim'),
-    ('payment.bank_transaction.payment_code', 'what SePay read out of the transfer''s content, kept verbatim')
+    ('payment.bank_transaction.payment_code', 'what SePay read out of the transfer''s content, kept verbatim'),
+    ('ordering.sales_contract.verification_code', 'the contract''s own public lookup code (unique, printed on its certificate page)')
 ), reviewed_pattern(pat, why) AS (
     VALUES
     ('%reason_code', 'enumeration code, checked by a CHECK'),    ('%province_code', 'address code'),    ('%ward_code', 'address code'),    ('%postal_code', 'address code'),    ('%country_code', 'address code'),    ('carrier_city_code', 'the carrier''s city code'),    ('%tax_code', 'tax identifier of a party'),    ('lot_number', 'copy of the lot, which the row reaches by a keyed lot id or the lot table itself'),    ('%waybill_no', 'the carrier''s waybill number, free text'),    ('tracking_number', 'the carrier''s tracking number'),    ('scanned_code', 'what a scanner read, kept verbatim'),    ('scanned_location_code', 'what a scanner read, kept verbatim'),    ('label_code', 'the carton''s own label'),    ('vehicle_code', 'snapshot of the vehicle type''s code'),    ('service_code', 'the carrier''s own service vocabulary')

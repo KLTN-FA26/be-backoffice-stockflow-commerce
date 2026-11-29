@@ -46,6 +46,7 @@ import java.util.UUID;
 import static com.stockflow.fulfillment.internal.service.FulfillmentFixtures.refusal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -99,10 +100,12 @@ class CartonCheckServiceTest {
     private final PickLists pickLists = mock(PickLists.class);
     private final ForeignCartonReports foreignCartons = mock(ForeignCartonReports.class);
     private final PaymentDueReports paymentDueReports = mock(PaymentDueReports.class);
+    private final com.stockflow.order.api.CartonRemovals cartonRemovals =
+            mock(com.stockflow.order.api.CartonRemovals.class);
     private final CartonCheckService service = new CartonCheckService(picks, packs, mock(PackageJpaRepository.class),
             shipments, store, orders, measures, payments, identities, mock(WarehouseService.class), timeline,
             Clock.fixed(NOW, ZoneOffset.UTC), loadPlans, planVehicles, labelledCartons, pickLines, orderReservations,
-            pickLists, foreignCartons, paymentDueReports);
+            pickLists, foreignCartons, paymentDueReports, cartonRemovals);
 
     private final UUID worker = UUID.randomUUID();
     private final UUID otherWorker = UUID.randomUUID();
@@ -149,12 +152,26 @@ class CartonCheckServiceTest {
     }
 
     private OrderSummary order(OrderStatus status, BigDecimal dueBeforeHandover) {
+        return order(status, dueBeforeHandover, null);
+    }
+
+    private OrderSummary order(OrderStatus status, BigDecimal dueBeforeHandover,
+                               com.stockflow.order.api.HoldReason holdReason) {
         var line = new OrderSummary.LineSummary(lineId, "SKU-A", 20, Money.vnd(10_000), Money.vnd(200_000), List.of());
-        var lifecycle = new OrderSummary.Lifecycle(null, null, null, null, null, null, null, null, null,
+        var lifecycle = new OrderSummary.Lifecycle(holdReason, null, null, null, null, null, null, null, null,
                 new BigDecimal("200000"), dueBeforeHandover, List.of(),
                 List.of(), true);
         return new OrderSummary(orderId, "SO-0001", UUID.randomUUID(), status, Money.vnd(200_000), List.of(line), NOW,
                 null, null, null, "Ms Lan", null, "0900000001", null, null, WAREHOUSE, NOW, null,
+                lifecycle);
+    }
+
+    private OrderSummary orderWithoutPartial() {
+        var line = new OrderSummary.LineSummary(lineId, "SKU-A", 20, Money.vnd(10_000), Money.vnd(200_000), List.of());
+        var lifecycle = new OrderSummary.Lifecycle(null, null, null, null, null, null, null, null, null,
+                new BigDecimal("200000"), BigDecimal.ZERO, List.of(), List.of(), false);
+        return new OrderSummary(orderId, "SO-0001", UUID.randomUUID(), OrderStatus.PICKING, Money.vnd(200_000),
+                List.of(line), NOW, null, null, null, "Ms Lan", null, "0900000001", null, null, WAREHOUSE, NOW, null,
                 lifecycle);
     }
 
@@ -210,11 +227,11 @@ class CartonCheckServiceTest {
         }
 
         @Test
-        @DisplayName("the order is no longer workable (cancelled while the picker waited): PACK_STATE_CONFLICT")
+        @DisplayName("the order is no longer workable (already PACKED, no replacement check): PACK_STATE_CONFLICT")
         void orderNotWorkable() {
             started();
             service.check(pick.getId(), "LPN-1", actor);
-            orderIs(order(OrderStatus.ON_HOLD, BigDecimal.ZERO));
+            orderIs(order(OrderStatus.PACKED, BigDecimal.ZERO));
 
             assertThat(refusal(() -> service.label(pick.getId(), null, actor)).errorCode())
                     .isEqualTo(ErrorCode.PACK_STATE_CONFLICT);
@@ -409,6 +426,40 @@ class CartonCheckServiceTest {
         }
 
         @Test
+        @DisplayName("WF4-F2C: the order's history is told of the removal - LPN, reason, note - as a partial shipment "
+                + "when Sales allowed one already (the fixture order does)")
+        void theOrderHistoryIsToldOfTheRemoval() {
+            started();
+
+            service.remove(pick.getId(), "LPN-2", "wet", actor);
+
+            verify(cartonRemovals).record(eq(orderId), any(), eq("LPN-2"), eq("DAMAGED"), eq("wet"), eq(true),
+                    eq(worker), eq(NOW));
+        }
+
+        @Test
+        @DisplayName("WF4-F2C: an order without partial shipment says so in the entry - it is held for Sales")
+        void theEntrySaysWhenTheOrderIsHeld() {
+            started();
+            orderIs(orderWithoutPartial());
+
+            service.remove(pick.getId(), "LPN-2", "wet", actor);
+
+            verify(cartonRemovals).record(eq(orderId), any(), eq("LPN-2"), eq("DAMAGED"), eq("wet"), eq(false),
+                    eq(worker), eq(NOW));
+        }
+
+        @Test
+        @DisplayName("a repeated removal writes no second entry")
+        void aRepeatedRemovalWritesOneEntry() {
+            started();
+            service.remove(pick.getId(), "LPN-2", "wet", actor);
+            service.remove(pick.getId(), "LPN-2", "wet", actor);
+
+            verify(cartonRemovals, times(1)).record(any(), any(), any(), any(), any(), anyBoolean(), any(), any());
+        }
+
+        @Test
         @DisplayName("a repeated removal changes nothing: it does not hold an order whose hold was resolved since")
         void aRepeatedRemovalDoesNotHoldAgain() {
             started();
@@ -576,6 +627,109 @@ class CartonCheckServiceTest {
             var session = service.start(pick.getId(), actor);
 
             assertThat(session.skusWithoutCartonSpec()).containsExactly("SKU-A");
+        }
+    }
+
+    @Nested
+    @DisplayName("a held order at the station (WF4-K2, owner decision P5): only label and complete are refused")
+    class HeldOrder {
+
+        private void held(com.stockflow.order.api.HoldReason reason) {
+            orderIs(order(OrderStatus.ON_HOLD, BigDecimal.ZERO, reason));
+        }
+
+        @Test
+        @DisplayName("start and scan still work, whatever the hold reason; the session names the reason")
+        void startAndScanWork() {
+            for (var reason : List.of(com.stockflow.order.api.HoldReason.ADDRESS,
+                    com.stockflow.order.api.HoldReason.PAYMENT, com.stockflow.order.api.HoldReason.INVENTORY)) {
+                held(reason);
+                var session = service.start(pick.getId(), actor);
+                assertThat(session.holdReason()).isEqualTo(reason.name());
+                assertThat(service.check(pick.getId(), "LPN-1", actor).holdReason()).isEqualTo(reason.name());
+            }
+        }
+
+        @Test
+        @DisplayName("an order that is not held has no hold reason in its session")
+        void noReasonWhenNotHeld() {
+            assertThat(service.start(pick.getId(), actor).holdReason()).isNull();
+        }
+
+        @Test
+        @DisplayName("label is PACK_ORDER_ON_HOLD with the hold reason in the details; nothing is labelled or locked")
+        void labelIsRefused() {
+            started();
+            service.check(pick.getId(), "LPN-1", actor);
+            held(com.stockflow.order.api.HoldReason.ADDRESS);
+
+            var refused = refusal(() -> service.label(pick.getId(), null, actor));
+
+            assertThat(refused.errorCode()).isEqualTo(ErrorCode.PACK_ORDER_ON_HOLD);
+            assertThat(refused.details()).containsEntry("holdReason", "ADDRESS");
+            assertThat(check.carton("LPN-1").orElseThrow().status()).isEqualTo(PackageStatus.CHECKED);
+            verify(orders, never()).recordFirstLabel(any());
+        }
+
+        @Test
+        @DisplayName("complete is PACK_ORDER_ON_HOLD too, with the hold reason")
+        void completeIsRefused() {
+            started();
+            service.check(pick.getId(), "LPN-1", actor);
+            service.check(pick.getId(), "LPN-2", actor);
+            held(com.stockflow.order.api.HoldReason.PAYMENT);
+
+            var refused = refusal(() -> service.complete(pick.getId(), PackingCompletion.whole(), actor));
+
+            assertThat(refused.errorCode()).isEqualTo(ErrorCode.PACK_ORDER_ON_HOLD);
+            assertThat(refused.details()).containsEntry("holdReason", "PAYMENT");
+            verify(orders, never()).markPacked(any(), any());
+        }
+
+        @Test
+        @DisplayName("view, reprint and removing a damaged carton still work on a held order")
+        void otherOperationsStayOpen() {
+            started();
+            service.check(pick.getId(), "LPN-1", actor);
+            service.label(pick.getId(), List.of("LPN-1"), actor);
+            held(com.stockflow.order.api.HoldReason.CUSTOMER);
+
+            assertThat(service.session(pick.getId(), actor).holdReason()).isEqualTo("CUSTOMER");
+            assertThat(service.reprint(pick.getId(), "LPN-1", null, actor).cartons()).isNotEmpty();
+            service.remove(pick.getId(), "LPN-2", "wet", actor);
+            assertThat(check.carton("LPN-2").orElseThrow().status()).isEqualTo(PackageStatus.REMOVED);
+        }
+
+        @Test
+        @DisplayName("RTM-RTDCANCEL: the check reopened for replacement cartons of a cancelled shipment carries no hold "
+                + "reason (the station must not block) and labels although the order waits on the shortage hold")
+        void replacementCheckHasNoBlockingReason() {
+            ShipmentJpaEntity cancelled = mock(ShipmentJpaEntity.class);
+            when(cancelled.getPackId()).thenReturn(pack.getId());
+            when(cancelled.getStatus()).thenReturn(com.stockflow.fulfillment.internal.domain.ShipmentStatus.CANCELLED);
+            when(packs.findByPickIdIn(any())).thenReturn(List.of(pack));
+            when(shipments.findByPackIdIn(any())).thenReturn(List.of(cancelled));
+            held(com.stockflow.order.api.HoldReason.INVENTORY);
+
+            assertThat(service.start(pick.getId(), actor).holdReason()).isNull();
+            assertThat(service.check(pick.getId(), "LPN-1", actor).holdReason()).isNull();
+            service.label(pick.getId(), null, actor);
+
+            assertThat(check.carton("LPN-1").orElseThrow().status()).isEqualTo(PackageStatus.LABELED);
+        }
+
+        @Test
+        @DisplayName("once Sales resolves the hold the same session labels again")
+        void labelsAfterTheHoldIsResolved() {
+            started();
+            service.check(pick.getId(), "LPN-1", actor);
+            held(com.stockflow.order.api.HoldReason.ADDRESS);
+            refusal(() -> service.label(pick.getId(), null, actor));
+            orderIs(order(OrderStatus.PICKING, BigDecimal.ZERO));
+
+            service.label(pick.getId(), null, actor);
+
+            assertThat(check.carton("LPN-1").orElseThrow().status()).isEqualTo(PackageStatus.LABELED);
         }
     }
 
