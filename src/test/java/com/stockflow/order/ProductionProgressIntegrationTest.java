@@ -8,6 +8,7 @@ import com.stockflow.common.security.Role;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.service.ProductionProgressService;
 import com.stockflow.order.internal.service.ProductionSampleService;
+import com.stockflow.support.Await;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.PrintSamples;
@@ -81,6 +82,11 @@ class ProductionProgressIntegrationTest extends ProductionOrderDispatchFixtures 
         owner = people.salesperson();
         orderId = confirmedOrder();
         people.own(customerId, owner);
+        // Signing and choosing the warehouse recompute the order's delay alerts after commit, asynchronously
+        // (DelayAlertListener on ContractOrderSaved). Wait for them first: a recompute landing after this point
+        // reconciles the alerts a test opens by hand against the order's facts and closes them (a DELIVERY_LATE whose
+        // window has not ended "no longer holds"), and theBatchesAtRisk read one batch where it had opened two.
+        Await.until("the order's after-commit listeners", ASYNC, () -> pendingPublications(orderId) == 0);
         // Whatever the system's own jobs opened for this order is closed: each test opens the alerts it reads.
         tx.executeWithoutResult(s -> jdbc.update(
                 "UPDATE ordering.delay_alert SET closed_at = NOW() WHERE sales_order_id = ? AND closed_at IS NULL",
