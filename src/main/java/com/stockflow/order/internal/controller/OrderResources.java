@@ -67,6 +67,15 @@ public final class OrderResources {
     public static final String QUOTE_PRICE_APPROVALS = "sales-quote-price-approvals";
 
     /**
+     * The shipping estimate of a quote (HOP-DONG-API-2 SE, V20270131000100): how many trucks of each active vehicle type
+     * a quote's cartons take, worked out on demand while Sales price it (CREATE) and kept for each revision sent (READ).
+     * Sales, the Sales Manager and the administrator. Its own resource, not {@code fulfillment-load-estimates}, which is
+     * the warehouse manager's planning screen since V20270130000100: Sales get a figure for their price, not the
+     * warehouse's plan. Never shown to the customer.
+     */
+    public static final String QUOTE_SHIPPING_ESTIMATES = "sales-quote-shipping-estimates";
+
+    /**
      * 4B-4 (kltn-docs 14 §4.3): the sales contract of an order - Sales draws it up, edits, sends and records it signed
      * (APPROVE); accounting and the Sales Manager read it. Seeded by V20261108002200.
      */
