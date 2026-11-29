@@ -274,10 +274,11 @@ class PickListService implements PickLists {
         if (linesAt.isEmpty()) {
             return List.of();
         }
-        // Where the picker stands: the bin of the last carton taken, else the staging area a STAGING task fills.
-        String origin = stored.stream().filter(line -> line.getPickedAt() != null && line.getScannedLocationCode() != null)
+        // Where the picker stands: the bin of the last carton taken, else the staging area a STAGING task fills. The
+        // line's own code, not the scanned one: a scan is matched ignoring case but kept as typed.
+        String origin = stored.stream().filter(line -> line.getPickedAt() != null && line.getLocationCode() != null)
                 .max(Comparator.comparing(PickLineJpaEntity::getPickedAt).thenComparing(PickLineJpaEntity::getId))
-                .map(PickLineJpaEntity::getScannedLocationCode)
+                .map(PickLineJpaEntity::getLocationCode)
                 .orElse(pick.getStagingLocationCode());
         return walkingRoutes.route(pick.getWarehouseId(), origin, linesAt.keySet()).stream()
                 .map(stop -> new PickRouteStop(stop.sequence(), stop.locationCode(), stop.x(), stop.y(), stop.path(),

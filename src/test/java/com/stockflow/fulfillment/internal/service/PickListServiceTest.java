@@ -322,7 +322,7 @@ class PickListServiceTest {
         }
 
         @Test
-        @DisplayName("open lines only, one stop per bin, ordered from the bin of the last carton taken")
+        @DisplayName("open lines only, one stop per bin, ordered from the bin of the last carton taken, however it was typed")
         void fromTheLastCartonTaken() {
             PickLineJpaEntity a1 = line("SKU-A", "HCM-A-01", 3, UUID.randomUUID());
             PickLineJpaEntity a2 = line("SKU-B", "HCM-A-01", 3, UUID.randomUUID());
@@ -331,7 +331,7 @@ class PickListServiceTest {
                     .apply(3, PickLineStatus.PICKED, picker, NOW.minusSeconds(30), NOW, "HCM-C-01", "LPN-SKU-D", 0,
                             null, null, null);
             line("SKU-E", "HCM-D-01", 3, UUID.randomUUID())
-                    .apply(3, PickLineStatus.PICKED, picker, NOW, NOW, "HCM-D-01", "LPN-SKU-E", 0, null, null, null);
+                    .apply(3, PickLineStatus.PICKED, picker, NOW, NOW, " hcm-d-01", "LPN-SKU-E", 0, null, null, null);
             when(walkingRoutes.route(WAREHOUSE, "HCM-D-01", java.util.Set.of("HCM-A-01", "HCM-B-01")))
                     .thenReturn(List.of(stop(1, "HCM-B-01"), stop(2, "HCM-A-01")));
 
