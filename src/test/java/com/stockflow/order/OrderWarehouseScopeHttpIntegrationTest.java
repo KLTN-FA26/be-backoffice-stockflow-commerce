@@ -114,7 +114,12 @@ class OrderWarehouseScopeHttpIntegrationTest {
                         .value(hasItem(DemoData.WAREHOUSE_HCM.toString())));
         mvc.asRole(Role.SALES_STAFF, sales, get(path("/shipping-warehouse/options")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.warehouses[*].warehouseId").value(hasItem(other.toString())));
+                .andExpect(jsonPath("$.data.warehouses[*].warehouseId").value(hasItem(other.toString())))
+                // 17 BR-25, decided again 2026-11-29: a warning, never the board's m³.
+                .andExpect(jsonPath("$.data.warehouses[0].exceedsProjected").isBoolean())
+                .andExpect(jsonPath("$.data.warehouses[0].projectedFreeM3").doesNotExist())
+                .andExpect(jsonPath("$.data.warehouses[0].neededM3").doesNotExist())
+                .andExpect(jsonPath("$.data.warehouses[0].pendingM3").doesNotExist());
         mvc.asRole(Role.WAREHOUSE_MANAGER, otherManager, get(path("/shipping-warehouse/options")))
                 .andExpect(status().isNotFound());
     }

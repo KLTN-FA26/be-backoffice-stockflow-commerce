@@ -512,11 +512,12 @@ class PermissionMatrixTest {
             Map.entry("warehouse-warehouses:READ", Set.of(Role.WAREHOUSE_MANAGER, Role.WAREHOUSE_STAFF,
                     Role.SALES_STAFF,
                     Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
-            // BE1 (V20261125000100, kltn-docs 06 §2): the capacity board - the warehouse manager, Sales choosing a
-            // shipping warehouse, the coordinator drawing up and the Sales Manager approving a production order.
-            Map.entry("warehouse-capacity:VIEW_PAGE", Set.of(Role.WAREHOUSE_MANAGER, Role.SALES_STAFF,
+            // BE1 (V20261125000100, kltn-docs 06 §2): the capacity board - the warehouse manager, the coordinator
+            // drawing up and sending a production order, the Sales Manager. Not Sales since V20261229000100 (decided
+            // again 2026-11-29): choosing a shipping warehouse, they see a warning only.
+            Map.entry("warehouse-capacity:VIEW_PAGE", Set.of(Role.WAREHOUSE_MANAGER,
                     Role.SALES_MANAGER, Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
-            Map.entry("warehouse-capacity:READ", Set.of(Role.WAREHOUSE_MANAGER, Role.SALES_STAFF,
+            Map.entry("warehouse-capacity:READ", Set.of(Role.WAREHOUSE_MANAGER,
                     Role.SALES_MANAGER, Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
             // BE3-B (V20261127000100, kltn-docs 00 §2.5): the audit trail names people - the System Admin alone reads it.
             Map.entry("platform-audit-logs:READ", Set.of(Role.SYSTEM_ADMIN)),
@@ -963,7 +964,7 @@ class PermissionMatrixTest {
     /**
      * BE1 (kltn-docs 06 §2, §4.6): both capacity-board reads need {@code warehouse-capacity:READ} with scope ALL - so the
      * warehouse manager, whose own scope is WAREHOUSE, is narrowed to their warehouses in the service - and warehouse
-     * staff, the accountant and the customer hold no part of it. Editing the utilization factor is the warehouse's own
+     * staff, the accountant, the customer and Sales (since V20261229000100) hold no part of it. Editing the utilization factor is the warehouse's own
      * {@code PUT /warehouses/{id}}, {@code warehouse-warehouses:UPDATE}.
      */
     @Test
@@ -981,7 +982,7 @@ class PermissionMatrixTest {
             assertThat(PermissionCode.of(rp.resource(), rp.action())).as(key).isEqualTo(PermissionCode.parse(code));
             assertThat(rp.scope()).as(key).isEqualTo(DataScope.ALL);
         });
-        for (Role role : List.of(Role.WAREHOUSE_STAFF, Role.ACCOUNTANT, Role.CUSTOMER)) {
+        for (Role role : List.of(Role.WAREHOUSE_STAFF, Role.ACCOUNTANT, Role.CUSTOMER, Role.SALES_STAFF)) {
             assertThat(roles.resolve(List.of(role.authority())).permissions()).as(role.name())
                     .doesNotContain(PermissionCode.parse("warehouse-capacity:READ"),
                             PermissionCode.parse("warehouse-capacity:VIEW_PAGE"));

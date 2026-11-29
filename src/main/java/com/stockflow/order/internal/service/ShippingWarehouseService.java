@@ -149,8 +149,9 @@ public class ShippingWarehouseService {
      * lacks is produced and delivered to it, so a warehouse that holds more but cannot take the rest is the worse
      * suggestion. Room only ranks the warehouses that have something to produce: one holding every line needs none.
      * A volume that cannot be worked out (a carton without a size) or a warehouse whose board cannot be read is not
-     * "room" - it is unknown, and the warehouse ranks with those without room. The room compared is the projected free
-     * room the option shows Sales.</p>
+     * "room" - it is unknown, and the warehouse ranks with those without room. The room compared is the board's
+     * projected free room; Sales see only the warning it gives ({@code ShippingWarehouseController}, decided
+     * 2026-11-29).</p>
      */
     static final Comparator<Option> RANKING = Comparator.comparing(Option::holdsEveryLine).reversed()
             .thenComparing(Comparator.comparing(ShippingWarehouseService::hasRoomForWhatIsProduced).reversed())

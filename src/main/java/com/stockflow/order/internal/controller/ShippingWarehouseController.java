@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -49,6 +50,31 @@ class ShippingWarehouseController {
     record ChooseRequest(@NotNull(message = "warehouseId is required") UUID warehouseId) {
     }
 
+    /**
+     * The options as the choosing dialog shows them (17 §4.2 step 2, BR-25; 06 §4.6 step 5, decided again 2026-11-29):
+     * stock per warehouse and one warning, {@code exceedsProjected} - "the warehouse may lack room, ask the Production
+     * Coordinator first" - but none of the board's m³, which only the Production Coordinator and the warehouse manager
+     * read, on the board itself. The ranking still uses the room, server side.
+     */
+    @Schema(name = "ShippingWarehouseOptions")
+    record OptionsResponse(UUID orderId, UUID chosenWarehouseId, boolean capacityComputed,
+                           List<OptionResponse> warehouses) {
+
+        static OptionsResponse of(ShippingWarehouseService.Options options) {
+            return new OptionsResponse(options.orderId(), options.chosenWarehouseId(), options.capacityComputed(),
+                    options.warehouses().stream().map(o -> new OptionResponse(o.warehouseId(), o.warehouseCode(),
+                            o.warehouseName(), o.holdsEveryLine(), o.availableCartons(), o.lines(),
+                            o.exceedsProjected())).toList());
+        }
+    }
+
+    /** @param exceedsProjected what would have to be produced there may not fit: warn, never refuse */
+    @Schema(name = "ShippingWarehouseOption")
+    record OptionResponse(UUID warehouseId, String warehouseCode, String warehouseName, boolean holdsEveryLine,
+                          int availableCartons, List<ShippingWarehouseService.LineAvailability> lines,
+                          boolean exceedsProjected) {
+    }
+
     private final ShippingWarehouseService shippingWarehouses;
     private final OrderWarehouseVisibility visibility;
 
@@ -59,13 +85,13 @@ class ShippingWarehouseController {
 
     @GetMapping("/{orderId}/shipping-warehouse/options")
     @Operation(summary = "The warehouses an order of a contract may ship from, best first: whole cartons of each line "
-            + "available to promise at each, and each warehouse's room - projected free, pending, free if all approved "
-            + "(m³) - with the volume to be produced there and a warning when it does not fit (17 §4.2 step 2, BR-25; "
-            + "06 §4.6). A warning, never a refusal; capacityComputed true. Order (C3, 17 §4.2 step 2): warehouses "
+            + "available to promise at each, and a warning when what would be produced there may not fit its room "
+            + "(17 §4.2 step 2, BR-25; 06 §4.6). No m³: Sales do not read the capacity board (decided 2026-11-29). "
+            + "A warning, never a refusal; capacityComputed true. Order (C3, 17 §4.2 step 2): warehouses "
             + "holding every line; then those with room for what is still to be produced, larger projected free first; "
             + "then more available cartons; then code")
     @RequiresPermission(resource = OrderResources.SHIPPING_WAREHOUSES, action = Action.READ, scope = DataScope.ALL)
-    public ApiResponse<ShippingWarehouseService.Options> options(@PathVariable UUID orderId,
+    public ApiResponse<OptionsResponse> options(@PathVariable UUID orderId,
                                                                 @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         // BR-SEC-002: a warehouse manager reads the options of an order of their warehouses only, and of those
@@ -78,7 +104,7 @@ class ShippingWarehouseController {
                     options.capacityComputed(), options.warehouses().stream()
                     .filter(option -> limit.contains(option.warehouseId())).toList());
         }
-        return ApiResponse.ok(options);
+        return ApiResponse.ok(OptionsResponse.of(options));
     }
 
     @PutMapping("/{orderId}/shipping-warehouse")
