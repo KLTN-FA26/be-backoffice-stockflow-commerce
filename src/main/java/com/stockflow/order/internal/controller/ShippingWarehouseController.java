@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -29,6 +30,11 @@ import java.util.UUID;
  * The shipping warehouse of an order of a contract, and its stock held there (4B-7, kltn-docs 17 §4.2 steps 2-3,
  * BR-21, BR-22; 20 §5.6). Guarded by {@code sales-order-shipping-warehouses} with scope ALL - every customer's order,
  * from the back office; the portal customer is never granted it.
+ *
+ * <p>The options carry each warehouse's capacity board figures only for a caller who may read the board
+ * ({@code warehouse-capacity:READ}; role screens W-1, QUYET-DINH B3): Sales choose with the board's one warning and the
+ * reason a change is locked, and the m³ figures are left out of what they are sent, not merely hidden by the
+ * screen.</p>
  *
  * <p>Handler methods are public, as on {@link OrderController}: the permission aspect needs a proxied public method.</p>
  */
@@ -65,7 +71,10 @@ class ShippingWarehouseController {
     @Operation(summary = "The warehouses an order of a contract may ship from, best first: whole cartons of each line "
             + "available to promise at each, and each warehouse's room - projected free, pending, free if all approved "
             + "(m³) - with the volume to be produced there and a warning when it does not fit (17 §4.2 step 2, BR-25; "
-            + "06 §4.6). A warning, never a refusal; capacityComputed true. Order (C3, 17 §4.2 step 2): warehouses "
+            + "06 §4.6). A warning, never a refusal; capacityComputed true. The m³ figures (projectedFreeM3, pendingM3, "
+            + "freeIfAllApprovedM3, neededM3) are absent for a caller without warehouse-capacity:READ; the warnings "
+            + "stay. changeLock: why the warehouse cannot be changed now - NONE, ORDER_STATUS, STOCK_HELD or "
+            + "PRODUCTION_ORDER_SENT, the first that applies. Order (C3, 17 §4.2 step 2): warehouses "
             + "holding every line; then those with room for what is still to be produced, larger projected free first; "
             + "then more available cartons; then code")
     @RequiresPermission(resource = OrderResources.SHIPPING_WAREHOUSES, action = Action.READ, scope = DataScope.ALL)
@@ -77,12 +86,13 @@ class ShippingWarehouseController {
         visibility.requireVisible(orderId, user);
         ShippingWarehouseService.Options options = shippingWarehouses.options(orderId);
         Set<UUID> limit = OrderWarehouseVisibility.limitOf(user);
-        if (limit != null) {
-            options = new ShippingWarehouseService.Options(options.orderId(), options.chosenWarehouseId(),
-                    options.capacityComputed(), options.warehouses().stream()
-                    .filter(option -> limit.contains(option.warehouseId())).toList());
-        }
-        return ApiResponse.ok(options);
+        boolean readsTheBoard = user.can(OrderResources.WAREHOUSE_CAPACITY, Action.READ);
+        List<ShippingWarehouseService.Option> shown = options.warehouses().stream()
+                .filter(option -> limit == null || limit.contains(option.warehouseId()))
+                .map(option -> readsTheBoard ? option : option.withoutRoom())
+                .toList();
+        return ApiResponse.ok(new ShippingWarehouseService.Options(options.orderId(), options.chosenWarehouseId(),
+                options.capacityComputed(), shown, options.changeLock()));
     }
 
     @PutMapping("/{orderId}/shipping-warehouse")
