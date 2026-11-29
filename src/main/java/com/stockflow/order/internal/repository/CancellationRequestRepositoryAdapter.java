@@ -90,11 +90,32 @@ class CancellationRequestRepositoryAdapter implements CancellationRequestReposit
     }
 
     @Override
-    public Page<CancellationRequest> search(CancellationRequestStatus status, UUID orderId, Pageable pageable) {
+    public Page<CancellationRequest> search(CancellationRequestStatus status, UUID orderId, UUID customerId,
+                                            java.util.Collection<UUID> customerIds, Pageable pageable) {
         Specification<OrderCancellationRequestJpaEntity> spec = Specification
                 .<OrderCancellationRequestJpaEntity>where(Specs.eq("status", status))
-                .and(Specs.eq("orderId", orderId));
+                .and(Specs.eq("orderId", orderId))
+                .and(customerId == null ? null : ofCustomers(java.util.List.of(customerId)))
+                .and(customerIds == null ? null : ofCustomers(customerIds));
         return jpa.findAll(spec, pageable).map(CancellationRequestRepositoryAdapter::toDomain);
+    }
+
+    /**
+     * Requests on orders of one of {@code customerIds}: a subquery on the order, in this schema (a request names its
+     * order, not its customer). Never empty: refused, so that no caller reads every request for a set it found empty.
+     */
+    private static Specification<OrderCancellationRequestJpaEntity> ofCustomers(
+            java.util.Collection<UUID> customerIds) {
+        if (customerIds.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "No customer to list: a caller who answers for none is answered without a read");
+        }
+        return (root, query, cb) -> {
+            var orders = query.subquery(UUID.class);
+            var order = orders.from(com.stockflow.order.internal.entity.OrderJpaEntity.class);
+            orders.select(order.get("id")).where(order.get("customerId").in(customerIds));
+            return root.get("orderId").in(orders);
+        };
     }
 
     private static CancellationRequest toDomain(OrderCancellationRequestJpaEntity e) {
