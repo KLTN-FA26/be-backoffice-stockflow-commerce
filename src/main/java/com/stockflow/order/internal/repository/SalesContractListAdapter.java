@@ -132,6 +132,12 @@ class SalesContractListAdapter implements SalesContractList {
             where.append(" AND k.sales_owner_id = :owner");
             params.addValue("owner", query.salesOwnerId());
         }
+        if (query.customerIds() != null) {
+            // Role screens Q-2: the order's customer now, not the owner the contract recorded. The ids come from
+            // customer :: api; the customer's schema is not joined.
+            where.append(" AND o.customer_id = ANY(CAST(:customers AS uuid[]))");
+            params.addValue("customers", query.customerIds().stream().map(UUID::toString).toArray(String[]::new));
+        }
         if (query.signByBefore() != null) {
             where.append(" AND k.status = 'SENT' AND k.sign_by < :signByBefore");
             params.addValue("signByBefore", Date.valueOf(query.signByBefore()));
