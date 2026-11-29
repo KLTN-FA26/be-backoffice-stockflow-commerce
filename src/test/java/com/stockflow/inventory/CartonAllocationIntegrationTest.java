@@ -149,20 +149,22 @@ class CartonAllocationIntegrationTest {
     }
 
     @Test
-    @DisplayName("one receipt day: after the first carton the next is the nearest on the demo map, not the next by "
-            + "code (decided 2026-11-29)")
+    @DisplayName("one receipt day: the walk starts at the dispatch area and goes nearest first on the demo map, not "
+            + "by location code (decided 2026-11-29)")
     void sameDayNearestOnTheMap() {
-        // Demo HCM shelves face south: A01-1-A stands at (7.5, 6.2), A01-1-B at (12.5, 6.2), A02-1-A at (7.5, 10.2).
-        // By code A01-1-B follows A01-1-A; on the map A02-1-A is nearer to it (4 m against 5 m).
+        // Demo HCM: shelves face south, A01-1-A stands at (7.5, 6.2), A01-1-B at (12.5, 6.2), B01-1-B at (12.5, 15.2);
+        // the dispatch area HCM-DSP01 (first by code of the two) is centred at (45, 31). From it B01-1-B is nearest
+        // (48.3 m), then from B01-1-B A01-1-B (9 m) before A01-1-A (14 m). By code it would be A01-1-A, A01-1-B.
         Instant day = Instant.parse("2026-01-03T02:00:00Z");
-        String start = tx.execute(s -> CartonRows.stock(jdbc, sku, "HCM-A01-1-A", 1, FACTOR, null, day)).getFirst().lpn();
-        String byCode = tx.execute(s -> CartonRows.stock(jdbc, sku, "HCM-A01-1-B", 1, FACTOR, null, day)).getFirst()
-                .lpn();
-        String nearest = tx.execute(s -> CartonRows.stock(jdbc, sku, "HCM-A02-1-A", 1, FACTOR, null,
+        String firstByCode = tx.execute(s -> CartonRows.stock(jdbc, sku, "HCM-A01-1-A", 1, FACTOR, null, day))
+                .getFirst().lpn();
+        String nextToNearest = tx.execute(s -> CartonRows.stock(jdbc, sku, "HCM-A01-1-B", 1, FACTOR, null, day))
+                .getFirst().lpn();
+        String nearestToDispatch = tx.execute(s -> CartonRows.stock(jdbc, sku, "HCM-B01-1-B", 1, FACTOR, null,
                 day.plusSeconds(3600))).getFirst().lpn();
 
-        assertThat(release(reserved(20))).extracting(HoldView::lpn).containsExactlyInAnyOrder(start, nearest)
-                .doesNotContain(byCode);
+        assertThat(release(reserved(20))).extracting(HoldView::lpn)
+                .containsExactlyInAnyOrder(nearestToDispatch, nextToNearest).doesNotContain(firstByCode);
     }
 
     @Test

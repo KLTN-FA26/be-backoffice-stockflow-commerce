@@ -274,16 +274,25 @@ class PickListService implements PickLists {
         if (linesAt.isEmpty()) {
             return List.of();
         }
-        // Where the picker stands: the bin of the last carton taken, else the staging area a STAGING task fills. The
-        // line's own code, not the scanned one: a scan is matched ignoring case but kept as typed.
+        // Where the picker stands: the bin of the last carton taken, else where the task's cartons go - its staging
+        // area, or the warehouse's dispatch area. The line's own code, not the scanned one: a scan is matched ignoring
+        // case but kept as typed.
         String origin = stored.stream().filter(line -> line.getPickedAt() != null && line.getLocationCode() != null)
                 .max(Comparator.comparing(PickLineJpaEntity::getPickedAt).thenComparing(PickLineJpaEntity::getId))
                 .map(PickLineJpaEntity::getLocationCode)
-                .orElse(pick.getStagingLocationCode());
+                .orElseGet(() -> pick.getStagingLocationCode() != null ? pick.getStagingLocationCode()
+                        : dispatchAreaOf(pick.getWarehouseId()));
         return walkingRoutes.route(pick.getWarehouseId(), origin, linesAt.keySet()).stream()
                 .map(stop -> new PickRouteStop(stop.sequence(), stop.locationCode(), stop.x(), stop.y(), stop.path(),
                         linesAt.getOrDefault(stop.locationCode(), List.of())))
                 .toList();
+    }
+
+    /** The warehouse's usable dispatch area, the first by code when it has several; null when it has none. */
+    private String dispatchAreaOf(UUID warehouseId) {
+        return warehouses.areasOf(warehouseId, StorageLocationView.AreaType.DISPATCH).stream()
+                .filter(StorageLocationView::usable).map(StorageLocationView::locationCode)
+                .min(Comparator.naturalOrder()).orElse(null);
     }
 
     /** The reason the check station removed each line's carton, for the lines among {@code lineIds} that were. */

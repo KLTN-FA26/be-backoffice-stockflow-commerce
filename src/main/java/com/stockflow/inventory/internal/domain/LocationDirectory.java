@@ -56,4 +56,10 @@ public interface LocationDirectory {
      * day (nearest first); a location the map cannot place is absent.
      */
     java.util.Map<String, StockAllocator.Point> standPoints(java.util.Collection<String> locations);
+
+    /**
+     * The usable dispatch area of the warehouse of {@code warehouseCode} (its prefix), the first by code when it has
+     * several: where an order's cartons go, so where the walk to them starts. Empty when it has none.
+     */
+    java.util.Optional<String> dispatchArea(String warehouseCode);
 }

@@ -22,6 +22,16 @@ class LocationDirectoryAdapter implements LocationDirectory {
     }
 
     @Override
+    public java.util.Optional<String> dispatchArea(String warehouseCode) {
+        return warehouses.activeWarehouses().stream().filter(w -> w.prefix().equalsIgnoreCase(warehouseCode))
+                .findFirst()
+                .flatMap(w -> warehouses.areasOf(w.id(), com.stockflow.warehouse.api.StorageLocationView.AreaType.DISPATCH)
+                        .stream().filter(com.stockflow.warehouse.api.StorageLocationView::usable)
+                        .map(com.stockflow.warehouse.api.StorageLocationView::locationCode)
+                        .min(java.util.Comparator.naturalOrder()));
+    }
+
+    @Override
     public java.util.Map<String, com.stockflow.inventory.internal.domain.StockAllocator.Point> standPoints(
             java.util.Collection<String> locations) {
         java.util.Map<String, com.stockflow.inventory.internal.domain.StockAllocator.Point> points =

@@ -357,6 +357,25 @@ class PickListServiceTest {
         }
 
         @Test
+        @DisplayName("before any carton is taken a DISPATCH task's walk starts at the warehouse's dispatch area")
+        void dispatchTaskStartsAtTheDispatchArea() {
+            PickLineJpaEntity open = line("SKU-A", "HCM-A-01", 3, UUID.randomUUID());
+            when(warehouses.areasOf(WAREHOUSE, StorageLocationView.AreaType.DISPATCH)).thenReturn(List.of(
+                    area("HCM-PACK01", true), area("HCM-DSP02", false), area("HCM-DSP01", true)));
+            when(walkingRoutes.route(WAREHOUSE, "HCM-DSP01", java.util.Set.of("HCM-A-01")))
+                    .thenReturn(List.of(stop(1, "HCM-A-01")));
+
+            assertThat(service.route(task.getId(), actor)).singleElement()
+                    .satisfies(s -> assertThat(s.lineIds()).containsExactly(open.getId()));
+        }
+
+        private StorageLocationView area(String code, boolean usable) {
+            return new StorageLocationView(UUID.randomUUID(), StorageLocationView.Kind.AREA, WAREHOUSE, code,
+                    StorageLocationView.Status.ACTIVE, StorageLocationView.Status.ACTIVE, usable,
+                    StorageLocationView.AreaType.DISPATCH, null);
+        }
+
+        @Test
         @DisplayName("someone else's task is refused as the pick list refuses it")
         void othersAreRefused() {
             line("SKU-A", "HCM-A-01", 3, UUID.randomUUID());
