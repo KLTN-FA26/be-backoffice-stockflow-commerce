@@ -434,6 +434,136 @@ class RedeliveryIntegrationTest {
         refusedBySql("UPDATE ordering.delivery_failure_case SET decided_cause = 'DAMAGED' WHERE id = ?", caseId);
     }
 
+    // ---- decided once, under the order's lock -----------------------------------------------------------------------
+
+    @Test
+    @DisplayName("G9: two redeliveries at once - one wins, the other is 409; a redelivery and a termination at once end "
+            + "the same way whichever comes first: the case CANCELLED, the rest closed once, no fee item")
+    void aDecisionIsMadeOnce() throws Exception {
+        OrderSummary twice = ftlOrder(2, tx.execute(s -> ReferenceRows.customer(entityManager)));
+        UUID twiceCase = returnedAndOpen(twice, "REFUSED");
+        String redelivery = failures(twice.orderId()) + "/" + twiceCase + "/redelivery";
+        List<Integer> statuses = atOnce(
+                body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "100000", null)),
+                body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "200000", null)));
+        assertThat(statuses).containsExactlyInAnyOrder(200, 409);
+        assertThat(caseRow(twiceCase)).containsEntry("status", "REDELIVERY");
+
+        OrderSummary raced = ftlOrder(2, tx.execute(s -> ReferenceRows.customer(entityManager)));
+        UUID racedCase = returnedAndOpen(raced, "REFUSED");
+        String path = failures(raced.orderId()) + "/" + racedCase;
+        List<Integer> both = atOnce(
+                body(post(path + "/redelivery"), redeliver("OWN_TRIP", null, "REFUSED", "100000", null)),
+                body(post(path + "/cancellation"), "{\"note\":\"Customer cancels\",\"cause\":\"REFUSED\"}"));
+        assertThat(both.get(1)).as("the termination always goes through: from OPEN, or withdrawing").isEqualTo(200);
+        assertThat(caseRow(racedCase)).containsEntry("status", "CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.order_settlement WHERE order_id = ? "
+                + "AND kind = 'REMAINDER_CLOSED'", Long.class, raced.orderId())).isEqualTo(1L);
+        assertThat(feeItems(raced.orderId())).isEmpty();
+    }
+
+    /** The requests sent at the same moment, as Sales; their HTTP statuses, in the order given. */
+    private List<Integer> atOnce(MockHttpServletRequestBuilder... requests) throws Exception {
+        List<MockHttpServletRequestBuilder> signed = new ArrayList<>();
+        for (MockHttpServletRequestBuilder request : requests) {
+            signed.add(request.header("Authorization", token(sales, "SALES_STAFF")));
+        }
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(signed.size())) {
+            List<java.util.concurrent.Future<Integer>> sent = new ArrayList<>();
+            for (MockHttpServletRequestBuilder request : signed) {
+                sent.add(pool.submit(() -> {
+                    start.await();
+                    return mvc.perform(request).andReturn().getResponse().getStatus();
+                }));
+            }
+            start.countDown();
+            List<Integer> statuses = new ArrayList<>();
+            for (var future : sent) {
+                statuses.add(future.get(60, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            return statuses;
+        }
+    }
+
+    // ---- R5: rows decided before PR 2 -----------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("R5: a case decided by the old flow - REDELIVERY with its failed-trip fee charged at the decision on a "
+            + "FAILED_TRIP_FEE item, no mode - passes every constraint, reads without a redelivery, is never handed "
+            + "to invoicing, and terminated keeps its fee as it was")
+    void oldFailedTripFeeRowsStayAsTheyAre() throws Exception {
+        OrderSummary order = ftlOrder(2, tx.execute(s -> ReferenceRows.customer(entityManager)));
+        UUID orderId = order.orderId();
+        UUID caseId = returnedAndOpen(order, "REFUSED");
+        UUID item = Identifiers.newId();
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO payment.installment (id, contract_id, order_id, customer_id, contract_number,
+                        order_number, seq, name, milestone, amount, currency, due_days, reached_at, due_date, status)
+                    SELECT ?, contract_id, order_id, customer_id, contract_number, order_number, 21, 'Old trip',
+                           'FAILED_TRIP_FEE', 850000, currency, 0, NOW(), CURRENT_DATE, 'DUE'
+                      FROM payment.installment WHERE order_id = ? AND milestone = 'ON_SIGNING'""", item, orderId);
+            jdbc.update("""
+                    UPDATE ordering.delivery_failure_case SET status = 'REDELIVERY', decided_by = ?, decided_at = NOW(),
+                           decision_note = 'old flow', failed_trip_fee = 850000, fee_installment_id = ?,
+                           carrier_claim = FALSE WHERE id = ?""", sales, item, caseId);
+        });
+        JsonNode old = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
+        assertThat(old.path("status").asText()).isEqualTo("REDELIVERY");
+        assertThat(absent(old.path("redeliveryMode"))).isTrue();
+        assertThat(old.path("failedTripFee").decimalValue()).isEqualByComparingTo("850000");
+        assertThat(context.getBean(com.stockflow.order.api.DeliveredShipments.class)
+                .orderFees(orderId, java.time.Instant.now()).map(f -> f.redeliveryFees()).orElse(List.of()))
+                .as("never invoiced").isEmpty();
+        refusedBySql("UPDATE ordering.delivery_failure_case SET redelivery_mode = 'OWN_TRIP' WHERE id = ?", caseId);
+
+        sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"), "{\"note\":\"Customer cancels\"}"))
+                .andExpect(status().isOk());
+        assertThat(caseRow(caseId)).containsEntry("status", "CANCELLED").containsEntry("fee_installment_id", item);
+        assertThat((BigDecimal) caseRow(caseId).get("failed_trip_fee")).isEqualByComparingTo("850000");
+        assertThat(feeItems(orderId)).singleElement().satisfies(fee -> assertThat(fee.get("status")).isEqualTo("DUE"));
+    }
+
+    // ---- a redelivery that comes back again ------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("Owner 2026-12-01: the redelivery for a fee comes back again (refused) - its fee item stays owed, a "
+            + "new case opens on the redelivery shipment and is decided; terminated, the order's units are closed "
+            + "once and the fee-rest invoice carries the first trip's fee, exactly once, by its case")
+    void aRedeliveryThatComesBackAgainIsInvoicedOnTheRest() throws Exception {
+        UUID customer = invoicedCustomer();
+        OrderSummary order = ftlOrder(2, customer);
+        UUID orderId = order.orderId();
+        UUID firstCase = decidedOwnTrip(order, "400000");
+        UUID[] trip = handedOver(release(orderId), ghtk);
+        assertThat(caseRow(firstCase)).containsEntry("status", "REDELIVERED");
+        assertThat(feeItems(orderId)).hasSize(1);
+
+        failedAndCameBack(trip[0], "REFUSED");
+        UUID secondCase = receivedBack(trip[0]);
+        assertThat(secondCase).isNotEqualTo(firstCase);
+        assertThat(caseRow(firstCase)).containsEntry("status", "REDELIVERED");
+        assertThat(feeItems(orderId)).as("the trip was made: still owed").singleElement()
+                .satisfies(fee -> assertThat(fee.get("status")).isEqualTo("DUE"));
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
+
+        sales(body(post(failures(orderId) + "/" + secondCase + "/cancellation"),
+                "{\"note\":\"Customer cancels\",\"cause\":\"REFUSED\"}")).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT SUM(cancelled_quantity) FROM ordering.order_line WHERE order_id = ?",
+                Integer.class, orderId)).as("closed once").isEqualTo(4);
+        UUID rest = awaitDraft(orderId, "the rest invoice", "type = 'ORIGINAL' AND shipment_id IS NULL");
+        List<Map<String, Object>> lines = jdbc.queryForList("SELECT amount, delivery_failure_case_id FROM "
+                + "invoicing.einvoice_line WHERE einvoice_id = ? AND fee_kind = 'REDELIVERY_FEE'", rest);
+        assertThat(lines).singleElement().satisfies(line -> {
+            assertThat((BigDecimal) line.get("amount")).isEqualByComparingTo("400000");
+            assertThat(line.get("delivery_failure_case_id")).isEqualTo(firstCase);
+        });
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM invoicing.einvoice_line l JOIN invoicing.einvoice i "
+                + "ON i.id = l.einvoice_id WHERE i.order_id = ? AND l.fee_kind = 'REDELIVERY_FEE' "
+                + "AND i.status <> 'VOIDED_DRAFT'", Long.class, orderId)).as("once").isEqualTo(1L);
+    }
+
     // ---- fixtures -------------------------------------------------------------------------------------------------
 
     /** A customer whose deliveries are invoiced: a legal profile, a tax code and an invoice e-mail; credit approved. */
