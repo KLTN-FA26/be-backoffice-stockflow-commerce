@@ -550,8 +550,13 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   is a partial shipment. Only the partner's release is an `OrderReleased`; `Installment.reach` never makes a
   BEFORE_DELIVERY due twice. The fee is invoiced once **by case** (`FeeAllocation.redeliveriesToCarry`,
   `tg_einvoice_redelivery_fee_once`), on the redelivery shipment's original - or, when that trip never arrived
-  (came back again, or lost: the fee item stays owed), on the order's fee-rest invoice once the deliveries are over
-  (`OrderShippingFee.redeliveryFees`, owner 2026-12-01). The closure of the rest is refused while a case is REDELIVERY
+  (came back again, or lost: the fee item stays owed), on the order's next goods invoice drawn after it, like an
+  address-change surcharge (`DeliveredShipmentsService.redeliveryFees`), and only when no delivery follows on the
+  fee-rest invoice (`OrderShippingFee.redeliveryFees`; owner 2026-12-01). A returned shipment whose units left on a
+  redelivery ends its PR 1 wait at that handover (`Order.redeliveredUnitsOf`, `order_shipment.redelivered_at`) and is
+  not "ended undelivered": a redelivered order is DELIVERED. A redelivery (and its fee suggestion) waits for the
+  return receipt (`DELIVERY_FAILURE_GOODS_NOT_RECEIVED`; `ck_delivery_failure_case_receipt` allows no REDELIVERY
+  without one), while termination may come from the report. The closure of the rest is refused while a case is REDELIVERY
   (`ORDER_DELIVERY_FAILURE_USE_DECISION`): terminate the case. Rows decided before PR 2 keep the old
   `ck_delivery_failure_case_fee` branch and are never invoiced.
 - **Fee suggestion** (`RedeliveryFeeSuggestionService`, r2 §3.9): vehicles x the cheapest complete priced vehicle
