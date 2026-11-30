@@ -62,8 +62,15 @@ UPDATE ordering.order_shipment SET status = 'DELIVERY_FAILED', failure_reason = 
 SELECT pg_temp.expect_fail('a shipment failed as REFUSED is not closed as lost',
     format('UPDATE ordering.order_shipment SET units_closed_at = now() WHERE id = %L', :'delivered_shipment'));
 UPDATE ordering.order_shipment SET failure_reason = 'LOST' WHERE id = :'delivered_shipment';
-SELECT pg_temp.expect_ok('a shipment failed as LOST has its units closed',
+-- Redelivery spec PR 1 (V20270201000100): units_closed_at with closed_goods_value NULL now means "owed again for
+-- Sales' decision", which only a shipment brought back for a reason Sales decide may be. A lost closure is the
+-- carrier's and settled in the same statement - Order.closeLostShipment writes the value and path_fixed_at with it.
+SELECT pg_temp.expect_fail('a LOST shipment''s units do not leave it unsettled (that would read as owed again)',
     format('UPDATE ordering.order_shipment SET units_closed_at = TIMESTAMPTZ ''2026-11-20 10:00+07'' WHERE id = %L',
+           :'delivered_shipment'));
+SELECT pg_temp.expect_ok('a shipment failed as LOST has its units closed, settled',
+    format('UPDATE ordering.order_shipment SET units_closed_at = TIMESTAMPTZ ''2026-11-20 10:00+07'', '
+           'path_fixed_at = TIMESTAMPTZ ''2026-11-20 10:00+07'', closed_goods_value = 0 WHERE id = %L',
            :'delivered_shipment'));
 SELECT pg_temp.expect_fail('units closed stay closed (no second closure)',
     format('UPDATE ordering.order_shipment SET units_closed_at = now() WHERE id = %L', :'delivered_shipment'));
@@ -89,8 +96,9 @@ SELECT pg_temp.expect_fail('LIQUIDATED carries its moment',
     format('UPDATE ordering.sales_contract SET status = ''LIQUIDATED'' WHERE id = %L', :'delivered_contract'));
 
 -- The same order as if every shipment had come back: nothing delivered.
+-- Received back for a reason Sales decide (V20270201000100): units owed again, path fixed with them.
 UPDATE ordering.order_shipment SET status = 'RETURNED', failure_reason = 'REFUSED',
-       units_closed_at = coalesce(units_closed_at, outcome_at, now())
+       units_closed_at = coalesce(outcome_at, now()), path_fixed_at = coalesce(outcome_at, now())
  WHERE order_id = :'delivered_order' AND status = 'DELIVERED';
 SELECT pg_temp.expect_fail('a contract whose order delivered nothing is not completed',
     format('UPDATE ordering.sales_contract SET status = ''COMPLETED'', completed_at = now() WHERE id = %L',

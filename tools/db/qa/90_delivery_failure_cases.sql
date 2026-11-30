@@ -42,8 +42,9 @@ CREATE FUNCTION pg_temp.open_case(case_key TEXT, shipment_key TEXT, receipt_key 
     LANGUAGE sql AS $$
     SELECT format($f$
         INSERT INTO ordering.delivery_failure_case (id, order_id, shipment_id, receipt_id, receipt_number, warehouse_id,
-                                                    failure_reason, status, opened_at)
-        VALUES (md5(%L)::uuid, md5(%L)::uuid, md5(%L)::uuid, md5(%L)::uuid, %L, md5('demo:wh:HCM')::uuid, %L, %L, NOW())$f$,
+                                                    failure_reason, status, opened_at, goods_back_at)
+        VALUES (md5(%L)::uuid, md5(%L)::uuid, md5(%L)::uuid, md5(%L)::uuid, %L, md5('demo:wh:HCM')::uuid, %L, %L, NOW(),
+                NOW())$f$,
         case_key, order_key, shipment_key, receipt_key, upper(replace(receipt_key, ':', '-')), reason, status)
 $$;
 
@@ -68,10 +69,12 @@ VALUES (md5('qa90:s1')::uuid, md5('qa90:o')::uuid, 'RETURNED', 200, NOW(), NOW()
        (md5('qa90:s2')::uuid, md5('qa90:o')::uuid, 'RETURNED', 200, NOW(), NOW(), 'LOST'),
        (md5('qa90:s3')::uuid, md5('qa90:o')::uuid, 'DELIVERED', 200, NOW(), NOW(), NULL),
        (md5('qa90:s4')::uuid, md5('qa90:o')::uuid, 'RETURNED', 200, NOW(), NOW(), 'WRONG_ADDRESS'),
+       (md5('qa90:s5')::uuid, md5('qa90:o')::uuid, 'RETURNED', 200, NOW(), NOW(), 'DAMAGED'),
        (md5('qa90:o2:s1')::uuid, md5('qa90:o2')::uuid, 'RETURNED', 200, NOW(), NOW(), 'REFUSED');
 INSERT INTO ordering.order_shipment_line (shipment_id, order_line_id, quantity)
 VALUES (md5('qa90:s1')::uuid, md5('qa90:o:l1')::uuid, 2), (md5('qa90:s2')::uuid, md5('qa90:o:l1')::uuid, 2),
        (md5('qa90:s3')::uuid, md5('qa90:o:l1')::uuid, 2), (md5('qa90:s4')::uuid, md5('qa90:o:l1')::uuid, 2),
+       (md5('qa90:s5')::uuid, md5('qa90:o:l2')::uuid, 2),
        (md5('qa90:o2:s1')::uuid, md5('qa90:o2:l1')::uuid, 2);
 INSERT INTO fulfillment.shipment (id, order_id, status, code, warehouse_id, ready_at, created_at, handed_over_at,
                                   outcome_at, whole_order_handover)
@@ -112,6 +115,41 @@ SELECT pg_temp.expect_fail('DF8 a second case for the same shipment',
     pg_temp.open_case('qa90:cx8', 'qa90:s1', 'qa90:r1', 'REFUSED'));
 SELECT pg_temp.expect_ok('DF9 another order''s shipment has its own case',
     pg_temp.open_case('qa90:o2:c1', 'qa90:o2:s1', 'qa90:o2:r1', 'REFUSED', 'OPEN', 'qa90:o2'));
+
+\echo '--- redelivery spec PR 1 (17 §4.15 step 62): a case opened at the carrier''s report, its receipt attached once'
+CREATE FUNCTION pg_temp.open_at_report(case_key TEXT, shipment_key TEXT, reason TEXT) RETURNS TEXT
+    LANGUAGE sql AS $$
+    SELECT format($f$
+        INSERT INTO ordering.delivery_failure_case (id, order_id, shipment_id, receipt_id, receipt_number, warehouse_id,
+                                                    failure_reason, status, opened_at)
+        VALUES (md5(%L)::uuid, md5('qa90:o')::uuid, md5(%L)::uuid, NULL, NULL, md5('demo:wh:HCM')::uuid, %L, 'OPEN',
+                NOW())$f$, case_key, shipment_key, reason)
+$$;
+SELECT pg_temp.expect_fail('DFR1 the carrier''s DAMAGED opens no case before its receipt (settled there)',
+    pg_temp.open_at_report('qa90:cr1', 'qa90:s5', 'DAMAGED'));
+SELECT pg_temp.expect_ok('DFR2 a wrong address reported back, its goods on their way: OPEN with no receipt',
+    pg_temp.open_at_report('qa90:c4', 'qa90:s4', 'WRONG_ADDRESS'));
+SELECT pg_temp.expect_fail('DFR3 no basis on a case not terminated', $q$
+    UPDATE ordering.delivery_failure_case SET termination_basis = 'AGREED' WHERE id = md5('qa90:c4')::uuid $q$);
+SELECT pg_temp.expect_fail('DFR4 a receipt still a draft is not attached', $q$
+    UPDATE ordering.delivery_failure_case SET receipt_id = md5('qa90:r4')::uuid, receipt_number = 'QA90-R4',
+           goods_back_at = NOW() WHERE id = md5('qa90:c4')::uuid $q$);
+SET session_replication_role = replica;
+UPDATE procurement.goods_receipts SET status = 'CLOSED', confirmed_at = NOW(), confirmed_by = md5('demo:user:editor')::uuid,
+       closed_at = NOW() WHERE id = md5('qa90:r4')::uuid;
+SET session_replication_role = DEFAULT;
+SELECT pg_temp.expect_ok('DFR5 terminated on notice before the goods are back, then its receipt attached', $q$
+    UPDATE ordering.delivery_failure_case SET status = 'CANCELLED', decided_at = NOW(),
+           decided_by = md5('demo:user:editor')::uuid, decision_note = 'chấm dứt theo thông báo', closed_at = NOW(),
+           closed_by = md5('demo:user:editor')::uuid, decided_cause = 'WRONG_ADDRESS', termination_basis = 'NOTICE'
+     WHERE id = md5('qa90:c4')::uuid;
+    UPDATE ordering.delivery_failure_case SET receipt_id = md5('qa90:r4')::uuid, receipt_number = 'QA90-R4',
+           goods_back_at = NOW() WHERE id = md5('qa90:c4')::uuid $q$);
+SELECT pg_temp.expect_fail('DFR6 the receipt is attached once', $q$
+    UPDATE ordering.delivery_failure_case SET goods_back_at = NOW() - interval '1 day'
+     WHERE id = md5('qa90:c4')::uuid $q$);
+SELECT pg_temp.expect_fail('DFR7 the basis of a termination does not change', $q$
+    UPDATE ordering.delivery_failure_case SET termination_basis = 'AGREED' WHERE id = md5('qa90:c4')::uuid $q$);
 
 \echo '--- what a case is about never changes; it is kept'
 SELECT pg_temp.expect_fail('DF10 its shipment changed', $q$
@@ -307,6 +345,19 @@ SELECT pg_temp.expect_fail('DF59 the fee of the failed trip changed afterwards',
 SELECT pg_temp.expect_ok('DF60 cancelled after all: the fee of the trip that failed stays', $q$
     UPDATE ordering.delivery_failure_case SET status = 'CANCELLED', closed_at = NOW(),
            closed_by = md5('demo:user:editor')::uuid WHERE id = md5('qa90:o2:c1')::uuid $q$);
+
+\echo '--- review lifecycle M2: holds suspended under a failed delivery stay open; one hold stands at a time'
+SELECT pg_temp.expect_ok('DFH1 the failed delivery''s hold, and a CUSTOMER hold suspended under it', $q$
+    INSERT INTO ordering.order_hold (id, order_id, reason, raised_at, note, suspended_at, created_at)
+    VALUES (md5('qa90:h1')::uuid, md5('qa90:o2')::uuid, 'CUSTOMER', NOW() - interval '1 hour', 'hẹn lại', NOW(), NOW());
+    INSERT INTO ordering.order_hold (id, order_id, reason, raised_at, note, created_at)
+    VALUES (md5('qa90:h2')::uuid, md5('qa90:o2')::uuid, 'DELIVERY_FAILED', NOW(), 'REFUSED', NOW()) $q$);
+SELECT pg_temp.expect_fail('DFH2 a second hold the order stands on', $q$
+    INSERT INTO ordering.order_hold (id, order_id, reason, raised_at, note, created_at)
+    VALUES (md5('qa90:h3')::uuid, md5('qa90:o2')::uuid, 'PAYMENT', NOW(), 'voided', NOW()) $q$);
+SELECT pg_temp.expect_fail('DFH3 suspended before it was raised', $q$
+    INSERT INTO ordering.order_hold (id, order_id, reason, raised_at, note, suspended_at, created_at)
+    VALUES (md5('qa90:h4')::uuid, md5('qa90:o2')::uuid, 'PAYMENT', NOW(), 'voided', NOW() - interval '1 day', NOW()) $q$);
 
 \echo '--- what the migration put in place'
 SELECT pg_temp.expect_true('DF61 the tables, their triggers and the pick''s unique key',
