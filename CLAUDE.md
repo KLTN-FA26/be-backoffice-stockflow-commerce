@@ -549,8 +549,9 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   released the batch in flight wants both sets of units (`inFlight`, `unitsDueTogether`), so a vehicle with one alone
   is a partial shipment. Only the partner's release is an `OrderReleased`; `Installment.reach` never makes a
   BEFORE_DELIVERY due twice. The fee is invoiced once **by case** (`FeeAllocation.redeliveriesToCarry`,
-  `tg_einvoice_redelivery_fee_once`), on the redelivery shipment's original only - a redelivery that fails again
-  leaves its fee item owed and uninvoiced (open point). The closure of the rest is refused while a case is REDELIVERY
+  `tg_einvoice_redelivery_fee_once`), on the redelivery shipment's original - or, when that trip never arrived
+  (came back again, or lost: the fee item stays owed), on the order's fee-rest invoice once the deliveries are over
+  (`OrderShippingFee.redeliveryFees`, owner 2026-12-01). The closure of the rest is refused while a case is REDELIVERY
   (`ORDER_DELIVERY_FAILURE_USE_DECISION`): terminate the case. Rows decided before PR 2 keep the old
   `ck_delivery_failure_case_fee` branch and are never invoiced.
 - **Fee suggestion** (`RedeliveryFeeSuggestionService`, r2 §3.9): vehicles x the cheapest complete priced vehicle

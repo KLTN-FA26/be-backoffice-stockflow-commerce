@@ -26,16 +26,31 @@ import java.util.UUID;
  *                          {@link DeliveredShipments#orderFees}, empty from {@code shippingFee}; empty for a CANCELLED
  *                          order. An order whose only fees are surcharges answers with a null {@code fee} and no plate
  *                          fees
+ * @param redeliveryFees    WF-05 redelivery spec PR 2 (21 BR-16, owner 2026-12-01): the redelivery fees whose fee item
+ *                          was opened (the trip was made) but whose redelivery shipment never arrived - it came back or
+ *                          was lost - so no delivery's invoice will carry them: they ride on the invoice of the rest
+ *                          of the order's fees, once, by case. Only from {@link DeliveredShipments#orderFees}
  */
 public record OrderShippingFee(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
                                String currency, DeliveredShipment.Fee fee, long orderUnits, Instant lastDeliveredAt,
                                List<DeliveredShipment.Fee> plateFees, ShippingFeeWaiver shippingFeeWaiver,
-                               List<DeliveredShipment.AddressChangeFee> addressChangeFees) {
+                               List<DeliveredShipment.AddressChangeFee> addressChangeFees,
+                               List<DeliveredShipment.RedeliveryFee> redeliveryFees) {
 
     public OrderShippingFee {
         plateFees = plateFees == null ? List.of() : List.copyOf(plateFees);
         shippingFeeWaiver = shippingFeeWaiver == null ? ShippingFeeWaiver.NONE : shippingFeeWaiver;
         addressChangeFees = addressChangeFees == null ? List.of() : List.copyOf(addressChangeFees);
+        redeliveryFees = redeliveryFees == null ? List.of() : List.copyOf(redeliveryFees);
+    }
+
+    /** Without redelivery fees. */
+    public OrderShippingFee(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
+                            String currency, DeliveredShipment.Fee fee, long orderUnits, Instant lastDeliveredAt,
+                            List<DeliveredShipment.Fee> plateFees, ShippingFeeWaiver shippingFeeWaiver,
+                            List<DeliveredShipment.AddressChangeFee> addressChangeFees) {
+        this(orderId, orderNumber, customerId, contractNumber, currency, fee, orderUnits, lastDeliveredAt, plateFees,
+                shippingFeeWaiver, addressChangeFees, List.of());
     }
 
     /** Without address-change surcharges. */

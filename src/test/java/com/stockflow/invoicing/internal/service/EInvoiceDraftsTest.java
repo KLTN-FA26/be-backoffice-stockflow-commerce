@@ -98,6 +98,7 @@ class EInvoiceDraftsTest {
             BigDecimal goods = BigDecimal.ZERO;
             BigDecimal shipping = BigDecimal.ZERO;
             List<BigDecimal> addressChange = new java.util.ArrayList<>();
+            java.util.Set<UUID> redeliveryCases = new java.util.HashSet<>();
             java.util.Set<String> plateSkus = new java.util.HashSet<>();
             for (EInvoice invoice : saved) {
                 if (!invoice.orderId().equals(call.getArgument(0)) || invoice.status() == EInvoiceStatus.VOIDED_DRAFT
@@ -112,12 +113,14 @@ class EInvoiceDraftsTest {
                         shipping = shipping.add(line.amount());
                     } else if (line.feeKind() == EInvoiceLine.FeeKind.ADDRESS_CHANGE_FEE) {
                         addressChange.add(line.amount());
+                    } else if (line.feeKind() == EInvoiceLine.FeeKind.REDELIVERY_FEE) {
+                        redeliveryCases.add(line.deliveryFailureCaseId());
                     } else {
                         plateSkus.add(line.sku());
                     }
                 }
             }
-            return new FeeAllocation.Invoiced(units, shipping, plateSkus, goods, addressChange);
+            return new FeeAllocation.Invoiced(units, shipping, plateSkus, goods, addressChange, redeliveryCases);
         });
         when(legalProfiles.legalProfile(CUSTOMER)).thenReturn(Optional.of(new CustomerLegalProfile(CUSTOMER,
                 "Cong ty Tra Sua", "0398765432", "12 Nguyen Hue, TP HCM", "Tran Van B", "Giam doc",
@@ -1453,5 +1456,115 @@ class EInvoiceDraftsTest {
         EInvoiceDrafts.FeeRest over = EInvoiceDrafts.feeRestOf(invoices, restFees(0, surcharge("1000000", TEN, TEN)));
         assertThat(over.addressChange()).isEqualByComparingTo("1000000");
         assertThat(over.toDrawUp()).isTrue();
+    }
+
+    // ---- WF-05 redelivery spec PR 2 (21 BR-16): the redelivery fee, once, by its case ---------------------------------
+
+    private static DeliveredShipment.RedeliveryFee redelivery(UUID caseId, String amount, BigDecimal rate,
+                                                              BigDecimal fixed) {
+        return new DeliveredShipment.RedeliveryFee(caseId, new BigDecimal(amount), rate, fixed);
+    }
+
+    /** {@link #shipment} carrying again the goods of the cases whose fees these are. */
+    private DeliveredShipment redelivered(UUID shipmentId, DeliveredShipment.RedeliveryFee... fees) {
+        DeliveredShipment plain = shipment(shipmentId, 20, 0, 3000, DELIVERED_AT);
+        return new DeliveredShipment(plain.orderId(), plain.orderNumber(), plain.customerId(), plain.contractNumber(),
+                plain.shipmentId(), plain.shipmentCode(), plain.deliveryBatchId(), plain.deliveredAt(), plain.currency(),
+                plain.lines(), plain.fees(), plain.orderUnits(), plain.unitsInShipment(), plain.orderGoodsValue(),
+                plain.shippingFeeWaiver(), List.of(), List.of(fees));
+    }
+
+    private static List<EInvoiceLine> redeliveryLines(EInvoice.Snapshot invoice) {
+        return invoice.lines().stream().filter(line -> line.feeKind() == EInvoiceLine.FeeKind.REDELIVERY_FEE)
+                .toList();
+    }
+
+    @Test
+    @DisplayName("21 BR-16: the redelivery shipment's original carries its case's fee at the rate fixed on the case - "
+            + "flagged, not recomputed, when the day's is another; two cases of the same amount are two lines; a "
+            + "second original of the order carries neither again")
+    void theRedeliveryFeeRidesOnItsShipmentOncePerCase() {
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        BigDecimal eight = new BigDecimal("8.00");
+        EInvoice.Snapshot invoice = drawUp(redelivered(UUID.randomUUID(), redelivery(first, "500000", TEN, eight),
+                redelivery(second, "500000", TEN, TEN)));
+
+        assertThat(redeliveryLines(invoice)).hasSize(2);
+        assertThat(redeliveryLines(invoice).get(0)).satisfies(line -> {
+            assertThat(line.deliveryFailureCaseId()).isEqualTo(first);
+            assertThat(line.sku()).isNull();
+            assertThat(line.amount()).isEqualByComparingTo("500000");
+            assertThat(line.taxRate()).as("the rate fixed at the decision").isEqualByComparingTo("8");
+            assertThat(line.taxAmount()).isEqualByComparingTo("40000");
+            assertThat(line.itemName()).isEqualTo("Phí vận chuyển giao lại hàng (lô SO-20261101-0007-S1)");
+        });
+        assertThat(redeliveryLines(invoice).get(1).deliveryFailureCaseId()).isEqualTo(second);
+        assertThat(invoice.warnings()).contains(EInvoice.Warning.TAX_RATE_DIFFERS_FROM_CONTRACT);
+
+        EInvoice.Snapshot next = drawUp(redelivered(UUID.randomUUID(), redelivery(first, "500000", TEN, eight),
+                redelivery(second, "500000", TEN, TEN)));
+        assertThat(redeliveryLines(next)).as("each case once").isEmpty();
+    }
+
+    @Test
+    @DisplayName("21 BR-16: an original that carried the fee and is reduced in full leaves it to the shipment's next "
+            + "original")
+    void aReversedInvoiceLeavesTheRedeliveryFeeToTheNext() {
+        UUID caseId = UUID.randomUUID();
+        UUID shipment = UUID.randomUUID();
+        EInvoice.Snapshot first = drawUp(redelivered(shipment, redelivery(caseId, "300000", TEN, TEN)));
+        reversed.add(first.id());
+
+        EInvoice.Snapshot again = drawUp(redelivered(UUID.randomUUID(), redelivery(caseId, "300000", TEN, TEN)));
+        assertThat(redeliveryLines(again)).singleElement()
+                .satisfies(line -> assertThat(line.deliveryFailureCaseId()).isEqualTo(caseId));
+    }
+
+    /** The order's fees for its rest, with the fees of redeliveries that never arrived. */
+    private OrderShippingFee restWithRedeliveries(long orderUnits, DeliveredShipment.RedeliveryFee... fees) {
+        OrderShippingFee plain = orderFees(orderUnits);
+        return new OrderShippingFee(plain.orderId(), plain.orderNumber(), plain.customerId(), plain.contractNumber(),
+                plain.currency(), plain.fee(), plain.orderUnits(), plain.lastDeliveredAt(), plain.plateFees(),
+                plain.shippingFeeWaiver(), List.of(), List.of(fees));
+    }
+
+    @Test
+    @DisplayName("Owner 2026-12-01: a redelivery that came back again - its fee charged, no delivery to carry it - "
+            + "rides on the fee-rest invoice once the deliveries are over, at its case's rate; the rest stands on the "
+            + "next call; never while a delivery is still to come")
+    void aRedeliveryThatNeverArrivedIsInvoicedOnTheRest() {
+        UUID caseId = UUID.randomUUID();
+        Instant closedAt = DELIVERED_AT.plus(java.time.Duration.ofDays(9));
+        EInvoiceDrafts.FeeRest early = EInvoiceDrafts.feeRestOf(invoices, restWithRedeliveries(3000,
+                redelivery(caseId, "500000", TEN, TEN)));
+        assertThat(early.redeliveries()).as("a delivery is still to come").isEmpty();
+
+        when(shipments.orderFees(ORDER, closedAt)).thenReturn(Optional.of(restWithRedeliveries(0,
+                redelivery(caseId, "500000", TEN, TEN))));
+        EInvoiceDrafts.DrawnUp rest = drafts.drawUpShippingFeeRest(ORDER, closedAt).orElseThrow();
+
+        assertThat(rest.created()).isTrue();
+        assertThat(rest.invoice().shipmentId()).isNull();
+        assertThat(redeliveryLines(rest.invoice())).singleElement().satisfies(line -> {
+            assertThat(line.deliveryFailureCaseId()).isEqualTo(caseId);
+            assertThat(line.amount()).isEqualByComparingTo("500000");
+            assertThat(line.taxAmount()).isEqualByComparingTo("50000");
+            assertThat(line.itemName()).isEqualTo("Phí vận chuyển giao lại hàng");
+        });
+        EInvoiceDrafts.DrawnUp again = drafts.drawUpShippingFeeRest(ORDER, closedAt).orElseThrow();
+        assertThat(again.created()).as("measured without itself, it carries just that").isFalse();
+        assertThat(again.invoice().id()).isEqualTo(rest.invoice().id());
+    }
+
+    @Test
+    @DisplayName("Owner 2026-12-01: a redelivery fee already on an invoice in force is not put on the rest again")
+    void aRedeliveryFeeInvoicedAlreadyIsNotOnTheRest() {
+        UUID caseId = UUID.randomUUID();
+        drawUp(redelivered(UUID.randomUUID(), redelivery(caseId, "500000", TEN, TEN)));
+
+        EInvoiceDrafts.FeeRest rest = EInvoiceDrafts.feeRestOf(invoices, restWithRedeliveries(0,
+                redelivery(caseId, "500000", TEN, TEN)));
+        assertThat(rest.redeliveries()).isEmpty();
     }
 }
