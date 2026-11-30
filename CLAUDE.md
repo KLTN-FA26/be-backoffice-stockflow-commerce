@@ -438,25 +438,48 @@ propose a refund per line, a second person approves, and `PaymentService.settleR
 transaction as an `order_settlement` of kind `GOODS_RETURNED`; the accountant records refunds (4B-9), and each record
 publishes `OrderRefundRecorded`.
 
-### A shipment that comes back (RTM-RETURNED; WF-05 decisions Q-2, Q-3, Q-7, Q-12)
+### A shipment that comes back (RTM-RETURNED; WF-05 decisions Q-2, Q-3, Q-7, Q-12; redelivery spec PR 1)
 
-There is no "deliver again" on the order any more: goods the customer still wants go on a new order. A shipment the
-carrier brings back moves the order's status at once, but **its units and its money move only when the warehouse
-confirms the return receipt** - the carrier's report is a word, the receipt is the goods seen (L-I8).
+A shipment the carrier brings back moves the order's status at once, but **its units and its money move only when the
+warehouse confirms the return receipt** - the carrier's report is a word, the receipt is the goods seen (L-I8). At the
+receipt the shipment's failure reason chooses one of two paths (redelivery spec r2,
+`DeliveryFailureReason.waitsForSalesDecision`), and is locked from then on (G2: `OrderShipment.correctFailureReason`,
+`tg_order_shipment_reason_locked`).
 
 ```
 carrier reports it back (needs fulfillment-delivery-outcomes:APPROVE) → shipment RETURNED; order RETURNED (nothing
-    delivered) or PARTIALLY_FULFILLED (others delivered). Nothing closed, nothing settled.
+    delivered) or PARTIALLY_FULFILLED (others delivered). Nothing closed, nothing settled. For any reason but LOST /
+    DAMAGED no later batch is released until the receipt (G1, DELIVERY_FAILURE_DECISION_PENDING).
 return receipt confirmed → ReturnedGoodsReceived → ReturnRequestService.goodsReceived (no return request named)
-    → DeliveryFailureService.goodsReceived: Order.closeReturnedShipment closes the shipment's units
-      (order_shipment.units_closed_at), PaymentService.settleShipmentReturn settles them in the same transaction
-      (own batch first, then older debt, the rest refundable; kind SHIPMENT_RETURNED), ShipmentReturnSettled after
-      commit; a delivery_failure_case records the cartons (units counted, not labels) and is CANCELLED at once
-      (closure RECORDED_ON_RETURN). Once per shipment: a later receipt of it adds cartons, closes nothing.
+    → DeliveryFailureService.goodsReceived:
+      LOST / DAMAGED (the carrier's): Order.closeReturnedShipment closes the shipment's units
+      (order_shipment.units_closed_at + closed_goods_value), PaymentService.settleShipmentReturn settles them in the
+      same transaction (own batch first, then older debt, the rest refundable; kind SHIPMENT_RETURNED),
+      ShipmentReturnSettled after commit; a delivery_failure_case records the cartons (units counted, not labels)
+      and is CANCELLED at once (closure RECORDED_ON_RETURN).
+      any other reason, or none (R1): Order.awaitDecisionOnReturn - units_closed_at set, closed_goods_value NULL: the
+      units are OWED AGAIN on the order, nothing closed, nothing settled; the order ON_HOLD (DELIVERY_FAILED) from
+      PARTIALLY_FULFILLED (a hold for another reason is superseded, its row resolved "Superseded"); the case stays
+      OPEN for Sales (R3 reminders, the contract's failed_delivery_reply_days or the configured default).
+      Once per shipment: a later receipt of it adds cartons, closes nothing.
+Sales terminate (POST /orders/{id}/delivery-failures/{caseId}/cancellation, cause required - decided_cause): the hold
+    lifted, the whole undelivered rest closed with the agreed fee (REMAINDER_CLOSED). Delivering again is PR 2.
 lost parcel (DELIVERY_FAILED, reason LOST) → Sales: POST /orders/{id}/shipments/{shipmentId}/lost-closure with the
     carrier's confirmation (sales-lost-shipment-closures:APPROVE) → closed and settled the same way, at that moment.
 refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.followRefunds; nightly too) → CLOSED.
 ```
+
+- **Owed again** (`OrderShipment.owedAgain`: units_closed_at set, closed_goods_value NULL) is the one marker of units
+  Sales still decide - a waiting return, or a row backfilled by V20261217000400. units_closed_at alone no longer means
+  "settled": `DeliveryBatchService.deliveredBatches` does not count such a shipment (no early AFTER_DELIVERY, G6),
+  `check_order_closed_without_refund` refuses to close an order that still owes a unit (G4), and every "nothing more
+  is coming" rule (`deliveriesOver`, `endedByCarrier`, `deliveredInFullAt`) stays false because the units are
+  outstanding again. A report or a query that sums closed goods must filter `closed_goods_value IS NOT NULL`.
+- The cause Sales found (`delivery_failure_case.decided_cause`, written once, never on an OPEN case) is not the
+  shipment's `failure_reason`, which only chose the path. Open decision A1 lives in one method,
+  `DeliveryFailureService.waivesShippingFeeOnTermination`: a customer's cause keeps the shipping fee owed on a
+  termination; any other keeps the Q-19 share of the returned shipment waived (`SettleRemainderClosureCommand
+  .broughtBackGoods`).
 
 - Shipping fee (Q-19, owner 23/11): each closure waives the share of the order's shipping fee (with VAT) that the
   shipment's goods are of the order's goods as signed - every shipment brought back waives the whole fee; the plate
@@ -480,10 +503,9 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   `tg_order_completion_hold_respected`). From the refund branch an order closes only once every delivered shipment's
   return window ended (Q-16 = b). `GET /orders/{id}` shows all of it (`settlementReadiness`, from
   `SettlementReadiness`, the source the nightly run decides by).
-- Orders held for `DELIVERY_FAILED` before RTM-RETURNED keep their old exits: a receipt of a shipment whose units
-  they still owe opens an OPEN case (BE-16), and Sales cancel what was not delivered
-  (`POST /orders/{id}/delivery-failures/{caseId}/cancellation`). The redelivery endpoint is gone; the
-  failed-trip fee is not charged (Q-19).
+- Orders held for `DELIVERY_FAILED` before RTM-RETURNED take the same exit as a waiting return: a receipt of a
+  shipment whose units they still owe opens an OPEN case (BE-16), and Sales terminate it. Until PR 2 there is no
+  redelivery endpoint, and the old failed-trip fee is not charged (Q-19).
 
 Lock order: order row → (installments) → SKU advisory locks. A case is written only under its order's lock.
 
