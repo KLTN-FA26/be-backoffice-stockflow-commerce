@@ -112,6 +112,26 @@ class AddressChangeFeeSettlementTest {
     }
 
     @Test
+    @DisplayName("cancel: a PAID surcharge with an agreed fee the company bears - nothing charged, all of it refundable")
+    void aPaidSurchargeIsRefundedWholeWhenTheCompanyBearsTheFee() {
+        List<Installment> ofOrder = plan(0);
+        Installment fee = surcharge(ofOrder, 1_100_000);
+        OrderSettlement.Fee agreed = new OrderSettlement.Fee(null, dong(500_000), "Printed cups",
+                "500 cups printed before the cancellation", com.stockflow.payment.api.FeeBearer.COMPANY);
+
+        OrderSettlement.Outcome outcome = OrderSettlement.cancel(ofOrder, agreed, STAFF, AT, DAY);
+
+        assertThat(fee.status()).isEqualTo(InstallmentStatus.PAID);
+        assertThat(outcome.settlement().collected()).isEqualByComparingTo("1100000");
+        assertThat(outcome.settlement().fee()).as("charged to the customer").isZero();
+        assertThat(outcome.settlement().feeCovered()).isZero();
+        assertThat(outcome.settlement().refundable()).as("the whole surcharge paid").isEqualByComparingTo("1100000");
+        assertThat(outcome.settlement().feeOwed()).isZero();
+        assertThat(outcome.settlement().companyFee()).isEqualByComparingTo("500000");
+        assertThat(outcome.feeItem()).isNull();
+    }
+
+    @Test
     @DisplayName("cancel: a cancellation fee item is still never cancelled, and its money is never collected")
     void aCancellationFeeItemIsStillNeverCancelled() {
         List<Installment> ofOrder = plan(0);

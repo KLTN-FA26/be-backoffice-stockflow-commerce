@@ -6,6 +6,8 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.customer.api.SaveAddressCommand;
 import com.stockflow.order.api.CancelOrderCommand;
+import com.stockflow.order.api.CancellationFee;
+import com.stockflow.order.api.CancellationFeeBearer;
 import com.stockflow.order.api.CancellationReasonCode;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
@@ -155,5 +157,80 @@ class AddressChangeSurchargeCancellationIntegrationTest {
         assertThat(settlement.collected()).isEqualByComparingTo(collected);
         assertThat(settlement.refundable()).isEqualByComparingTo(collected);
         assertThat(invoicesOf(order.orderId())).isZero();
+    }
+
+    // ---- a PAID surcharge and an agreed fee: who bears it (D46, D50) -------------------------------------------------
+
+    /** The agreed fee of these tests: below what the plan collected, so the contrast is only who bears it. */
+    private static final BigDecimal AGREED_FEE = BigDecimal.valueOf(150_000);
+
+    /**
+     * {@link #surcharged()} with the surcharge paid in full, after mass printing (17 BR-11: only then is a fee kept;
+     * {@code printing_started_at} written by SQL as {@code CancellationRefundIntegrationTest} writes it), then cancelled
+     * with {@link #AGREED_FEE} borne by {@code bearer}. Returns what the plan and the surcharge collected.
+     */
+    private BigDecimal paidSurchargeCancelledWithFeeBorneBy(ConfirmedOrders.Confirmed order,
+                                                            CancellationFeeBearer bearer) {
+        BigDecimal surcharge = BigDecimal.valueOf(1_000_000).add(VatOfTheDay.tax(1_000_000,
+                VatOfTheDay.standard(jdbc)));
+        confirmedOrders.pay(customer, feeItem(order.orderId()), surcharge);
+        assertThat(feeStatus(order.orderId())).isEqualTo("PAID");
+        tx.executeWithoutResult(s -> jdbc.update(
+                "UPDATE ordering.customer_order SET printing_started_at = NOW() WHERE id = ?", order.orderId()));
+        CurrentUser sales = confirmedOrders.sales();
+        WithCurrentUser.run(sales, DataScope.ALL, () -> orders.cancel(order.orderId(), new CancelOrderCommand(
+                CancellationReasonCode.CUSTOMER_REQUEST, "agreed with the customer", null, sales.userId(),
+                new CancellationFee(AGREED_FEE, "Cups printed to the customer's design", "printed before the "
+                        + "cancellation", bearer))));
+        assertThat(feeStatus(order.orderId())).as("a paid surcharge stays PAID: its money is in the collected")
+                .isEqualTo("PAID");
+        return order.total().add(surcharge);
+    }
+
+    private long cancellationFeeItemsOf(UUID orderId) {
+        return jdbc.queryForObject("SELECT count(*) FROM payment.installment WHERE order_id = ? AND milestone = "
+                + "'CANCELLATION_FEE'", Long.class, orderId);
+    }
+
+    @Test
+    @DisplayName("PAID surcharge, agreed fee borne by COMPANY: the customer is charged nothing - the whole surcharge "
+            + "paid is refundable with the rest, no fee item; the fee is the company's cost")
+    void aPaidSurchargeIsRefundedWholeWhenTheCompanyBearsTheFee() {
+        ConfirmedOrders.Confirmed order = surcharged();
+
+        BigDecimal collected = paidSurchargeCancelledWithFeeBorneBy(order, CancellationFeeBearer.COMPANY);
+
+        OrderSettlement settlement = settlementOf(order.orderId());
+        assertThat(settlement.collected()).isEqualByComparingTo(collected);
+        assertThat(settlement.fee()).as("charged to the customer").isEqualByComparingTo("0");
+        assertThat(settlement.feeCovered()).isEqualByComparingTo("0");
+        assertThat(settlement.feeOwed()).isEqualByComparingTo("0");
+        assertThat(settlement.refundable()).as("the surcharge paid included, all of it")
+                .isEqualByComparingTo(collected);
+        assertThat(settlement.feeItemId()).isNull();
+        assertThat(settlement.feeBearer()).isEqualTo(com.stockflow.payment.api.FeeBearer.COMPANY);
+        assertThat(settlement.companyFee()).as("the company's cost").isEqualByComparingTo(AGREED_FEE);
+        assertThat(cancellationFeeItemsOf(order.orderId())).as("nothing owed by the customer").isZero();
+        assertThat(payments.creditPosition(customer).outstandingReceivables()).isEqualByComparingTo("0");
+        assertThat(invoicesOf(order.orderId())).isZero();
+    }
+
+    @Test
+    @DisplayName("PAID surcharge, the same fee borne by CUSTOMER: the fee is covered from what was collected, the "
+            + "surcharge's money included, and only the rest is refundable")
+    void aPaidSurchargePaysTheFeeWhenTheCustomerBearsIt() {
+        ConfirmedOrders.Confirmed order = surcharged();
+
+        BigDecimal collected = paidSurchargeCancelledWithFeeBorneBy(order, CancellationFeeBearer.CUSTOMER);
+
+        OrderSettlement settlement = settlementOf(order.orderId());
+        assertThat(settlement.collected()).isEqualByComparingTo(collected);
+        assertThat(settlement.fee()).isEqualByComparingTo(AGREED_FEE);
+        assertThat(settlement.feeCovered()).isEqualByComparingTo(AGREED_FEE);
+        assertThat(settlement.feeOwed()).isEqualByComparingTo("0");
+        assertThat(settlement.refundable()).isEqualByComparingTo(collected.subtract(AGREED_FEE));
+        assertThat(settlement.feeBearer()).isEqualTo(com.stockflow.payment.api.FeeBearer.CUSTOMER);
+        assertThat(settlement.companyFee()).isEqualByComparingTo("0");
+        assertThat(cancellationFeeItemsOf(order.orderId())).as("covered, so no fee item").isZero();
     }
 }
