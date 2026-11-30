@@ -20,9 +20,9 @@ import java.util.UUID;
 /**
  * {@link RedeliveryFees}: the redelivery fee of a delivery failure case is owed on a fee item of its own (WF-05
  * redelivery spec PR 2; kltn-docs 15 §4.10 step 30, BR-25) - milestone {@code FAILED_TRIP_FEE}, no plan row, due at
- * once from the redelivery handover, numbered after the contract's other fee items. It is paid and counted as every fee
- * item is (receivables, credit exposure, the customer's ledger) and never blocks a handover ({@code dueBeforeHandover}
- * reads only the plan's rows).
+ * once from the outcome of the trip delivering again, numbered after the contract's other fee items. It is paid and
+ * counted as every fee item is (receivables, credit exposure, the customer's ledger) and never blocks a handover
+ * ({@code dueBeforeHandover} reads only the plan's rows).
  *
  * <p>Why FAILED_TRIP_FEE and not a new milestone: the database already has exactly the rules wanted for it - a fee item,
  * never lowered by a closure, never cancelled, its money its own and never counted as collected for goods - and every

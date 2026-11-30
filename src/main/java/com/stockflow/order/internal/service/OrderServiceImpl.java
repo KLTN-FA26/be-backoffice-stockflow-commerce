@@ -746,7 +746,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 handover.redeliveryCaseId() == null ? Optional.empty()
                         : deliveryFailures.find(handover.redeliveryCaseId())
                                 .filter(failure -> failure.orderId().equals(orderId));
-        var batch = redelivery.isPresent() ? flightOf(order, redelivery.get().deliveryBatchId()) : flightOf(order, null);
+        var batch = flight(order, redelivery.orElse(null));
         if (!order.recordHandover(handover, installmentsDue(order, batch), batch.orElse(null),
                 businessDay(handover.handedOverAt()))) {
             return toSummary(order);
@@ -754,29 +754,18 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         log.info("Order {}: shipment {} handed over, order {}", order.orderNumber(), handover.shipmentId(),
                 order.status());
         // Redelivery spec PR 2: the units the returned shipment left owed again are carried by this one - their wait
-        // for Sales ends here, so its batch reads them as done (DeliveryBatchService) and nothing waits on them.
+        // for Sales ends here; its batch counts them through this shipment once delivered (review M3, DeliveryBatchService).
         redelivery.filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released)
                 .ifPresent(failure -> order.redeliveredUnitsOf(failure.shipmentId(), handover.handedOverAt()));
         OrderSummary summary = saved(order);
         // After the order's rows are written: the case names the new shipment (check_delivery_failure_case).
         redelivery.filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released).ifPresent(failure -> {
-            // Redelivery spec A7 (15 §4.10 step 30): the fee item is opened now that the trip is made - the fee with
-            // the VAT fixed at the decision, due at once, never blocking this handover. A fee of 0, or a case decided
-            // before PR 2, opens none. Order row locked above, then payment's installments.
-            var terms = failure.redelivery();
-            java.math.BigDecimal gross = null;
-            UUID feeItem = null;
-            if (terms != null && terms.charges()) {
-                gross = terms.feeGross();
-                feeItem = redeliveryFees.charge(new com.stockflow.payment.api.RedeliveryFees.ChargeRedelivery(orderId,
-                        failure.id(), terms.feeNet(), terms.feeTax(), handover.handedOverBy(),
-                        handover.handedOverAt()));
-            }
-            failure.redelivered(handover.shipmentId(), handover.handedOverBy(), handover.handedOverAt(), gross, feeItem);
+            // Review lifecycle m1 / money M4 (owner decision 6c): nothing is charged at the handover - the fee falls due
+            // when this trip's outcome is known (recordShipmentDelivered; DeliveryFailureService at its return receipt).
+            failure.redelivered(handover.shipmentId(), handover.handedOverBy(), handover.handedOverAt());
             deliveryFailures.save(failure);
-            log.info("Order {}: the goods of receipt {} were handed over again on shipment {}{}", order.orderNumber(),
-                    failure.receiptNumber(), handover.shipmentId(),
-                    gross == null ? "" : "; redelivery fee " + gross.toPlainString() + " owed");
+            log.info("Order {}: the goods of receipt {} were handed over again on shipment {}", order.orderNumber(),
+                    failure.receiptNumber(), handover.shipmentId());
         });
         return summary;
     }
@@ -906,31 +895,87 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         return units;
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Set<UUID> leavingOnOneVehicle(java.util.Collection<UUID> orderIds) {
+        java.util.Set<UUID> together = new java.util.LinkedHashSet<>();
+        for (UUID orderId : new java.util.TreeSet<>(orderIds == null ? java.util.List.of() : orderIds)) {
+            repository.findById(new OrderId(orderId)).flatMap(this::inFlight)
+                    .filter(com.stockflow.order.internal.domain.BatchInFlight::together)
+                    .ifPresent(batch -> together.add(orderId));
+        }
+        return together;
+    }
+
     /**
      * 4B-8: the delivery batch on its way out, if the order releases by batch. A redelivery with the warehouse (WF-05
      * fix plan, section 2) is the batch on its way: its shipment carries the batch it delivers again.
      *
-     * <p>While a redelivery is released, every caller - the load plan, the truck leaving - sees that batch, with no
-     * delivery window ({@code windowStart} null: the goods were due already). A next batch released at the same time is
-     * then not checked against its window before the handover (WF-05 review F14); the handover itself still checks it,
-     * per shipment, so it cannot be handed over early - only planned onto a truck early. Accepted: at most one
-     * redelivery is released at a time and it goes first.</p>
+     * <p>An own trip released is the flight every caller sees, alone ({@link #flight}); goods riding with the next
+     * batch are seen with it, and leave on its vehicle.</p>
      */
     private java.util.Optional<com.stockflow.order.internal.domain.BatchInFlight> inFlight(Order order) {
-        return flightOf(order, releasedRedelivery(order.id().value())
-                .map(com.stockflow.order.internal.domain.DeliveryFailureCase::deliveryBatchId).orElse(null));
+        return flight(order, null);
+    }
+
+    /**
+     * The flight a shipment of the order leaves on (WF-05 redelivery review M1, M4, m3; owner decisions 2-4), which the
+     * handover, a vehicle leaving and the load plan all count with ({@link Order#unitsDueTogether}):
+     * <ul>
+     *   <li>goods delivered again on a trip of their own ({@code moving}, or the one released): that trip alone - only
+     *       its units are due; it is never released while a batch is on its way out (OrderReleaseService), so it never
+     *       shares a vehicle with one;</li>
+     *   <li>otherwise the latest batch released, with every redelivery released to ride with it ({@code together}: one
+     *       vehicle, whatever the partial-shipment setting); a WITH_NEXT_BATCH shipment carries its own batch.</li>
+     * </ul>
+     * Units owed again by returns not riding on the flight - undecided, decided and not released, or on a trip of their
+     * own - are not due on it. A case decided before PR 2 (no mode) keeps the reading it had.
+     *
+     * @param moving the case whose goods are handed over again, or null for any other shipment of the order
+     */
+    private java.util.Optional<com.stockflow.order.internal.domain.BatchInFlight> flight(Order order,
+            com.stockflow.order.internal.domain.DeliveryFailureCase moving) {
+        if (!order.paidByContract()) {
+            return java.util.Optional.empty();
+        }
+        java.util.List<com.stockflow.order.internal.domain.DeliveryFailureCase> cases =
+                deliveryFailures.ofOrder(order.id().value());
+        var trip = moving != null ? moving : cases.stream()
+                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released)
+                .filter(c -> c.redelivery() == null || c.ownTrip()).findFirst().orElse(null);
+        if (trip != null && trip.redelivery() == null) {
+            return batches.inFlight(order, trip.deliveryBatchId());
+        }
+        if (trip != null && trip.ownTrip()) {
+            int alone = order.unitsOwedAgainBy(trip.shipmentId());
+            return batches.inFlight(order, trip.deliveryBatchId()).map(b -> new com.stockflow.order.internal.domain
+                    .BatchInFlight(b.batchId(), b.seq(), null, Math.max(0, order.outstandingUnits() - alone)));
+        }
+        var base = batches.inFlight(order, null);
+        if (base.isEmpty()) {
+            return base;
+        }
+        var latest = base.get();
+        java.util.Set<UUID> riding = cases.stream()
+                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released)
+                .filter(c -> c.ridesWith(latest.batchId()))
+                .map(com.stockflow.order.internal.domain.DeliveryFailureCase::shipmentId)
+                .collect(java.util.stream.Collectors.toSet());
+        int notDue = latest.laterUnits() + order.unitsOwedAgainExcept(riding);
+        if (trip != null) {
+            var own = batches.batch(order, trip.deliveryBatchId());
+            return java.util.Optional.of(new com.stockflow.order.internal.domain.BatchInFlight(trip.deliveryBatchId(),
+                    own.map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(latest.seq()), null, notDue,
+                    !riding.isEmpty()));
+        }
+        return java.util.Optional.of(new com.stockflow.order.internal.domain.BatchInFlight(latest.batchId(),
+                latest.seq(), latest.windowStart(), notDue, !riding.isEmpty()));
     }
 
     /** The batch on its way: {@code redeliveredBatchId} when goods of it are handed over again, else the latest released. */
     private java.util.Optional<com.stockflow.order.internal.domain.BatchInFlight> flightOf(Order order,
                                                                                            UUID redeliveredBatchId) {
         return order.paidByContract() ? batches.inFlight(order, redeliveredBatchId) : java.util.Optional.empty();
-    }
-
-    /** The order's redelivery released to the warehouse and not handed over yet, if any (at most one at a time). */
-    private Optional<com.stockflow.order.internal.domain.DeliveryFailureCase> releasedRedelivery(UUID orderId) {
-        return deliveryFailures.ofOrder(orderId).stream()
-                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released).findFirst();
     }
 
     /**
@@ -1023,7 +1068,27 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             return toSummary(order);
         }
         log.info("Order {}: shipment {} delivered, order {}", order.orderNumber(), shipmentId, order.status());
-        return saved(order);
+        OrderSummary summary = saved(order);
+        // Owner decision 6c: a redelivery delivered makes its fee due now - order row locked above, then payment's.
+        deliveryFailures.findByRedeliveryShipment(shipmentId).stream()
+                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::redeliveryFeePending)
+                .forEach(failure -> chargeRedeliveryFee(failure, by, at));
+        return summary;
+    }
+
+    /**
+     * Redelivery spec A7 with owner decision 6c (15 §4.10 step 30): the fee of a redelivery whose trip has its outcome -
+     * delivered, or back again for a cause of the customer's - is opened as a FAILED_TRIP_FEE item, the fee with the VAT
+     * fixed at the decision, due at once. Under the order's row lock, in the caller's transaction.
+     */
+    void chargeRedeliveryFee(com.stockflow.order.internal.domain.DeliveryFailureCase failure, UUID by, Instant at) {
+        var terms = failure.redelivery();
+        UUID feeItem = redeliveryFees.charge(new com.stockflow.payment.api.RedeliveryFees.ChargeRedelivery(
+                failure.orderId(), failure.id(), terms.feeNet(), terms.feeTax(), by, at));
+        failure.chargeRedeliveryFee(terms.feeGross(), feeItem);
+        deliveryFailures.save(failure);
+        log.info("Order {}: redelivery fee {} of the goods of receipt {} owed", failure.orderId(),
+                terms.feeGross().toPlainString(), failure.receiptNumber());
     }
 
     @Override
@@ -1441,8 +1506,10 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         if (order.heldForDeliveryFailure() && reason != com.stockflow.order.api.HoldReason.DELIVERY_FAILED
                 && reason != com.stockflow.order.api.HoldReason.CREDIT) {
             // Review lifecycle M2: the failed delivery's hold stands; this one is suspended under it (heldMeanwhile),
-            // and holds the order again if Sales deliver again.
-            recordSuspended(orderId, reason, note, by, clock.instant());
+            // and holds the order again if Sales deliver again. Review m4 / A6: every hold raised by hand is its own
+            // row, with its note and raiser - never dropped because one of the same reason is recorded already.
+            holds.save(new OrderHoldJpaEntity(Identifiers.newId(), orderId, reason.name(), clock.instant(), note, by)
+                    .suspend(clock.instant()));
             log.info("Order {}: {} hold recorded, suspended while the failed delivery is decided", order.orderNumber(),
                     reason);
             return toSummary(order);
@@ -1491,15 +1558,26 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     public OrderSummary closeRemainder(UUID orderId, CancellationReasonCode reasonCode, String note,
                                        com.stockflow.order.api.CancellationFee fee, UUID by) {
         Order order = lockOrder(orderId);
-        // Redelivery spec PR 2: goods decided to be delivered again are closed by terminating their case, which
-        // withdraws the redelivery (its release, its task) and records why. Closed here, the case would stay
-        // REDELIVERY for units no longer owed. The case's own termination cancels it before it closes the rest.
+        // Redelivery spec PR 2, review M5 (owner decision 10): goods that came back are closed only by Sales' decision on
+        // their case - an OPEN case (on its way back or received) or one decided to be delivered again - which records
+        // the cause and the footing, withdraws a redelivery (its release, its task) and settles the money as a
+        // termination does. Closed here, the receipt would settle a customer-caused return as the carrier's, and a
+        // REDELIVERY case would stay open for units no longer owed.
+        if (order.returnAwaitingDecision()) {
+            throw new BusinessException(ErrorCode.ORDER_DELIVERY_FAILURE_USE_DECISION, ("Order %s has goods on their way "
+                    + "back that wait for Sales' decision; terminate that delivery failure case to close the rest")
+                    .formatted(order.orderNumber()));
+        }
         deliveryFailures.ofOrder(orderId).stream()
-                .filter(c -> c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.REDELIVERY)
+                .filter(c -> c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.REDELIVERY
+                        || c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN
+                        && order.owesUnitsOf(c.shipmentId()))
                 .findFirst().ifPresent(c -> {
-                    throw new BusinessException(ErrorCode.ORDER_DELIVERY_FAILURE_USE_DECISION, ("Order %s delivers "
-                            + "again the goods of return receipt %s; terminate that delivery failure case to close "
-                            + "the rest").formatted(order.orderNumber(), c.receiptNumber()));
+                    throw new BusinessException(ErrorCode.ORDER_DELIVERY_FAILURE_USE_DECISION, ("Order %s has the goods "
+                            + "of return receipt %s %s; decide or terminate that delivery failure case to close the "
+                            + "rest").formatted(order.orderNumber(), c.receiptNumber(),
+                            c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN
+                                    ? "waiting for Sales" : "to deliver again"));
                 });
         return closeRest(order, reasonCode, note, fee, null, false, by, clock.instant());
     }

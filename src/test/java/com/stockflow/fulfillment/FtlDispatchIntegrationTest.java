@@ -5314,7 +5314,8 @@ class FtlDispatchIntegrationTest {
     @Test
     @DisplayName("17 §4.15 step 62, review C1 / item 9: a refused shipment reported back opens its case at once - "
             + "OPEN, no receipt, Sales told - and Sales may terminate before the goods are back, on its basis (required: "
-            + "400 without); the late receipt only books the goods in: no hold, no second settlement, no second case")
+            + "400 without; AGREED - NOTICE waits for the goods and the answer period); the late receipt only books the "
+            + "goods in: no hold, no second settlement, no second case")
     void aTerminationBeforeTheReceipt() throws Exception {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         OrderSummary order = ftlOrder(2, customer);
@@ -5335,12 +5336,17 @@ class FtlDispatchIntegrationTest {
         sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"),
                 "{\"note\":\"Khách huỷ\",\"cause\":\"REFUSED\"}"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.fieldErrors[0].field").value("basis"));
+        // Review A1 (owner decision 8): by notice only once the goods are back and the answer period passed.
+        assertThat(onItsWay.path("noticeAllowed").asBoolean()).isFalse();
+        sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"),
+                "{\"note\":\"Khách không trả lời\",\"cause\":\"REFUSED\",\"basis\":\"NOTICE\"}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.fieldErrors[0].field").value("basis"));
         JsonNode decided = data(sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"),
-                "{\"note\":\"Khách không trả lời, chấm dứt theo thông báo\",\"cause\":\"REFUSED\","
-                        + "\"basis\":\"NOTICE\"}")).andExpect(status().isOk()));
-        assertThat(decided.path("terminationBasis").asText()).isEqualTo("NOTICE");
+                "{\"note\":\"Khách đồng ý huỷ phần chưa giao\",\"cause\":\"REFUSED\","
+                        + "\"basis\":\"AGREED\"}")).andExpect(status().isOk()));
+        assertThat(decided.path("terminationBasis").asText()).isEqualTo("AGREED");
         assertThat(jdbc.queryForObject("SELECT termination_basis FROM ordering.delivery_failure_case WHERE id = ?",
-                String.class, caseId)).isEqualTo("NOTICE");
+                String.class, caseId)).isEqualTo("AGREED");
         assertThat(jdbc.queryForObject("SELECT SUM(cancelled_quantity) FROM ordering.order_line WHERE order_id = ?",
                 Integer.class, orderId)).as("the return on its way closed with the rest").isEqualTo(4);
         assertThat(settlementKinds(orderId)).containsExactly("REMAINDER_CLOSED");

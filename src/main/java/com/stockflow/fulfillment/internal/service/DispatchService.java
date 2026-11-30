@@ -1170,6 +1170,7 @@ class DispatchService implements Dispatching {
         }
         requireEveryOrderMayLeave(onManifest.stream().map(rows::get).filter(Objects::nonNull)
                 .map(ShipmentJpaEntity::getOrderId).collect(Collectors.toCollection(java.util.TreeSet::new)), now);
+        requireRidersOnOneVehicle(onManifest, rows, vehiclesOfShipment, ctx.vehicle().id());
         // The parcels the plan placed on this vehicle - only those are checked against the scans (LP-3).
         Set<UUID> placedHere = ctx.placedHere();
         List<PackageJpaEntity> here = placedHere.isEmpty() ? List.of() : packages.findAllById(placedHere).stream()
@@ -1264,6 +1265,33 @@ class DispatchService implements Dispatching {
                 ctx.vehicle().seq(), plan.code(), load.activeParcels().size(), handedOver,
                 planDone ? "; plan dispatched" : "");
         return detail(header, load);
+    }
+
+    /**
+     * WF-05 redelivery review M4 (owner decision 4; 17 §4.15 step 64 "phải lên cùng một xe"): an order whose returned
+     * goods ride with its batch in flight sends everything of it waiting for dispatch in this plan on this one vehicle -
+     * never split over two vehicles of a plan, whatever its partial-shipment setting (a plan may span vehicles, LP-3).
+     * The order then checks at the handover that nothing it wants together stays behind
+     * ({@code DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER} as well).
+     */
+    private void requireRidersOnOneVehicle(List<UUID> onManifest, Map<UUID, ShipmentJpaEntity> rows,
+                                           Map<UUID, Set<UUID>> vehiclesOfShipment, UUID thisVehicle) {
+        Set<UUID> ordersOnBoard = onManifest.stream().map(rows::get).filter(Objects::nonNull)
+                .map(ShipmentJpaEntity::getOrderId).collect(Collectors.toCollection(java.util.TreeSet::new));
+        if (ordersOnBoard.isEmpty()) {
+            return;
+        }
+        Set<UUID> together = orders.leavingOnOneVehicle(ordersOnBoard);
+        for (Map.Entry<UUID, Set<UUID>> placed : vehiclesOfShipment.entrySet()) {
+            ShipmentJpaEntity row = rows.get(placed.getKey());
+            if (row != null && together.contains(row.getOrderId()) && row.getStatus() == ShipmentStatus.READY_TO_DISPATCH
+                    && !placed.getValue().equals(Set.of(thisVehicle))) {
+                throw new BusinessException(ErrorCode.DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER, ("Shipment %s of an order "
+                        + "whose returned goods ride with its next batch is placed on another vehicle of the plan; "
+                        + "load the goods delivered again and that batch on one vehicle").formatted(row.getCode()),
+                        List.of(com.stockflow.common.api.FieldError.of("shipmentCode", row.getCode())));
+            }
+        }
     }
 
     /**

@@ -718,6 +718,18 @@ public enum ErrorCode {
      */
     DELIVERY_FAILURE_GOODS_NOT_RECEIVED("The goods of this delivery failure case are still on their way back; they are "
             + "delivered again once their return receipt is confirmed", 409),
+    /**
+     * WF-05 redelivery review M1 / m3 (owner decision 2): goods delivered again on a trip of their own never share a
+     * vehicle with a batch - they are released once the batch on its way out is handed over in full.
+     */
+    DELIVERY_FAILURE_BATCH_IN_FLIGHT("A delivery batch of this order is on its way out; goods delivered again on a trip "
+            + "of their own are released once it is handed over", 409),
+    /**
+     * WF-05 redelivery review M4 (owner decision 4, 17 §4.15 step 64 "phải lên cùng một xe"): goods delivered again with
+     * the next batch leave on the same vehicle as it, whatever the order's partial-shipment setting.
+     */
+    DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER("Goods delivered again with the next batch leave on the same vehicle as "
+            + "that batch", 409),
     /** G4-Q5: an order with shipments records its delivery outcome per shipment, not for the whole order. */
     ORDER_DELIVERY_VIA_SHIPMENT("This order's delivery is recorded per shipment", 409),
     /** G3-Q4: money due before the goods leave has not all arrived; the handover waits for it. */

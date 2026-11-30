@@ -96,4 +96,11 @@ public interface CartonReturns {
      * which says nothing of this one.
      */
     Set<String> reversedBy(UUID returnRequestId, Collection<String> lpns);
+
+    /**
+     * Of these LPNs, the cartons out of quarantine and put away (WF-05 redelivery review stock S3; 17 §4.15 step 63:
+     * "thùng gỡ cách ly, cất xong"): in stock on a storage bin that is not a quarantine area. A carton still in the
+     * quarantine area it came back into, written off, or unknown is absent. A read.
+     */
+    Set<String> putAwayOf(Collection<String> lpns);
 }

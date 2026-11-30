@@ -169,7 +169,20 @@ public class RedeliveryFeeSuggestionService {
     /** The case's suggestions, newest first, for the history beside the decision. */
     @Transactional(readOnly = true)
     public List<Suggestion> ofCase(UUID orderId, UUID caseId) {
-        load(orderId, caseId);
+        return ofCase(orderId, caseId, null);
+    }
+
+    /**
+     * The same, for a caller limited to {@code warehouses} (review A3): only a case whose goods came back to one of them,
+     * the rule the case list reads by - another answers 404 as an unknown case does. Null: no limit.
+     */
+    @Transactional(readOnly = true)
+    public List<Suggestion> ofCase(UUID orderId, UUID caseId, Set<UUID> warehouses) {
+        DeliveryFailureCase failure = load(orderId, caseId);
+        if (warehouses != null && !warehouses.contains(failure.warehouseId())) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_CASE_NOT_FOUND, "No delivery failure case " + caseId
+                    + " on order " + orderId);
+        }
         List<DeliveryFailureFeeSuggestionJpaEntity> rows = suggestions.findAllByCaseIdOrderByComputedAtDescIdDesc(
                 caseId);
         Set<UUID> people = new LinkedHashSet<>();
@@ -227,10 +240,11 @@ public class RedeliveryFeeSuggestionService {
         });
         DeliveryBatch next = null;
         if (mode == RedeliveryMode.WITH_NEXT_BATCH) {
-            next = batches.nextUnreleasedAfter(order, failure.deliveryBatchId())
+            // Review M1 / S2 (owner decision 2): only what the decision would accept is priced.
+            next = batches.rideableAfter(order, failure.deliveryBatchId(), failure.warehouseId())
                     .orElseThrow(() -> new BusinessException(ErrorCode.DELIVERY_FAILURE_NO_NEXT_BATCH, ("Order %s has "
-                            + "no delivery batch after the one of receipt %s left to release").formatted(
-                            order.orderNumber(), failure.receiptNumber())));
+                            + "no delivery batch the goods of receipt %s can ride with now; price a trip of their own")
+                            .formatted(order.orderNumber(), failure.receiptNumber())));
             if (!next.id().equals(travelsWithBatchId)) {
                 throw new BusinessException(ErrorCode.DELIVERY_BATCH_NOT_NEXT, ("Order %s: the goods of receipt %s ride "
                         + "with delivery batch %d, the next not released").formatted(order.orderNumber(),

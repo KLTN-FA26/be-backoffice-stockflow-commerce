@@ -1130,7 +1130,10 @@ class PermissionMatrixTest {
                 "POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-fee-suggestions",
                 "sales-order-holds:UPDATE",
                 "GET /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-fee-suggestions",
-                "sales-orders:READ");
+                "sales-orders:READ",
+                // Owner decision 1: withdrawing a decision not released puts the order back on its hold.
+                "POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-withdrawal",
+                "sales-order-holds:UPDATE");
         expected.forEach((key, code) -> {
             assertThat(byKey).as(key).containsKey(key);
             RequiresPermission rp = byKey.get(key).rp();

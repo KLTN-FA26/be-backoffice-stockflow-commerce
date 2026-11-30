@@ -158,10 +158,15 @@ class DeliveryFailureController {
             + "redeliveryFee (VND before VAT, whole, 0 allowed, no default) are required; a fee above 0 needs a cause "
             + "of the customer's (CUSTOMER_ABSENT, REFUSED, WRONG_ADDRESS) and a contract with the failed-delivery "
             + "clause. VAT at the STANDARD rate of today, fixed on the case; the fee item is opened only when the "
-            + "goods are handed over again. The order leaves its hold once no other case waits. 409 "
-            + "DELIVERY_FAILURE_INVALID_TRANSITION (not OPEN, or nothing owed), DELIVERY_FAILURE_NO_NEXT_BATCH, "
-            + "DELIVERY_BATCH_NOT_NEXT, DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT; 400 VALIDATION_FAILED on cause, "
-            + "redeliveryFee, feeSuggestionId, note")
+            + "trip delivering them again has its outcome (delivered, or back again for a cause of the customer's; "
+            + "dropped when it comes back LOST, DAMAGED or for another cause). WITH_NEXT_BATCH only while nextBatch "
+            + "is set: that batch is not released, nothing of the order is on its way out, and it ships from the "
+            + "warehouse the goods came back to. The order leaves its hold once no other case waits. 404 "
+            + "DELIVERY_FAILURE_CASE_NOT_FOUND, NOT_FOUND; 409 DELIVERY_FAILURE_INVALID_TRANSITION (not OPEN, or "
+            + "nothing owed), DELIVERY_FAILURE_GOODS_NOT_RECEIVED (goods still on their way back), "
+            + "DELIVERY_FAILURE_NO_NEXT_BATCH, DELIVERY_BATCH_NOT_NEXT, DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT; 400 "
+            + "VALIDATION_FAILED on mode, cause, redeliveryFee, travelsWithBatchId (missing with WITH_NEXT_BATCH, "
+            + "sent with OWN_TRIP), feeSuggestionId, note, or WITH_NEXT_BATCH for a shipment that carried no batch")
     @RequiresPermission(resource = OrderResources.HOLDS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<DeliveryFailureCaseResponse> redeliver(@PathVariable UUID orderId, @PathVariable UUID caseId,
             @Valid @RequestBody DeliveryFailureCaseRequests.Redelivery request, @AuthenticatedUser CurrentUser user) {
@@ -177,9 +182,9 @@ class DeliveryFailureController {
             + "reference rental price of the cheapest complete priced vehicle type for the returned cartons - for "
             + "WITH_NEXT_BATCH, what they add to the next batch's trip, never below 0. Stored, so the decision can name "
             + "it (feeSuggestionId); never copied into the fee. Takes seconds. amount null with notPricedBecause when "
-            + "nothing could be priced. 409 DELIVERY_FAILURE_INVALID_TRANSITION, DELIVERY_FAILURE_NO_NEXT_BATCH, "
-            + "DELIVERY_BATCH_NOT_NEXT, QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE, "
-            + "QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS")
+            + "nothing could be priced. 404 DELIVERY_FAILURE_CASE_NOT_FOUND; 409 DELIVERY_FAILURE_INVALID_TRANSITION, "
+            + "DELIVERY_FAILURE_GOODS_NOT_RECEIVED, DELIVERY_FAILURE_NO_NEXT_BATCH, DELIVERY_BATCH_NOT_NEXT, "
+            + "QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE; 422 QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS")
     @RequiresPermission(resource = OrderResources.HOLDS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<RedeliveryFeeSuggestionResponse> suggestFee(@PathVariable UUID orderId,
             @PathVariable UUID caseId, @Valid @RequestBody DeliveryFailureCaseRequests.FeeSuggestion request,
@@ -190,13 +195,32 @@ class DeliveryFailureController {
     }
 
     @GetMapping("/{orderId}/delivery-failures/{caseId}/redelivery-fee-suggestions")
-    @Operation(summary = "The redelivery fee suggestions of a case, newest first")
+    @Operation(summary = "The redelivery fee suggestions of a case, newest first. A warehouse manager reads them only "
+            + "for a case whose goods came back to their warehouses, as the case list. 404 "
+            + "DELIVERY_FAILURE_CASE_NOT_FOUND")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<List<RedeliveryFeeSuggestionResponse>> feeSuggestions(@PathVariable UUID orderId,
             @PathVariable UUID caseId, @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(feeSuggestions.ofCase(orderId, caseId).stream()
+        // Review A3: the list's rule - rental prices are not another warehouse's to read.
+        return ApiResponse.ok(feeSuggestions.ofCase(orderId, caseId, OrderWarehouseVisibility.limitOf(user)).stream()
                 .map(DeliveryFailureController::toResponse).toList());
+    }
+
+    @PostMapping("/{orderId}/delivery-failures/{caseId}/redelivery-withdrawal")
+    @Operation(summary = "Withdraw a decision to deliver again before the warehouse released it (Sales; owner "
+            + "decision 1): REDELIVERY -> OPEN, the cause, mode and fee cleared, nothing charged; the order goes back "
+            + "on its DELIVERY_FAILED hold and the case waits for a new decision. A released redelivery is not "
+            + "withdrawn here - terminate it. 404 DELIVERY_FAILURE_CASE_NOT_FOUND, NOT_FOUND; 409 "
+            + "DELIVERY_FAILURE_INVALID_TRANSITION (not REDELIVERY, released already, or decided before PR 2); 400 "
+            + "VALIDATION_FAILED on note")
+    @RequiresPermission(resource = OrderResources.HOLDS, action = Action.UPDATE, scope = DataScope.ALL)
+    public ApiResponse<DeliveryFailureCaseResponse> withdrawRedelivery(@PathVariable UUID orderId,
+            @PathVariable UUID caseId, @Valid @RequestBody DeliveryFailureCaseRequests.RedeliveryWithdrawal request,
+            @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(toResponses(List.of(operations.withdrawRedelivery(orderId, caseId, request.note(),
+                user.userId()))).getFirst());
     }
 
     private static RedeliveryFeeSuggestionResponse toResponse(RedeliveryFeeSuggestionService.Suggestion s) {
@@ -225,10 +249,14 @@ class DeliveryFailureController {
             + "and the plate and shipping fee lines stay owed (open decision A1: a cause that is not the customer's "
             + "waives the returned shipment's shipping fee share as a carrier's return does) - and what was "
             + "collected above the goods delivered and the fee becomes refundable. Every undecided case of the order "
-            + "is cancelled with it, and a redelivery released to the warehouse is withdrawn while nothing of it is "
-            + "picked. 409 DELIVERY_FAILURE_INVALID_TRANSITION when the case is closed or goods released to be "
-            + "delivered again are picked already; 409 DELIVERY_FAILURE_REST_NOT_CLOSABLE while the order still owes "
-            + "units and is on hold for another reason or packed")
+            + "is cancelled with it, and a redelivery released to the warehouse and not handed over is withdrawn - "
+            + "picked or labelled goods go back to the put-back queue, nothing charged. basis NOTICE only once the "
+            + "goods are back and the answer period passed on every case it decides (noticeAllowed) - 400 "
+            + "VALIDATION_FAILED, field basis, otherwise. A stray OPEN record (goods owed to nobody) is only closed: "
+            + "basis not required, agreedFee above 0 refused with 400 VALIDATION_FAILED. 404 "
+            + "DELIVERY_FAILURE_CASE_NOT_FOUND, NOT_FOUND; 409 DELIVERY_FAILURE_INVALID_TRANSITION when the case is "
+            + "closed; 409 DELIVERY_FAILURE_REST_NOT_CLOSABLE while the order still owes units and is on hold for "
+            + "another reason or packed")
     @RequiresPermission(resource = OrderResources.ORDER_CANCELLATIONS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<DeliveryFailureCaseResponse> cancel(@PathVariable UUID orderId, @PathVariable UUID caseId,
             @Valid @RequestBody DeliveryFailureCaseRequests.Cancellation request, @AuthenticatedUser CurrentUser user) {
@@ -314,6 +342,8 @@ class DeliveryFailureController {
                 view.feeSuggestionSource(),
                 view.nextBatch() == null ? null : new DeliveryFailureCaseResponse.NextBatch(view.nextBatch().id(),
                         view.nextBatch().seq(), view.nextBatch().windowStart(), view.nextBatch().windowEnd()),
-                view.decisionOptions());
+                view.decisionOptions(), view.noticeAllowed(), view.terminationFee(),
+                view.terminationFeeBearer() == null ? null : view.terminationFeeBearer().name(),
+                c.redeliveryFeeCancelledAt());
     }
 }

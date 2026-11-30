@@ -350,4 +350,12 @@ public interface OrderService {
      * start and at handover. Orders not found are left out.
      */
     java.util.Map<UUID, Integer> unitsDueTogether(java.util.Collection<UUID> orderIds);
+
+    /**
+     * WF-05 redelivery review M4 (owner decision 4; 17 §4.15 step 64 "phải lên cùng một xe"): of these orders, those
+     * whose goods on their way out must leave on one vehicle - goods that came back ride with the batch in flight
+     * (WITH_NEXT_BATCH), whatever the order's partial-shipment setting. Read without locks; the order checks it again
+     * under its own lock at each handover.
+     */
+    java.util.Set<UUID> leavingOnOneVehicle(java.util.Collection<UUID> orderIds);
 }

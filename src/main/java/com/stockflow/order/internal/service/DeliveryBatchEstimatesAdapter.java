@@ -16,16 +16,22 @@ import java.util.UUID;
  * {@link DeliveryBatchService} works it out for the schedule - so the estimate refuses exactly the batches the page
  * shows as handed over or closed - and its units as {@link OrderService#batchUnits} counts them for the carton check of
  * its pick task. Nothing of either is worked out again here.
+ *
+ * <p>WF-05 redelivery review S7: goods that came back and ride with the batch (WITH_NEXT_BATCH, not handed over yet)
+ * load on its vehicle, so its estimate carries their units too - the vehicle booked from it must take both.</p>
  */
 @Component
 class DeliveryBatchEstimatesAdapter implements DeliveryBatchEstimates {
 
     private final DeliveryBatchService batches;
     private final OrderService orders;
+    private final com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures;
 
-    DeliveryBatchEstimatesAdapter(DeliveryBatchService batches, OrderService orders) {
+    DeliveryBatchEstimatesAdapter(DeliveryBatchService batches, OrderService orders,
+                                  com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures) {
         this.batches = batches;
         this.orders = orders;
+        this.deliveryFailures = deliveryFailures;
     }
 
     @Override
@@ -50,6 +56,10 @@ class DeliveryBatchEstimatesAdapter implements DeliveryBatchEstimates {
                 units.put(line, n);
             }
         });
+        deliveryFailures.ofOrder(orderId).stream()
+                .filter(c -> c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.REDELIVERY)
+                .filter(c -> c.ridesWith(deliveryBatchId))
+                .forEach(c -> c.units().forEach((line, n) -> units.merge(line, n, Integer::sum)));
         return units;
     }
 }

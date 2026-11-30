@@ -13,8 +13,8 @@ package com.stockflow.payment.internal.domain;
  *
  * <p>{@code FAILED_TRIP_FEE} is <b>the redelivery fee</b> (WF-05 redelivery spec PR 2; 15 §4.10, BR-25; D58 (4)),
  * revived: the price, with VAT, of the trip that carries again the goods of a shipment that came back for a cause of the
- * customer's, opened by {@code RedeliveryFeeService} when that trip is handed over - a decision withdrawn before it
- * charges nothing. Q-19 had stopped making it because no contract clause allowed the charge (Luật Thương mại 2005 Điều
+ * customer's, opened by {@code RedeliveryFeeService} when that trip has its outcome (delivered, or back again for a
+ * cause of the customer's) - a decision withdrawn, or a trip the carrier lost or damaged, charges nothing. Q-19 had stopped making it because no contract clause allowed the charge (Luật Thương mại 2005 Điều
  * 300-304); the failed-delivery clause (R4) now does, and a contract without it takes a fee of 0. Its rules are those
  * the database always had for it: a fee item, never lowered by a closure, never cancelled, never refunded, its money
  * its own. Rows written before Q-19 - charged at the old decision - stay as they are.</p>

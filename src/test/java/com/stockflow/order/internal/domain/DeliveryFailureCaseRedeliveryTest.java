@@ -123,30 +123,66 @@ class DeliveryFailureCaseRedeliveryTest {
     }
 
     @Test
-    @DisplayName("A7: the handover opens the fee item for the fee with its VAT; a fee of 0 opens none")
-    void theHandoverCarriesTheFeeItem() {
+    @DisplayName("Owner decision 6c: the handover charges nothing; the trip's outcome charges the fee with its VAT, once")
+    void theOutcomeCarriesTheFeeItem() {
         var charged = open(batch);
         charged.redeliver(ownTrip(500_000, 40_000), DeliveryFailureReason.WRONG_ADDRESS, "note", SALES, DECIDED);
         charged.release(SALES, DECIDED.plusSeconds(60));
-        UUID item = UUID.randomUUID();
-        assertThatThrownBy(() -> charged.redelivered(UUID.randomUUID(), SALES, DECIDED.plusSeconds(120),
-                new BigDecimal("500000"), item)).as("the gross, not the net").isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> charged.redelivered(UUID.randomUUID(), SALES, DECIDED.plusSeconds(120), null, null))
-                .as("a fee above 0 is charged").isInstanceOf(IllegalArgumentException.class);
         UUID shipment = UUID.randomUUID();
-        charged.redelivered(shipment, SALES, DECIDED.plusSeconds(120), new BigDecimal("540000"), item);
+        charged.redelivered(shipment, SALES, DECIDED.plusSeconds(120));
         assertThat(charged.status()).isEqualTo(DeliveryFailureCase.Status.REDELIVERED);
+        assertThat(charged.failedTripFee()).as("nothing at the handover").isNull();
+        assertThat(charged.redeliveryFeePending()).isTrue();
+        assertThat(charged.redeliveryShipmentId()).isEqualTo(shipment);
+        UUID item = UUID.randomUUID();
+        assertThatThrownBy(() -> charged.chargeRedeliveryFee(new BigDecimal("500000"), item))
+                .as("the gross, not the net").isInstanceOf(IllegalArgumentException.class);
+        charged.chargeRedeliveryFee(new BigDecimal("540000"), item);
         assertThat(charged.failedTripFee()).isEqualByComparingTo("540000");
         assertThat(charged.feeInstallmentId()).isEqualTo(item);
-        assertThat(charged.redeliveryShipmentId()).isEqualTo(shipment);
+        assertThat(charged.redeliveryFeePending()).isFalse();
+        assertThatThrownBy(() -> charged.chargeRedeliveryFee(new BigDecimal("540000"), item))
+                .as("once").isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> charged.dropRedeliveryFee(DECIDED)).isInstanceOf(IllegalStateException.class);
 
         var free = open(batch);
         free.redeliver(ownTrip(0, 0), DeliveryFailureReason.REFUSED, "note", SALES, DECIDED);
         free.release(SALES, DECIDED.plusSeconds(60));
-        assertThatThrownBy(() -> free.redelivered(UUID.randomUUID(), SALES, DECIDED.plusSeconds(120),
-                BigDecimal.ONE, UUID.randomUUID())).isInstanceOf(IllegalArgumentException.class);
-        free.redelivered(UUID.randomUUID(), SALES, DECIDED.plusSeconds(120), null, null);
+        free.redelivered(UUID.randomUUID(), SALES, DECIDED.plusSeconds(120));
+        assertThat(free.redeliveryFeePending()).as("a fee of 0 waits for nothing").isFalse();
         assertThat(free.failedTripFee()).isNull();
+    }
+
+    @Test
+    @DisplayName("Owner decision 6b: a trip lost, damaged or failed for a cause not the customer's drops the fee")
+    void aFailedTripDropsItsFee() {
+        var failure = open(batch);
+        failure.redeliver(ownTrip(500_000, 40_000), DeliveryFailureReason.CUSTOMER_ABSENT, "note", SALES, DECIDED);
+        failure.release(SALES, DECIDED.plusSeconds(60));
+        failure.redelivered(UUID.randomUUID(), SALES, DECIDED.plusSeconds(120));
+        failure.dropRedeliveryFee(DECIDED.plusSeconds(600));
+        assertThat(failure.redeliveryFeeCancelledAt()).isEqualTo(DECIDED.plusSeconds(600));
+        assertThat(failure.redeliveryFeePending()).isFalse();
+        assertThatThrownBy(() -> failure.chargeRedeliveryFee(new BigDecimal("540000"), UUID.randomUUID()))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("Owner decision 1: a decision not released is withdrawn back to OPEN, cleared; a released one is not")
+    void aDecisionNotReleasedIsWithdrawn() {
+        var failure = open(batch);
+        failure.redeliver(ownTrip(500_000, 40_000), DeliveryFailureReason.REFUSED, "deliver", SALES, DECIDED);
+        failure.withdrawRedelivery();
+        assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.OPEN);
+        assertThat(failure.redelivery()).isNull();
+        assertThat(failure.decidedCause()).isNull();
+        assertThat(failure.decidedAt()).isNull();
+        assertThatThrownBy(failure::withdrawRedelivery).isInstanceOf(BusinessException.class);
+
+        failure.redeliver(ownTrip(0, 0), DeliveryFailureReason.OTHER, "again", SALES, DECIDED.plusSeconds(60));
+        failure.release(SALES, DECIDED.plusSeconds(120));
+        assertThatThrownBy(failure::withdrawRedelivery).as("released: terminate it instead")
+                .isInstanceOf(BusinessException.class);
     }
 
     @Test

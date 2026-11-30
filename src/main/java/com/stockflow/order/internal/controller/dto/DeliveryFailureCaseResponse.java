@@ -50,9 +50,11 @@ public record DeliveryFailureCaseResponse(
         @Schema(nullable = true) Instant decidedAt,
         @Schema(description = "What Sales wrote when they decided; null for a case the system closed (closure "
                 + "RECORDED_ON_RETURN) - show the closure's label instead", nullable = true) String decisionNote,
-        @Schema(description = "The redelivery fee with VAT owed on the fee item, set when the goods are handed over "
-                + "again and the fee is above 0 (on cases decided before PR 2: the old failed-trip fee); null when "
-                + "nothing is charged", nullable = true)
+        @Schema(description = "The redelivery fee with VAT owed on the fee item, set when the trip delivering the "
+                + "goods again has its outcome - delivered, or back again for a cause of the customer's - and the fee "
+                + "is above 0 (on cases decided before PR 2: the old failed-trip fee); null while that trip is under "
+                + "way, when the fee was dropped (redeliveryFeeCancelledAt) and when nothing is charged",
+                nullable = true)
         BigDecimal failedTripFee,
         @Schema(description = "The fee item (installment) owing it", nullable = true) UUID feeInstallmentId,
         @Schema(description = "Nothing charged: the cost is claimed from the carrier, outside the system")
@@ -116,8 +118,8 @@ public record DeliveryFailureCaseResponse(
         @Schema(description = "The STANDARD VAT rate of the decision day, fixed on the case (%)", nullable = true)
         BigDecimal redeliveryFeeTaxRate,
         @Schema(description = "Its VAT, whole VND", nullable = true) BigDecimal redeliveryFeeTax,
-        @Schema(description = "redeliveryFeeNet + redeliveryFeeTax: what the fee item owes once the goods are handed "
-                + "over again (failedTripFee then)", nullable = true) BigDecimal redeliveryFeeTotal,
+        @Schema(description = "redeliveryFeeNet + redeliveryFeeTax: what the fee item owes once the trip delivering "
+                + "the goods again has its outcome (failedTripFee then)", nullable = true) BigDecimal redeliveryFeeTotal,
         @Schema(description = "The suggestion Sales looked at when deciding", nullable = true) UUID feeSuggestionId,
         @Schema(description = "That suggestion's amount, VND before VAT; null when none was asked or it priced "
                 + "nothing", nullable = true) BigDecimal redeliveryFeeSuggested,
@@ -126,7 +128,18 @@ public record DeliveryFailureCaseResponse(
         @Schema(description = "awaitingDecision: the batch WITH_NEXT_BATCH would ride with now; null when there is "
                 + "none (only OWN_TRIP or TERMINATE then)", nullable = true) NextBatch nextBatch,
         @Schema(description = "What may be decided now: OWN_TRIP, WITH_NEXT_BATCH, TERMINATE (terminating a "
-                + "REDELIVERY withdraws it while nothing is picked)") List<String> decisionOptions) {
+                + "REDELIVERY withdraws it, picked or not; one not released may also be withdrawn back to OPEN)")
+        List<String> decisionOptions,
+        @Schema(description = "Whether a termination by notice (basis NOTICE) is allowed now: the goods are back and "
+                + "the customer's answer period is over (17 §4.15 step 66). AGREED needs neither")
+        boolean noticeAllowed,
+        @Schema(description = "CANCELLED by Sales: the cancellation fee the termination kept, VND (the order's "
+                + "closure); null otherwise", nullable = true) BigDecimal terminationFee,
+        @Schema(description = "Who bears that fee", nullable = true, allowableValues = {"CUSTOMER", "COMPANY"})
+        String terminationFeeBearer,
+        @Schema(description = "When the redelivery fee was dropped: the trip delivering the goods again came back "
+                + "LOST, DAMAGED or for a cause not the customer's - never charged nor invoiced", nullable = true)
+        Instant redeliveryFeeCancelledAt) {
 
     /** A later delivery batch of the order. */
     public record NextBatch(UUID id, int seq, @Schema(nullable = true) java.time.LocalDate windowStart,

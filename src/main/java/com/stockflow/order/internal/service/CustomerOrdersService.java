@@ -215,8 +215,14 @@ class CustomerOrdersService implements CustomerOrders {
             boolean awaiting = failure.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN
                     && order != null && (order.owesUnitsOf(failure.shipmentId()) || order.shipments().stream()
                             .anyMatch(s -> s.id().equals(failure.shipmentId()) && s.awaitingReturnReceipt()));
-            String state = switch (failure.status()) {
-                case OPEN -> awaiting ? "AWAITING_DECISION" : "CANCELLED";
+            // Review A5: the customer did not cancel a return the system recorded and settled as the carrier's
+            // (closure RECORDED_ON_RETURN, or a stray record of goods owed to nobody) - it reads RETURNED.
+            boolean recordedOnly = failure.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN
+                    && !awaiting || failure.status()
+                    == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.CANCELLED
+                    && DeliveryFailureService.systemClosureNote().equals(failure.decisionNote());
+            String state = recordedOnly ? "RETURNED" : switch (failure.status()) {
+                case OPEN -> "AWAITING_DECISION";
                 case REDELIVERY -> "REDELIVERY_SCHEDULED";
                 case REDELIVERED -> "REDELIVERED";
                 case CANCELLED -> "CANCELLED";

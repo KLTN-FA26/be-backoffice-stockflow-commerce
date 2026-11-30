@@ -322,7 +322,8 @@ public final class OrderShipment {
 
     /**
      * Its units, owed again for Sales' decision, are no longer owed: a termination closed them with the rest, or a
-     * redelivery carried them (PR 2). From then on the shipment counts as done for its batch, as a closure does.
+     * redelivery carried them (PR 2). A closure makes it done for its batch; units carried again count through the
+     * redelivery shipment instead, once it is delivered (review M3).
      */
     void endOwedAgain(Instant at) {
         if (!awaitsDecision()) {

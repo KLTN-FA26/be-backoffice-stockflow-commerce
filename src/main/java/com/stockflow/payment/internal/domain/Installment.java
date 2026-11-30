@@ -158,8 +158,8 @@ public final class Installment {
 
     /**
      * The redelivery fee's item (WF-05 redelivery spec PR 2, 15 §4.10): the fee of a delivery failure case with the VAT
-     * fixed at Sales' decision ({@code owed}), due at once from the redelivery handover. A fee item like a cancellation
-     * fee's: never lowered by a closure, never cancelled ({@code ck_installment_fee_item}) - the trip was made.
+     * fixed at Sales' decision ({@code owed}), due at once from the outcome of the trip that delivered again
+     * (delivered, or back again for a cause of the customer's). A fee item like a cancellation fee's: never lowered by a closure, never cancelled ({@code ck_installment_fee_item}) - the trip was made.
      *
      * @param seq the contract's next free fee item number, {@link #FIRST_FEE_SEQ} to {@link #LAST_FEE_SEQ}
      */

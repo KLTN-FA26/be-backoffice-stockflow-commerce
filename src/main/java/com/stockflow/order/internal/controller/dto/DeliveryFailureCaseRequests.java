@@ -11,6 +11,14 @@ public final class DeliveryFailureCaseRequests {
     private DeliveryFailureCaseRequests() {
     }
 
+    /** Owner decision 1: withdraw a decision to deliver again before its release. */
+    @Schema(name = "DeliveryFailureRedeliveryWithdrawalRequest", description = "Withdraw a decision to deliver again "
+            + "that the warehouse has not released: the case is OPEN again for a new decision")
+    public record RedeliveryWithdrawal(
+            @Schema(description = "Why, in the staff's words")
+            @NotBlank(message = "note is required") @Size(max = 1000) String note) {
+    }
+
     /** (a) Deliver the goods again (redelivery spec R2a / R2b, r2; 17 §4.15 step 64-64a). */
     @Schema(name = "DeliveryFailureRedeliveryRequest", description = "Deliver again the goods of a shipment that came "
             + "back, on a trip of their own or with the next batch, with the redelivery fee")
@@ -94,7 +102,10 @@ public final class DeliveryFailureCaseRequests {
             @Schema(description = "On what footing Sales terminate (review item 9): AGREED - the customer agreed to "
                     + "cancel what was not delivered; NOTICE - the company terminated by notice after the customer "
                     + "stayed silent past the contract's days (17 §4.15 step 66). Required for a termination (400 "
-                    + "VALIDATION_FAILED, field basis); stored on every case it decides", nullable = true,
+                    + "VALIDATION_FAILED, field basis) - only a stray record of goods owed to nobody takes none; NOTICE "
+                    + "only once the goods are back and the answer period passed on every case it decides (the case's "
+                    + "noticeAllowed; 400 VALIDATION_FAILED, field basis, otherwise); stored on every case it decides",
+                    nullable = true,
                     allowableValues = {"AGREED", "NOTICE"})
             com.stockflow.order.internal.domain.DeliveryFailureCase.TerminationBasis basis,
 

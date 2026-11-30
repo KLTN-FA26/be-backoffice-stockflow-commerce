@@ -164,7 +164,7 @@ class RedeliveryFeeSuggestionServiceTest {
     @Test
     @DisplayName("WITH_NEXT_BATCH: the next unreleased batch, as named; another batch or none is refused, nothing stored")
     void withTheNextBatch() {
-        when(batches.nextUnreleasedAfter(order, batch1)).thenReturn(Optional.of(new DeliveryBatch(batch2, 2, null,
+        when(batches.rideableAfter(org.mockito.ArgumentMatchers.eq(order), org.mockito.ArgumentMatchers.eq(batch1), org.mockito.ArgumentMatchers.any())).thenReturn(Optional.of(new DeliveryBatch(batch2, 2, null,
                 null, List.of(new DeliveryBatch.Line(UUID.randomUUID(), lineId, 6)))));
         var suggestion = service(answering("0")).suggest(sales, orderId, failure.id(),
                 RedeliveryMode.WITH_NEXT_BATCH, batch2);
@@ -175,7 +175,7 @@ class RedeliveryFeeSuggestionServiceTest {
         BusinessException other = catchThrowableOfType(BusinessException.class, () -> service(answering("0"))
                 .suggest(sales, orderId, failure.id(), RedeliveryMode.WITH_NEXT_BATCH, UUID.randomUUID()));
         assertThat(other.errorCode()).isEqualTo(ErrorCode.DELIVERY_BATCH_NOT_NEXT);
-        when(batches.nextUnreleasedAfter(order, batch1)).thenReturn(Optional.empty());
+        when(batches.rideableAfter(org.mockito.ArgumentMatchers.eq(order), org.mockito.ArgumentMatchers.eq(batch1), org.mockito.ArgumentMatchers.any())).thenReturn(Optional.empty());
         BusinessException none = catchThrowableOfType(BusinessException.class, () -> service(answering("0"))
                 .suggest(sales, orderId, failure.id(), RedeliveryMode.WITH_NEXT_BATCH, batch2));
         assertThat(none.errorCode()).isEqualTo(ErrorCode.DELIVERY_FAILURE_NO_NEXT_BATCH);

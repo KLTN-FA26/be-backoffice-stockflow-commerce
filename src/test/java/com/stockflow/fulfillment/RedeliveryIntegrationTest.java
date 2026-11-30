@@ -125,7 +125,7 @@ class RedeliveryIntegrationTest {
             + "opened for the fee with its VAT, batch 1's BEFORE_DELIVERY reached once; delivered, batch 1's "
             + "AFTER_DELIVERY falls due from that delivery and its e-invoice carries one REDELIVERY_FEE line - a second "
             + "one is refused by the database; then batch 2 is released")
-    void anOwnTripRedeliveryIsChargedAtItsHandover() throws Exception {
+    void anOwnTripRedeliveryIsChargedAtItsDelivery() throws Exception {
         UUID customer = invoicedCustomer();
         UUID orderId = batchedOrder(customer);
         List<UUID> batches = batchIds(orderId);
@@ -215,17 +215,21 @@ class RedeliveryIntegrationTest {
                 again[0])).as("booked to its own batch").isEqualTo(batches.get(0));
         Map<String, Object> handed = caseRow(caseId);
         assertThat(handed).containsEntry("status", "REDELIVERED").containsEntry("redelivery_shipment_id", again[0]);
-        assertThat((BigDecimal) handed.get("failed_trip_fee")).isEqualByComparingTo(gross);
-        List<Map<String, Object>> fees = feeItems(orderId);
-        assertThat(fees).hasSize(1);
-        assertThat(fees.get(0)).containsEntry("status", "DUE").containsEntry("id", handed.get("fee_installment_id"));
-        assertThat((BigDecimal) fees.get(0).get("amount")).isEqualByComparingTo(gross);
+        assertThat(handed.get("failed_trip_fee")).as("owner decision 6c: nothing at the handover").isNull();
+        assertThat(feeItems(orderId)).isEmpty();
         assertThat(beforeDelivery(orderId, batches.get(0))).isEqualTo(beforeBatch1);
         assertThat(afterDeliveryStatus(orderId, batches.get(0))).as("nothing delivered of batch 1 yet")
                 .isEqualTo("NOT_DUE");
 
         oc(body(post(BASE + "/shipments/" + again[0] + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
                 .andExpect(status().isOk());
+        // The trip's outcome: delivered - the fee item opens now, the fee with the VAT fixed at the decision.
+        Map<String, Object> delivered = caseRow(caseId);
+        assertThat((BigDecimal) delivered.get("failed_trip_fee")).isEqualByComparingTo(gross);
+        List<Map<String, Object>> fees = feeItems(orderId);
+        assertThat(fees).hasSize(1);
+        assertThat(fees.get(0)).containsEntry("status", "DUE").containsEntry("id", delivered.get("fee_installment_id"));
+        assertThat((BigDecimal) fees.get(0).get("amount")).isEqualByComparingTo(gross);
         Await.until("batch 1's AFTER_DELIVERY due from the redelivery", ASYNC,
                 () -> "DUE".equals(afterDeliveryStatus(orderId, batches.get(0))));
         UUID invoice = awaitDraft(orderId, "the redelivery's invoice", "shipment_id = ?", again[0]);
@@ -321,8 +325,7 @@ class RedeliveryIntegrationTest {
                 next[0])).isEqualTo(batches.get(1));
         assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERED")
                 .containsEntry("redelivery_shipment_id", returnedAgain[0]);
-        assertThat(feeItems(orderId)).hasSize(1);
-        assertThat((BigDecimal) feeItems(orderId).get(0).get("amount")).isEqualByComparingTo(gross);
+        assertThat(feeItems(orderId)).as("owner decision 6c: charged at the outcome").isEmpty();
 
         // Batch 2 recorded delivered first: its invoice still carries no fee.
         oc(body(post(BASE + "/shipments/" + next[0] + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
@@ -331,6 +334,8 @@ class RedeliveryIntegrationTest {
         assertThat(afterDeliveryStatus(orderId, batches.get(0))).as("batch 1 not delivered yet").isEqualTo("NOT_DUE");
         oc(body(post(BASE + "/shipments/" + returnedAgain[0] + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
                 .andExpect(status().isOk());
+        assertThat(feeItems(orderId)).hasSize(1);
+        assertThat((BigDecimal) feeItems(orderId).get(0).get("amount")).isEqualByComparingTo(gross);
         UUID redeliveryInvoice = awaitDraft(orderId, "the redelivery's invoice", "shipment_id = ?", returnedAgain[0]);
         assertThat(redeliveryFeeLines(nextInvoice)).as("never on the next batch's invoice").isZero();
         assertThat(redeliveryFeeLines(redeliveryInvoice)).isEqualTo(1);
@@ -367,13 +372,14 @@ class RedeliveryIntegrationTest {
     }
 
     @Test
-    @DisplayName("WF-05 review F3, refused: the redelivery's picker took a carton - terminating is 409 "
-            + "DELIVERY_FAILURE_INVALID_TRANSITION and nothing changes; the case offers no decision any more")
-    void aRedeliveryPickedAlreadyIsNotWithdrawn() throws Exception {
+    @DisplayName("Owner decision 1 (review money m2): the redelivery's picker took a carton - the generic closure of the "
+            + "rest is refused (ORDER_DELIVERY_FAILURE_USE_DECISION); Sales terminate the case: CANCELLED, the task "
+            + "cancelled with its goods to the put-back queue, nothing charged")
+    void aRedeliveryPickedAlreadyIsWithdrawnWithTheTermination() throws Exception {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         OrderSummary order = ftlOrder(2, customer);
         UUID orderId = order.orderId();
-        UUID caseId = decidedOwnTrip(order, "0");
+        UUID caseId = decidedOwnTrip(order, "200000");
         release(orderId);
         UUID task = taskOf(orderId);
         packer(post(BASE + "/tasks/" + task + "/picking-start")).andExpect(status().isOk());
@@ -382,19 +388,55 @@ class RedeliveryIntegrationTest {
         packer(body(post(BASE + "/tasks/" + task + "/pick-lines/" + line.get("id") + "/confirmation"),
                 "{\"locationCode\":\"" + line.get("location_code") + "\",\"lpn\":\"" + line.get("lpn") + "\"}"))
                 .andExpect(status().isOk());
-
-        sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"), "{\"note\":\"Cancel\",\"basis\":\"AGREED\"}"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_INVALID_TRANSITION"));
-        assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERY");
-        assertThat(data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0).path("decisionOptions"))
-                .isEmpty();
-        // Nor around the case: the generic closure of the rest would leave it REDELIVERY for units no longer owed.
+        assertThat(data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0).path("decisionOptions")
+                .toString()).contains("TERMINATE");
+        // Never around the case: the generic closure of the rest would leave it REDELIVERY for units no longer owed.
         sales(body(post(ORDERS + "/" + orderId + "/remainder-closure"), "{\"reasonCode\":\"CUSTOMER_REQUEST\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("ORDER_DELIVERY_FAILURE_USE_DECISION"));
-        assertThat(jdbc.queryForObject("SELECT SUM(cancelled_quantity) FROM ordering.order_line WHERE order_id = ?",
-                Integer.class, orderId)).isZero();
+
+        sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"), "{\"note\":\"Cancel\",\"basis\":\"AGREED\"}"))
+                .andExpect(status().isOk());
+        assertThat(caseRow(caseId)).containsEntry("status", "CANCELLED");
+        Await.until("fulfillment cancels the picked task, its goods to be put back", ASYNC,
+                () -> "CANCELLED".equals(jdbc.queryForObject("SELECT status FROM fulfillment.pick WHERE id = ?",
+                        String.class, task)));
+        assertThat(jdbc.queryForObject("SELECT needs_put_back FROM fulfillment.pick WHERE id = ?", Boolean.class, task))
+                .isTrue();
+        assertThat(feeItems(orderId)).as("no trip, no fee").isEmpty();
+    }
+
+    @Test
+    @DisplayName("Owner decision 1: a decision to deliver again is withdrawn before its release - OPEN again, cleared, "
+            + "the order back on its DELIVERY_FAILED hold; the rest is not closed around it; decided again; once "
+            + "released it is no longer withdrawn")
+    void aDecisionIsWithdrawnBeforeItsRelease() throws Exception {
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        OrderSummary order = ftlOrder(2, customer);
+        UUID orderId = order.orderId();
+        UUID caseId = decidedOwnTrip(order, "200000");
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        String withdrawal = failures(orderId) + "/" + caseId + "/redelivery-withdrawal";
+        sales(body(post(withdrawal), "{\"note\":\" \"}")).andExpect(status().isBadRequest());
+
+        JsonNode open = data(sales(body(post(withdrawal), "{\"note\":\"Customer asks to wait\"}"))
+                .andExpect(status().isOk()));
+        assertThat(open.path("status").asText()).isEqualTo("OPEN");
+        assertThat(absent(open.path("redeliveryMode"))).isTrue();
+        assertThat(absent(open.path("decidedCause"))).isTrue();
+        assertThat(open.path("orderStatus").asText()).isEqualTo("ON_HOLD");
+        assertThat(caseRow(caseId).get("redelivery_fee_net")).isNull();
+        sales(body(post(ORDERS + "/" + orderId + "/remainder-closure"), "{\"reasonCode\":\"CUSTOMER_REQUEST\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("ORDER_DELIVERY_FAILURE_USE_DECISION"));
+
+        sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"),
+                redeliver("OWN_TRIP", null, "OTHER", "0", null))).andExpect(status().isOk());
+        assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERY").containsEntry("decided_cause", "OTHER");
+        release(orderId);
+        sales(body(post(withdrawal), "{\"note\":\"Too late\"}")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_INVALID_TRANSITION"));
+        assertThat(feeItems(orderId)).isEmpty();
     }
 
     @Test
@@ -528,6 +570,30 @@ class RedeliveryIntegrationTest {
     // ---- a redelivery that comes back again ------------------------------------------------------------------------
 
     @Test
+    @DisplayName("Owner decision 6b (review money M4): the redelivery trip comes back DAMAGED by the carrier - its fee is "
+            + "dropped, never charged nor invoiced")
+    void aRedeliveryTheCarrierDamagedChargesNothing() throws Exception {
+        UUID customer = invoicedCustomer();
+        OrderSummary order = ftlOrder(2, customer);
+        UUID orderId = order.orderId();
+        UUID firstCase = decidedOwnTrip(order, "400000");
+        UUID[] trip = handedOver(release(orderId), ghtk);
+
+        failedAndCameBack(trip[0], "DAMAGED");
+        confirmReceipt(trip[0]);
+        Await.until("the trip's receipt drops its fee", ASYNC,
+                () -> caseRow(firstCase).get("redelivery_fee_cancelled_at") != null);
+        Map<String, Object> dropped = caseRow(firstCase);
+        assertThat(dropped.get("redelivery_fee_cancelled_at")).isNotNull();
+        assertThat(dropped.get("failed_trip_fee")).isNull();
+        assertThat(feeItems(orderId)).isEmpty();
+        assertThat(data(sales(get(failures(orderId))).andExpect(status().isOk())).findValuesAsText("caseId"))
+                .contains(firstCase.toString());
+        refusedBySql("UPDATE ordering.delivery_failure_case SET redelivery_fee_cancelled_at = NULL WHERE id = ?",
+                firstCase);
+    }
+
+    @Test
     @DisplayName("Owner 2026-12-01: the redelivery for a fee comes back again (refused) - its fee item stays owed, a "
             + "new case opens on the redelivery shipment and is decided; terminated, the order's units are closed "
             + "once and the fee-rest invoice carries the first trip's fee, exactly once, by its case")
@@ -538,13 +604,13 @@ class RedeliveryIntegrationTest {
         UUID firstCase = decidedOwnTrip(order, "400000");
         UUID[] trip = handedOver(release(orderId), ghtk);
         assertThat(caseRow(firstCase)).containsEntry("status", "REDELIVERED");
-        assertThat(feeItems(orderId)).hasSize(1);
+        assertThat(feeItems(orderId)).as("charged at the trip's outcome, not its handover").isEmpty();
 
         failedAndCameBack(trip[0], "REFUSED");
         UUID secondCase = receivedBack(trip[0]);
         assertThat(secondCase).isNotEqualTo(firstCase);
         assertThat(caseRow(firstCase)).containsEntry("status", "REDELIVERED");
-        assertThat(feeItems(orderId)).as("the trip was made: still owed").singleElement()
+        assertThat(feeItems(orderId)).as("back again for a cause of the customer's: owed").singleElement()
                 .satisfies(fee -> assertThat(fee.get("status")).isEqualTo("DUE"));
         assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
 
@@ -953,6 +1019,17 @@ class RedeliveryIntegrationTest {
     }
 
     private UUID receivedBack(UUID shipment) {
+        confirmReceipt(shipment);
+        // PR 1 opens the case at the carrier's report; the receipt attaches itself to it (receipt_id).
+        Await.until("the return receipt on the delivery failure case", ASYNC, () -> jdbc.queryForObject(
+                "SELECT count(*) FROM ordering.delivery_failure_case WHERE shipment_id = ? AND status = 'OPEN' "
+                        + "AND receipt_id IS NOT NULL", Long.class, shipment) == 1);
+        return jdbc.queryForObject("SELECT id FROM ordering.delivery_failure_case WHERE shipment_id = ?", UUID.class,
+                shipment);
+    }
+
+    /** The warehouse confirms the return receipt of every carton of {@code shipment} into quarantine. */
+    private void confirmReceipt(UUID shipment) {
         var receipts = context.getBean(com.stockflow.procurement.internal.service.ReturnReceiptService.class);
         var clerk = new com.stockflow.common.security.CurrentUser(picker, "clerk",
                 java.util.Set.of(com.stockflow.common.security.Role.WAREHOUSE_STAFF), java.util.Set.of(),
@@ -965,12 +1042,6 @@ class RedeliveryIntegrationTest {
             }
             return receipts.confirm(draft.id(), picker);
         });
-        // PR 1 opens the case at the carrier's report; the receipt attaches itself to it (receipt_id).
-        Await.until("the return receipt on the delivery failure case", ASYNC, () -> jdbc.queryForObject(
-                "SELECT count(*) FROM ordering.delivery_failure_case WHERE shipment_id = ? AND status = 'OPEN' "
-                        + "AND receipt_id IS NOT NULL", Long.class, shipment) == 1);
-        return jdbc.queryForObject("SELECT id FROM ordering.delivery_failure_case WHERE shipment_id = ?", UUID.class,
-                shipment);
     }
 
     private void releasedFromQuarantine(UUID shipment) {
@@ -994,7 +1065,8 @@ class RedeliveryIntegrationTest {
 
     private Map<String, Object> caseRow(UUID caseId) {
         return jdbc.queryForMap("SELECT status, failure_reason, failed_trip_fee, fee_installment_id, carrier_claim, "
-                + "released_at, redelivery_shipment_id, delivery_batch_id, closed_at FROM ordering.delivery_failure_case "
+                + "released_at, redelivery_shipment_id, delivery_batch_id, closed_at, decided_cause, "
+                + "redelivery_fee_net, redelivery_fee_cancelled_at FROM ordering.delivery_failure_case "
                 + "WHERE id = ?", caseId);
     }
 

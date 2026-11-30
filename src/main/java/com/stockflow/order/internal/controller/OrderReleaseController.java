@@ -136,9 +136,16 @@ class OrderReleaseController {
      */
     @PostMapping("/{orderId}/release")
     @Operation(summary = "Release an order - its next delivery batch, for an order with a delivery schedule - from its "
-            + "shipping warehouse: the batch's holds are allocated on bins there. 409 DELIVERY_BATCH_NOT_NEXT, "
-            + "409 DELIVERY_BATCH_ALL_RELEASED (every batch is released already), 409 ORDER_STOCK_NOT_HELD. 403 for a warehouse the caller is not assigned to; 404 NOT_FOUND for an order "
-            + "neither shipping from nor returned to one of the caller's warehouses")
+            + "shipping warehouse: the batch's holds are allocated on bins there. Goods that came back and that Sales "
+            + "decided to deliver again go first: on a trip of their own (REDELIVERY), or with the next batch "
+            + "(REDELIVERY_WITH_NEXT_BATCH: every case riding with it and the batch, in one step) - the dialog reads "
+            + "which from GET .../release-warnings (plan). 409 DELIVERY_BATCH_NOT_NEXT, 409 DELIVERY_BATCH_ALL_RELEASED "
+            + "(every batch is released already), 409 ORDER_STOCK_NOT_HELD, 409 DELIVERY_FAILURE_DECISION_PENDING "
+            + "(goods on their way back wait for Sales), 409 DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT (goods delivered "
+            + "again are released and not handed over), 409 DELIVERY_FAILURE_BATCH_IN_FLIGHT (a trip of its own waits "
+            + "for the batch on its way out), 409 CONFLICT (the goods came back to another warehouse), 409 "
+            + "ORDER_INVALID_TRANSITION (the order is on hold). 403 for a warehouse the caller is not assigned to; 404 "
+            + "NOT_FOUND for an order neither shipping from nor returned to one of the caller's warehouses")
     @RequiresPermission(resource = OrderResources.RELEASES, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<OrderResponse> release(@PathVariable UUID orderId,
                                               @Valid @RequestBody ReleaseOrderRequest request,
@@ -161,7 +168,10 @@ class OrderReleaseController {
      */
     @GetMapping("/{orderId}/release-warnings")
     @Operation(summary = "What to know before releasing an order (never a reason to refuse it): creditWarning with "
-            + "outcome OVERDUE when its customer has an installment past its due day and still owing, else null. "
+            + "outcome OVERDUE when its customer has an installment past its due day and still owing, else null; plan "
+            + "(redelivery review A2): what the release would let go now - kind ORDER, BATCH, REDELIVERY or "
+            + "REDELIVERY_WITH_NEXT_BATCH, the batch and its seq, the cases and return receipts - and blockedBy, the "
+            + "error code it would answer now, or null. "
             + "404 NOT_FOUND for an unknown order")
     @RequiresPermission(resource = OrderResources.RELEASES, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<OrderReleases.ReleaseWarnings> releaseWarnings(@PathVariable UUID orderId,

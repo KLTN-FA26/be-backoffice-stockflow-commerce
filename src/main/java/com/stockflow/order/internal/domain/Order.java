@@ -1387,6 +1387,14 @@ public final class Order extends AggregateRoot {
         // PACK-PARTIAL (lead's decision 2026-10-21): goods left behind - not in this shipment nor in the others signed
         // over with it - make this a partial shipment, which Sales decides on the order, not the warehouse.
         int leavingWith = quantitiesOf(handover.leavingWith()).values().stream().mapToInt(Integer::intValue).sum();
+        if (batch != null && batch.together() && together > leaving + leavingWith) {
+            // WF-05 redelivery review M4 (owner decision 4; 17 §4.15 step 64 "phải lên cùng một xe"): goods delivered
+            // again with the next batch leave on one vehicle with it, whatever Sales allowed for partial shipments -
+            // the fee charged was for that shared trip.
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER, ("Order %s: %d unit(s) of "
+                    + "the goods delivered again and of the batch they ride with are not on this vehicle; both leave "
+                    + "together").formatted(orderNumber, together - leaving - leavingWith));
+        }
         if (!allowPartialShipment && together > leaving + leavingWith) {
             throw new BusinessException(ErrorCode.ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED,
                     "Order %s does not allow partial shipments: %d unit(s) would stay behind. Hand everything over "
@@ -1715,6 +1723,42 @@ public final class Order extends AggregateRoot {
         }
         transitionTo(OrderStatus.ON_HOLD, by, reason == null ? "DELIVERY_FAILED" : "DELIVERY_FAILED_" + reason.name(),
                 goodsBackAt);
+        this.holdReason = HoldReason.DELIVERY_FAILED;
+        this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
+        this.holdNote = heldFor;
+        return new HoldForDecision(true, false, heldFor);
+    }
+
+    /**
+     * WF-05 redelivery review C1 (owner decision 1): Sales withdrew a decision to deliver again the units
+     * {@code shipmentId} left owed again, before its release - the order waits for their decision again, held
+     * DELIVERY_FAILED as at the receipt. A hold of another reason in force meanwhile is superseded (suspended, restored
+     * after the decision), as at the receipt; an order held for a failed delivery already stays so.
+     *
+     * @throws InvalidOrderTransitionException for an order neither partly fulfilled nor on hold
+     */
+    public HoldForDecision holdAgainForDecision(UUID shipmentId, Instant at, UUID by) {
+        OrderShipment shipment = requireShipment(shipmentId);
+        if (!shipment.awaitsDecision()) {
+            throw new IllegalStateException("Shipment %s of order %s does not wait for a decision".formatted(shipmentId,
+                    orderNumber));
+        }
+        DeliveryFailureReason reason = shipment.failureReason();
+        String heldFor = reason == null ? null : reason.name();
+        if (status == OrderStatus.ON_HOLD) {
+            if (holdReason == HoldReason.DELIVERY_FAILED) {
+                return new HoldForDecision(false, false, holdNote);
+            }
+            this.holdReason = HoldReason.DELIVERY_FAILED;
+            this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
+            this.holdNote = heldFor;
+            return new HoldForDecision(true, true, heldFor);
+        }
+        if (status != OrderStatus.PARTIALLY_FULFILLED) {
+            throw new InvalidOrderTransitionException(orderNumber, status, "wait for Sales' decision again");
+        }
+        transitionTo(OrderStatus.ON_HOLD, by, reason == null ? "DELIVERY_FAILED" : "DELIVERY_FAILED_" + reason.name(),
+                at);
         this.holdReason = HoldReason.DELIVERY_FAILED;
         this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
         this.holdNote = heldFor;
@@ -2323,9 +2367,9 @@ public final class Order extends AggregateRoot {
 
     /**
      * Redelivery spec PR 2: the units owed again by {@code returnedShipmentId} left on a new shipment - the redelivery
-     * was handed over - so their wait ends there (PR 1's {@code owed_again_ended_at}): the returned shipment counts as
-     * done for its batch from then, and nothing reads it as waiting for Sales. A row backfilled before PR 1, or one whose
-     * wait ended already, is left as it is.
+     * was handed over - so their wait ends there (PR 1's {@code owed_again_ended_at}) and nothing reads it as waiting
+     * for Sales. Its batch counts those units through the redelivery shipment, when that is delivered (review M3). A row
+     * backfilled before PR 1, or one whose wait ended already, is left as it is.
      *
      * @return whether the wait ended now
      */
@@ -2336,6 +2380,25 @@ public final class Order extends AggregateRoot {
         }
         shipment.redelivered(at);
         return true;
+    }
+
+    /**
+     * WF-05 redelivery review M1: the units owed again by returned shipments waiting on this order
+     * ({@link OrderShipment#awaitsDecision}) other than {@code riding} - goods undecided, or decided and not released,
+     * or on a trip of their own. They do not leave with a batch they do not ride with, so the batch in flight does not
+     * want them ({@link #unitsDueTogether}); counting them would refuse every batch as a partial shipment until they were
+     * decided, and deadlock a decision that waits for that batch to leave.
+     */
+    public int unitsOwedAgainExcept(java.util.Set<UUID> riding) {
+        return shipments.stream().filter(OrderShipment::awaitsDecision).filter(s -> !riding.contains(s.id()))
+                .mapToInt(s -> s.quantities().values().stream().mapToInt(Integer::intValue).sum()).sum();
+    }
+
+    /** The units {@code shipmentId} left owed again and still waiting; 0 when it does not wait. */
+    public int unitsOwedAgainBy(UUID shipmentId) {
+        OrderShipment shipment = requireShipment(shipmentId);
+        return shipment.awaitsDecision() ? shipment.quantities().values().stream().mapToInt(Integer::intValue).sum()
+                : 0;
     }
 
     /** Units neither closed nor in a shipment that is still with the carrier or the customer. */
@@ -3036,7 +3099,7 @@ public final class Order extends AggregateRoot {
     /** 4B-8: units of the batches not released yet are not the plan's to carry ({@link #unitsDueTogether}). */
     public void requirePlanCarriesTheRest(Map<UUID, Integer> inPlan, BatchInFlight batch) {
         requireNotCancelled("its goods are not loaded");
-        if (inPlan == null || allowPartialShipment) {
+        if (inPlan == null || allowPartialShipment && (batch == null || !batch.together())) {
             return;
         }
         int carried = inPlan.values().stream().mapToInt(Integer::intValue).sum();

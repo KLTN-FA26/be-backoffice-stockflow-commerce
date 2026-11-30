@@ -100,8 +100,9 @@ public record CustomerOrderDetailResponse(
     public record DeliveryFailure(
             @Schema(description = "The shipment that came back") UUID shipmentId,
             @Schema(example = "AWAITING_DECISION", description = "AWAITING_DECISION (the customer is asked to choose: "
-                    + "deliver again or cancel what was not delivered), REDELIVERY_SCHEDULED, REDELIVERED or CANCELLED. "
-                    + "Parse tolerantly: more may come") String state,
+                    + "deliver again or cancel what was not delivered), REDELIVERY_SCHEDULED, REDELIVERED, CANCELLED (the "
+                    + "undelivered rest terminated) or RETURNED (the goods came back and were settled as the carrier's "
+                    + "- nothing for the customer to decide). Parse tolerantly: more may come") String state,
             @Schema(description = "When the customer's answer period ends (the start of the day after its last day); "
                     + "null unless AWAITING_DECISION", nullable = true) Instant decisionDueAt,
             @Schema(description = "How the goods are delivered again: OWN_TRIP (a trip of their own) or "

@@ -179,6 +179,13 @@ public class OrderOperations {
         return view;
     }
 
+    /** Owner decision 1: {@link DeliveryFailureService#withdrawRedelivery}. */
+    public DeliveryFailureService.CaseView withdrawRedelivery(UUID orderId, UUID caseId, String note, UUID by) {
+        DeliveryFailureService.CaseView view = deliveryFailures.withdrawRedelivery(orderId, caseId, note, by);
+        onBehalf.record(orderId, by, OnBehalfAction.REDELIVER);
+        return view;
+    }
+
     /** WF-05 §3: {@link DeliveryFailureService#cancelUndelivered}. */
     public DeliveryFailureService.CaseView cancelUndelivered(UUID orderId, UUID caseId,
                                                              DeliveryFailureService.Cancel command, UUID by) {

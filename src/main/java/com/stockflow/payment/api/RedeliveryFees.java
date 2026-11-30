@@ -9,8 +9,9 @@ import java.util.UUID;
  * price of the trip that carries again the goods of a shipment that came back, owed on a fee item of its own - milestone
  * {@code FAILED_TRIP_FEE}, revived for it - so it is collected and counted like every other part of the contract.
  *
- * <p>Called by the order module when the redelivery is handed over (the trip was made; a decision withdrawn before it
- * charges nothing), in the transaction that records the handover, after the order row is locked. Implemented here: the
+ * <p>Called by the order module when the trip delivering again has its outcome - delivered, or back again for a cause of
+ * the customer's (owner decision 6; a decision withdrawn, a trip lost or damaged charges nothing) - in the transaction
+ * that records it, after the order row is locked. Implemented here: the
  * installments are payment's, and {@code order} already depends on {@code payment :: api}.</p>
  */
 public interface RedeliveryFees {
