@@ -917,7 +917,13 @@ class PickListService implements PickLists {
      */
     private void holdForInventory(UUID orderId, UUID by, String note) {
         orders.lockedStatus(orderId);
-        if (orders.findById(orderId).orElseThrow().status() != com.stockflow.order.api.OrderStatus.ON_HOLD) {
+        var order = orders.findById(orderId).orElseThrow();
+        // WF-05 redelivery review lifecycle M2: an order held for a failed delivery records the shortage as a hold
+        // suspended under it (OrderServiceImpl.putOnHold), so a redelivery is held for it again; any other hold stops
+        // the order already.
+        boolean heldForDeliveryFailure = order.lifecycle() != null
+                && order.lifecycle().holdReason() == com.stockflow.order.api.HoldReason.DELIVERY_FAILED;
+        if (order.status() != com.stockflow.order.api.OrderStatus.ON_HOLD || heldForDeliveryFailure) {
             orders.putOnHold(orderId, com.stockflow.order.api.HoldReason.INVENTORY, note, by);
         }
     }

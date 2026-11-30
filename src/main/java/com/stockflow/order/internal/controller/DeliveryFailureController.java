@@ -145,9 +145,12 @@ class DeliveryFailureController {
     }
 
     @PostMapping("/{orderId}/delivery-failures/{caseId}/cancellation")
-    @Operation(summary = "Terminate what a failed delivery left undelivered (Sales): cause (the actual cause Sales "
-            + "found) is required for an OPEN case, 400 VALIDATION_FAILED field cause without it. The rest of the "
-            + "order is closed with the fee agreed for the goods already made - they are not refunded by default - "
+    @Operation(summary = "Terminate what a failed delivery left undelivered (Sales), from the carrier's report on: "
+            + "cause (the actual cause Sales found) is required for an OPEN case (field cause), every other open case "
+            + "of the order needs its own in otherCauses, and basis (AGREED or NOTICE) is required - 400 "
+            + "VALIDATION_FAILED otherwise. The whole undelivered rest of the order is closed - goods still on their "
+            + "way back and cartons labelled for later batches included (their later receipt only books the goods in) "
+            + "- with the fee agreed for the goods already made - they are not refunded by default - "
             + "and the plate and shipping fee lines stay owed (open decision A1: a cause that is not the customer's "
             + "waives the returned shipment's shipping fee share as a carrier's return does) - and what was "
             + "collected above the goods delivered and the fee becomes refundable. Every undecided case of the order "
@@ -161,15 +164,16 @@ class DeliveryFailureController {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(toResponses(List.of(operations.cancelUndelivered(orderId, caseId,
                 new DeliveryFailureService.Cancel(request.note(),
-                        OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(), false), request.cause()),
+                        OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(), false), request.cause(),
+                        request.basis(), request.otherCauses()),
                 user.userId()))).getFirst());
     }
 
     @PostMapping("/{orderId}/delivery-failures/cancellation")
     @Operation(summary = "Cancel what was not delivered while the order is held for a shipment that came back and has "
             + "no case yet - its goods lost on the way back, or their return receipt not made (Sales). The same "
-            + "closure and money as the case's cancellation; the note is mandatory. Goods received back later open a "
-            + "case that is cancelled at once. Answers the order's cases. 409 DELIVERY_FAILURE_INVALID_TRANSITION when "
+            + "closure and money as the case's cancellation; the note and basis are mandatory. Goods received back "
+            + "later are only booked in. Answers the order's cases. 409 DELIVERY_FAILURE_INVALID_TRANSITION when "
             + "the order is not held for a failed delivery or every shipment that came back has its case")
     @RequiresPermission(resource = OrderResources.ORDER_CANCELLATIONS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<List<DeliveryFailureCaseResponse>> cancelWithoutCase(@PathVariable UUID orderId,
@@ -177,7 +181,8 @@ class DeliveryFailureController {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(toResponses(operations.cancelUndeliveredWithoutCase(orderId,
                 new DeliveryFailureService.Cancel(request.note(),
-                        OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(), false), request.cause()),
+                        OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(), false), request.cause(),
+                        request.basis(), request.otherCauses()),
                 user.userId())));
     }
 
@@ -228,6 +233,7 @@ class DeliveryFailureController {
                 c.decidedCause() == null ? null : c.decidedCause().name(),
                 c.decidedCause() != null && c.decidedCause().customerAttributable(),
                 view.awaitingDecision(), view.replyDays(), view.decisionDueAt(), view.overdue(),
-                view.contractHasFailedDeliveryClause());
+                view.contractHasFailedDeliveryClause(), c.awaitingReceipt(), c.goodsBackAt(),
+                c.terminationBasis() == null ? null : c.terminationBasis().name());
     }
 }

@@ -31,6 +31,10 @@ import java.util.Optional;
  * that lock and is refused once the rest is closed), so what stays here is what the order still wants. Each pick is
  * locked before anything changes, the lock a pick confirmation and the check station take first. Idempotent: the event
  * is delivered at least once, and a closed rest leaves nothing to close again.</p>
+ *
+ * <p>A termination of a failed delivery (reason {@code DELIVERY_FAILED}, 17 §4.15 step 64 (c)) keeps nothing labelled:
+ * the order closed every undelivered unit, so every open task is stopped as a cancelled order's is - a shipment
+ * waiting at dispatch cancelled, its cartons to the put-back queue.</p>
  */
 @Component("fulfillmentOrderRemainderClosedListener")
 class OrderRemainderClosedListener {
@@ -54,6 +58,14 @@ class OrderRemainderClosedListener {
 
     @ApplicationModuleListener
     public void on(OrderRemainderClosed event) {
+        if (DELIVERY_FAILED.equals(event.reasonCode())) {
+            // WF-05 redelivery review money M3 (17 §4.15 step 64 (c)): Sales terminated what a failed delivery left
+            // undelivered - the order kept nothing labelled, so every task still open is stopped as a cancelled order's
+            // is (OrderCancellationListener): a shipment waiting at dispatch cancelled, its cartons to the put-back
+            // queue. The customer who cancelled is sent nothing more.
+            picks.lockAllByOrderId(event.orderId()).forEach(pick -> cancelWhole(pick, event));
+            return;
+        }
         picks.lockAllByOrderId(event.orderId()).forEach(pick -> {
             if (pick.getStatus() == PickStatus.CANCELLED) {
                 return;
@@ -79,5 +91,22 @@ class OrderRemainderClosedListener {
             log.info("Rest of order {} closed: task {} cancelled{}", event.orderNumber(), pick.getId(),
                     pick.isNeedsPutBack() ? "; picked goods to be put back" : "");
         });
+    }
+
+    private static final String DELIVERY_FAILED = "DELIVERY_FAILED";
+
+    private void cancelWhole(com.stockflow.fulfillment.internal.entity.PickJpaEntity pick, OrderRemainderClosed event) {
+        if (!pick.cancel(clock.instant())) {
+            return;
+        }
+        picks.save(pick);
+        pickLists.cancelOpenLines(pick);
+        packs.findByPickId(pick.getId()).ifPresent(pack -> {
+            cartonChecks.cancelForOrder(pick, pack);
+            pack.cancel();
+            packs.save(pack);
+        });
+        log.info("Order {} terminated after a failed delivery: task {} cancelled{}", event.orderNumber(), pick.getId(),
+                pick.isNeedsPutBack() ? "; picked goods to be put back" : "");
     }
 }

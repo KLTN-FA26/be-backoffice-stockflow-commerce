@@ -36,7 +36,27 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             c.id, c.order_id, c.shipment_id, c.delivery_batch_id, c.receipt_id, c.receipt_number, c.warehouse_id,
             c.failure_reason, c.failure_note, c.opened_at, c.status, c.decided_by, c.decided_at, c.decision_note,
             c.failed_trip_fee, c.fee_installment_id, c.carrier_claim, c.released_at, c.released_by,
-            c.redelivery_shipment_id, c.redelivered_at, c.closed_at, c.closed_by, c.version, c.decided_cause""";
+            c.redelivery_shipment_id, c.redelivered_at, c.closed_at, c.closed_by, c.version, c.decided_cause,
+            c.goods_back_at, c.termination_basis""";
+
+    /**
+     * Review lifecycle m3: the one SQL statement of "a case Sales must decide", as {@code DeliveryFailureService} reads
+     * it on a case ({@code awaitingDecision}): OPEN, and its shipment either on its way back (RETURNED, its units still
+     * on it) or left owed again and still owed - not ended by a decision (rows of this path), and a line it carried
+     * still has a unit in no shipment and not closed ({@code Order.owesUnitsOf}). Alias {@code c} is the case.
+     */
+    static final String AWAITING_DECISION = """
+            (c.status = 'OPEN' AND EXISTS (SELECT 1 FROM ordering.order_shipment s WHERE s.id = c.shipment_id AND (
+                (s.units_closed_at IS NULL AND s.status = 'RETURNED')
+                OR (s.units_closed_at IS NOT NULL AND s.closed_goods_value IS NULL
+                    AND (s.path_fixed_at IS NULL OR s.owed_again_ended_at IS NULL)
+                    AND EXISTS (SELECT 1 FROM ordering.order_shipment_line sl
+                                  JOIN ordering.order_line ol ON ol.id = sl.order_line_id
+                                 WHERE sl.shipment_id = s.id
+                                   AND ol.quantity - ol.cancelled_quantity > (
+                                       SELECT COALESCE(SUM(x.quantity), 0) FROM ordering.order_shipment_line x
+                                         JOIN ordering.order_shipment y ON y.id = x.shipment_id
+                                        WHERE x.order_line_id = ol.id AND y.units_closed_at IS NULL))))))""";
 
     private final EntityManager entityManager;
 
@@ -53,15 +73,17 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             entityManager.createNativeQuery("""
                             INSERT INTO ordering.delivery_failure_case (id, order_id, shipment_id, delivery_batch_id,
                                 receipt_id, receipt_number, warehouse_id, failure_reason, failure_note, status,
-                                opened_at)
-                            VALUES (:id, :order, :shipment, CAST(:batch AS UUID), :receipt, :receiptNumber, :warehouse,
-                                    :reason, CAST(:note AS VARCHAR), :status, :openedAt)""")
+                                opened_at, goods_back_at)
+                            VALUES (:id, :order, :shipment, CAST(:batch AS UUID), CAST(:receipt AS UUID),
+                                    CAST(:receiptNumber AS VARCHAR), :warehouse, :reason, CAST(:note AS VARCHAR),
+                                    :status, :openedAt, CAST(:goodsBackAt AS TIMESTAMPTZ))""")
                     .setParameter("id", c.id()).setParameter("order", c.orderId())
                     .setParameter("shipment", c.shipmentId()).setParameter("batch", c.deliveryBatchId())
                     .setParameter("receipt", c.receiptId()).setParameter("receiptNumber", c.receiptNumber())
                     .setParameter("warehouse", c.warehouseId()).setParameter("reason", c.failureReason().name())
                     .setParameter("note", c.failureNote()).setParameter("status", c.status().name())
                     .setParameter("openedAt", Timestamp.from(c.openedAt()))
+                    .setParameter("goodsBackAt", timestamp(c.goodsBackAt()))
                     .executeUpdate();
             for (DeliveryFailureCase.Carton carton : c.cartons()) {
                 entityManager.createNativeQuery("""
@@ -91,6 +113,13 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                closed_at = CAST(:closedAt AS TIMESTAMPTZ),
                                closed_by = CAST(:closedBy AS UUID),
                                decided_cause = CAST(:decidedCause AS VARCHAR),
+                               termination_basis = CAST(:basis AS VARCHAR),
+                               receipt_id = CAST(:receipt AS UUID),
+                               receipt_number = CAST(:receiptNumber AS VARCHAR),
+                               warehouse_id = :warehouse,
+                               goods_back_at = CAST(:goodsBackAt AS TIMESTAMPTZ),
+                               failure_reason = :reason,
+                               failure_note = CAST(:note AS VARCHAR),
                                version = version + 1
                          WHERE id = :id AND version = :version""")
                 .setParameter("status", c.status().name())
@@ -102,6 +131,10 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                 .setParameter("redeliveredAt", timestamp(c.redeliveredAt()))
                 .setParameter("closedAt", timestamp(c.closedAt())).setParameter("closedBy", c.closedBy())
                 .setParameter("decidedCause", c.decidedCause() == null ? null : c.decidedCause().name())
+                .setParameter("basis", c.terminationBasis() == null ? null : c.terminationBasis().name())
+                .setParameter("receipt", c.receiptId()).setParameter("receiptNumber", c.receiptNumber())
+                .setParameter("warehouse", c.warehouseId()).setParameter("goodsBackAt", timestamp(c.goodsBackAt()))
+                .setParameter("reason", c.failureReason().name()).setParameter("note", c.failureNote())
                 .setParameter("id", c.id()).setParameter("version", c.version())
                 .executeUpdate();
         if (updated != 1) {
@@ -188,13 +221,11 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                 Collection<UUID> customers, Overdue overdue, Map<String, Object> parameters) {
         StringBuilder where = new StringBuilder("WHERE TRUE");
         if (overdue != null) {
-            // R3, as FailedDeliveryReplyDays counts it: OPEN, the shipment's units owed again (they left it with no
-            // value settled), and the start of the day after the last day to answer reached - the days from the
+            // R3, as FailedDeliveryReplyDays and the case's view count it: awaiting a decision, the goods back, and the
+            // start of the day after the last day to answer reached - counted from the receipt, the days from the
             // order's live contract, or the default for a contract without the clause.
-            where.append(" AND c.status = 'OPEN'")
-                    .append(" AND EXISTS (SELECT 1 FROM ordering.order_shipment s WHERE s.id = c.shipment_id")
-                    .append(" AND s.units_closed_at IS NOT NULL AND s.closed_goods_value IS NULL)")
-                    .append(" AND (CAST(CAST(c.opened_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE)")
+            where.append(" AND ").append(AWAITING_DECISION).append(" AND c.goods_back_at IS NOT NULL")
+                    .append(" AND (CAST(CAST(c.goods_back_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE)")
                     .append(" + COALESCE((SELECT sc.failed_delivery_reply_days FROM ordering.sales_contract sc")
                     .append(" WHERE sc.order_id = c.order_id AND sc.status <> 'CANCELLED' LIMIT 1),")
                     .append(" CAST(:defaultReplyDays AS INTEGER)) + 1 AS TIMESTAMP)")
@@ -227,11 +258,13 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                 SELECT c.order_id, MIN(c.opened_at) AS first_opened FROM ordering.delivery_failure_case c
                  WHERE (c.status = 'OPEN' OR (c.status = 'REDELIVERY' AND c.released_at IS NULL))""");
         if (skus != null) {
-            // The case's cartons name their SKU: the goods it waits for are of these.
+            // Review stock m5: the SKUs of the order lines its shipment carried - not of the cartons that came back,
+            // which may be missing - are the goods it waits for.
             sql.append("""
 
-                    AND EXISTS (SELECT 1 FROM ordering.delivery_failure_case_carton cc
-                                 WHERE cc.case_id = c.id AND cc.sku IN (:skus))""");
+                    AND EXISTS (SELECT 1 FROM ordering.order_shipment_line sl
+                                  JOIN ordering.order_line ol ON ol.id = sl.order_line_id
+                                 WHERE sl.shipment_id = c.shipment_id AND ol.sku IN (:skus))""");
         }
         sql.append(" GROUP BY c.order_id ORDER BY first_opened, c.order_id");
         var select = entityManager.createNativeQuery(sql.toString());
@@ -354,7 +387,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                 (String) r[13], (BigDecimal) r[14], (UUID) r[15], Boolean.TRUE.equals(r[16]), instant(r[17]),
                 (UUID) r[18], (UUID) r[19], instant(r[20]), instant(r[21]), (UUID) r[22],
                 r[24] == null ? null : DeliveryFailureReason.valueOf((String) r[24]),
-                ((Number) r[23]).longValue())).toList();
+                ((Number) r[23]).longValue()).restoreReceiptAndBasis(instant(r[25]),
+                r[26] == null ? null : DeliveryFailureCase.TerminationBasis.valueOf((String) r[26]))).toList();
     }
 
     private static Timestamp timestamp(Instant at) {

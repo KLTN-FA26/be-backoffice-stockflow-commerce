@@ -28,8 +28,9 @@ public record DeliveryFailureCaseResponse(
         @Schema(description = "The shipment that came back") UUID shipmentId,
         @Schema(description = "The delivery batch it carried; null for an order without a delivery schedule",
                 nullable = true) UUID deliveryBatchId,
-        UUID receiptId,
-        @Schema(description = "The return receipt the goods came back on") String receiptNumber,
+        @Schema(nullable = true) UUID receiptId,
+        @Schema(description = "The return receipt the goods came back on; null while they are on their way back",
+                nullable = true) String receiptNumber,
         @Schema(description = "The warehouse they came back to") UUID warehouseId,
         @Schema(allowableValues = {"CUSTOMER_ABSENT", "REFUSED", "WRONG_ADDRESS", "LOST", "DAMAGED", "OTHER"})
         String failureReason,
@@ -94,7 +95,15 @@ public record DeliveryFailureCaseResponse(
         Instant decisionDueAt,
         @Schema(description = "awaitingDecision and decisionDueAt has passed") boolean overdue,
         @Schema(description = "The order's contract prints the failed-delivery clause (contracts drawn up after it "
-                + "existed)") boolean contractHasFailedDeliveryClause) {
+                + "existed)") boolean contractHasFailedDeliveryClause,
+        @Schema(description = "17 §4.15 step 62: the case was opened at the carrier's report and its goods are still on "
+                + "their way back - receiptId, receiptNumber and goodsBackAt are null until the receipt")
+        boolean awaitingReceipt,
+        @Schema(description = "When the warehouse confirmed the return receipt: the customer's answer period counts "
+                + "from it; null while the goods are on their way back", nullable = true) Instant goodsBackAt,
+        @Schema(description = "On what footing Sales terminated: AGREED (the customer agreed) or NOTICE (terminated by "
+                + "notice after the customer's silence); null unless a Sales termination recorded it",
+                allowableValues = {"AGREED", "NOTICE"}, nullable = true) String terminationBasis) {
 
     /** The units of an order line that came back, and how many are held for the order again. */
     public record Line(UUID orderLineId, int units, int heldUnits) {

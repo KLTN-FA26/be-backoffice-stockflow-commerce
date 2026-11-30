@@ -66,6 +66,19 @@ public final class OrderShipment {
      * invoice the fee less it). Zero otherwise.
      */
     private BigDecimal shippingFeeWaived = BigDecimal.ZERO;
+    /**
+     * Redelivery spec G2 and D58 (9): when the shipment's path was fixed - its units left it at a return receipt
+     * (either path), a lost closure, or a termination that closed goods on their way back. Set with
+     * {@link #unitsClosedAt} by everything since the change; null on rows written before it, which keep the rules they
+     * had: their reason stays editable, they count as done for their batch, and A1 never applies to them.
+     */
+    private Instant pathFixedAt;
+    /**
+     * Redelivery spec R1: when units owed again for Sales' decision ({@link #awaitsDecision}) stopped being owed - closed
+     * with the rest by a termination, or carried by a redelivery (PR 2). Set once; null while they wait, and on rows that
+     * were never owed again on this path.
+     */
+    private Instant owedAgainEndedAt;
 
     public OrderShipment(UUID id, Map<UUID, Integer> quantities, BigDecimal amount, Instant handedOverAt,
                          UUID handedOverBy, OrderShipmentStatus status, Instant outcomeAt, UUID outcomeBy,
@@ -109,6 +122,13 @@ public final class OrderShipment {
     public OrderShipment restoreClosedMoney(BigDecimal goodsValue, BigDecimal feeWaived) {
         this.closedGoodsValue = goodsValue;
         this.shippingFeeWaived = feeWaived == null ? BigDecimal.ZERO : feeWaived;
+        return this;
+    }
+
+    /** Rehydration of {@link #pathFixedAt} and {@link #owedAgainEndedAt}. */
+    public OrderShipment restoreDecisionFacts(Instant pathFixed, Instant owedAgainEnded) {
+        this.pathFixedAt = pathFixed;
+        this.owedAgainEndedAt = owedAgainEnded;
         return this;
     }
 
@@ -182,19 +202,36 @@ public final class OrderShipment {
             throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION,
                     "Shipment %s is %s: only a failed delivery has a reason to correct".formatted(id, status));
         }
-        // Redelivery spec G2: once the units left the shipment its reason has chosen the path - settled at once (LOST,
-        // DAMAGED) or owed again for Sales - and its case copied it. A change now would make the shipment say one path
-        // while its money took the other. tg_order_shipment_reason_locked says it again.
-        if (unitsClosedAt != null) {
+        // Redelivery spec G2: once the path is fixed - the units left the shipment at its receipt, a lost closure or a
+        // termination - the reason has chosen how its money went, and its case copied it. A change now would make the
+        // shipment say one path while its money took the other. Rows from before the change (pathFixedAt null) keep the
+        // edits they had (D58 (9)). tg_order_shipment_reason_locked says it again.
+        if (pathFixedAt != null) {
             throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s gave up its units "
                     + "at %s: its failure reason stays as it was").formatted(id, unitsClosedAt));
         }
-        if (Objects.requireNonNull(reason, "reason") == failureReason && Objects.equals(note, failureNote)) {
+        Objects.requireNonNull(reason, "reason");
+        // Review m6 / stock m3: once the carrier reported it back, the path is chosen by its reason - LOST / DAMAGED
+        // settle at the receipt, anything else waits for Sales, and its case is open from the report. A correction may
+        // say more precisely what happened within one path, never move it to the other: that would let the warehouse
+        // decide whether money moves, before or after the goods are seen.
+        if (status == OrderShipmentStatus.RETURNED && holdsUnits()
+                && carriersFault(reason) != carriersFault(failureReason)) {
+            throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s came back as %s: a "
+                    + "correction stays on the same side of LOST / DAMAGED").formatted(id,
+                    failureReason == null ? "no reason" : failureReason));
+        }
+        if (reason == failureReason && Objects.equals(note, failureNote)) {
             return false;
         }
         this.failureReason = reason;
         this.failureNote = note;
         return true;
+    }
+
+    /** LOST and DAMAGED: the carrier's own failures, settled at the receipt. */
+    private static boolean carriersFault(DeliveryFailureReason reason) {
+        return reason != null && !reason.waitsForSalesDecision();
     }
 
     /** @return false when it already came back */
@@ -240,6 +277,7 @@ public final class OrderShipment {
                     "Shipment %s is %s: only a shipment not delivered has its units closed".formatted(id, status));
         }
         this.unitsClosedAt = Objects.requireNonNull(at, "at");
+        this.pathFixedAt = at;
         return true;
     }
 
@@ -261,6 +299,32 @@ public final class OrderShipment {
                     failureReason == null ? "" : " (" + failureReason + ")", holdsUnits() ? "" : ", units gone"));
         }
         this.unitsClosedAt = Objects.requireNonNull(at, "at");
+        this.pathFixedAt = at;
+    }
+
+    /**
+     * Its units, owed again for Sales' decision, are no longer owed: a termination closed them with the rest, or a
+     * redelivery carried them (PR 2). From then on the shipment counts as done for its batch, as a closure does.
+     */
+    void endOwedAgain(Instant at) {
+        if (!awaitsDecision()) {
+            throw new IllegalStateException("Shipment " + id + ": only units owed again for a decision stop being owed");
+        }
+        this.owedAgainEndedAt = Objects.requireNonNull(at, "at");
+    }
+
+    /**
+     * Redelivery spec R1: its units were left owed again by its own return receipt (or a termination before it), and
+     * Sales have not ended that yet. Rows backfilled before the change are {@link #owedAgain} but not this: they keep
+     * the rules they had.
+     */
+    public boolean awaitsDecision() {
+        return pathFixedAt != null && owedAgain() && owedAgainEndedAt == null;
+    }
+
+    /** Owed again on this path at some time - waiting, or ended by a decision. */
+    public boolean owedAgainForDecision() {
+        return pathFixedAt != null && owedAgain();
     }
 
     /** What the closure of its units settled (WF-05 Q-2): their value with VAT. */
@@ -321,6 +385,8 @@ public final class OrderShipment {
                 || status == OrderShipmentStatus.DELIVERY_FAILED && unitsClosedAt == null;
     }
 
+    public Instant pathFixedAt() { return pathFixedAt; }
+    public Instant owedAgainEndedAt() { return owedAgainEndedAt; }
     public UUID id() { return id; }
     public Map<UUID, Integer> quantities() { return quantities; }
     public BigDecimal amount() { return amount; }

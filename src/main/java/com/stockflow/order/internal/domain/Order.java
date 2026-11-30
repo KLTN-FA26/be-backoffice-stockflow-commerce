@@ -1524,11 +1524,12 @@ public final class Order extends AggregateRoot {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A failure for another reason says what it was");
         }
         OrderShipment shipment = requireShipment(shipmentId);
-        if (shipment.unitsClosedAt() != null) {
+        if (shipment.pathFixedAt() != null || shipment.unitsClosedAt() != null
+                && shipment.status() == OrderShipmentStatus.DELIVERY_FAILED) {
             // Q-12: closed as lost on the carrier's confirmation - the reason is what the closure stands on. Redelivery
-            // spec G2: the same once the return receipt is confirmed - the reason chose the path there (settled at
-            // once for LOST / DAMAGED, owed again for Sales otherwise), and the cause that decides money is the one
-            // Sales record on the case (decidedCause), not this.
+            // spec G2: the same once its path is fixed - its receipt (settled at once for LOST / DAMAGED, owed again for
+            // Sales otherwise) or a termination; the cause that decides money is the one Sales record on the case
+            // (decidedCause). Rows from before the change keep the edits they had (D58 (9)).
             throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s of order %s gave up "
                     + "its units (%s): its failure reason stays").formatted(shipmentId, orderNumber,
                     shipment.status() == OrderShipmentStatus.DELIVERY_FAILED ? "closed as lost" : "received back"));
@@ -1537,9 +1538,9 @@ public final class Order extends AggregateRoot {
             return false;
         }
         if (status == OrderStatus.DELIVERY_FAILED) {
-            this.deliveryFailureReason = shipments.stream()
-                    .filter(s -> s.status() == OrderShipmentStatus.DELIVERY_FAILED && s.pending())
-                    .map(OrderShipment::failureReason).findFirst().orElse(deliveryFailureReason);
+            this.deliveryFailureReason = shipments.stream().filter(this::failedStillToDecide)
+                    .map(OrderShipment::failureReason).filter(java.util.Objects::nonNull).findFirst()
+                    .orElse(deliveryFailureReason);
         }
         return true;
     }
@@ -1653,6 +1654,12 @@ public final class Order extends AggregateRoot {
      * receipt settles at once as before (spec A2) and Sales finish the return first.
      */
     public boolean canAwaitDecision() {
+        // Review C1 / M1: once the rest was closed - Sales terminated, or closed it for another reason - nothing more
+        // is decided on this order: a shipment that comes back afterwards is a record of goods owed to nobody, never a
+        // second hold, a second case or a second cancellation fee.
+        if (remainderClosedAt != null) {
+            return false;
+        }
         if (STATUS_OF_ITS_OWN.contains(status) || status == OrderStatus.RETURNED
                 && shipments.stream().anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERED)) {
             return false;
@@ -1720,8 +1727,53 @@ public final class Order extends AggregateRoot {
      * - the hold covers the time after the receipt, this the time between the report and the receipt.
      */
     public boolean returnAwaitingDecision() {
-        return shipments.stream().anyMatch(s -> s.awaitingReturnReceipt()
-                && (s.failureReason() == null || s.failureReason().waitsForSalesDecision()));
+        return shipments.stream().anyMatch(this::waitsForSales);
+    }
+
+    /**
+     * Whether {@code shipmentId}, reported back, waits for Sales from this report on (17 §4.15 step 62): a case is opened
+     * for it now, and the order does not go RETURNED. False once the order cannot wait ({@link #canAwaitDecision}).
+     */
+    public boolean awaitsDecisionFromReport(UUID shipmentId) {
+        return waitsForSales(requireShipment(shipmentId)) && canAwaitDecision();
+    }
+
+    /**
+     * A shipment the carrier reported back for a reason Sales decide, its goods still on their way (17 §4.15 step 62):
+     * its units are still on it, and the order neither goes RETURNED nor releases its next batch. An order whose rest
+     * was closed decides nothing more (C1): such a shipment then comes back as a record.
+     */
+    private boolean waitsForSales(OrderShipment shipment) {
+        return shipment.awaitingReturnReceipt() && remainderClosedAt == null
+                && (shipment.failureReason() == null || shipment.failureReason().waitsForSalesDecision());
+    }
+
+    /** A failed delivery still to be decided: failed and pending, or reported back and waiting for Sales. */
+    private boolean failedStillToDecide(OrderShipment shipment) {
+        return shipment.status() == OrderShipmentStatus.DELIVERY_FAILED && shipment.pending() || waitsForSales(shipment);
+    }
+
+    /**
+     * Review C1 / M1 (17 §4.15 step 64 (c), D58 (3c)): Sales terminate while goods of shipments reported back for a
+     * reason Sales decide are still on their way - their receipt not confirmed. Those units leave their shipments owed
+     * again now, so the closure of the rest that follows closes them too: a termination closes the whole undelivered
+     * part, and the later receipt only books the goods in. The order leaves DELIVERY_FAILED for PARTIALLY_FULFILLED (the
+     * state a closure starts from) unless it is held, which the caller lifts.
+     *
+     * @return the shipments whose units it moved
+     */
+    public java.util.Set<UUID> releaseReturnsOnTheirWay(Instant at, UUID by) {
+        java.util.Set<UUID> released = new java.util.LinkedHashSet<>();
+        for (OrderShipment shipment : shipments) {
+            if (waitsForSales(shipment)) {
+                shipment.releaseUnitsForDecision(java.util.Objects.requireNonNull(at, "at"));
+                released.add(shipment.id());
+            }
+        }
+        if (!released.isEmpty() && status != OrderStatus.ON_HOLD) {
+            followShipments(ShipmentChange.RETURNED, at, by, "TERMINATED_BEFORE_RECEIPT");
+        }
+        return released;
     }
 
     /**
@@ -2078,6 +2130,8 @@ public final class Order extends AggregateRoot {
                     + ")";
             reason = reason.length() > 500 ? reason.substring(0, 500) : reason;
         }
+        // Redelivery spec R1 / review M3: units owed again for a decision are closed with the rest - their wait ends.
+        shipments.stream().filter(OrderShipment::awaitsDecision).forEach(shipment -> shipment.endOwedAgain(at));
         // D23 (15 BR-09): the rest closed counts towards when the order was delivered in full (deliveredInFullAt).
         this.remainderClosedAt = at;
         // With labelled cartons still to hand over, the order stays PARTIALLY_FULFILLED (followShipments leaves it so,
@@ -2158,8 +2212,8 @@ public final class Order extends AggregateRoot {
         }
         if (target != status) {
             if (reason == null && target == OrderStatus.DELIVERY_FAILED) {
-                reason = shipments.stream().filter(s -> s.status() == OrderShipmentStatus.DELIVERY_FAILED && s.pending())
-                        .map(s -> s.failureReason().name()).findFirst().orElse(null);
+                reason = shipments.stream().filter(this::failedStillToDecide).map(OrderShipment::failureReason)
+                        .filter(java.util.Objects::nonNull).map(Enum::name).findFirst().orElse(null);
             }
             transitionTo(target, by, reason, at);
             Instant lastHandover = shipments.stream().map(OrderShipment::handedOverAt).max(Instant::compareTo)
@@ -2171,8 +2225,8 @@ public final class Order extends AggregateRoot {
             }
         }
         this.deliveryFailureReason = status == OrderStatus.DELIVERY_FAILED
-                ? shipments.stream().filter(s -> s.status() == OrderShipmentStatus.DELIVERY_FAILED && s.pending())
-                        .map(OrderShipment::failureReason).findFirst().orElse(DeliveryFailureReason.OTHER)
+                ? shipments.stream().filter(this::failedStillToDecide).map(OrderShipment::failureReason)
+                        .filter(java.util.Objects::nonNull).findFirst().orElse(DeliveryFailureReason.OTHER)
                 : null;
         followDeliveredAt();
     }
@@ -2193,7 +2247,7 @@ public final class Order extends AggregateRoot {
         if (shipments.stream().anyMatch(s -> s.status() == OrderShipmentStatus.HANDED_OVER)) {
             return OrderStatus.SHIPPED;
         }
-        if (shipments.stream().anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERY_FAILED && s.pending())) {
+        if (shipments.stream().anyMatch(this::failedStillToDecide)) {
             return OrderStatus.DELIVERY_FAILED;
         }
         if (shipments.stream().anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERED)) {
@@ -2261,7 +2315,9 @@ public final class Order extends AggregateRoot {
      */
     public boolean owesUnitsOf(UUID shipmentId) {
         OrderShipment shipment = requireShipment(shipmentId);
-        return shipment.owedAgain()
+        // Review M3: a shipment owed again on this path stops being owed when a decision ended it, whatever else of the
+        // same line is still to ship; a backfilled row keeps the old reading.
+        return shipment.owedAgain() && (shipment.pathFixedAt() == null || shipment.awaitsDecision())
                 && shipment.quantities().keySet().stream().anyMatch(line -> unshippedUnits(line) > 0);
     }
 

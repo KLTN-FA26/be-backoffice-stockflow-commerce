@@ -74,6 +74,18 @@ public class OrderShipmentJpaEntity extends BaseEntity {
     @Column(name = "shipping_fee_waived", nullable = false, precision = 19, scale = 4)
     private BigDecimal shippingFeeWaived = BigDecimal.ZERO;
 
+    /**
+     * Redelivery spec G2: when the return receipt (or a lost closure, or a termination) fixed the shipment's path -
+     * set with {@link #unitsClosedAt} by everything written since V20270201000100, null on older rows, which keep their
+     * old rules (D58 (9)).
+     */
+    @Column(name = "path_fixed_at")
+    private Instant pathFixedAt;
+
+    /** Redelivery spec R1: when units owed again for Sales' decision stopped being owed (termination, redelivery). */
+    @Column(name = "owed_again_ended_at")
+    private Instant owedAgainEndedAt;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "failure_reason", length = 24)
     private DeliveryFailureReason failureReason;
@@ -146,6 +158,14 @@ public class OrderShipmentJpaEntity extends BaseEntity {
         this.shippingFeeWaived = feeWaived == null ? BigDecimal.ZERO : feeWaived;
     }
 
+    /** Redelivery spec G2 and R1: when the path was fixed, and when units owed again stopped being owed. */
+    public void applyDecisionFacts(Instant pathFixed, Instant owedAgainEnded) {
+        this.pathFixedAt = pathFixed;
+        this.owedAgainEndedAt = owedAgainEnded;
+    }
+
+    public Instant getPathFixedAt() { return pathFixedAt; }
+    public Instant getOwedAgainEndedAt() { return owedAgainEndedAt; }
     public Instant getUnitsClosedAt() { return unitsClosedAt; }
     public BigDecimal getClosedGoodsValue() { return closedGoodsValue; }
     public BigDecimal getShippingFeeWaived() { return shippingFeeWaived; }

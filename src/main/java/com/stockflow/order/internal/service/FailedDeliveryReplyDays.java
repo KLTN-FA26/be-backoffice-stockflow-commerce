@@ -33,9 +33,12 @@ class FailedDeliveryReplyDays {
      */
     record ReplyDays(int days, boolean printed) {
 
-        /** When the period ends for a case opened at {@code openedAt}: the start of the day after its last day. */
-        Instant dueAt(Instant openedAt) {
-            return ReturnPolicy.endOfDays(Objects.requireNonNull(openedAt, "openedAt"), Duration.ofDays(days));
+        /**
+         * When the period ends for goods received back at {@code goodsBackAt} (17 §4.15 step 66): the start of the day
+         * after its last day.
+         */
+        Instant dueAt(Instant goodsBackAt) {
+            return ReturnPolicy.endOfDays(Objects.requireNonNull(goodsBackAt, "goodsBackAt"), Duration.ofDays(days));
         }
     }
 

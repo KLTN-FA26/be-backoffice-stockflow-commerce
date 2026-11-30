@@ -210,8 +210,10 @@ class CustomerOrdersService implements CustomerOrders {
                 .findById(new com.stockflow.order.internal.domain.OrderId(orderId)).orElse(null);
         FailedDeliveryReplyDays.ReplyDays days = replyDays.of(orderId);
         return ofOrder.stream().map(failure -> {
+            // As the back office reads it (DeliveryFailureService): the goods on their way back, or owed again.
             boolean awaiting = failure.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN
-                    && order != null && order.owesUnitsOf(failure.shipmentId());
+                    && order != null && (order.owesUnitsOf(failure.shipmentId()) || order.shipments().stream()
+                            .anyMatch(s -> s.id().equals(failure.shipmentId()) && s.awaitingReturnReceipt()));
             String state = switch (failure.status()) {
                 case OPEN -> awaiting ? "AWAITING_DECISION" : "CANCELLED";
                 case REDELIVERY -> "REDELIVERY_SCHEDULED";
@@ -219,7 +221,7 @@ class CustomerOrdersService implements CustomerOrders {
                 case CANCELLED -> "CANCELLED";
             };
             return new DeliveryFailure(failure.shipmentId(), state,
-                    awaiting ? days.dueAt(failure.openedAt()) : null);
+                    awaiting && failure.goodsBackAt() != null ? days.dueAt(failure.goodsBackAt()) : null);
         }).toList();
     }
 

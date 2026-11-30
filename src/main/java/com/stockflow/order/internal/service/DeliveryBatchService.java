@@ -515,13 +515,14 @@ public class DeliveryBatchService {
             int units = unitsOf(batch, lines);
             List<com.stockflow.order.internal.domain.OrderShipment> ofBatch = order.shipments().stream()
                     .filter(s -> batch.id().equals(s.deliveryBatchId())).toList();
-            // A shipment whose units were closed on their lines (a carrier-path receipt, a lost shipment) is done with:
-            // nothing more of it comes. One whose units are owed again (redelivery spec R1, or a backfilled row) is not
-            // - its goods wait for Sales, and counting it would make the batch "delivered in full" at the receipt, its
-            // AFTER_DELIVERY installment due while nothing was decided. A redelivery of it is a new shipment of the same
-            // batch and counts once DELIVERED; after a termination the batch is closed with the rest instead.
+            // A shipment whose units left it (a carrier-path receipt, a lost shipment, a row backfilled before
+            // RTM-RETURNED - as on develop, D58 (9)) is done with: nothing more of it comes. One whose units wait for
+            // Sales' decision (redelivery spec R1, G6) is not - counting it would make the batch "delivered in full" at
+            // the receipt, its AFTER_DELIVERY installment due while nothing was decided. Once a decision ended the wait
+            // (a termination closed them, or a redelivery carried them) it is done again, as of that decision (review M3:
+            // a batch delivered in part and terminated keeps its delivery date).
             int done = ofBatch.stream()
-                    .filter(s -> s.status() == OrderShipmentStatus.DELIVERED || !s.holdsUnits() && !s.owedAgain())
+                    .filter(s -> s.status() == OrderShipmentStatus.DELIVERED || !s.holdsUnits() && !s.awaitsDecision())
                     .mapToInt(s -> s.quantities().values().stream().mapToInt(Integer::intValue).sum()).sum();
             Optional<Instant> lastDelivery = ofBatch.stream()
                     .filter(s -> s.status() == OrderShipmentStatus.DELIVERED && s.outcomeAt() != null)
@@ -529,9 +530,10 @@ public class DeliveryBatchService {
             if (units > 0 && done >= units && lastDelivery.isPresent()) {
                 Instant at = lastDelivery.get();
                 for (var shipment : ofBatch) {
-                    if (shipment.status() != OrderShipmentStatus.DELIVERED && shipment.unitsClosedAt() != null
-                            && !shipment.owedAgain() && shipment.unitsClosedAt().isAfter(at)) {
-                        at = shipment.unitsClosedAt();
+                    Instant ended = shipment.owedAgainEndedAt() != null ? shipment.owedAgainEndedAt()
+                            : shipment.unitsClosedAt();
+                    if (shipment.status() != OrderShipmentStatus.DELIVERED && ended != null && ended.isAfter(at)) {
+                        at = ended;
                     }
                 }
                 delivered.put(batch.id(), at);

@@ -135,6 +135,8 @@ public class SalesFollowUpService {
         List<SalesFollowUps.WaitingOrder> unplaced = followUps.confirmedWithoutWarehouse(BATCH_SIZE);
         List<SalesFollowUps.WaitingOrder> paymentHeld = followUps.heldAfterVoidedReceipt(BATCH_SIZE);
         List<SalesFollowUps.AwaitingDecision> returned = followUps.deliveryFailuresAwaitingDecision(defaultReplyDays,
+                null, BATCH_SIZE);
+        List<SalesFollowUps.AwaitingDecision> late = followUps.deliveryFailuresAwaitingDecision(defaultReplyDays, now,
                 BATCH_SIZE);
         // Who looks after each customer, asked once for the whole run (a handful of statements, not one per order).
         SalesRecipients.Chooser sales = recipients.chooser().load(java.util.stream.Stream.of(
@@ -142,7 +144,8 @@ public class SalesFollowUpService {
                         unpaid.stream().map(SalesFollowUps.UnpaidOrder::customerId),
                         unplaced.stream().map(SalesFollowUps.WaitingOrder::customerId),
                         paymentHeld.stream().map(SalesFollowUps.WaitingOrder::customerId),
-                        returned.stream().map(SalesFollowUps.AwaitingDecision::customerId))
+                        returned.stream().map(SalesFollowUps.AwaitingDecision::customerId),
+                        late.stream().map(SalesFollowUps.AwaitingDecision::customerId))
                 .flatMap(ids -> ids).toList());
         List<ContractCreditReviews.Waiting> reviewsWaiting = creditReviews.waitingSince(now.minus(creditReviewAfter),
                 BATCH_SIZE);
@@ -194,32 +197,32 @@ public class SalesFollowUpService {
                         "payment-restored:%s:%s".formatted(order.orderId(), order.since()));
             }
         }
-        int overdue = 0;
+        // 17 §4.15 step 62: Sales are told when the carrier reports the goods back - the case opens then.
         for (SalesFollowUps.AwaitingDecision failure : returned) {
-            SalesRecipients.Recipients to = sales.of(failure.customerId());
-            FailedDeliveryReplyDays.ReplyDays days = new FailedDeliveryReplyDays.ReplyDays(failure.replyDays(), true);
-            Instant due = days.dueAt(failure.openedAt());
-            // The last day to answer, as a person reads it: the day before the period's end.
-            String lastDay = DAY.format(BusinessCalendar.date(due).minusDays(1));
-            told += post(to, texts, InboxSeverity.INFO,
+            told += post(sales.of(failure.customerId()), texts, InboxSeverity.INFO,
                     texts.getString("inbox.sales.follow-up.delivery-failure-open.title")
                             .formatted(failure.orderNumber()),
                     texts.getString("inbox.sales.follow-up.delivery-failure-open.body").formatted(
-                            failure.orderNumber(), failure.receiptNumber(),
-                            DAY.format(BusinessCalendar.date(failure.openedAt())), lastDay),
+                            failure.orderNumber(), DAY.format(BusinessCalendar.date(failure.openedAt())),
+                            failure.replyDays()),
                     "/admin/orders/" + failure.orderId(), "ORDER", failure.orderId(),
                     "delivery-failure-open:" + failure.caseId());
-            if (!due.isAfter(now)) {
-                overdue++;
-                told += post(to, texts, InboxSeverity.WARN,
-                        texts.getString("inbox.sales.follow-up.delivery-failure-overdue.title")
-                                .formatted(failure.orderNumber()),
-                        texts.getString("inbox.sales.follow-up.delivery-failure-overdue.body").formatted(
-                                failure.orderNumber(), failure.receiptNumber(), failure.replyDays(), lastDay),
-                        "/admin/orders/" + failure.orderId(), "ORDER", failure.orderId(),
-                        "delivery-failure-overdue:" + failure.caseId());
-            }
         }
+        // Step 66: once the contract's days from the receipt are over, once more - the longest waiting first.
+        for (SalesFollowUps.AwaitingDecision failure : late) {
+            Instant due = new FailedDeliveryReplyDays.ReplyDays(failure.replyDays(), true)
+                    .dueAt(failure.goodsBackAt());
+            // The last day to answer, as a person reads it: the day before the period's end.
+            String lastDay = DAY.format(BusinessCalendar.date(due).minusDays(1));
+            told += post(sales.of(failure.customerId()), texts, InboxSeverity.WARN,
+                    texts.getString("inbox.sales.follow-up.delivery-failure-overdue.title")
+                            .formatted(failure.orderNumber()),
+                    texts.getString("inbox.sales.follow-up.delivery-failure-overdue.body").formatted(
+                            failure.orderNumber(), failure.receiptNumber(), failure.replyDays(), lastDay),
+                    "/admin/orders/" + failure.orderId(), "ORDER", failure.orderId(),
+                    "delivery-failure-overdue:" + failure.caseId());
+        }
+        int overdue = late.size();
         if (told > 0) {
             log.info("Sales follow-up: {} contract(s) unsigned, {} order(s) unpaid, {} held for credit, {} confirmed "
                             + "without a warehouse, {} held for payment ({} paid again), {} contract(s) waiting for "
