@@ -128,21 +128,32 @@ class DeliveredShipmentsService implements DeliveredShipments {
                 contractNumber, shipmentId, shipment.carriage() == null ? null : shipment.carriage().shipmentCode(),
                 shipment.deliveryBatchId(), deliveredAt, currency(order), lines, fees, orderUnits(order),
                 units(shipment), orderGoodsValue(order), shippingFeeWaiver(order),
-                addressChangeFees(order, rates), redeliveryFees(shipmentId, rates)));
+                addressChangeFees(order, rates), redeliveryFees(order, shipment, rates)));
     }
 
     /**
-     * WF-05 redelivery spec PR 2 (21 BR-16): the fees of the delivery failure cases {@code shipmentId} carried again,
-     * opened at its handover (a fee above 0, decided since PR 2) - each at the day's STANDARD rate beside the rate fixed
-     * on the case. Cases decided before PR 2 have no {@code redelivery()} and are never invoiced (R5).
+     * WF-05 redelivery spec PR 2 (21 BR-16): the redelivery fees this delivery's invoice may carry - first those of the
+     * cases {@code shipment} carried again (opened at its handover: a fee above 0, decided since PR 2), then (owner
+     * 2026-12-01) those of the order's redeliveries that never arrived, whose trip no delivery's invoice will carry:
+     * the next goods invoice drawn takes them. Each at the day's STANDARD rate beside the rate fixed on its case; the
+     * invoice keeps each case once ({@code FeeAllocation.redeliveriesToCarry}). Cases decided before PR 2 have no
+     * {@code redelivery()} and are never invoiced (R5).
      */
-    private List<DeliveredShipment.RedeliveryFee> redeliveryFees(UUID shipmentId, Map<String, BigDecimal> rates) {
-        return deliveryFailures.findByRedeliveryShipment(shipmentId).stream()
-                .filter(c -> c.redelivery() != null && c.failedTripFee() != null && c.redelivery().charges())
-                .map(c -> new DeliveredShipment.RedeliveryFee(c.id(), c.redelivery().feeNet(),
-                        rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, c.redelivery().feeTaxRate()),
-                        c.redelivery().feeTaxRate()))
-                .toList();
+    private List<DeliveredShipment.RedeliveryFee> redeliveryFees(Order order, OrderShipment shipment,
+                                                                Map<String, BigDecimal> rates) {
+        List<DeliveredShipment.RedeliveryFee> fees = new ArrayList<>(
+                deliveryFailures.findByRedeliveryShipment(shipment.id()).stream()
+                        .filter(c -> c.redelivery() != null && c.failedTripFee() != null && c.redelivery().charges())
+                        .map(c -> new DeliveredShipment.RedeliveryFee(c.id(), c.redelivery().feeNet(),
+                                rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, c.redelivery().feeTaxRate()),
+                                c.redelivery().feeTaxRate(), codeOf(shipment)))
+                        .toList());
+        fees.addAll(undeliveredRedeliveryFees(order, rates));
+        return fees;
+    }
+
+    private static String codeOf(OrderShipment shipment) {
+        return shipment == null || shipment.carriage() == null ? null : shipment.carriage().shipmentCode();
     }
 
     /**
@@ -287,8 +298,9 @@ class DeliveredShipmentsService implements DeliveredShipments {
     /**
      * WF-05 redelivery spec PR 2 (21 BR-16, owner 2026-12-01): the redelivery fees charged - their fee item opened at the
      * handover, the trip made - whose redelivery shipment never arrived: it came back (RETURNED) or its units were
-     * closed as lost. No delivery's invoice will carry them, and a charged carriage needs a VAT invoice, so they go on
-     * the invoice of the order's fee rest - at the day's STANDARD rate beside the rate fixed on the case.
+     * closed as lost. Their own trip's invoice will never be drawn, and a charged carriage needs a VAT invoice: the
+     * order's next goods invoice carries them, or, when no delivery follows, the invoice of its fee rest - at the day's
+     * STANDARD rate beside the rate fixed on the case.
      */
     private List<DeliveredShipment.RedeliveryFee> undeliveredRedeliveryFees(Order order,
                                                                            Map<String, BigDecimal> rates) {
@@ -303,7 +315,7 @@ class DeliveredShipmentsService implements DeliveredShipments {
                 })
                 .map(c -> new DeliveredShipment.RedeliveryFee(c.id(), c.redelivery().feeNet(),
                         rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, c.redelivery().feeTaxRate()),
-                        c.redelivery().feeTaxRate()))
+                        c.redelivery().feeTaxRate(), codeOf(shipments.get(c.redeliveryShipmentId()))))
                 .toList();
     }
 

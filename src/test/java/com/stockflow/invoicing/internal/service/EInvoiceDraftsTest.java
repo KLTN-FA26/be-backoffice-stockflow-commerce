@@ -1462,7 +1462,8 @@ class EInvoiceDraftsTest {
 
     private static DeliveredShipment.RedeliveryFee redelivery(UUID caseId, String amount, BigDecimal rate,
                                                               BigDecimal fixed) {
-        return new DeliveredShipment.RedeliveryFee(caseId, new BigDecimal(amount), rate, fixed);
+        return new DeliveredShipment.RedeliveryFee(caseId, new BigDecimal(amount), rate, fixed,
+                "SO-20261101-0007-S1");
     }
 
     /** {@link #shipment} carrying again the goods of the cases whose fees these are. */
@@ -1550,11 +1551,27 @@ class EInvoiceDraftsTest {
             assertThat(line.deliveryFailureCaseId()).isEqualTo(caseId);
             assertThat(line.amount()).isEqualByComparingTo("500000");
             assertThat(line.taxAmount()).isEqualByComparingTo("50000");
-            assertThat(line.itemName()).isEqualTo("Phí vận chuyển giao lại hàng");
+            assertThat(line.itemName()).as("it names its trip").isEqualTo("Phí vận chuyển giao lại hàng (lô SO-20261101-0007-S1)");
         });
         EInvoiceDrafts.DrawnUp again = drafts.drawUpShippingFeeRest(ORDER, closedAt).orElseThrow();
         assertThat(again.created()).as("measured without itself, it carries just that").isFalse();
         assertThat(again.invoice().id()).isEqualTo(rest.invoice().id());
+    }
+
+    @Test
+    @DisplayName("Owner 2026-12-01: the fee of a redelivery that never arrived rides on the next goods invoice drawn - "
+            + "another shipment's - naming its own trip; then neither a later invoice nor the rest carries it again")
+    void aRedeliveryThatNeverArrivedRidesOnTheNextInvoice() {
+        UUID caseId = UUID.randomUUID();
+        DeliveredShipment.RedeliveryFee orphan = new DeliveredShipment.RedeliveryFee(caseId, new BigDecimal("400000"),
+                TEN, TEN, "SO-20261101-0007-S2");
+        EInvoice.Snapshot next = drawUp(redelivered(UUID.randomUUID(), orphan));
+        assertThat(redeliveryLines(next)).singleElement().satisfies(line -> {
+            assertThat(line.deliveryFailureCaseId()).isEqualTo(caseId);
+            assertThat(line.itemName()).isEqualTo("Phí vận chuyển giao lại hàng (lô SO-20261101-0007-S2)");
+        });
+        assertThat(redeliveryLines(drawUp(redelivered(UUID.randomUUID(), orphan)))).isEmpty();
+        assertThat(EInvoiceDrafts.feeRestOf(invoices, restWithRedeliveries(0, orphan)).redeliveries()).isEmpty();
     }
 
     @Test

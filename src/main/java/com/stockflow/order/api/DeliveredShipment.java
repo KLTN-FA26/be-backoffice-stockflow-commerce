@@ -61,14 +61,25 @@ public record DeliveredShipment(UUID orderId, String orderNumber, UUID customerI
     /**
      * The redelivery fee of one delivery failure case (WF-05 redelivery spec PR 2; 21 BR-16): the price of the trip that
      * carried its goods again, a charge for carriage of the STANDARD class, invoiced on a line of its own at the rate
-     * fixed at Sales' decision - the VAT its fee item collected - on the original of the shipment that made the trip.
+     * fixed at Sales' decision - the VAT its fee item collected - on the original of the shipment that made the trip,
+     * or, when that trip never arrived (it came back again, or was lost), on the order's next goods invoice drawn after
+     * it (owner 2026-12-01, like an address-change surcharge's "first invoice after the change") - and on the fee-rest
+     * invoice only when no delivery follows. Once, by case.
      *
      * @param caseId          the case: what makes the line once (never its amount: two cases may cost the same)
      * @param amount          the fee before VAT, whole VND, &gt; 0
      * @param taxRate         the STANDARD rate of the delivery day
      * @param contractTaxRate the rate fixed on the case: a different {@code taxRate} is flagged, never recomputed (D34)
+     * @param tripCode        the carrier's code of the shipment that made the trip, which the line names; null when it
+     *                        has none
      */
-    public record RedeliveryFee(UUID caseId, BigDecimal amount, BigDecimal taxRate, BigDecimal contractTaxRate) {
+    public record RedeliveryFee(UUID caseId, BigDecimal amount, BigDecimal taxRate, BigDecimal contractTaxRate,
+                                String tripCode) {
+
+        /** Without the trip's code. */
+        public RedeliveryFee(UUID caseId, BigDecimal amount, BigDecimal taxRate, BigDecimal contractTaxRate) {
+            this(caseId, amount, taxRate, contractTaxRate, null);
+        }
     }
 
     /** Without address-change surcharges. */

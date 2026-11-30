@@ -469,7 +469,7 @@ public class EInvoiceDrafts {
         }
         for (DeliveredShipment.RedeliveryFee fee : rest.redeliveries()) {
             // 21 BR-16 (owner 2026-12-01): a trip charged that never arrived - at the rate fixed on its case.
-            lines.add(redeliveryLine(fee, null, lines.size() + 1, t));
+            lines.add(redeliveryLine(fee, lines.size() + 1, t));
             differs |= differs(fee.taxRate(), fee.contractTaxRate());
         }
         Instant completedAt = closedAt != null ? closedAt : clock.instant();
@@ -1621,11 +1621,11 @@ public class EInvoiceDrafts {
      * line's VAT is exactly what the case's fee item collected, as {@link #addressChangeLine} does for a surcharge; a
      * STANDARD rate of the invoice's day other than that one is flagged, never recomputed (D34).
      */
-    private static EInvoiceLine redeliveryLine(DeliveredShipment.RedeliveryFee fee, String shipmentCode, int lineNo,
-                                               ResourceBundle t) {
+    private static EInvoiceLine redeliveryLine(DeliveredShipment.RedeliveryFee fee, int lineNo, ResourceBundle t) {
         BigDecimal rate = fee.contractTaxRate() != null ? fee.contractTaxRate() : fee.taxRate();
-        String name = shipmentCode == null ? t.getString("einvoice.line.redeliveryFee.plain")
-                : t.getString("einvoice.line.redeliveryFee").formatted(shipmentCode);
+        // It names the trip it is the price of, which is not always the shipment this invoice is for.
+        String name = fee.tripCode() == null ? t.getString("einvoice.line.redeliveryFee.plain")
+                : t.getString("einvoice.line.redeliveryFee").formatted(fee.tripCode());
         return EInvoiceLine.redeliveryFee(Identifiers.newId(), lineNo, fee.caseId(), name,
                 t.getString("einvoice.unit.fee"), fee.amount(), rate);
     }
@@ -1861,10 +1861,11 @@ public class EInvoiceDrafts {
             differs |= addressChangeRateDiffers(change);
         }
         // WF-05 redelivery spec PR 2 (21 BR-16): the redelivery fee of each case this shipment carried again, on this
-        // shipment's own original - not the next batch's riding on the same vehicle - once in force, by its case.
+        // shipment's own original - not the next batch's riding on the same vehicle - and (owner 2026-12-01) of a
+        // redelivery that never arrived, on the next goods invoice drawn after it; once in force, by its case.
         for (DeliveredShipment.RedeliveryFee fee : FeeAllocation.redeliveriesToCarry(delivered.redeliveryFees(),
                 DeliveredShipment.RedeliveryFee::caseId, invoiced)) {
-            lines.add(redeliveryLine(fee, delivered.shipmentCode(), lines.size() + 1, t));
+            lines.add(redeliveryLine(fee, lines.size() + 1, t));
             differs |= differs(fee.taxRate(), fee.contractTaxRate());
         }
         return new Lines(lines, differs, notOnContract, classUnknown);

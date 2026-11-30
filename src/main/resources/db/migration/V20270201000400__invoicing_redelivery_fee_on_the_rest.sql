@@ -1,14 +1,17 @@
 -- =============================================================================
--- WF-05 redelivery spec PR 2, owner decision 2026-12-01 (21 BR-16 to be updated): a redelivery whose trip was made -
+-- WF-05 redelivery spec PR 2, owner decisions 2026-12-01 (21 BR-16 to be updated): a redelivery whose trip was made -
 -- its fee item opened at the handover - but which never arrived (it came back again, or was lost) leaves a charged
--- carriage no delivery's invoice will carry. A charged carriage needs a VAT invoice, so the fee rides on the invoice
--- of the rest of the order's fees (EInvoiceDrafts.drawUpShippingFeeRest), still exactly once, still keyed by its case.
+-- carriage its own trip's invoice will never carry. A charged carriage needs a VAT invoice, so the fee rides on the
+-- order's next goods invoice drawn after it (as an address-change surcharge rides on the first invoice after the
+-- change), or, when no delivery follows, on the invoice of the rest of the order's fees
+-- (EInvoiceDrafts.drawUpShippingFeeRest) - still exactly once, still keyed by its case.
 --
 --   1. invoicing.einvoice_line_guard() from V20270131000320 (its latest body): an original naming no shipment may carry
 --      REDELIVERY_FEE too; goods still never.
 --   2. invoicing.einvoice_redelivery_fee_once() from V20270201000300: besides the original of the case's redelivery
---      shipment, an original naming no shipment may carry the case's fee - only once that shipment is not DELIVERED
---      (came back, or its units closed as lost). Still once in force, by case, under the order's invoicing lock.
+--      shipment, any other original of the order - another delivery's, or the fee rest's - may carry the case's fee
+--      once that trip ended undelivered (RETURNED, or its units closed as lost). Still once in force, by case, under
+--      the order's invoicing lock.
 --
 -- No row is touched.
 -- =============================================================================
@@ -78,7 +81,8 @@ $$
 DECLARE
     invoice    invoicing.einvoice%ROWTYPE;
     failure    RECORD;
-    trip       TEXT;
+    trip_status TEXT;
+    trip_closed TIMESTAMPTZ;
     carried    BIGINT;
 BEGIN
     IF NEW.fee_kind IS DISTINCT FROM 'REDELIVERY_FEE' THEN
@@ -93,15 +97,18 @@ BEGIN
     SELECT c.order_id, c.failed_trip_fee, c.redelivery_fee_net, c.redelivery_shipment_id INTO failure
       FROM ordering.delivery_failure_case c WHERE c.id = NEW.delivery_failure_case_id;
     IF FOUND THEN
-        SELECT s.status INTO trip FROM ordering.order_shipment s WHERE s.id = failure.redelivery_shipment_id;
+        SELECT s.status, s.units_closed_at INTO trip_status, trip_closed FROM ordering.order_shipment s
+         WHERE s.id = failure.redelivery_shipment_id;
     END IF;
     IF NOT FOUND OR failure.order_id <> invoice.order_id OR failure.failed_trip_fee IS NULL
         OR failure.redelivery_fee_net IS NULL OR failure.redelivery_fee_net <> NEW.amount
         OR NOT (invoice.shipment_id IS NOT DISTINCT FROM failure.redelivery_shipment_id
-                OR (invoice.shipment_id IS NULL AND trip IS DISTINCT FROM 'DELIVERED')) THEN
+                OR (trip_status IS DISTINCT FROM 'DELIVERED'
+                    AND (trip_status = 'RETURNED' OR trip_closed IS NOT NULL))) THEN
         RAISE EXCEPTION 'e-invoice % of order %: a redelivery fee line is the fee of a case of its order, charged at its '
                         'handover, at the fee before VAT, on the original of the shipment that carried the goods again '
-                        '- or, that shipment never delivered, on the order''s fee rest', invoice.id, invoice.order_number
+                        '- or, that trip having ended undelivered, on another original of its order', invoice.id,
+            invoice.order_number
             USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_einvoice_redelivery_fee_once';
     END IF;
     SELECT count(*) INTO carried
@@ -122,5 +129,6 @@ $$;
 COMMENT ON FUNCTION invoicing.einvoice_redelivery_fee_once() IS
     'WF-05 redelivery spec PR 2 (21 BR-16; owner 2026-12-01): a REDELIVERY_FEE line on an original only for a case of '
     'its order charged at the redelivery handover, at its fee before VAT, on the original of the redelivery shipment - '
-    'or, that shipment never delivered, on the order''s fee rest - and only while no invoice of the order in force '
+    'or, that trip ended undelivered, on the order''s next original (a delivery''s, or the fee rest''s) - and only while '
+    'no invoice of the order in force '
     'carries a line of that case: each redelivery fee invoiced once, keyed by its case.';
