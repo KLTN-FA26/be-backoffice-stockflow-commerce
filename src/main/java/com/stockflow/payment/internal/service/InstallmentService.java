@@ -513,6 +513,22 @@ public class InstallmentService {
                                                   InstallmentMilestone milestone, LocalDate dueBefore, Boolean reached,
                                                   Boolean overdue, Boolean owing, BigDecimal outstanding,
                                                   java.util.Set<UUID> responsibleTo, int page, int size, String sort) {
+        return installments(customerId, customerIds, term, orderId, status, milestone, dueBefore, reached, overdue,
+                owing, outstanding, responsibleTo, null, page, size, sort);
+    }
+
+    /**
+     * The same, leaving out the installments tied to the delivery batches {@code notOfBatches} (null: none left out):
+     * the accountant's "delivered, not collected" without the batches closed with nothing delivered (BE-2 review,
+     * business m3).
+     */
+    @Transactional(readOnly = true)
+    public PageResponse<Installment> installments(UUID customerId, java.util.Collection<UUID> customerIds,
+                                                  String term, UUID orderId, InstallmentStatus status,
+                                                  InstallmentMilestone milestone, LocalDate dueBefore, Boolean reached,
+                                                  Boolean overdue, Boolean owing, BigDecimal outstanding,
+                                                  java.util.Set<UUID> responsibleTo, java.util.Set<UUID> notOfBatches,
+                                                  int page, int size, String sort) {
         if (status == InstallmentStatus.OVERDUE) {
             throw new BusinessException(ErrorCode.INSTALLMENT_OVERDUE_IS_A_FLAG,
                     "OVERDUE is not an installment status any more; filter with overdue=true")
@@ -524,7 +540,13 @@ public class InstallmentService {
         }
         return Pages.toResponse(search.installments(new InstallmentSearch.InstallmentFilter(customerId, orderId, status,
                 milestone, dueBefore, reached, overdue, overdue == null ? null : today(), null, customerIds, owing,
-                null, term, outstanding, responsibleTo), pageable));
+                null, term, outstanding, responsibleTo, notOfBatches), pageable));
+    }
+
+    /** The delivery batches still-owing AFTER_DELIVERY installments are tied to ({@code owing=true}'s reading). */
+    @Transactional(readOnly = true)
+    public java.util.Set<UUID> batchesOwingAfterDelivery() {
+        return search.batchesOwingAfterDelivery();
     }
 
     /**

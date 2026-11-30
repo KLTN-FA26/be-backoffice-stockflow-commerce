@@ -68,7 +68,12 @@ public record InstallmentResponse(UUID installmentId, UUID contractId,
                                   @Schema(description = "When the batch it is tied to was delivered in full (its last "
                                           + "unit delivered, or closed after a delivery); null while it is not, and "
                                           + "when it is tied to none")
-                                  Instant deliveryBatchDeliveredAt) {
+                                  Instant deliveryBatchDeliveredAt,
+                                  @Schema(description = "Whether the batch it is tied to was closed (its order cancelled, "
+                                          + "its rest closed, or completed) before it was delivered in full: with "
+                                          + "deliveryBatchDeliveredAt null, nothing of it was ever delivered - read "
+                                          + "\"Đợt giao N: đã đóng\", not \"chưa giao\"; null when tied to none")
+                                  Boolean deliveryBatchClosed) {
 
     /** Without the delivery batch's id and delivery: a reader that does not show them. */
     public InstallmentResponse(UUID installmentId, UUID contractId, String contractNumber, UUID orderId,
@@ -81,7 +86,7 @@ public record InstallmentResponse(UUID installmentId, UUID contractId,
         this(installmentId, contractId, contractNumber, orderId, orderNumber, customerId, customerName, customerCode,
                 seq, name, milestone, deliveryBatchSeq, amount, paidAmount, reducedAmount, outstanding, currency,
                 dueDays, reachedAt, dueDate, status, overdue, paidAt, cancelledAt, transferReference, receipts,
-                daysOverdue, null, null);
+                daysOverdue, null, null, null);
     }
 
     /** A receipt with a line paying it. */

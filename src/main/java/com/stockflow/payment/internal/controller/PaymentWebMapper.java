@@ -21,14 +21,16 @@ final class PaymentWebMapper {
     }
 
     /**
-     * @param deliveredAt when the batches of the answer were delivered in full, by batch id (HOP-DONG-API-2 §C6 BS3),
-     *                    read once for the answer ({@code BatchDeliveries}); a batch not a key is not delivered yet
+     * @param batches when the batches of the answer were delivered in full and whether they were closed, by batch id
+     *                (HOP-DONG-API-2 §C6 BS3), read once for the answer ({@code BatchDeliveries}); a batch not a key is
+     *                neither delivered nor closed yet
      */
     static com.stockflow.payment.internal.controller.dto.InstallmentResponse toResponse(
             com.stockflow.payment.internal.domain.Installment i,
             List<com.stockflow.payment.internal.domain.InstallmentBook.ReceiptOfInstallment> receipts,
             java.time.LocalDate today, java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels,
-            java.util.Map<java.util.UUID, java.time.Instant> deliveredAt) {
+            java.util.Map<java.util.UUID, com.stockflow.payment.api.BatchDeliveries.BatchDelivery> batches) {
+        var batch = i.deliveryBatchId() == null ? null : batches.get(i.deliveryBatchId());
         var label = labelOf(labels, i.customerId());
         return new com.stockflow.payment.internal.controller.dto.InstallmentResponse(i.id(), i.contractId(),
                 i.contractNumber(), i.orderId(), i.orderNumber(), i.customerId(),
@@ -41,7 +43,8 @@ final class PaymentWebMapper {
                         .map(r -> new com.stockflow.payment.internal.controller.dto.InstallmentResponse.Receipt(
                                 r.receiptId(), r.reference(), r.receivedOn(), r.amount(), r.status().name(),
                                 r.recordedAt())).toList(), i.daysOverdue(today), i.deliveryBatchId(),
-                i.deliveryBatchId() == null ? null : deliveredAt.get(i.deliveryBatchId()));
+                batch == null ? null : batch.deliveredAt(),
+                i.deliveryBatchId() == null ? null : batch != null && batch.closed());
     }
 
     static com.stockflow.payment.internal.controller.dto.OrderInstallmentsResponse toResponse(
@@ -50,11 +53,11 @@ final class PaymentWebMapper {
         return toResponse(o, today, labels, java.util.Map.of());
     }
 
-    /** As above, with when each tied batch was delivered in full ({@code deliveredAt}, by batch id). */
+    /** As above, with when each tied batch was delivered in full and whether it was closed, by batch id. */
     static com.stockflow.payment.internal.controller.dto.OrderInstallmentsResponse toResponse(
             com.stockflow.payment.internal.service.InstallmentService.OrderInstallments o,
             java.time.LocalDate today, java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels,
-            java.util.Map<java.util.UUID, java.time.Instant> deliveredAt) {
+            java.util.Map<java.util.UUID, com.stockflow.payment.api.BatchDeliveries.BatchDelivery> deliveredAt) {
         var standing = o.standing();
         var first = o.installments().getFirst();
         return new com.stockflow.payment.internal.controller.dto.OrderInstallmentsResponse(standing.orderId(),

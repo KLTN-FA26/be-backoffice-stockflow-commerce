@@ -51,14 +51,19 @@ public interface InstallmentSearch {
      * Never empty - a caller who answers for no customer is answered without a read, and an empty set is refused here.
      * Unlike {@code customerIds} it is never widened by the number search - it narrows the list the
      * other filters make.</p>
+     *
+     * <p>{@code notOfBatches} leaves out the installments tied to those delivery batches (null or empty: none left
+     * out) - the batches closed with nothing delivered, when the list is "delivered, not collected" (BE-2 review,
+     * business m3). An installment tied to no batch is never left out.</p>
      */
     record InstallmentFilter(UUID customerId, UUID orderId, InstallmentStatus status, InstallmentMilestone milestone,
                              LocalDate dueBefore, Boolean reached, Boolean overdue, LocalDate overdueOn,
                              LocalDate dueFrom, java.util.Collection<UUID> customerIds, Boolean owing,
                              Boolean unannounced, String search, BigDecimal outstanding,
-                             java.util.Collection<UUID> responsibleTo) {
+                             java.util.Collection<UUID> responsibleTo, java.util.Collection<UUID> notOfBatches) {
 
         public InstallmentFilter {
+            notOfBatches = notOfBatches == null || notOfBatches.isEmpty() ? null : java.util.List.copyOf(notOfBatches);
             overdueOn = overdue == null ? null : java.util.Objects.requireNonNull(overdueOn, "overdueOn");
             customerIds = customerIds == null ? null : java.util.List.copyOf(customerIds);
             search = search == null || search.isBlank() ? null : search.strip();
@@ -67,6 +72,16 @@ public interface InstallmentSearch {
                         "No customer to list: a caller who answers for none is answered without a read");
             }
             responsibleTo = responsibleTo == null ? null : java.util.List.copyOf(responsibleTo);
+        }
+
+        /** Leaving out no delivery batch. */
+        public InstallmentFilter(UUID customerId, UUID orderId, InstallmentStatus status,
+                                 InstallmentMilestone milestone, LocalDate dueBefore, Boolean reached,
+                                 Boolean overdue, LocalDate overdueOn, LocalDate dueFrom,
+                                 java.util.Collection<UUID> customerIds, Boolean owing, Boolean unannounced,
+                                 String search, BigDecimal outstanding, java.util.Collection<UUID> responsibleTo) {
+            this(customerId, orderId, status, milestone, dueBefore, reached, overdue, overdueOn, dueFrom, customerIds,
+                    owing, unannounced, search, outstanding, responsibleTo, null);
         }
 
         /** Without the caller's own customers. */
@@ -114,6 +129,12 @@ public interface InstallmentSearch {
     }
 
     Page<Installment> installments(InstallmentFilter filter, Pageable pageable);
+
+    /**
+     * The delivery batches AFTER_DELIVERY installments still owing are tied to ({@code owing=true}'s reading): those
+     * whose state the order module is asked about when the list is "delivered, not collected".
+     */
+    java.util.Set<UUID> batchesOwingAfterDelivery();
 
     /**
      * Every filter null means "any"; {@code reference} matches the statement reference as BR-03 compares it - case and

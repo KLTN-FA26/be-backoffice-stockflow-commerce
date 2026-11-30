@@ -311,6 +311,38 @@ class DeliveryBatchReleaseIntegrationTest {
         return ((BusinessException) thrown).errorCode();
     }
 
+    @Test
+    @org.junit.jupiter.api.DisplayName("BS3, BE-2 review m3: the batches of an order closed before they were delivered "
+            + "are CLOSED with no delivery - what payment's installment lists read as \"đã đóng\", not \"chưa giao\"; an "
+            + "open order's batches are neither")
+    void batchesOfAnOrderClosedBeforeDeliveryReadClosed() {
+        ConfirmedOrders orders = new ConfirmedOrders(context);
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        CustomerSkuRows.Issued sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 2);
+        UUID orderId = orders.signedInBatches(customer, 2, ConfirmedOrders.Line.cartons(sku, 4, 6_000)).orderId();
+        List<UUID> batchIds = schedule(orderId).batches().stream().map(DeliveryBatchService.BatchView::batchId).toList();
+        com.stockflow.payment.api.BatchDeliveries deliveries = context.getBean(
+                com.stockflow.payment.api.BatchDeliveries.class);
+        assertThat(batchIds).hasSize(2);
+        assertThat(deliveries.of(batchIds)).as("open: neither delivered nor closed").isEmpty();
+
+        // The order's rest closed with nothing delivered, as the closure leaves the order row - written by hand: the
+        // closure's money is another test's.
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("UPDATE ordering.customer_order SET status = 'CLOSED', closed_at = NOW() WHERE id = ?",
+                    orderId);
+        });
+
+        assertThat(schedule(orderId).batches()).extracting(DeliveryBatchService.BatchView::state)
+                .containsOnly(DeliveryBatchService.BatchState.CLOSED);
+        assertThat(deliveries.of(batchIds)).containsOnlyKeys(batchIds).allSatisfy((batch, state) -> {
+            assertThat(state.closed()).isTrue();
+            assertThat(state.deliveredAt()).isNull();
+        });
+        assertThat(deliveries.deliveredAt(batchIds)).as("nothing delivered").isEmpty();
+    }
+
     private DeliveryBatchService.Schedule schedule(UUID orderId) {
         return as(() -> batches.schedule(orderId));
     }

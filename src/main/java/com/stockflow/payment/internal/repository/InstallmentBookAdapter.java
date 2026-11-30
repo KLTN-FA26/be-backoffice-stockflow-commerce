@@ -277,8 +277,21 @@ class InstallmentBookAdapter implements InstallmentBook, InstallmentSearch {
                 .and(Boolean.TRUE.equals(filter.owing()) ? owing() : null)
                 .and(Boolean.TRUE.equals(filter.unannounced()) ? (root, query, cb) -> cb.or(
                         cb.isNull(root.get("overdueAnnouncedFor")),
-                        cb.notEqual(root.get("overdueAnnouncedFor"), root.get("dueDate"))) : null);
+                        cb.notEqual(root.get("overdueAnnouncedFor"), root.get("dueDate"))) : null)
+                .and(filter.notOfBatches() == null ? null : (root, query, cb) -> cb.or(
+                        cb.isNull(root.get("deliveryBatchId")),
+                        cb.not(root.get("deliveryBatchId").in(filter.notOfBatches()))));
         return installments.findAll(spec, pageable).map(InstallmentBookAdapter::toDomain);
+    }
+
+    @Override
+    public java.util.Set<UUID> batchesOwingAfterDelivery() {
+        return java.util.Set.copyOf(entityManager.createQuery("select distinct i.deliveryBatchId "
+                        + "from InstallmentJpaEntity i where i.milestone = :milestone and i.deliveryBatchId is not null "
+                        + "and i.reachedAt is not null and i.status in :owing", UUID.class)
+                .setParameter("milestone", com.stockflow.payment.internal.domain.InstallmentMilestone.AFTER_DELIVERY)
+                .setParameter("owing", List.of(InstallmentStatus.DUE, InstallmentStatus.PARTIALLY_PAID))
+                .getResultList());
     }
 
     /**

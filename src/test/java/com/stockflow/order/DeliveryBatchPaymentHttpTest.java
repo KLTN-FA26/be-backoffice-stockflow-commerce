@@ -153,6 +153,19 @@ class DeliveryBatchPaymentHttpTest {
                 });
         assertThat(first.get("lines").get(0).has("heldCartons")).as("staff still read the cartons held").isTrue();
 
+        // BE-2 review S2-4: a reader of the schedule who may not read installments (the production coordinator holds
+        // sales-order-delivery-batches:READ, not payment-installments:READ) sees what the handover checks, not the
+        // installments behind it - their ids, amounts and due days. Not a refusal.
+        UUID coordinator = tx.execute(s -> ReferenceRows.user(entityManager));
+        JsonNode theirSchedule = read(mvc, Role.PRODUCTION_COORDINATOR, coordinator, staffSchedule);
+        assertThat(theirSchedule.get("batches")).hasSize(2).allSatisfy(batch -> {
+            assertThat(batch.get("payment").get("dueBeforeHandover").decimalValue())
+                    .isEqualByComparingTo(payments.dueBeforeHandover(orderId,
+                            UUID.fromString(batch.get("batchId").asText())));
+            assertThat(batch.get("payment").get("blocksHandover").asBoolean()).isTrue();
+            assertThat(batch.get("payment").has("installments")).as("no installment figures").isFalse();
+        });
+
         // BS2: the customer's schedule - no cartons held, no payment.
         String customerBody = mvc.asCustomer(customerUser, get("/api/v1/orders/me/" + orderId + "/delivery-batches"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();

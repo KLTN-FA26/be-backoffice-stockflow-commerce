@@ -68,20 +68,55 @@ class InstallmentBatchDeliveriesTest {
                 of(4, InstallmentMilestone.ON_SIGNING, null));
         when(installments.today()).thenReturn(LocalDate.of(2026, 12, 3));
         when(installments.installments(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), anyInt(), any())).thenReturn(PageResponse.of(page, 0, 20, 4));
+                any(), any(), anyInt(), anyInt(), any())).thenReturn(PageResponse.of(page, 0, 20, 4));
         when(customers.labels(any())).thenReturn(Map.of());
-        when(deliveries.deliveredAt(any())).thenReturn(Map.of(BATCH_1, DELIVERED));
+        when(deliveries.of(any())).thenReturn(Map.of(BATCH_1, new BatchDeliveries.BatchDelivery(DELIVERED, false),
+                BATCH_2, new BatchDeliveries.BatchDelivery(null, true)));
 
         List<InstallmentResponse> rows = controller.list(null, null, null, null, InstallmentMilestone.AFTER_DELIVERY,
                 null, null, null, null, null, false, 0, 20, null, accountant).data().items();
 
         ArgumentCaptor<Collection<UUID>> asked = ArgumentCaptor.forClass(Collection.class);
-        verify(deliveries, times(1)).deliveredAt(asked.capture());
+        verify(deliveries, times(1)).of(asked.capture());
         assertThat(asked.getValue()).containsExactlyInAnyOrder(BATCH_1, BATCH_2);
         assertThat(rows).extracting(InstallmentResponse::deliveryBatchId)
                 .containsExactly(BATCH_1, BATCH_2, BATCH_1, null);
         assertThat(rows).extracting(InstallmentResponse::deliveryBatchDeliveredAt)
                 .containsExactly(DELIVERED, null, DELIVERED, null);
+        assertThat(rows).extracting(InstallmentResponse::deliveryBatchClosed).as("batch 2 closed, never delivered: "
+                + "\"đã đóng\", not \"chưa giao\"").containsExactly(false, true, false, null);
+    }
+
+    @Test
+    @DisplayName("BE-2 review m3: \"delivered, not collected\" (AFTER_DELIVERY and owing) leaves out the installments "
+            + "of a batch closed with nothing delivered - and only those; other lists leave out nothing")
+    @SuppressWarnings("unchecked")
+    void deliveredNotCollectedLeavesOutClosedUndeliveredBatches() {
+        UUID closedAfterDelivery = UUID.randomUUID();
+        UUID open = UUID.randomUUID();
+        when(installments.today()).thenReturn(LocalDate.of(2026, 12, 3));
+        when(installments.batchesOwingAfterDelivery()).thenReturn(Set.of(BATCH_1, BATCH_2, closedAfterDelivery,
+                open));
+        when(installments.installments(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), anyInt(), anyInt(), any())).thenReturn(PageResponse.of(List.of(), 0, 20, 0));
+        when(deliveries.of(any())).thenReturn(Map.of(BATCH_1, new BatchDeliveries.BatchDelivery(DELIVERED, false),
+                BATCH_2, new BatchDeliveries.BatchDelivery(null, true),
+                closedAfterDelivery, new BatchDeliveries.BatchDelivery(DELIVERED, true)));
+
+        controller.list(null, null, null, null, InstallmentMilestone.AFTER_DELIVERY, null, null, null, true, null,
+                false, 0, 20, null, accountant);
+
+        ArgumentCaptor<Set<UUID>> left = ArgumentCaptor.forClass(Set.class);
+        verify(installments).installments(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), left.capture(), anyInt(), anyInt(), any());
+        assertThat(left.getValue()).as("closed and never delivered").containsExactly(BATCH_2);
+
+        org.mockito.Mockito.clearInvocations(installments, deliveries);
+        controller.list(null, null, null, null, InstallmentMilestone.AFTER_DELIVERY, null, null, null, null, null,
+                false, 0, 20, null, accountant);
+        verify(installments).installments(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), isNull(), anyInt(), anyInt(), any());
+        verify(installments, never()).batchesOwingAfterDelivery();
     }
 
     @Test
@@ -89,12 +124,12 @@ class InstallmentBatchDeliveriesTest {
     void noBatchNoCall() {
         when(installments.today()).thenReturn(LocalDate.of(2026, 12, 3));
         when(installments.installments(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                isNull(), anyInt(), anyInt(), any())).thenReturn(PageResponse.of(
+                isNull(), isNull(), anyInt(), anyInt(), any())).thenReturn(PageResponse.of(
                 List.of(of(1, InstallmentMilestone.ON_SIGNING, null)), 0, 20, 1));
         when(customers.labels(any())).thenReturn(Map.of());
 
         controller.list(null, null, null, null, null, null, null, null, null, null, false, 0, 20, null, accountant);
 
-        verify(deliveries, never()).deliveredAt(any());
+        verify(deliveries, never()).of(any());
     }
 }

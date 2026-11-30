@@ -62,8 +62,9 @@ class DeliveryBatchController {
     @Operation(summary = "The order's delivery schedule in force: each batch's window (the contract's and the one in "
             + "force), state (AWAITING_STOCK, READY, IN_DELIVERY, DELIVERED, CLOSED), late flag, cartons held, release "
             + "and window changes; when it was delivered in full (deliveredAt) and what still holds its handover back "
-            + "(payment: dueBeforeHandover - what the handover itself checks - and the installments behind it; null "
-            + "for an order not paid by contract)")
+            + "(payment: dueBeforeHandover - what the handover itself checks - and the installments behind it, those "
+            + "only for a caller holding payment-installments:READ, null otherwise; payment null for an order not paid "
+            + "by contract)")
     @RequiresPermission(resource = OrderResources.DELIVERY_BATCHES, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<DeliveryBatchService.Schedule> schedule(@PathVariable UUID orderId,
                                                                @AuthenticatedUser CurrentUser user) {
@@ -73,7 +74,8 @@ class DeliveryBatchController {
         if (!warehouseVisibility.visible(orderId, user)) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "No order " + orderId);
         }
-        return ApiResponse.ok(batches.schedule(orderId));
+        // The blocking installments' figures only for who may read installments (BE-2 review S2-4), as the order list.
+        return ApiResponse.ok(batches.schedule(orderId, user.can(OrderController.PAYMENT_INSTALLMENTS, Action.READ)));
     }
 
     @GetMapping("/me/{orderId}/delivery-batches")

@@ -81,8 +81,10 @@ class InstallmentController {
             + "whether they are overdue (the aged-receivables reading: overdue is a flag worked out from the due day, "
             + "not a status: status=OVERDUE is refused with 400 INSTALLMENT_OVERDUE_IS_A_FLAG) and whether they are "
             + "owing: owing=true keeps what is due and still owed - the milestone came and it is DUE or PARTIALLY_PAID, "
-            + "fee items and overdue ones included; owing=false or absent filters nothing; responsibleToMe=true keeps "
-            + "the customers the caller owns or covers today (none for a caller who owns or covers none)")
+            + "fee items and overdue ones included; owing=false or absent filters nothing; with milestone=AFTER_DELIVERY "
+            + "too (delivered, not collected) those tied to a batch closed with nothing delivered are left out; "
+            + "responsibleToMe=true keeps the customers the caller owns or covers today (none for a caller who owns or "
+            + "covers none)")
     @RequiresPermission(resource = PaymentResources.INSTALLMENTS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<InstallmentResponse>> list(
             @RequestParam(required = false) UUID customerId,
@@ -112,7 +114,8 @@ class InstallmentController {
         // Role screens Q-9, QUYET-DINH B4: "mine" is whom the caller answers for today, worked out per request.
         var found = installments.installments(customerId, CustomerSearchTerms.idsMatching(customerSearch, search),
                 search, orderId, status, milestone, dueBefore, reached, overdue, owing, outstanding,
-                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null, page,
+                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null,
+                deliveredNotCollected(milestone, owing) ? closedUndelivered() : null, page,
                 size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
         // One query for the names of the whole page - not one per row.
         var labels = customers.labels(found.items().stream().map(i -> i.customerId()).toList());
@@ -204,13 +207,38 @@ class InstallmentController {
     }
 
     /**
-     * When the batches {@code shown} are tied to were delivered in full (HOP-DONG-API-2 §C6 BS3): one call for the whole
-     * answer, never one per row; none when no installment of it is tied to a batch.
+     * When the batches {@code shown} are tied to were delivered in full, and whether they were closed (HOP-DONG-API-2
+     * §C6 BS3): one call for the whole answer, never one per row; none when no installment of it is tied to a batch.
      */
-    private java.util.Map<UUID, java.time.Instant> deliveredOf(java.util.Collection<Installment> shown) {
+    private java.util.Map<UUID, BatchDeliveries.BatchDelivery> deliveredOf(java.util.Collection<Installment> shown) {
         java.util.Set<UUID> batches = shown.stream().map(Installment::deliveryBatchId)
                 .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
-        return batches.isEmpty() ? java.util.Map.of() : batchDeliveries.deliveredAt(batches);
+        return batches.isEmpty() ? java.util.Map.of() : batchDeliveries.of(batches);
+    }
+
+    /** The accountant's "delivered, not collected" (HOP-DONG-API-2 §C6): {@code milestone=AFTER_DELIVERY&owing=true}. */
+    private static boolean deliveredNotCollected(InstallmentMilestone milestone, Boolean owing) {
+        return milestone == InstallmentMilestone.AFTER_DELIVERY && Boolean.TRUE.equals(owing);
+    }
+
+    /**
+     * Of the batches still-owing AFTER_DELIVERY installments are tied to, those closed with nothing delivered (BE-2
+     * review, business m3): such an installment falls due with the order's closure, not with a delivery, so it is not
+     * "delivered, not collected" - it still shows in every other owing list. One read here, one call to the order
+     * module.
+     */
+    private java.util.Set<UUID> closedUndelivered() {
+        java.util.Set<UUID> owing = installments.batchesOwingAfterDelivery();
+        if (owing.isEmpty()) {
+            return java.util.Set.of();
+        }
+        java.util.Set<UUID> closed = new java.util.HashSet<>();
+        batchDeliveries.of(owing).forEach((batch, state) -> {
+            if (state.closed() && state.deliveredAt() == null) {
+                closed.add(batch);
+            }
+        });
+        return closed;
     }
 
     private UUID customerOf(CurrentUser user) {

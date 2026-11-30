@@ -7,7 +7,6 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.Instant;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -18,8 +17,9 @@ import java.util.UUID;
 
 /**
  * The order module's answer to payment about when delivery batches were delivered in full (HOP-DONG-API-2 §C6 BS3),
- * for a page of installments: the batches' orders found in one statement, then every order worked out at once by the
- * rule installments after delivery count from ({@link DeliveryBatchService#deliveredBatchesOfOrders}). Handed to payment
+ * and which were closed before, for a page of installments: the batches' orders found in one statement, then every order
+ * worked out at once by the rule installments after delivery count from and the schedule's own state
+ * ({@link DeliveryBatchService#batchDeliveriesOfOrders}). Handed to payment
  * by Spring; see {@link BatchDeliveries} for why payment does not call the order module itself.
  */
 @Component
@@ -35,7 +35,7 @@ class BatchDeliveriesAdapter implements BatchDeliveries {
 
     @Override
     @Transactional(readOnly = true)
-    public Map<UUID, Instant> deliveredAt(Collection<UUID> deliveryBatchIds) {
+    public Map<UUID, BatchDelivery> of(Collection<UUID> deliveryBatchIds) {
         if (deliveryBatchIds == null || deliveryBatchIds.isEmpty()) {
             return Map.of();
         }
@@ -47,12 +47,12 @@ class BatchDeliveriesAdapter implements BatchDeliveries {
                           JOIN ordering.sales_contract k ON k.id = b.contract_id
                          WHERE b.id = ANY(CAST(:batches AS uuid[]))""",
                 new MapSqlParameterSource("batches", IdLists.uuidArray(asked)), UUID.class);
-        Map<UUID, Instant> delivered = new HashMap<>();
-        batches.deliveredBatchesOfOrders(orderIds).forEach((batchId, at) -> {
+        Map<UUID, BatchDelivery> found = new HashMap<>();
+        batches.batchDeliveriesOfOrders(orderIds).forEach((batchId, state) -> {
             if (asked.contains(batchId)) {
-                delivered.put(batchId, at);
+                found.put(batchId, state);
             }
         });
-        return delivered;
+        return found;
     }
 }

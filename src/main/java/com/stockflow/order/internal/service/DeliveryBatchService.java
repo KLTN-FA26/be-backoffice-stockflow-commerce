@@ -124,7 +124,8 @@ public class DeliveryBatchService {
      * @param dueBeforeHandover exactly {@code PaymentService.dueBeforeHandover} of the batch
      * @param blocksHandover    {@code dueBeforeHandover} above zero while the batch still has goods to hand over (not
      *                          DELIVERED nor CLOSED)
-     * @param installments      the unpaid installments on signing, and before delivery of this batch or of none
+     * @param installments      the unpaid installments on signing, and before delivery of this batch or of none; null
+     *                          for a caller who may not read installments (BE-2 review S2-4)
      */
     public record BatchPayment(java.math.BigDecimal dueBeforeHandover, String currency, boolean blocksHandover,
                                List<com.stockflow.payment.api.HandoverBlocks.BlockingInstallment> installments) {
@@ -198,8 +199,21 @@ public class DeliveryBatchService {
     /** The schedule of an order as the back office sees it; the caller's data scope applies. */
     @Transactional(readOnly = true)
     public Schedule schedule(UUID orderId) {
+        return schedule(orderId, true);
+    }
+
+    /**
+     * {@link #schedule(UUID)}, with each batch's blocking installments ({@link BatchPayment#installments}) only when
+     * {@code installmentFigures}: a caller who may read installments ({@code payment-installments:READ}). Anyone else -
+     * the warehouse, the production coordinator - still sees what the handover checks ({@code dueBeforeHandover},
+     * {@code blocksHandover}) but not the installments' ids, amounts and due days (BE-2 review S2-4: the order list
+     * hides those figures the same way). Never a refusal.
+     */
+    @Transactional(readOnly = true)
+    public Schedule schedule(UUID orderId, boolean installmentFigures) {
         return scheduleOf(orders.findById(new OrderId(orderId))
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order " + orderId)), true);
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order " + orderId)), true,
+                installmentFigures);
     }
 
     /** The schedule of one of the customer's own orders (17 BR-28: the customer sees the windows in force). */
@@ -262,13 +276,18 @@ public class DeliveryBatchService {
 
     /** @param staffNames name who moved each window (the back office's view); the customer's carries no name */
     private Schedule scheduleOf(Order order, boolean staffNames) {
+        return scheduleOf(order, staffNames, staffNames);
+    }
+
+    /** @param installmentFigures the staff view's blocking installments too (null otherwise) */
+    private Schedule scheduleOf(Order order, boolean staffNames, boolean installmentFigures) {
         SalesContract contract = signedContract(order).orElse(null);
         if (contract == null) {
             return new Schedule(order.id().value(), order.orderNumber().value(), null, List.of());
         }
         UUID orderId = order.id().value();
         return scheduleOf(order, contract, shippingWarehouses.coverage(orderId), records.releasesOf(orderId),
-                records.windowChangesOf(orderId), staffNames);
+                records.windowChangesOf(orderId), staffNames, installmentFigures);
     }
 
     /**
@@ -278,6 +297,13 @@ public class DeliveryBatchService {
     private Schedule scheduleOf(Order order, SalesContract contract, ShippingWarehouseService.Coverage coverage,
                                 List<DeliveryBatchRecords.Release> releasesOfOrder,
                                 List<DeliveryBatchRecords.WindowChange> changesOfOrder, boolean staffNames) {
+        return scheduleOf(order, contract, coverage, releasesOfOrder, changesOfOrder, staffNames, staffNames);
+    }
+
+    private Schedule scheduleOf(Order order, SalesContract contract, ShippingWarehouseService.Coverage coverage,
+                                List<DeliveryBatchRecords.Release> releasesOfOrder,
+                                List<DeliveryBatchRecords.WindowChange> changesOfOrder, boolean staffNames,
+                                boolean installmentFigures) {
         Map<Integer, ShippingWarehouseService.BatchCoverage> cover = new HashMap<>();
         coverage.batches().forEach(b -> cover.put(b.seq(), b));
         Map<UUID, DeliveryBatchRecords.Release> releases = new HashMap<>();
@@ -316,7 +342,7 @@ public class DeliveryBatchService {
             var block = blocks.get(batch.id());
             BatchPayment payment = block == null ? null : new BatchPayment(block.amountDue(), block.currency(),
                     block.amountDue().signum() > 0 && state != BatchState.DELIVERED && state != BatchState.CLOSED,
-                    block.installments());
+                    installmentFigures ? block.installments() : null);
             batches.add(new BatchView(batch.id(), batch.seq(), batch.windowStart(), batch.windowEnd(), start, end,
                     state, late, release == null ? null : release.releasedAt(), batchLines,
                     moved.stream().map(c -> staffNames ? view(c, movers, cited) : customerView(c)).toList(),
@@ -410,12 +436,16 @@ public class DeliveryBatchService {
     }
 
     /**
-     * HOP-DONG-API-2 §C6 BS3: {@link #deliveredBatches} of several orders at once, for a page of installments - the
-     * orders and their contracts each read once for all ({@link #schedules}' way), every order then worked out by the
-     * same rule. An order without a signed contract has no batch delivered.
+     * The batches of the orders' signed contracts delivered in full ({@link #deliveredBatches}) or CLOSED as the
+     * schedule shows them ({@link #stateOf}: the order cancelled, closed or completed before the batch was delivered in
+     * full), each with how - for the installments tied to them (HOP-DONG-API-2 §C6 BS3; BE-2 review, business m3: a
+     * batch closed with nothing delivered must not read "chưa giao"), for a page of installments: the orders and their
+     * contracts each read once for all ({@link #schedules}' way), every order then worked out by the same rule. An order
+     * without a signed contract has no batch delivered or closed.
      */
     @Transactional(readOnly = true)
-    public Map<UUID, Instant> deliveredBatchesOfOrders(java.util.Collection<UUID> orderIds) {
+    public Map<UUID, com.stockflow.payment.api.BatchDeliveries.BatchDelivery> batchDeliveriesOfOrders(
+            java.util.Collection<UUID> orderIds) {
         if (orderIds.isEmpty()) {
             return Map.of();
         }
@@ -425,14 +455,21 @@ public class DeliveryBatchService {
                 signed.put(orderId, contract);
             }
         });
-        Map<UUID, Instant> delivered = new HashMap<>();
-        if (signed.isEmpty()) {
-            return delivered;
+        Map<UUID, com.stockflow.payment.api.BatchDeliveries.BatchDelivery> found = new HashMap<>();
+        for (Order order : signed.isEmpty() ? List.<Order>of() : orders.findAllForReading(signed.keySet())) {
+            SalesContract contract = signed.get(order.id().value());
+            Map<UUID, Instant> delivered = deliveredBatches(order, contract);
+            Map<UUID, OrderLine> lines = linesById(order);
+            for (DeliveryBatch batch : contract.schedule()) {
+                boolean closed = stateOf(order, unitsOf(batch, lines), 0, shippedUnits(order, batch.id(), true), false)
+                        == BatchState.CLOSED;
+                Instant at = delivered.get(batch.id());
+                if (at != null || closed) {
+                    found.put(batch.id(), new com.stockflow.payment.api.BatchDeliveries.BatchDelivery(at, closed));
+                }
+            }
         }
-        for (Order order : orders.findAllForReading(signed.keySet())) {
-            delivered.putAll(deliveredBatches(order, signed.get(order.id().value())));
-        }
-        return delivered;
+        return found;
     }
 
     private static Map<UUID, Instant> deliveredBatches(Order order, SalesContract contract) {
