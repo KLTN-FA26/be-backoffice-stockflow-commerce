@@ -186,21 +186,33 @@ class QuoteShippingEstimateHttpTest {
         try {
             snapshots.recordAtSend(quote, 1, 1, List.of(new QuoteShippingSnapshots.SentLine(sku, 2)), sales,
                     java.time.Instant.now());
-            stats.clear();
-            snapshots.estimates(quote);
-            long withOne = stats.getPrepareStatementCount();
+            long withOne = quietestRead(stats);
             for (int i = 0; i < 4; i++) {
                 UUID sender = tx.execute(s -> ReferenceRows.user(entityManager));
                 snapshots.recordAtSend(quote, 1, 1, List.of(new QuoteShippingSnapshots.SentLine(sku, 3 + i)), sender,
                         java.time.Instant.now());
             }
-            stats.clear();
             assertThat(snapshots.estimates(quote).sent().size()).isGreaterThanOrEqualTo(5);
-            assertThat(stats.getPrepareStatementCount()).as("flat: no statement per snapshot or sender")
-                    .isEqualTo(withOne);
+            assertThat(quietestRead(stats)).as("flat: no statement per snapshot or sender").isEqualTo(withOne);
         } finally {
             stats.setStatisticsEnabled(enabled);
         }
+    }
+
+    /**
+     * Hibernate's statistics are global to the session factory, so a statement another thread runs meanwhile (an event
+     * publication retried, an after-commit listener of an earlier test class in the same context) is counted too: one
+     * read could come out higher or lower than the other depending on which test ran before. Background noise only
+     * ever adds statements, so the fewest over a few reads is the read's own count.
+     */
+    private long quietestRead(org.hibernate.stat.Statistics stats) {
+        long fewest = Long.MAX_VALUE;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            stats.clear();
+            snapshots.estimates(quote);
+            fewest = Math.min(fewest, stats.getPrepareStatementCount());
+        }
+        return fewest;
     }
 
     /** Copied from {@code PermissionMatrixTest#theDeliveryBatchEndpointsNeedTheirPermissions}, for these endpoints. */
