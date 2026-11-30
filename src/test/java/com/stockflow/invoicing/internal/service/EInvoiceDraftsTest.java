@@ -1339,7 +1339,8 @@ class EInvoiceDraftsTest {
     @Test
     @DisplayName("C3.2, BE-2 review m2: two changes of 15,005 at 8% and of 1,000,005 at 10% are a line each, each at the "
             + "rate its change fixed: the invoice states exactly the VAT the fee items collected (1,200 + 100,001), "
-            + "where one line of their sum would state another; nothing is flagged - the lines are what was agreed")
+            + "where one line of their sum would state another; the one fixed at 8% on a day of 10% is flagged, never "
+            + "recomputed (D34)")
     void twoSurchargesAreALineEachAtTheirOwnVat() {
         BigDecimal eight = new BigDecimal("8.00");
         // As the fee items collected them (ShippingAddressChangeService.surchargeTax: Vat.of, half up, per change).
@@ -1362,11 +1363,35 @@ class EInvoiceDraftsTest {
                 BigDecimal::add)).as("what was collected").isEqualByComparingTo(collectedVat);
         assertThat(EInvoiceLine.vat(new BigDecimal("1015010"), TEN)).as("one line of the sum would not")
                 .isNotEqualByComparingTo(collectedVat);
-        assertThat(invoice.warnings()).doesNotContain(EInvoice.Warning.TAX_RATE_DIFFERS_FROM_CONTRACT);
+        assertThat(invoice.warnings()).as("the day's 10% is not the 8% the first change fixed")
+                .contains(EInvoice.Warning.TAX_RATE_DIFFERS_FROM_CONTRACT);
 
         EInvoice.Snapshot next = drawUp(surcharged(UUID.randomUUID(), 20, 3000, surcharge("15005", TEN, eight),
                 surcharge("1000005", TEN, TEN)));
         assertThat(surchargeLines(next)).as("both carried once").isEmpty();
+    }
+
+    @Test
+    @DisplayName("C3.2, D34: a surcharge line keeps its change's rate; when the day's STANDARD rate is another by the "
+            + "time the draft is issued, the draft is flagged TAX_RATE_DIFFERS_FROM_CONTRACT, not recomputed, and the "
+            + "automatic issuing leaves it to the accountant")
+    void aSurchargeFixedAtAnotherRateThanTheDaysIsFlagged() {
+        UUID shipment = UUID.randomUUID();
+        EInvoice.Snapshot drawn = drawUp(surcharged(shipment, 20, 3000, surcharge("1000000", TEN, TEN)));
+        assertThat(drawn.warnings()).as("the day's rate is the change's").isEmpty();
+        EInvoice draft = saved.getLast();
+        when(invoices.findByIdForUpdate(draft.id())).thenReturn(Optional.of(draft));
+
+        // The day's STANDARD rate is 8% now; the change fixed - and its fee item collected - 10%.
+        when(shipments.find(ORDER, shipment)).thenReturn(Optional.of(surcharged(shipment, 20, 3000,
+                surcharge("1000000", new BigDecimal("8.00"), TEN))));
+
+        assertThat(drafts.recheckForAutomaticIssue(draft.id())).isFalse();
+        assertThat(draft.snapshot().warnings()).containsExactly(EInvoice.Warning.TAX_RATE_DIFFERS_FROM_CONTRACT);
+        assertThat(surchargeLines(draft.snapshot())).singleElement().satisfies(line -> {
+            assertThat(line.taxRate()).as("still the change's rate").isEqualByComparingTo("10");
+            assertThat(line.taxAmount()).isEqualByComparingTo("100000");
+        });
     }
 
     @Test

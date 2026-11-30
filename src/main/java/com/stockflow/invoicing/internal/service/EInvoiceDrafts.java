@@ -442,8 +442,10 @@ public class EInvoiceDrafts {
             classUnknown |= plate.taxClassUnknown();
         }
         for (DeliveredShipment.AddressChangeFee change : rest.addressChanges()) {
-            // §C3.2: a line per change, carrying the VAT the change collected (BE-2 review m2).
+            // §C3.2: a line per change, carrying the VAT the change collected (BE-2 review m2); flagged when the
+            // invoice's day taxes carriage at another rate (D34).
             lines.add(addressChangeLine(change, lines.size() + 1, t));
+            differs |= addressChangeRateDiffers(change);
         }
         Instant completedAt = closedAt != null ? closedAt : clock.instant();
         LocalDate completedOn = BusinessCalendar.date(completedAt);
@@ -1509,12 +1511,37 @@ public class EInvoiceDrafts {
     }
 
     /**
-     * An {@code ADDRESS_CHANGE_FEE} line before it is issued (§C3.2): nothing to look at again. The line carries the
-     * rate and VAT its change fixed and collected ({@link #addressChangeLine}), not a rate of the invoice's day, so a
-     * rate that changed since neither puts it out of date nor makes it differ from what the change agreed.
+     * An {@code ADDRESS_CHANGE_FEE} line before it is issued (§C3.2), against its change as the order has it on the
+     * day asked about - the change whose amount and fixed rate the line carries. The line keeps the rate and VAT its
+     * change fixed and collected ({@link #addressChangeLine}): a STANDARD rate of the day other than that one is
+     * {@link EInvoice.Warning#TAX_RATE_DIFFERS_FROM_CONTRACT}, flagged for the accountant and never recomputed (D34),
+     * as a goods or fee line whose day's rate is not the contract's. Only a change that fixed no rate, whose line took
+     * the day's, can be out of date.
      */
     private static RateCheck addressChangeRates(EInvoiceLine line, List<DeliveredShipment.AddressChangeFee> fees) {
-        return new RateCheck(false, false, false, false);
+        BigDecimal amount = line.amount().setScale(0, RoundingMode.HALF_UP);
+        boolean outOfDate = false;
+        boolean differs = false;
+        for (DeliveredShipment.AddressChangeFee change : fees) {
+            if (change.amount().setScale(0, RoundingMode.HALF_UP).compareTo(amount) != 0) {
+                continue;
+            }
+            if (change.contractTaxRate() == null) {
+                outOfDate |= change.taxRate().compareTo(line.taxRate()) != 0;
+            } else if (change.contractTaxRate().compareTo(line.taxRate()) == 0) {
+                differs |= addressChangeRateDiffers(change);
+            }
+        }
+        return new RateCheck(outOfDate, differs, false, false);
+    }
+
+    /**
+     * Whether the STANDARD rate of the invoice's day is not the rate fixed on {@code change}, which its line carries
+     * (D34; the warning one surcharge line of the day's rate used to raise, kept now that each line follows its
+     * change): the accountant sees that the invoice taxes this carriage otherwise than the day would.
+     */
+    private static boolean addressChangeRateDiffers(DeliveredShipment.AddressChangeFee change) {
+        return differs(change.taxRate(), change.contractTaxRate());
     }
 
     /**
@@ -1759,6 +1786,7 @@ public class EInvoiceDrafts {
         for (DeliveredShipment.AddressChangeFee change : FeeAllocation.addressChangesToCarry(
                 delivered.addressChangeFees(), DeliveredShipment.AddressChangeFee::amount, invoiced)) {
             lines.add(addressChangeLine(change, lines.size() + 1, t));
+            differs |= addressChangeRateDiffers(change);
         }
         return new Lines(lines, differs, notOnContract, classUnknown);
     }

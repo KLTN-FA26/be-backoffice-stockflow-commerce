@@ -245,7 +245,7 @@ class AddressChangeSurchargeInvoiceIntegrationTest {
     @Test
     @DisplayName("BE-2 review m2: two changes, 15 005 and 1 000 005, one of them fixed at 8 % and one at 10 %, are a "
             + "line each at its own rate: the invoice's surcharge lines with their VAT equal what the fee items "
-            + "collect, to the dong")
+            + "collect, to the dong; the change fixed at a rate other than the delivery day's is flagged (D34)")
     void twoChangesAreALineEachAndTheInvoiceEqualsWhatWasCollected() {
         signed(1);
         changeAddress("9 Hai Ba Trung", 15_005);
@@ -280,7 +280,8 @@ class AddressChangeSurchargeInvoiceIntegrationTest {
         assertThat(lines.get(1).taxRate()).as("the rate fixed on the change").isEqualByComparingTo(other);
         assertThat(lines.stream().map(line -> line.amount().add(line.taxAmount())).reduce(BigDecimal.ZERO,
                 BigDecimal::add)).as("the invoice states what the fee items collect").isEqualByComparingTo(collected);
-        assertThat(invoice.warnings()).doesNotContain(EInvoice.Warning.TAX_RATE_DIFFERS_FROM_CONTRACT);
+        assertThat(invoice.warnings()).as("the second change's rate is not the delivery day's")
+                .contains(EInvoice.Warning.TAX_RATE_DIFFERS_FROM_CONTRACT);
     }
 
     @Test

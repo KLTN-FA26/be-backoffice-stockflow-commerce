@@ -96,8 +96,8 @@ public record DeliveredShipment(UUID orderId, String orderNumber, UUID customerI
 
     /**
      * A shipping surcharge agreed for a change of the delivery address after signing (HOP-DONG-API-2 §C3.2): a charge
-     * for carriage, so taxed as the order's shipping fee line - the STANDARD class at the rate of the invoice's day -
-     * and carried whole, once, by one original, as a plate fee is.
+     * for carriage, so of the STANDARD class, invoiced on a line of its own at the rate fixed on the change - the VAT
+     * its fee item collected - and carried whole, once, by one original, as a plate fee is.
      *
      * @param amount          the surcharge before VAT, whole VND, &gt; 0
      * @param taxRate         the STANDARD rate of the day asked about (the delivery's, or the rest invoice's)
