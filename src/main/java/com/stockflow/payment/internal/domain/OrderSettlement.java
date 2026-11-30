@@ -558,8 +558,10 @@ public final class OrderSettlement {
      * @param endsWithNothingDelivered once this settlement is made, no shipment of the order is delivered and none will be
      * @param ofOrder                  the order's settlements so far: its earlier shipments' goods and every earlier
      *                                 waiver are read from them
-     * @param returnedGoods            what this shipment's goods are worth with their VAT; null for a closure of the
-     *                                 rest
+     * @param returnedGoods            what this shipment's goods are worth with their VAT; for a closure of the rest,
+     *                                 what the goods brought back that it closes are worth when their failed trip waives
+     *                                 its share (redelivery spec A1: units owed again, never settled by a shipment
+     *                                 return), else null
      * @return the fee waived with this settlement, whole, from zero to what the earlier settlements left of the fee
      */
     public static BigDecimal shippingFeeShare(BigDecimal fee, BigDecimal orderGoods, boolean endsWithNothingDelivered,

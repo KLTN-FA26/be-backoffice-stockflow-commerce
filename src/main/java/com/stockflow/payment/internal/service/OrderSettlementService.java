@@ -75,9 +75,11 @@ public class OrderSettlementService {
     /**
      * {@link com.stockflow.payment.api.PaymentService#settleRemainderClosure}. A closure that leaves an order whose
      * shipments came back with nothing delivered waives what they left of the shipping fee (Q-19 edge, owner
-     * 2026-11-23; {@link OrderSettlement#shippingFeeShare}, the one rule for every waiver); any other waives nothing.
-     * What the installments before delivery of the batches it closed whole still owe is carried onto its fee item
-     * (audit r3 LM-3, {@code deliveringBatches}).
+     * 2026-11-23; {@link OrderSettlement#shippingFeeShare}, the one rule for every waiver); so does one that closes the
+     * goods of shipments brought back whose trip the order module says waives its share ({@code broughtBackGoods},
+     * redelivery spec A1): the same share a shipment return would have waived, by the same rule. Any other waives
+     * nothing. What the installments before delivery of the batches it closed whole still owe is carried onto its fee
+     * item (audit r3 LM-3, {@code deliveringBatches}).
      */
     public Optional<OrderSettlementResult> settleRemainderClosure(SettleRemainderClosureCommand command) {
         Optional<OrderSettlement> done = settlements.find(OrderSettlement.Kind.REMAINDER_CLOSED, command.closureId());
@@ -94,7 +96,7 @@ public class OrderSettlementService {
         // Read under the installments' lock, as for a shipment brought back: the earlier waivers cannot move under it.
         java.math.BigDecimal waived = OrderSettlement.shippingFeeShare(command.shippingFee().fee(),
                 command.shippingFee().orderGoodsValue(), command.shippingFee().endsWithNothingDelivered(),
-                settlements.ofOrder(command.orderId()), null);
+                settlements.ofOrder(command.orderId()), command.broughtBackGoods());
         OrderSettlement.Outcome outcome = OrderSettlement.closeRemainder(ofOrder, command.closureId(),
                 command.closedAmount(), fee, command.closedBy(), command.closedAt(), day(command.closedAt()),
                 command.handedOverBatches(), waived, command.deliveringBatches());
