@@ -58,10 +58,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * HOP-DONG-API-2 §C3.3, the surcharge on the e-invoice end to end, against the real order, payment and invoicing
  * modules: an address change after signing with a surcharge opens the fee item of surcharge + VAT (payment), and the
- * order's first original carries the surcharge whole as one {@code ADDRESS_CHANGE_FEE} line at the STANDARD rate of
- * the delivery's day - the next original none; two changes are one line; a rate fixed on a change other than the
- * day's is flagged and nothing is recomputed (D34); an original reduced in full for a failed delivery leaves it to the
- * next original; a surcharge of 0 opens nothing and invoices nothing.
+ * order's first original carries the surcharge whole as one {@code ADDRESS_CHANGE_FEE} line at the rate fixed on the
+ * change - the next original none; two changes are a line each, each with the VAT its fee item collected, so the
+ * invoice states what was collected (BE-2 review m2); an original reduced in full for a failed delivery leaves it to
+ * the next original; a surcharge of 0 opens nothing and invoices nothing.
  *
  * <p>The rates are read, never assumed ({@link VatOfTheDay}: STANDARD is 8% through 2026, 10% after). The case of a
  * rest invoice carrying the surcharge after every shipment came back is the e-invoice drafts' own
@@ -219,7 +219,7 @@ class AddressChangeSurchargeInvoiceIntegrationTest {
 
     @Test
     @DisplayName("1 000 000 before VAT: a fee item of surcharge + VAT; batch 1's original carries one ADDRESS_CHANGE_FEE "
-            + "line of 1 000 000 at the delivery day's STANDARD rate; batch 2's carries none")
+            + "line of 1 000 000 at the rate the change fixed, the day's STANDARD; batch 2's carries none")
     void theFirstOriginalCarriesTheSurchargeWhole() {
         signed(2);
         changeAddress("9 Hai Ba Trung", 1_000_000);
@@ -243,32 +243,44 @@ class AddressChangeSurchargeInvoiceIntegrationTest {
     }
 
     @Test
-    @DisplayName("two changes, 1 000 000 and 500 000, are one line of 1 500 000; a change fixed at another rate than "
-            + "the delivery day's is flagged, and its fee item stays as charged")
-    void twoChangesAreOneLineAndARateFixedOtherwiseIsFlagged() {
+    @DisplayName("BE-2 review m2: two changes, 15 005 and 1 000 005, one of them fixed at 8 % and one at 10 %, are a "
+            + "line each at its own rate: the invoice's surcharge lines with their VAT equal what the fee items "
+            + "collect, to the dong")
+    void twoChangesAreALineEachAndTheInvoiceEqualsWhatWasCollected() {
         signed(1);
-        changeAddress("9 Hai Ba Trung", 1_000_000);
-        changeAddress("5 Pasteur", 500_000);
-        List<BigDecimal> charged = feeItems();
-        assertThat(charged).hasSize(2);
-        // The first change as if made on a day of another STANDARD rate: the rate and VAT it fixed are its own, never
-        // recomputed (D34). Written by hand - the history is append-only - and still as its CHECKs want it.
-        BigDecimal other = standard.compareTo(BigDecimal.TEN) == 0 ? new BigDecimal("8") : BigDecimal.TEN;
+        changeAddress("9 Hai Ba Trung", 15_005);
+        changeAddress("5 Pasteur", 1_000_005);
+        // One change at 8 %, the other at 10 %: the second as if made on a day of the other STANDARD rate - its rate,
+        // VAT and fee item as that day would have charged them. Written by hand (the history is append-only) and
+        // still as their CHECKs want them.
+        BigDecimal eight = new BigDecimal("8");
+        BigDecimal other = standard.compareTo(eight) == 0 ? BigDecimal.TEN : eight;
+        BigDecimal otherTax = VatOfTheDay.tax(1_000_005, other);
         tx.executeWithoutResult(s -> {
             jdbc.execute("SET LOCAL session_replication_role = replica");
             jdbc.update("""
                     UPDATE ordering.order_address_change SET surcharge_tax_rate = ?, surcharge_tax_amount = ?
-                     WHERE order_id = ? AND surcharge = 1000000""", other, VatOfTheDay.tax(1_000_000, other), orderId);
+                     WHERE order_id = ? AND surcharge = 1000005""", other, otherTax, orderId);
+            jdbc.update("""
+                    UPDATE payment.installment SET amount = ?
+                     WHERE id = (SELECT fee_installment_id FROM ordering.order_address_change
+                                  WHERE order_id = ? AND surcharge = 1000005)""",
+                    otherTax.add(BigDecimal.valueOf(1_000_005)), orderId);
         });
+        BigDecimal collected = feeItems().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+        assertThat(collected).isEqualByComparingTo(BigDecimal.valueOf(15_005 + 1_000_005)
+                .add(VatOfTheDay.tax(15_005, standard)).add(otherTax));
 
         EInvoice.Snapshot invoice = original(deliverNextBatch(true), 1);
 
-        assertThat(surcharges(invoice)).singleElement().satisfies(line -> {
-            assertThat(line.amount()).isEqualByComparingTo("1500000");
-            assertThat(line.taxRate()).as("the delivery day's").isEqualByComparingTo(standard);
-        });
-        assertThat(invoice.warnings()).contains(EInvoice.Warning.TAX_RATE_DIFFERS_FROM_CONTRACT);
-        assertThat(feeItems()).as("the fee items are what was charged").isEqualTo(charged);
+        List<EInvoiceLine> lines = surcharges(invoice);
+        assertThat(lines).extracting(EInvoiceLine::amount).usingElementComparator(BigDecimal::compareTo)
+                .containsExactly(new BigDecimal("15005"), new BigDecimal("1000005"));
+        assertThat(lines.get(0).taxRate()).isEqualByComparingTo(standard);
+        assertThat(lines.get(1).taxRate()).as("the rate fixed on the change").isEqualByComparingTo(other);
+        assertThat(lines.stream().map(line -> line.amount().add(line.taxAmount())).reduce(BigDecimal.ZERO,
+                BigDecimal::add)).as("the invoice states what the fee items collect").isEqualByComparingTo(collected);
+        assertThat(invoice.warnings()).doesNotContain(EInvoice.Warning.TAX_RATE_DIFFERS_FROM_CONTRACT);
     }
 
     @Test

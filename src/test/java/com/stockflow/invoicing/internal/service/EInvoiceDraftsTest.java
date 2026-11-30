@@ -97,7 +97,7 @@ class EInvoiceDraftsTest {
             long units = 0;
             BigDecimal goods = BigDecimal.ZERO;
             BigDecimal shipping = BigDecimal.ZERO;
-            BigDecimal addressChange = BigDecimal.ZERO;
+            List<BigDecimal> addressChange = new java.util.ArrayList<>();
             java.util.Set<String> plateSkus = new java.util.HashSet<>();
             for (EInvoice invoice : saved) {
                 if (!invoice.orderId().equals(call.getArgument(0)) || invoice.status() == EInvoiceStatus.VOIDED_DRAFT
@@ -111,7 +111,7 @@ class EInvoiceDraftsTest {
                     } else if (line.feeKind() == EInvoiceLine.FeeKind.SHIPPING_FEE) {
                         shipping = shipping.add(line.amount());
                     } else if (line.feeKind() == EInvoiceLine.FeeKind.ADDRESS_CHANGE_FEE) {
-                        addressChange = addressChange.add(line.amount());
+                        addressChange.add(line.amount());
                     } else {
                         plateSkus.add(line.sku());
                     }
@@ -1337,19 +1337,36 @@ class EInvoiceDraftsTest {
     }
 
     @Test
-    @DisplayName("C3.2: two changes are one line of their sum; a rate of the day other than the one fixed on a change "
-            + "is flagged, never recomputed (D34)")
-    void twoSurchargesAreOneLineAndARateChangedSinceIsFlagged() {
+    @DisplayName("C3.2, BE-2 review m2: two changes of 15,005 at 8% and of 1,000,005 at 10% are a line each, each at the "
+            + "rate its change fixed: the invoice states exactly the VAT the fee items collected (1,200 + 100,001), "
+            + "where one line of their sum would state another; nothing is flagged - the lines are what was agreed")
+    void twoSurchargesAreALineEachAtTheirOwnVat() {
         BigDecimal eight = new BigDecimal("8.00");
-        EInvoice.Snapshot invoice = drawUp(surcharged(UUID.randomUUID(), 20, 3000, surcharge("1000000", TEN, eight),
-                surcharge("500000", TEN, TEN)));
+        // As the fee items collected them (ShippingAddressChangeService.surchargeTax: Vat.of, half up, per change).
+        BigDecimal collectedVat = new BigDecimal("1200").add(new BigDecimal("100001"));
+        EInvoice.Snapshot invoice = drawUp(surcharged(UUID.randomUUID(), 20, 3000, surcharge("15005", TEN, eight),
+                surcharge("1000005", TEN, TEN)));
 
-        assertThat(surchargeLines(invoice)).singleElement().satisfies(line -> {
-            assertThat(line.amount()).isEqualByComparingTo("1500000");
-            assertThat(line.taxRate()).as("the delivery day's").isEqualByComparingTo("10");
-            assertThat(line.taxAmount()).isEqualByComparingTo("150000");
+        assertThat(surchargeLines(invoice)).hasSize(2);
+        assertThat(surchargeLines(invoice).get(0)).satisfies(line -> {
+            assertThat(line.amount()).isEqualByComparingTo("15005");
+            assertThat(line.taxRate()).as("the rate the change fixed, not the day's").isEqualByComparingTo("8");
+            assertThat(line.taxAmount()).isEqualByComparingTo("1200");
         });
-        assertThat(invoice.warnings()).contains(EInvoice.Warning.TAX_RATE_DIFFERS_FROM_CONTRACT);
+        assertThat(surchargeLines(invoice).get(1)).satisfies(line -> {
+            assertThat(line.amount()).isEqualByComparingTo("1000005");
+            assertThat(line.taxRate()).isEqualByComparingTo("10");
+            assertThat(line.taxAmount()).isEqualByComparingTo("100001");
+        });
+        assertThat(surchargeLines(invoice).stream().map(EInvoiceLine::taxAmount).reduce(BigDecimal.ZERO,
+                BigDecimal::add)).as("what was collected").isEqualByComparingTo(collectedVat);
+        assertThat(EInvoiceLine.vat(new BigDecimal("1015010"), TEN)).as("one line of the sum would not")
+                .isNotEqualByComparingTo(collectedVat);
+        assertThat(invoice.warnings()).doesNotContain(EInvoice.Warning.TAX_RATE_DIFFERS_FROM_CONTRACT);
+
+        EInvoice.Snapshot next = drawUp(surcharged(UUID.randomUUID(), 20, 3000, surcharge("15005", TEN, eight),
+                surcharge("1000005", TEN, TEN)));
+        assertThat(surchargeLines(next)).as("both carried once").isEmpty();
     }
 
     @Test
@@ -1373,7 +1390,7 @@ class EInvoiceDraftsTest {
 
     @Test
     @DisplayName("C3.2: every shipment came back, the deliveries are over - the rest invoice carries the surcharge "
-            + "after the plate fee, at the closing day's rate, and stands on the next call (without / carries)")
+            + "after the plate fee, at the rate its change fixed, and stands on the next call (without / carries)")
     void theRestInvoiceCarriesTheSurchargeNoDeliveryCarried() {
         Instant settledAt = DELIVERED_AT.plus(java.time.Duration.ofDays(5));
         BigDecimal eight = new BigDecimal("8.00");
@@ -1388,10 +1405,10 @@ class EInvoiceDraftsTest {
                 .containsExactly(EInvoiceLine.FeeKind.PLATE_FEE, EInvoiceLine.FeeKind.ADDRESS_CHANGE_FEE);
         assertThat(surchargeLines(rest.invoice())).singleElement().satisfies(line -> {
             assertThat(line.amount()).isEqualByComparingTo("1000000");
-            assertThat(line.taxRate()).as("the closing day's STANDARD rate").isEqualByComparingTo("8");
-            assertThat(line.taxAmount()).isEqualByComparingTo("80000");
+            assertThat(line.taxRate()).as("the rate the change fixed and collected, not the closing day's")
+                    .isEqualByComparingTo("10");
+            assertThat(line.taxAmount()).isEqualByComparingTo("100000");
         });
-        assertThat(rest.invoice().warnings()).contains(EInvoice.Warning.TAX_RATE_DIFFERS_FROM_CONTRACT);
 
         EInvoiceDrafts.DrawnUp again = drafts.drawUpShippingFeeRest(ORDER, settledAt).orElseThrow();
         assertThat(again.created()).as("measured without itself, it carries just that").isFalse();

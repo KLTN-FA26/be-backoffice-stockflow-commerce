@@ -5,6 +5,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -215,23 +216,30 @@ class FeeAllocationTest {
     }
 
     @Test
-    @DisplayName("HOP-DONG-API-2 C3.2: a surcharge rides whole on the first invoice; carried, nothing; on a reversed "
-            + "original, whole again")
+    @DisplayName("HOP-DONG-API-2 C3.2: each change rides whole on the first invoice, a line of its own; carried, "
+            + "nothing; on a reversed original, whole again; a line answers for one change only")
     void anAddressChangeSurchargeOnce() {
-        BigDecimal owed = new BigDecimal("1500000");
-        assertThat(FeeAllocation.addressChangeShare(owed, Invoiced.NOTHING)).as("nothing invoiced")
-                .isEqualByComparingTo("1500000");
-        Invoiced carried = new Invoiced(100, BigDecimal.ZERO, Set.of(), BigDecimal.ZERO, owed);
-        assertThat(FeeAllocation.addressChangeShare(owed, carried)).as("carried by an original in force")
-                .isEqualByComparingTo("0");
-        // An original reversed after carrying it stops counting (invoicedOfOrder): what it carried is owed again.
-        Invoiced afterReversal = new Invoiced(0, BigDecimal.ZERO, Set.of(), BigDecimal.ZERO, BigDecimal.ZERO);
-        assertThat(FeeAllocation.addressChangeShare(owed, afterReversal)).isEqualByComparingTo("1500000");
+        List<BigDecimal> changes = List.of(new BigDecimal("1000000"), new BigDecimal("500000"));
+        java.util.function.Function<BigDecimal, BigDecimal> amount = a -> a;
+        assertThat(FeeAllocation.addressChangesToCarry(changes, amount, Invoiced.NOTHING)).as("nothing invoiced")
+                .containsExactlyElementsOf(changes);
+        Invoiced carried = new Invoiced(100, BigDecimal.ZERO, Set.of(), BigDecimal.ZERO, changes);
+        assertThat(FeeAllocation.addressChangesToCarry(changes, amount, carried))
+                .as("carried by an original in force").isEmpty();
+        // An original reversed after carrying them stops counting (invoicedOfOrder): what it carried is owed again.
+        Invoiced afterReversal = new Invoiced(0, BigDecimal.ZERO, Set.of(), BigDecimal.ZERO, List.of());
+        assertThat(FeeAllocation.addressChangesToCarry(changes, amount, afterReversal)).hasSize(2);
         // A second change after the first was invoiced: only the new one.
         Invoiced first = new Invoiced(100, BigDecimal.ZERO, Set.of(), BigDecimal.ZERO, new BigDecimal("1000000"));
-        assertThat(FeeAllocation.addressChangeShare(owed, first)).isEqualByComparingTo("500000");
-        assertThat(FeeAllocation.addressChangeShare(BigDecimal.ZERO, Invoiced.NOTHING)).isEqualByComparingTo("0");
-        assertThat(FeeAllocation.addressChangeShare(null, Invoiced.NOTHING)).isEqualByComparingTo("0");
+        assertThat(FeeAllocation.addressChangesToCarry(changes, amount, first)).containsExactly(
+                new BigDecimal("500000"));
+        // Two changes of the same amount, one carried: the line answers for one of them.
+        List<BigDecimal> twins = List.of(new BigDecimal("300000"), new BigDecimal("300000"));
+        assertThat(FeeAllocation.addressChangesToCarry(twins, amount, new Invoiced(1, null, null, null,
+                new BigDecimal("300000")))).hasSize(1);
+        assertThat(FeeAllocation.addressChangesToCarry(List.of(BigDecimal.ZERO), amount, Invoiced.NOTHING))
+                .as("nothing to carry of 0").isEmpty();
+        assertThat(carried.addressChangeFee()).isEqualByComparingTo("1500000");
         assertThat(new Invoiced(1, null, null, null).addressChangeFee()).as("the short form carries none")
                 .isEqualByComparingTo("0");
     }
