@@ -75,6 +75,7 @@ class CustomerOrdersService implements CustomerOrders {
     private final ShippingAddressChanges addressChanges;
     private final com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures;
     private final FailedDeliveryReplyDays replyDays;
+    private DeliveryBatchService batches;
 
     CustomerOrdersService(OrderSearchRepository search, OrderService orders, CreditChecks creditChecks,
                           com.stockflow.order.internal.domain.CancellationRequestRepository cancellationRequests,
@@ -220,9 +221,27 @@ class CustomerOrdersService implements CustomerOrders {
                 case REDELIVERED -> "REDELIVERED";
                 case CANCELLED -> "CANCELLED";
             };
+            // Redelivery spec PR 2 (§5.5): how the goods come again and what the trip costs - never the note, the
+            // staff or the cause Sales recorded.
+            var terms = failure.redelivery();
+            Integer seq = terms == null || terms.travelsWithBatchId() == null || order == null || batches == null
+                    ? null : batches.batch(order, terms.travelsWithBatchId())
+                    .map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null);
             return new DeliveryFailure(failure.shipmentId(), state,
-                    awaiting && failure.goodsBackAt() != null ? days.dueAt(failure.goodsBackAt()) : null);
+                    awaiting && failure.goodsBackAt() != null ? days.dueAt(failure.goodsBackAt()) : null,
+                    terms == null ? null : terms.mode().name(), seq,
+                    terms == null ? null : terms.feeNet(), terms == null ? null : terms.feeTax(),
+                    failure.redeliveryShipmentId());
         }).toList();
+    }
+
+    /**
+     * Redelivery spec PR 2: which batch a redelivery rides with, for the customer's page. By setter, so the constructor
+     * every module test builds stays as it was; absent, the seq is simply not shown.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void batches(DeliveryBatchService batches) {
+        this.batches = batches;
     }
 
     /**
