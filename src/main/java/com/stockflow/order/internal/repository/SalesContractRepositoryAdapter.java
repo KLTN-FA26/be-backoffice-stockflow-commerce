@@ -90,7 +90,6 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
                     seller.representativeTitle(), buyer.name(), buyer.taxCode(), buyer.address(),
                     buyer.representative(), buyer.representativeTitle(), contract.salesOwnerId());
             entity.drawnUpBy(contract.drawnUpBy());
-            entity.printFailedDeliveryReplyDays(contract.failedDeliveryReplyDays());
         } else if (entity.getVersion() != contract.version()) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, "Contract %s changed since it was read"
                     .formatted(contract.contractNumber()));
@@ -106,6 +105,7 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
         entity.applyTermsReview(contract.termsReview(), contract.termsReviewNote(), contract.termsReviewRequestedBy(),
                 contract.termsReviewRequestedAt(), contract.termsReviewedBy(), contract.termsReviewedAt());
         entity.agreeReturnWindow(contract.returnWindowDays());
+        entity.printFailedDeliveryReplyDays(contract.failedDeliveryReplyDays());
         entity.creditReview(contract.creditReviewPending());
         SalesContractJpaEntity saved = jpa.saveAndFlush(entity);
         if (wasWaiting && contract.status() == SalesContractStatus.CANCELLED) {

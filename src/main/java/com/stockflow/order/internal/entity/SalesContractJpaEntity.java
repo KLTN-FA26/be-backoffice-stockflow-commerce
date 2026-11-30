@@ -72,9 +72,10 @@ public class SalesContractJpaEntity extends BaseEntity {
     private UUID salesOwnerId;
     /**
      * WF-05 redelivery spec R4: the days the failed-delivery clause prints; written once, with the row (and frozen by
-     * tg_sales_contract_failed_delivery_reply_days); null on contracts sent before the clause existed.
+     * tg_sales_contract_failed_delivery_reply_days, which lets a draft without them get them once); null on contracts
+     * sent before the clause existed.
      */
-    @Column(name = "failed_delivery_reply_days", updatable = false)
+    @Column(name = "failed_delivery_reply_days")
     private Integer failedDeliveryReplyDays;
     @Column(name = "sent_document_key", length = 512)
     private String sentDocumentKey;
@@ -229,7 +230,7 @@ public class SalesContractJpaEntity extends BaseEntity {
         this.drawnUpBy = user;
     }
 
-    /** The failed-delivery clause's days, set on a new row only (the column is not updatable). */
+    /** The failed-delivery clause's days: written once, on a draft (the trigger refuses any other change). */
     public void printFailedDeliveryReplyDays(Integer days) {
         this.failedDeliveryReplyDays = days;
     }

@@ -376,6 +376,9 @@ class SalesContractService implements SalesContracts {
                     // Moved since the first step: it waits for accounting, and the PDF, never adopted, goes.
                     return submitForCreditReview(user, order, contract, version, check, now);
                 }
+                // Review lifecycle m5: a draft without the failed-delivery clause - drawn up before it existed, or reopened
+                // from such a contract - is sent with it, at the days its paper was just drawn with.
+                contract.printFailedDeliveryClause(facts.failedDeliveryReplyDays());
                 contract.send(order, now, user.userId(), stored.key(), signByFor(now));
                 SalesContract saved = contracts.save(contract);
                 revisions.recordSent(saved.id(), saved.sentRevision());
@@ -1492,8 +1495,12 @@ class SalesContractService implements SalesContracts {
 
     /** @param issued the copy that goes to the customer, which a draft's watermark must not cross */
     private SalesContractDocument.Facts facts(SalesContract contract, Order order, LocalDate dated, boolean issued) {
+        // A draft is drawn - previewed and sent - with today's days when it has none yet (review lifecycle m5): it is
+        // given them when it is sent. A contract sent without the clause is drawn as it was sent.
+        Integer replyDays = contract.failedDeliveryReplyDays() != null ? contract.failedDeliveryReplyDays()
+                : contract.status() == com.stockflow.order.internal.domain.SalesContractStatus.DRAFT
+                ? Integer.valueOf(defaults.failedDeliveryReplyDays()) : null;
         return new SalesContractDocument.Facts(view(contract, order, null), order, dated, shared.head(),
-                shared.names(order.lines().stream().map(line -> line.sku().code()).toList()), issued,
-                contract.failedDeliveryReplyDays());
+                shared.names(order.lines().stream().map(line -> line.sku().code()).toList()), issued, replyDays);
     }
 }

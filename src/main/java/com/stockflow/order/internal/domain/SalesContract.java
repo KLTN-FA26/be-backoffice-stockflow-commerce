@@ -95,9 +95,10 @@ public final class SalesContract {
     private UUID drawnUpBy;
     /**
      * WF-05 redelivery spec R4: the days the customer has to answer after a delivery they made fail came back, as its
-     * delivery clause prints them. Set when it is drawn up, never changed after - a contract's preview is drawn again
-     * with today's texts, and must never show a clause, or a number, it was not signed with. Null on contracts sent
-     * before the clause existed (A6: reminded by the configured default; no redelivery fee).
+     * delivery clause prints them. Set when it is drawn up (or, for a draft without it, when it is sent), never changed
+     * after - a contract's preview is drawn again with today's texts, and must never show a clause, or a number, it was
+     * not signed with. Null on contracts sent before the clause existed (A6: reminded by the configured default; no
+     * redelivery fee).
      */
     private Integer failedDeliveryReplyDays;
     private final long version;
@@ -262,6 +263,25 @@ public final class SalesContract {
     public SalesContract restoreReturnWindow(Integer days) {
         this.returnWindowDays = days;
         return this;
+    }
+
+    /**
+     * Review lifecycle m5: a draft with no failed-delivery clause - drawn up before the clause existed, or reopened from
+     * a contract sent without it - is sent with one, at the days its paper was drawn with. Nothing for a contract that
+     * has its days already: they never change.
+     *
+     * @throws BusinessException {@code SALES_CONTRACT_STATUS_INVALID} once sent
+     */
+    public void printFailedDeliveryClause(Integer days) {
+        if (days == null || failedDeliveryReplyDays != null) {
+            return;
+        }
+        requireStatus(SalesContractStatus.DRAFT, "given its failed-delivery clause");
+        if (days < 1 || days > 60) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "The days to answer after a failed delivery are 1 to 60, not " + days);
+        }
+        this.failedDeliveryReplyDays = days;
     }
 
     /** Rehydration of the failed-delivery clause's days (R4); null for a contract sent before the clause existed. */
