@@ -31,6 +31,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -82,6 +83,44 @@ class ShippingAddressEvidencePickerHttpTest {
                         .content(declaration))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.errorCode").value("STORAGE_ERROR"));
+    }
+
+    /**
+     * Run-through of wave 2, O3, as kltn-docs decides it (14 BR-35 and §4.4: "đổi địa chỉ giao ... không bị chặn"; 17
+     * BR-32): the address change after signing is operational work, not a quote or contract step, so a salesperson
+     * who neither owns nor covers the customer is <b>not</b> refused - the change is recorded as done on the owner's
+     * behalf ("làm hộ") and the owner is told. Pinned here so that a strict-mode check is not added by mistake; the
+     * owner, not the code, would change this rule.
+     */
+    @Test
+    @DisplayName("O3 per 14 BR-35 / 17 BR-32: another salesperson's address change after signing goes through and is "
+            + "recorded as done on the owner's behalf")
+    void anotherSalespersonsAddressChangeIsRecordedOnTheOwnersBehalf() throws Exception {
+        SecuredMvc http = new SecuredMvc(mockMvc, decoder);
+        ConfirmedOrders orders = new ConfirmedOrders(context);
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        CustomerSkuRows.Issued sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 2);
+        UUID orderId = orders.signed(customer, ConfirmedOrders.Line.cartons(sku, 2, 6_000)).orderId();
+        UUID owner = orders.sales().userId();
+        UUID other = new StaffFixtures(jdbc, tx, entityManager).staff("SALES_STAFF");
+        UUID address = context.getBean(com.stockflow.customer.api.CustomerService.class).addAddress(customer, owner,
+                true, new com.stockflow.customer.api.SaveAddressCommand("SHIPPING", "Kho B", "0907654321",
+                        "9 Hai Ba Trung", null, "26737", "Da Kao", "79", "Ho Chi Minh", "VN", null, false, null))
+                .addressId();
+        UUID consent = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
+
+        http.asRole(Role.SALES_STAFF, other, put("/api/v1/orders/" + orderId + "/shipping-address")
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"shippingAddressId":"%s","note":"Khach xin doi kho nhan","evidenceMessageId":"%s",
+                                 "surcharge":0}""".formatted(address, consent)))
+                .andExpect(status().isOk());
+
+        assertThat(context.getBean(com.stockflow.order.internal.service.OrderOperations.class)
+                .onBehalfHistory(orderId)).singleElement().satisfies(entry -> {
+                    assertThat(entry.action()).isEqualTo("CHANGE_SHIPPING_ADDRESS");
+                    assertThat(entry.actorId()).isEqualTo(other);
+                    assertThat(entry.actingForUserId()).as("the owner, who was told").isEqualTo(owner);
+                });
     }
 
     private List<String> messages(SecuredMvc http, UUID user, String base) throws Exception {
