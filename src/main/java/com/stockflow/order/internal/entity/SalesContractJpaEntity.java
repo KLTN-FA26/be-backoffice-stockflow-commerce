@@ -70,6 +70,12 @@ public class SalesContractJpaEntity extends BaseEntity {
     /** V20270128000300 (14 BR-26): the customer's Sales owner when drawn up; written once, with the row. */
     @Column(name = "sales_owner_id", updatable = false)
     private UUID salesOwnerId;
+    /**
+     * WF-05 redelivery spec R4: the days the failed-delivery clause prints; written once, with the row (and frozen by
+     * tg_sales_contract_failed_delivery_reply_days); null on contracts sent before the clause existed.
+     */
+    @Column(name = "failed_delivery_reply_days", updatable = false)
+    private Integer failedDeliveryReplyDays;
     @Column(name = "sent_document_key", length = 512)
     private String sentDocumentKey;
 
@@ -222,6 +228,13 @@ public class SalesContractJpaEntity extends BaseEntity {
     public void drawnUpBy(UUID user) {
         this.drawnUpBy = user;
     }
+
+    /** The failed-delivery clause's days, set on a new row only (the column is not updatable). */
+    public void printFailedDeliveryReplyDays(Integer days) {
+        this.failedDeliveryReplyDays = days;
+    }
+
+    public Integer getFailedDeliveryReplyDays() { return failedDeliveryReplyDays; }
 
     public void applyLiquidated(Instant at) {
         this.liquidatedAt = at;

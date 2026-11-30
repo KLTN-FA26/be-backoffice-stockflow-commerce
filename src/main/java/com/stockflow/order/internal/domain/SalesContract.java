@@ -93,6 +93,13 @@ public final class SalesContract {
     private Instant termsReviewedAt;
     /** Who drew it up; the company's signer is somebody else (four eyes). Null on contracts drawn up before. */
     private UUID drawnUpBy;
+    /**
+     * WF-05 redelivery spec R4: the days the customer has to answer after a delivery they made fail came back, as its
+     * delivery clause prints them. Set when it is drawn up, never changed after - a contract's preview is drawn again
+     * with today's texts, and must never show a clause, or a number, it was not signed with. Null on contracts sent
+     * before the clause existed (A6: reminded by the configured default; no redelivery fee).
+     */
+    private Integer failedDeliveryReplyDays;
     private final long version;
 
     private SalesContract(UUID id, String contractNumber, UUID orderId, SalesContractStatus status,
@@ -127,11 +134,31 @@ public final class SalesContract {
     public static SalesContract draft(UUID id, String contractNumber, Order order, ContractParty seller,
                                       ContractParty buyer, int freeSampleRounds, List<DeliveryBatch> schedule,
                                       List<PlannedInstallment> plan, UUID salesOwnerId) {
+        return draft(id, contractNumber, order, seller, buyer, freeSampleRounds, schedule, plan, salesOwnerId, null);
+    }
+
+    /**
+     * {@link #draft}, printing the failed-delivery clause with {@code failedDeliveryReplyDays} (WF-05 redelivery spec
+     * R4): the days the customer has to answer after a delivery they made fail came back - the configured value of the
+     * day it is drawn up, kept as it was printed whatever the configuration says later. Null prints no clause.
+     *
+     * @throws BusinessException {@code VALIDATION_FAILED} for days outside 1..60
+     *         ({@code ck_sales_contract_failed_delivery_reply_days})
+     */
+    public static SalesContract draft(UUID id, String contractNumber, Order order, ContractParty seller,
+                                      ContractParty buyer, int freeSampleRounds, List<DeliveryBatch> schedule,
+                                      List<PlannedInstallment> plan, UUID salesOwnerId,
+                                      Integer failedDeliveryReplyDays) {
         requireContractable(order);
         requireRounds(freeSampleRounds);
+        if (failedDeliveryReplyDays != null && (failedDeliveryReplyDays < 1 || failedDeliveryReplyDays > 60)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "The days to answer after a failed delivery are 1 to 60, not " + failedDeliveryReplyDays);
+        }
         SalesContract contract = new SalesContract(id, contractNumber, order.id().value(), SalesContractStatus.DRAFT,
                 seller, buyer, freeSampleRounds, schedule, plan, 0L);
         contract.salesOwnerId = salesOwnerId;
+        contract.failedDeliveryReplyDays = failedDeliveryReplyDays;
         return contract;
     }
 
@@ -234,6 +261,12 @@ public final class SalesContract {
     /** Rehydration of the complaint period; null for a contract drawn up before it was written down. */
     public SalesContract restoreReturnWindow(Integer days) {
         this.returnWindowDays = days;
+        return this;
+    }
+
+    /** Rehydration of the failed-delivery clause's days (R4); null for a contract sent before the clause existed. */
+    public SalesContract restoreFailedDeliveryReplyDays(Integer days) {
+        this.failedDeliveryReplyDays = days;
         return this;
     }
 
@@ -809,6 +842,8 @@ public final class SalesContract {
     public int freeSampleRounds() { return freeSampleRounds; }
     /** The complaint period agreed, in days from each delivery; null: the configured default. */
     public Integer returnWindowDays() { return returnWindowDays; }
+    /** The failed-delivery clause's days (R4); null when the contract does not print the clause. */
+    public Integer failedDeliveryReplyDays() { return failedDeliveryReplyDays; }
     public List<DeliveryBatch> schedule() { return schedule; }
     public List<PlannedInstallment> plan() { return plan; }
     public Instant sentAt() { return sentAt; }

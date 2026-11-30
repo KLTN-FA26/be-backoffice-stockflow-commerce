@@ -9,9 +9,9 @@ import java.util.UUID;
 
 /**
  * A delivery failure case (WF-05 fix plan, sections 2-3): a shipment the carrier brought back, received on a return
- * receipt. Since RTM-RETURNED and WF-05 Q-7 it is a record of what came back, closed by the system when the receipt
- * settled the shipment ({@code closure} RECORDED_ON_RETURN); only an order from before RTM-RETURNED, still owing the
- * shipment's units, gets an OPEN case for Sales to decide (WF-05 BE-16).
+ * receipt. A return for LOST or DAMAGED is the carrier's: the receipt settles it and the system closes its case as a
+ * record ({@code closure} RECORDED_ON_RETURN). Any other reason, or none, waits for Sales (redelivery spec R1, r2): the
+ * case is OPEN, {@code awaitingDecision}, until Sales terminate (and, in PR 2, deliver again).
  *
  * <p>The people, the customer and the warehouse carry their names beside their ids, looked up once per answer, so the
  * screen needs no identity, customer or warehouse permission to say who and where.</p>
@@ -22,8 +22,9 @@ public record DeliveryFailureCaseResponse(
         UUID orderId,
         @Schema(example = "SO-20261108-000007") String orderNumber,
         UUID customerId,
-        @Schema(description = "The order's status now: RETURNED or PARTIALLY_FULFILLED after a carrier's return, on to "
-                + "REFUNDED / PARTIALLY_REFUNDED; ON_HOLD only for an order held before RTM-RETURNED") String orderStatus,
+        @Schema(description = "The order's status now: ON_HOLD while a return waits for Sales; RETURNED or "
+                + "PARTIALLY_FULFILLED after a carrier's return or a termination, on to REFUNDED / PARTIALLY_REFUNDED")
+        String orderStatus,
         @Schema(description = "The shipment that came back") UUID shipmentId,
         @Schema(description = "The delivery batch it carried; null for an order without a delivery schedule",
                 nullable = true) UUID deliveryBatchId,
@@ -33,14 +34,15 @@ public record DeliveryFailureCaseResponse(
         @Schema(allowableValues = {"CUSTOMER_ABSENT", "REFUSED", "WRONG_ADDRESS", "LOST", "DAMAGED", "OTHER"})
         String failureReason,
         @Schema(nullable = true) String failureNote,
-        @Schema(description = "REFUSED or WRONG_ADDRESS: delivering again charges the failed trip to the customer")
+        @Schema(description = "Deprecated (redelivery spec r2): REFUSED or WRONG_ADDRESS, the rule of the removed "
+                + "failed-trip fee. Use customerAttributable and decidedCauseCustomerAttributable", deprecated = true)
         boolean customerPaysFailedTrip,
-        @Schema(description = "OPEN: waits for Sales (orders from before RTM-RETURNED only). CANCELLED: closed - see "
-                + "closure. REDELIVERY / REDELIVERED: decided to deliver again before RTM-RETURNED removed that",
+        @Schema(description = "OPEN: awaiting Sales' decision (see awaitingDecision). CANCELLED: closed - see closure. "
+                + "REDELIVERY / REDELIVERED: decided to deliver again",
                 allowableValues = {"OPEN", "REDELIVERY", "REDELIVERED", "CANCELLED"}) String status,
         @Schema(description = "WF-05 F-4: how a CANCELLED case was closed - RECORDED_ON_RETURN (by the system: the return "
-                + "receipt settled the shipment, nothing was owed, the case only records what came back) or "
-                + "CANCELLED_BY_SALES (Sales cancelled what was not delivered); null while it is not CANCELLED",
+                + "receipt of a LOST or DAMAGED shipment settled it, nothing was owed, the case only records what came "
+                + "back) or CANCELLED_BY_SALES (Sales terminated what was not delivered); null while it is not CANCELLED",
                 allowableValues = {"RECORDED_ON_RETURN", "CANCELLED_BY_SALES"}, nullable = true) String closure,
         Instant openedAt,
         @Schema(nullable = true) UUID decidedBy,
@@ -72,7 +74,27 @@ public record DeliveryFailureCaseResponse(
         String customerCode,
         @Schema(description = "The code (prefix) of the warehouse the goods came back to", example = "HCM",
                 nullable = true) String warehouseCode,
-        @Schema(description = "That warehouse's name", nullable = true) String warehouseName) {
+        @Schema(description = "That warehouse's name", nullable = true) String warehouseName,
+        @Schema(description = "The shipment's recorded failureReason is one of the customer's three (CUSTOMER_ABSENT, "
+                + "REFUSED, WRONG_ADDRESS). Informative only: OTHER and none wait for Sales too")
+        boolean customerAttributable,
+        @Schema(description = "The actual cause Sales recorded when they decided; null while OPEN, on a system closure "
+                + "and on older decisions",
+                allowableValues = {"CUSTOMER_ABSENT", "REFUSED", "WRONG_ADDRESS", "LOST", "DAMAGED", "OTHER"},
+                nullable = true) String decidedCause,
+        @Schema(description = "decidedCause is one of the customer's three: only then may a redelivery fee be above 0 "
+                + "(PR 2)") boolean decidedCauseCustomerAttributable,
+        @Schema(description = "OPEN and the order owes the shipment's units: Sales must decide")
+        boolean awaitingDecision,
+        @Schema(description = "The days the customer has to answer: the contract's, or the configured default for a "
+                + "contract without the failed-delivery clause; null when not awaitingDecision", nullable = true)
+        Integer replyDays,
+        @Schema(description = "When those days end, counted from openedAt in calendar days of Asia/Ho_Chi_Minh: the "
+                + "start of the day after the last one; null when not awaitingDecision", nullable = true)
+        Instant decisionDueAt,
+        @Schema(description = "awaitingDecision and decisionDueAt has passed") boolean overdue,
+        @Schema(description = "The order's contract prints the failed-delivery clause (contracts drawn up after it "
+                + "existed)") boolean contractHasFailedDeliveryClause) {
 
     /** The units of an order line that came back, and how many are held for the order again. */
     public record Line(UUID orderLineId, int units, int heldUnits) {

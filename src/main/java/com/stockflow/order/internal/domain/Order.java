@@ -1025,9 +1025,8 @@ public final class Order extends AggregateRoot {
                     "Order %s is %s, not on hold".formatted(orderNumber, status));
         }
         if (holdReason == HoldReason.DELIVERY_FAILED) {
-            throw new BusinessException(ErrorCode.ORDER_DELIVERY_FAILURE_USE_DECISION, ("Order %s is held for a failed "
-                    + "delivery (from before RTM-RETURNED); cancel what was not delivered on its delivery failure case")
-                    .formatted(orderNumber));
+            throw new BusinessException(ErrorCode.ORDER_DELIVERY_FAILURE_USE_DECISION, ("Order %s is held for goods that "
+                    + "came back; decide its delivery failure case").formatted(orderNumber));
         }
         if (holdReason == HoldReason.CREDIT || statusBeforeHold == null) {
             throw new BusinessException(ErrorCode.ORDER_CREDIT_HOLD_USE_APPROVAL,
@@ -1525,10 +1524,14 @@ public final class Order extends AggregateRoot {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A failure for another reason says what it was");
         }
         OrderShipment shipment = requireShipment(shipmentId);
-        if (shipment.unitsClosedAt() != null && shipment.status() == OrderShipmentStatus.DELIVERY_FAILED) {
-            // Q-12: closed as lost on the carrier's confirmation - the reason is what the closure stands on.
-            throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s of order %s was "
-                    + "closed as lost: its failure reason stays").formatted(shipmentId, orderNumber));
+        if (shipment.unitsClosedAt() != null) {
+            // Q-12: closed as lost on the carrier's confirmation - the reason is what the closure stands on. Redelivery
+            // spec G2: the same once the return receipt is confirmed - the reason chose the path there (settled at
+            // once for LOST / DAMAGED, owed again for Sales otherwise), and the cause that decides money is the one
+            // Sales record on the case (decidedCause), not this.
+            throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s of order %s gave up "
+                    + "its units (%s): its failure reason stays").formatted(shipmentId, orderNumber,
+                    shipment.status() == OrderShipmentStatus.DELIVERY_FAILED ? "closed as lost" : "received back"));
         }
         if (!shipment.correctFailureReason(reason, trimmed)) {
             return false;
@@ -1600,10 +1603,12 @@ public final class Order extends AggregateRoot {
     }
 
     /**
-     * The return receipt of a shipment the carrier brought back was confirmed (WF-05 Q-7; 03 §4.2 step 12): the goods
-     * are seen, so the shipment's units are closed on their lines now - they are sent again only on a new order
-     * (RTM-RETURNED) - and the caller has payment settle their value (Q-2) in this transaction, dated by its own clock
-     * (BE-32). {@code ShipmentReturnSettled} tells payment and invoicing after the commit.
+     * The return receipt of a shipment the carrier brought back for LOST or DAMAGED was confirmed (WF-05 Q-7; 03 §4.2
+     * step 12): the goods are seen and the failure was the carrier's, so the shipment's units are closed on their lines
+     * now - they are sent again only on a new order - and the caller has payment settle their value (Q-2) in this
+     * transaction, dated by its own clock (BE-32). {@code ShipmentReturnSettled} tells payment and invoicing after the
+     * commit. Any other reason waits for Sales instead ({@link #awaitDecisionOnReturn}); the caller chooses, and also
+     * comes here for an order whose status its return path owns ({@link #canAwaitDecision}).
      *
      * <p>Once per shipment: a second receipt of the same shipment (BE-13), a replayed event, or a shipment closed before
      * the closure moved to the receipt (its units closed when it was reported, or owed again under the old hold) closes
@@ -1626,6 +1631,116 @@ public final class Order extends AggregateRoot {
         }
         return Optional.of(closeShipment(shipment, com.stockflow.contracts.ShipmentReturnSettled.Cause.CARRIER_RETURN,
                 java.util.Objects.requireNonNull(goodsBackAt, "goodsBackAt"), settledAt, by, "RETURN_RECEIVED"));
+    }
+
+    /**
+     * What {@link #awaitDecisionOnReturn} did to the order's hold.
+     *
+     * @param raised         a DELIVERY_FAILED hold was put on the order now - false when it was held for a failed
+     *                       delivery already (a second shipment of it came back), and the trail has its row
+     * @param supersededHold the order was on hold for another reason, which this hold replaced: its open row is resolved
+     *                       as superseded
+     * @param heldFor        the hold's note: the shipment's failure reason, or {@code null} for a shipment with none
+     */
+    public record HoldForDecision(boolean raised, boolean supersededHold, String heldFor) {
+    }
+
+    /**
+     * Whether goods brought back to this order may wait for Sales' decision at their receipt (redelivery spec R1):
+     * every status the delivery path still owns. Not a status the order's return path owns ({@link #STATUS_OF_ITS_OWN}:
+     * a claim open or decided, completed, closed, cancelled) nor RETURNED with a shipment delivered (a customer's
+     * return made it so): holding such an order for a decision would take it off the path that decides it, so its
+     * receipt settles at once as before (spec A2) and Sales finish the return first.
+     */
+    public boolean canAwaitDecision() {
+        if (STATUS_OF_ITS_OWN.contains(status) || status == OrderStatus.RETURNED
+                && shipments.stream().anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERED)) {
+            return false;
+        }
+        return status == OrderStatus.ON_HOLD || status == OrderStatus.PARTIALLY_FULFILLED
+                || status.canTransitionTo(OrderStatus.PARTIALLY_FULFILLED);
+    }
+
+    /**
+     * The return receipt of a shipment brought back for a reason Sales decide was confirmed (redelivery spec R1; any
+     * reason but LOST and DAMAGED, or none): its units leave it and are owed again on the order
+     * ({@link OrderShipment#releaseUnitsForDecision}) - nothing is closed on the lines and nothing is settled - and the
+     * order waits ON_HOLD for {@code DELIVERY_FAILED} until Sales terminate or deliver again. Held from
+     * PARTIALLY_FULFILLED, as {@code ck_order_delivery_failed_hold} wants: part of the order did not reach the customer,
+     * and that is where the decision takes it back to.
+     *
+     * <p>An order on hold for another reason has that hold superseded - reason, status before and note replaced, no
+     * status transition (spec A3, as before RTM-RETURNED): the failed delivery is the decision that now stands in the
+     * way, and the caller resolves the earlier row as superseded. An order held for a failed delivery already (a second
+     * shipment came back) stays as it is. Otherwise the order first follows its shipments - the units owed again make
+     * it PARTIALLY_FULFILLED from RETURNED, SHIPPED, DELIVERY_FAILED, PICKING or PACKED - then is held.</p>
+     *
+     * <p>Every "nothing more is coming" rule holds by construction: the units are outstanding again, so
+     * {@link #deliveriesOver} is false, {@link #endedByCarrier} too (no refund branch, no close without refund, no
+     * liquidation), {@link #deliveredInFullAt} is empty, and {@link #closeLostShipment} refuses the shipment.</p>
+     *
+     * @throws IllegalStateException when the shipment is not RETURNED holding its units for a reason Sales decide, or
+     *         the order cannot wait ({@link #canAwaitDecision}): the caller checks both first
+     */
+    public HoldForDecision awaitDecisionOnReturn(UUID shipmentId, Instant goodsBackAt, UUID by) {
+        OrderShipment shipment = requireShipment(shipmentId);
+        if (!canAwaitDecision()) {
+            throw new IllegalStateException("Order %s is %s: goods brought back to it do not wait for a decision"
+                    .formatted(orderNumber, status));
+        }
+        shipment.releaseUnitsForDecision(java.util.Objects.requireNonNull(goodsBackAt, "goodsBackAt"));
+        DeliveryFailureReason reason = shipment.failureReason();
+        String heldFor = reason == null ? null : reason.name();
+        if (status == OrderStatus.ON_HOLD) {
+            followDeliveredAt();
+            if (holdReason == HoldReason.DELIVERY_FAILED) {
+                return new HoldForDecision(false, false, holdNote);
+            }
+            this.holdReason = HoldReason.DELIVERY_FAILED;
+            this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
+            this.holdNote = heldFor;
+            return new HoldForDecision(true, true, heldFor);
+        }
+        followShipments(ShipmentChange.RETURNED, goodsBackAt, by, "RETURN_RECEIVED");
+        if (status != OrderStatus.PARTIALLY_FULFILLED) {
+            throw new IllegalStateException("Order %s is %s after goods came back owed again, not PARTIALLY_FULFILLED"
+                    .formatted(orderNumber, status));
+        }
+        transitionTo(OrderStatus.ON_HOLD, by, reason == null ? "DELIVERY_FAILED" : "DELIVERY_FAILED_" + reason.name(),
+                goodsBackAt);
+        this.holdReason = HoldReason.DELIVERY_FAILED;
+        this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
+        this.holdNote = heldFor;
+        return new HoldForDecision(true, false, heldFor);
+    }
+
+    /**
+     * Whether a shipment of the order was reported back for a reason Sales decide and its return receipt is not
+     * confirmed yet (redelivery spec G1): its goods will wait for a decision, so no later batch is released meanwhile
+     * - the hold covers the time after the receipt, this the time between the report and the receipt.
+     */
+    public boolean returnAwaitingDecision() {
+        return shipments.stream().anyMatch(s -> s.awaitingReturnReceipt()
+                && (s.failureReason() == null || s.failureReason().waitsForSalesDecision()));
+    }
+
+    /**
+     * What the units the given shipments carried are worth with their VAT, at the order's prices: the goods value a
+     * shipping fee share is measured by (Q-19), for shipments whose units are owed again and are about to be closed
+     * with the rest.
+     */
+    public BigDecimal goodsValueOf(java.util.Collection<UUID> shipmentIds) {
+        Money value = Money.zero(total().currency());
+        for (UUID shipmentId : shipmentIds) {
+            OrderShipment shipment = requireShipment(shipmentId);
+            for (OrderLine line : lines) {
+                int units = shipment.quantityOf(line.id());
+                if (units > 0) {
+                    value = value.plus(line.grossOf(units));
+                }
+            }
+        }
+        return value.amount();
     }
 
     /**
@@ -1853,7 +1968,8 @@ public final class Order extends AggregateRoot {
     /**
      * Staff close what is left of a partly fulfilled order (17 edge "short pick: phần còn lại huỷ + hoàn tiền phần
      * thiếu"; 17 §5 "Partially Fulfilled → chốt"): the units in no shipment - never picked, or owed again by a shipment
-     * that came back before WF-05 Q-7 - will not be delivered. A shipment the carrier reported back still holds its
+     * that came back (received back for a reason Sales decide, redelivery spec R1, or before WF-05 Q-7) - will not be
+     * delivered; a termination of a failed delivery closes them here. A shipment the carrier reported back still holds its
      * units until its return receipt closes them ({@link #closeReturnedShipment}): this closes none of them. The order then shows its shipments (SHIPPED, DELIVERY_FAILED, DELIVERED or RETURNED);
      * {@code OrderRemainderClosed} tells fulfillment to stop the rest; the money is settled on the contract's installments
      * by payment in the caller's transaction (4B-9). Only from PARTIALLY_FULFILLED: an order on hold is resolved first.
@@ -2131,12 +2247,12 @@ public final class Order extends AggregateRoot {
     }
 
     /**
-     * Whether the order still owes the units {@code shipmentId} carried, for Sales to decide (BE-16): true only for a
-     * shipment of an order from before RTM-RETURNED whose units were owed again when it came back - closed by the
-     * backfill, with no value settled ({@link OrderShipment#closedBeforeSettlement}) - while a line it carried still
-     * has a unit in no shipment and not closed. A shipment the carrier reported back still holds its units until its
-     * receipt closes them (WF-05 Q-7), so this is false for it. After a closure its goods, received back later, are
-     * owed to nobody (WF-05 review F1).
+     * Whether the order still owes the units {@code shipmentId} carried, for Sales to decide (BE-16, redelivery spec
+     * R1): true for a shipment whose units left it without being closed - owed again ({@link OrderShipment#owedAgain}):
+     * a return receipt confirmed for a reason Sales decide, or a backfilled row of an order from before RTM-RETURNED -
+     * while a line it carried still has a unit in no shipment and not closed. A shipment the carrier reported back
+     * still holds its units until its receipt moves them (WF-05 Q-7), so this is false for it. After a closure of the
+     * rest its goods, received back later, are owed to nobody (WF-05 review F1).
      *
      * <p>Not "the line has a unit unshipped" alone (audit r2 lifecycle M-3): a shipment Sales closed as lost (Q-12) and
      * the carrier later found and brought back holds no units either, and a later batch of the same line still to ship
@@ -2145,7 +2261,7 @@ public final class Order extends AggregateRoot {
      */
     public boolean owesUnitsOf(UUID shipmentId) {
         OrderShipment shipment = requireShipment(shipmentId);
-        return shipment.closedBeforeSettlement()
+        return shipment.owedAgain()
                 && shipment.quantities().keySet().stream().anyMatch(line -> unshippedUnits(line) > 0);
     }
 

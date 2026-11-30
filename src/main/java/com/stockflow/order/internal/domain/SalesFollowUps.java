@@ -60,4 +60,22 @@ public interface SalesFollowUps {
      * already have paid while the event that would have confirmed them was lost.
      */
     List<UUID> awaitingOnSigning(int limit);
+
+    /**
+     * A delivery failure case waiting for Sales' decision (WF-05 redelivery spec R3).
+     *
+     * @param openedAt  when its goods were received back: the answer period counts from it (A5)
+     * @param replyDays the days the order's contract gives the customer to answer, or the configured default for a
+     *                  contract without the failed-delivery clause
+     */
+    record AwaitingDecision(UUID caseId, UUID orderId, String orderNumber, UUID customerId, String receiptNumber,
+                            Instant openedAt, int replyDays) { }
+
+    /**
+     * OPEN delivery failure cases whose shipment's units are owed again on the order - what Sales must decide - the
+     * newest first.
+     *
+     * @param defaultReplyDays the days of a contract without the failed-delivery clause
+     */
+    List<AwaitingDecision> deliveryFailuresAwaitingDecision(int defaultReplyDays, int limit);
 }

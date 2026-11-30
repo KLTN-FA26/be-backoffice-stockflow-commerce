@@ -90,6 +90,7 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
                     seller.representativeTitle(), buyer.name(), buyer.taxCode(), buyer.address(),
                     buyer.representative(), buyer.representativeTitle(), contract.salesOwnerId());
             entity.drawnUpBy(contract.drawnUpBy());
+            entity.printFailedDeliveryReplyDays(contract.failedDeliveryReplyDays());
         } else if (entity.getVersion() != contract.version()) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, "Contract %s changed since it was read"
                     .formatted(contract.contractNumber()));
@@ -278,6 +279,7 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
                 e.getSignedOn(), e.getSignedFileKey(), e.getSignedFileName(), e.getSignedAt(), e.getSignedBy(),
                 e.getCancelledAt(), e.getCancelledBy(), e.getCancellationReason(), e.getCompletedAt(),
                 e.getVersion()).restoreReturnWindow(e.getReturnWindowDays()).restoreLiquidated(e.getLiquidatedAt())
+                .restoreFailedDeliveryReplyDays(e.getFailedDeliveryReplyDays())
                 .restoreSalesOwner(e.getSalesOwnerId())
                 .restoreCreditReview(e.isCreditReviewPending())
                 .restoreAgreement(new ContractAgreement(e.getSpecialTerms(), e.getPenaltyPercent(),

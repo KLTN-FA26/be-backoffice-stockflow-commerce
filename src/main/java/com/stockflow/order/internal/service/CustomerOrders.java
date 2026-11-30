@@ -197,7 +197,9 @@ public interface CustomerOrders {
     }
 
     /**
-     * @param holdReasonPublic null unless the order is ON_HOLD: {@code AWAITING_CREDIT_APPROVAL} or
+     * @param holdReasonPublic null unless the order is ON_HOLD: {@code AWAITING_CREDIT_APPROVAL},
+     *                         {@code AWAITING_DELIVERY_DECISION} (goods of a failed delivery wait for the customer's
+     *                         choice, redelivery spec §5.5) or
      *                         {@code UNDER_REVIEW}, never the internal reason
      * @param timeline         oldest first
      * @param shipments        handed over to a carrier, oldest first; empty before the first handover
@@ -212,10 +214,23 @@ public interface CustomerOrders {
                   Instant placedAt, OrderSummary.AddressSummary shippingAddress, List<Line> lines,
                   List<TimelineEntry> timeline, DeliveryState deliveryState, AllowedActions allowedActions,
                   CancellationRequestView cancellationRequest, List<Shipment> shipments, Charges charges,
-                  Instant shippingAddressChangedAt) {
+                  Instant shippingAddressChangedAt, List<DeliveryFailure> deliveryFailures) {
 
         public Detail {
             shipments = shipments == null ? List.of() : List.copyOf(shipments);
+            deliveryFailures = deliveryFailures == null ? List.of() : List.copyOf(deliveryFailures);
+        }
+
+        /** Without delivery failures. */
+        public Detail(UUID orderId, String orderNumber, OrderStatus status, StatusGroup statusGroup,
+                      String holdReasonPublic, BigDecimal total, String currency,
+                      Instant placedAt, OrderSummary.AddressSummary shippingAddress, List<Line> lines,
+                      List<TimelineEntry> timeline, DeliveryState deliveryState, AllowedActions allowedActions,
+                      CancellationRequestView cancellationRequest, List<Shipment> shipments, Charges charges,
+                      Instant shippingAddressChangedAt) {
+            this(orderId, orderNumber, status, statusGroup, holdReasonPublic, total, currency, placedAt,
+                    shippingAddress, lines, timeline, deliveryState, allowedActions, cancellationRequest, shipments,
+                    charges, shippingAddressChangedAt, null);
         }
 
         /** Without an address change after signing. */
@@ -226,8 +241,19 @@ public interface CustomerOrders {
                       CancellationRequestView cancellationRequest, List<Shipment> shipments, Charges charges) {
             this(orderId, orderNumber, status, statusGroup, holdReasonPublic, total, currency, placedAt,
                     shippingAddress, lines, timeline, deliveryState, allowedActions, cancellationRequest, shipments,
-                    charges, null);
+                    charges, null, null);
         }
+    }
+
+    /**
+     * A shipment of the order that came back, as the customer reads it (WF-05 redelivery spec §5.5): what it waits for
+     * and until when - never the internal note, the staff, or the cause Sales recorded.
+     *
+     * @param state         {@code AWAITING_DECISION} (the customer is asked to choose before {@code decisionDueAt}),
+     *                      {@code REDELIVERY_SCHEDULED}, {@code REDELIVERED} or {@code CANCELLED}
+     * @param decisionDueAt when the customer's answer period ends; null unless {@code AWAITING_DECISION}
+     */
+    record DeliveryFailure(UUID shipmentId, String state, Instant decisionDueAt) {
     }
 
     /**

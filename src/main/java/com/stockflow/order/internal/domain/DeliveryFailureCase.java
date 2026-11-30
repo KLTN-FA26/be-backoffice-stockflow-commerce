@@ -25,6 +25,12 @@ import java.util.UUID;
  *     └──────────────────────┴─cancel what was not delivered─▶ CANCELLED
  * </pre>
  *
+ * <p>Which receipts open a case Sales decide (WF-05 redelivery spec r2): a return for any reason but LOST or DAMAGED
+ * ({@link DeliveryFailureReason#waitsForSalesDecision}) - its units are owed again on the order and the case stays OPEN
+ * until Sales terminate (cancel, recording the {@link #decidedCause cause} they found) or deliver again. A LOST or
+ * DAMAGED return is the carrier's: the receipt settles its shipment at once and the system closes the case as a record
+ * (closure {@code RECORDED_ON_RETURN}, no cause).</p>
+ *
  * <p><b>The failed trip</b> is charged to the customer only when they made it fail - {@link DeliveryFailureReason#REFUSED}
  * or {@link DeliveryFailureReason#WRONG_ADDRESS} - and then it must be: Sales enter the amount, payment owes it on a
  * fee item. For any other reason nothing is charged and the case is marked for a claim against the carrier, which is
@@ -81,7 +87,28 @@ public final class DeliveryFailureCase {
     private Instant redeliveredAt;
     private Instant closedAt;
     private UUID closedBy;
+    /**
+     * What Sales found had really happened, recorded when they decided (WF-05 redelivery spec r2): one of the six
+     * reasons, OTHER meaning "not the customer's, see the note". Null while OPEN, on the system's own closure of a
+     * carrier-path return, and on cases decided before it was recorded. Never changes {@link #failureReason}, which is
+     * the carrier's or the warehouse's word and chose the path at the receipt.
+     */
+    private DeliveryFailureReason decidedCause;
     private final long version;
+
+    /** Restores one as stored, decided before the cause was recorded. */
+    public DeliveryFailureCase(UUID id, UUID orderId, UUID shipmentId, UUID deliveryBatchId, UUID receiptId,
+                               String receiptNumber, UUID warehouseId, DeliveryFailureReason failureReason,
+                               String failureNote, Map<UUID, Integer> units, List<Carton> cartons, Instant openedAt,
+                               Status status, UUID decidedBy, Instant decidedAt, String decisionNote,
+                               BigDecimal failedTripFee, UUID feeInstallmentId, boolean carrierClaim, Instant releasedAt,
+                               UUID releasedBy, UUID redeliveryShipmentId, Instant redeliveredAt, Instant closedAt,
+                               UUID closedBy, long version) {
+        this(id, orderId, shipmentId, deliveryBatchId, receiptId, receiptNumber, warehouseId, failureReason,
+                failureNote, units, cartons, openedAt, status, decidedBy, decidedAt, decisionNote, failedTripFee,
+                feeInstallmentId, carrierClaim, releasedAt, releasedBy, redeliveryShipmentId, redeliveredAt, closedAt,
+                closedBy, null, version);
+    }
 
     /** Restores one as stored. */
     public DeliveryFailureCase(UUID id, UUID orderId, UUID shipmentId, UUID deliveryBatchId, UUID receiptId,
@@ -90,7 +117,7 @@ public final class DeliveryFailureCase {
                                Status status, UUID decidedBy, Instant decidedAt, String decisionNote,
                                BigDecimal failedTripFee, UUID feeInstallmentId, boolean carrierClaim, Instant releasedAt,
                                UUID releasedBy, UUID redeliveryShipmentId, Instant redeliveredAt, Instant closedAt,
-                               UUID closedBy, long version) {
+                               UUID closedBy, DeliveryFailureReason decidedCause, long version) {
         this.id = Objects.requireNonNull(id, "id");
         this.orderId = Objects.requireNonNull(orderId, "orderId");
         this.shipmentId = Objects.requireNonNull(shipmentId, "shipmentId");
@@ -116,6 +143,7 @@ public final class DeliveryFailureCase {
         this.redeliveredAt = redeliveredAt;
         this.closedAt = closedAt;
         this.closedBy = closedBy;
+        this.decidedCause = decidedCause;
         this.version = version;
         if (this.units.isEmpty() || this.units.values().stream().anyMatch(u -> u == null || u <= 0)) {
             throw new IllegalArgumentException("A delivery failure case is about the units of a returned shipment");
@@ -235,11 +263,38 @@ public final class DeliveryFailureCase {
     }
 
     /**
-     * What was not delivered is cancelled: OPEN or REDELIVERY → CANCELLED. From REDELIVERY the first decision stays on
-     * record - who decided to deliver again, and the fee of the failed trip, which is owed whatever becomes of the
-     * goods - and the cancellation is who closed it and why.
+     * Sales cancel what was not delivered: OPEN or REDELIVERY → CANCELLED. From OPEN this is Sales' decision on the
+     * case, and they record the cause they found ({@code decidedCause}, required: the reports and the redelivery fee
+     * read it, never the carrier's {@link #failureReason}). From REDELIVERY the first decision stays on record - who
+     * decided to deliver again, the cause found then, and the fee of the failed trip, which is owed whatever becomes of
+     * the goods - so {@code decidedCause} is ignored, and the cancellation is who closed it and why.
+     *
+     * @throws BusinessException {@code DELIVERY_FAILURE_INVALID_TRANSITION} for a closed case; {@code VALIDATION_FAILED}
+     *         (field {@code cause}) for an OPEN case without a cause, or a blank note
+     */
+    public void cancel(String note, DeliveryFailureReason decidedCause, UUID by, Instant at) {
+        if (status == Status.OPEN && decidedCause == null) {
+            String message = "Deciding a delivery failure case records the cause Sales found";
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, message,
+                    List.of(new com.stockflow.common.api.FieldError("cause", message, "NotNull")));
+        }
+        boolean decides = status == Status.OPEN;
+        close(note, by, at);
+        if (decides) {
+            this.decidedCause = decidedCause;
+        }
+    }
+
+    /**
+     * The system's own closure of a case opened at a receipt that settled its shipment at once (a carrier-path return,
+     * closure {@code RECORDED_ON_RETURN}): OPEN → CANCELLED with no cause - nobody decided anything. Every decision by
+     * Sales goes through {@link #cancel(String, DeliveryFailureReason, UUID, Instant)}.
      */
     public void cancel(String note, UUID by, Instant at) {
+        close(note, by, at);
+    }
+
+    private void close(String note, UUID by, Instant at) {
         if (status.isClosed()) {
             throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case of "
                     + "receipt %s is %s and is not decided again").formatted(receiptNumber, status));
@@ -351,5 +406,7 @@ public final class DeliveryFailureCase {
     public Instant redeliveredAt() { return redeliveredAt; }
     public Instant closedAt() { return closedAt; }
     public UUID closedBy() { return closedBy; }
+    /** The cause Sales recorded when they decided; null while OPEN, on a system closure, and on older decisions. */
+    public DeliveryFailureReason decidedCause() { return decidedCause; }
     public long version() { return version; }
 }

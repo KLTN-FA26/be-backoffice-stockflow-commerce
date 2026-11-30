@@ -222,7 +222,9 @@ class SalesContractService implements SalesContracts {
         String number = "HD-" + order.orderNumber().value().substring(3) + "-" + (contracts.countByOrderId(orderId) + 1);
         SalesContract contract = SalesContract.draft(Identifiers.newId(), number, order, sellerParty(),
                 buyerParty(buyer), given.freeSampleRounds() == null ? defaults.freeSampleRounds()
-                        : given.freeSampleRounds(), schedule, plan, ownership.ownerAtDrawingUp(order.customerId()));
+                        : given.freeSampleRounds(), schedule, plan, ownership.ownerAtDrawingUp(order.customerId()),
+                // Redelivery spec R4: the failed-delivery clause, with today's configured days, frozen on the contract.
+                defaults.failedDeliveryReplyDays());
         // Điều 318: the complaint period is written in the contract, the configured one unless agreed otherwise.
         contract.agreeReturnWindow(order, given.returnWindowDays() == null ? (int) returnPolicy.window().toDays()
                 : given.returnWindowDays());
@@ -1491,6 +1493,7 @@ class SalesContractService implements SalesContracts {
     /** @param issued the copy that goes to the customer, which a draft's watermark must not cross */
     private SalesContractDocument.Facts facts(SalesContract contract, Order order, LocalDate dated, boolean issued) {
         return new SalesContractDocument.Facts(view(contract, order, null), order, dated, shared.head(),
-                shared.names(order.lines().stream().map(line -> line.sku().code()).toList()), issued);
+                shared.names(order.lines().stream().map(line -> line.sku().code()).toList()), issued,
+                contract.failedDeliveryReplyDays());
     }
 }

@@ -93,6 +93,15 @@ class OrderReleaseService implements OrderReleases {
         if (redelivery.isPresent()) {
             return releaseRedelivery(order, redelivery.get(), warehouseId, warehouseCode, deliveryBatchId, releasedBy);
         }
+        // Redelivery spec G1: goods reported back for a reason Sales decide will wait for that decision once received.
+        // The DELIVERY_FAILED hold refuses a release after the receipt (Order.release / releaseLaterBatch); this closes
+        // the time between the carrier's report and the receipt, when the order is not held yet - a later batch let go
+        // then would leave before Sales decided whether the customer still wants the order.
+        if (order.returnAwaitingDecision()) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_DECISION_PENDING, ("Order %s has goods on their way "
+                    + "back that will wait for Sales' decision; nothing more of it is released until then")
+                    .formatted(order.orderNumber()));
+        }
         if (order.hasPrintLines()) {
             // QD-16: a legacy line of a blank and a design snapshot only; the customer's own SKU is stock.
             throw new BusinessException(ErrorCode.ORDER_PRINT_GOODS_NOT_RECEIVED, ("Order %s has print lines; their "

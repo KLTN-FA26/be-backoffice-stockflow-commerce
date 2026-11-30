@@ -64,6 +64,8 @@ class DeliveryFailureController {
 
     private static final String RESPONSIBLE_TO_ME = "true: only the cases of orders of the customers the caller owns "
             + "or covers today (role screens Q-6, Q-7; none for a caller who owns or covers none)";
+    private static final String OVERDUE = "true: only OPEN cases waiting for Sales whose customer's answer period - "
+            + "the contract's days, or the configured default - is over (redelivery spec R3)";
 
     DeliveryFailureController(DeliveryFailureService failures, OrderWarehouseVisibility warehouseVisibility,
                               com.stockflow.identity.api.IdentityService identities,
@@ -82,34 +84,39 @@ class DeliveryFailureController {
 
     @GetMapping("/delivery-failures")
     @Operation(summary = "Delivery failure cases, newest first (at most 200): shipments the carrier brought back "
-            + "whose goods were received. status=OPEN is what waits for Sales to cancel what was not delivered (orders from before "
-            + "RTM-RETURNED only)")
+            + "whose goods were received. status=OPEN is what waits for Sales' decision (every return but LOST and "
+            + "DAMAGED, redelivery spec R1); overdue=true keeps those past the customer's answer period")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<List<DeliveryFailureCaseResponse>> list(
             @RequestParam(required = false) DeliveryFailureCase.Status status,
             @RequestParam(defaultValue = "50") int limit,
             @Parameter(description = RESPONSIBLE_TO_ME)
             @RequestParam(defaultValue = "false") boolean responsibleToMe,
+            @Parameter(description = OVERDUE)
+            @RequestParam(defaultValue = "false") boolean overdue,
             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         // A warehouse manager reads the cases of goods that came back to their warehouses only (5-7 review M1).
         return ApiResponse.ok(toResponses(failures.list(status, OrderWarehouseVisibility.limitOf(user),
-                responsibleCustomers(user, responsibleToMe), limit)));
+                responsibleCustomers(user, responsibleToMe), overdue, limit)));
     }
 
     @GetMapping("/delivery-failures/count")
     @Operation(summary = "How many delivery failure cases the list would hold under the same filters, without its cap "
-            + "(role screens Q-7: a work-queue tile; status=OPEN&responsibleToMe=true is what waits for the caller)")
+            + "(role screens Q-7: a work-queue tile; status=OPEN&responsibleToMe=true is what waits for the caller, "
+            + "with &overdue=true what is past the customer's answer period)")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<DeliveryFailureCountResponse> count(
             @RequestParam(required = false) DeliveryFailureCase.Status status,
             @Parameter(description = RESPONSIBLE_TO_ME)
             @RequestParam(defaultValue = "false") boolean responsibleToMe,
+            @Parameter(description = OVERDUE)
+            @RequestParam(defaultValue = "false") boolean overdue,
             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         // The list's rules exactly: a warehouse manager counts the cases of goods back at their warehouses only.
         return ApiResponse.ok(new DeliveryFailureCountResponse(failures.count(status,
-                OrderWarehouseVisibility.limitOf(user), responsibleCustomers(user, responsibleToMe))));
+                OrderWarehouseVisibility.limitOf(user), responsibleCustomers(user, responsibleToMe), overdue)));
     }
 
     /**
@@ -138,8 +145,11 @@ class DeliveryFailureController {
     }
 
     @PostMapping("/{orderId}/delivery-failures/{caseId}/cancellation")
-    @Operation(summary = "Cancel what a failed delivery left undelivered (Sales): the rest of the order is closed "
-            + "with the fee agreed for the goods already made - they are not refunded by default - and what was "
+    @Operation(summary = "Terminate what a failed delivery left undelivered (Sales): cause (the actual cause Sales "
+            + "found) is required for an OPEN case, 400 VALIDATION_FAILED field cause without it. The rest of the "
+            + "order is closed with the fee agreed for the goods already made - they are not refunded by default - "
+            + "and the plate and shipping fee lines stay owed (open decision A1: a cause that is not the customer's "
+            + "waives the returned shipment's shipping fee share as a carrier's return does) - and what was "
             + "collected above the goods delivered and the fee becomes refundable. Every undecided case of the order "
             + "is cancelled with it, and a redelivery released to the warehouse is withdrawn while nothing of it is "
             + "picked. 409 DELIVERY_FAILURE_INVALID_TRANSITION when the case is closed or goods released to be "
@@ -151,7 +161,7 @@ class DeliveryFailureController {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(toResponses(List.of(operations.cancelUndelivered(orderId, caseId,
                 new DeliveryFailureService.Cancel(request.note(),
-                        OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(), false)),
+                        OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(), false), request.cause()),
                 user.userId()))).getFirst());
     }
 
@@ -167,7 +177,7 @@ class DeliveryFailureController {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(toResponses(operations.cancelUndeliveredWithoutCase(orderId,
                 new DeliveryFailureService.Cancel(request.note(),
-                        OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(), false)),
+                        OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(), false), request.cause()),
                 user.userId())));
     }
 
@@ -213,6 +223,11 @@ class DeliveryFailureController {
                 c.version(), c.decidedBy() == null ? null : people.get(c.decidedBy()),
                 c.releasedBy() == null ? null : people.get(c.releasedBy()),
                 label == null ? null : label.name(), label == null ? null : label.code(),
-                site == null ? null : site.prefix(), site == null ? null : site.name());
+                site == null ? null : site.prefix(), site == null ? null : site.name(),
+                c.failureReason().customerAttributable(),
+                c.decidedCause() == null ? null : c.decidedCause().name(),
+                c.decidedCause() != null && c.decidedCause().customerAttributable(),
+                view.awaitingDecision(), view.replyDays(), view.decisionDueAt(), view.overdue(),
+                view.contractHasFailedDeliveryClause());
     }
 }

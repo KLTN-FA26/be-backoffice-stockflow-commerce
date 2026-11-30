@@ -1065,10 +1065,12 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         if (!order.recordShipmentReturned(shipmentId, at, by)) {
             return toSummary(order);
         }
-        // RTM-RETURNED (owner 18-19/11; kltn-docs 09 §4.3 step 4, 17 §5.1): the order is no longer held for Sales to
-        // deliver again - a new order sends the goods again. WF-05 Q-7 (BE-14, L-I8): nothing is closed or settled on
-        // the carrier's word; the shipment's units are closed, and payment settles them, when the warehouse confirms
-        // their return receipt (DeliveryFailureService.goodsReceived, then settleShipmentClosure).
+        // RTM-RETURNED (owner 18-19/11; kltn-docs 09 §4.3 step 4, 17 §5.1): the carrier's report holds nothing yet.
+        // WF-05 Q-7 (BE-14, L-I8): nothing is closed or settled on the carrier's word; at the return receipt
+        // (DeliveryFailureService.goodsReceived) a LOST / DAMAGED shipment's units are closed and settled
+        // (settleShipmentClosure), and any other reason's are owed again and the order held for Sales' decision
+        // (redelivery spec R1, recordDeliveryFailureHold). Between the two no later batch is released (G1,
+        // OrderReleaseService).
         log.info("Order {}: shipment {} reported back by the carrier; order {}, its units wait for the return receipt",
                 order.orderNumber(), shipmentId, order.status());
         return saved(order);
@@ -1181,11 +1183,59 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      */
     OrderSummary closeUndelivered(UUID orderId, String note, com.stockflow.order.api.CancellationFee fee, UUID by,
                                   Instant at) {
+        return closeUndelivered(orderId, note, fee, java.util.Set.of(), by, at);
+    }
+
+    /**
+     * The same, waiving the shipping fee share of the shipments named, whose units are owed again and close with the
+     * rest, as a receipt of the carrier's own failure would have (Q-19) - which shipments is the caller's decision
+     * ({@code DeliveryFailureService.waivesShippingFeeOnTermination}, open question A1).
+     *
+     * @param waiveShippingFeeOf owed-again shipments whose share of the shipping fee is waived; empty for none
+     */
+    OrderSummary closeUndelivered(UUID orderId, String note, com.stockflow.order.api.CancellationFee fee,
+                                  java.util.Set<UUID> waiveShippingFeeOf, UUID by, Instant at) {
         Order order = lockOrder(orderId);
         String heldFor = order.holdNote();
         order.resolveDeliveryFailure(note, by, at);
         resolveHoldRow(order, heldFor, note, by, at);
-        return closeRest(order, CancellationReasonCode.DELIVERY_FAILED, note, fee, by, at);
+        return closeRest(order, CancellationReasonCode.DELIVERY_FAILED, note, fee, waiveShippingFeeOf, by, at);
+    }
+
+    /**
+     * The rest of an order no longer held for its failed delivery closed by Sales' termination, waiving the shipping
+     * fee share of {@code waiveShippingFeeOf} as {@link #closeUndelivered(UUID, String,
+     * com.stockflow.order.api.CancellationFee, java.util.Set, UUID, Instant)} does.
+     */
+    OrderSummary closeRemainderOfReturn(UUID orderId, String note, com.stockflow.order.api.CancellationFee fee,
+                                        java.util.Set<UUID> waiveShippingFeeOf, UUID by) {
+        return closeRest(lockOrder(orderId), CancellationReasonCode.DELIVERY_FAILED, note, fee, waiveShippingFeeOf, by,
+                clock.instant());
+    }
+
+    /**
+     * Redelivery spec R1: goods of a shipment brought back for a reason Sales decide were received back and the order
+     * now waits for that decision ({@link Order#awaitDecisionOnReturn}). The hold trail says so, as a hold Sales raise
+     * does: a DELIVERY_FAILED row raised at the receipt by whoever confirmed it (an {@code app_user}, as
+     * {@code ck_order_hold_resolution} wants of whoever resolves one too), its note the shipment's reason. A hold the
+     * order was under for another reason is resolved first, as superseded, by the same person: nobody decided it, the
+     * failed delivery took its place (spec A3). An order held for a failed delivery already writes nothing new - the
+     * open row stands for both returns. Saved and published here; the caller holds the order's lock.
+     */
+    void recordDeliveryFailureHold(Order order, Order.HoldForDecision hold, UUID by, Instant at) {
+        UUID orderId = order.id().value();
+        if (hold.raised()) {
+            if (hold.supersededHold()) {
+                holds.findFirstByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(orderId).ifPresent(open -> {
+                    open.resolve(by, "Superseded: goods of a shipment came back; the order waits for Sales' decision",
+                            at);
+                    holds.saveAndFlush(open);
+                });
+            }
+            holds.save(new OrderHoldJpaEntity(Identifiers.newId(), orderId, DELIVERY_FAILED_HOLD, at, hold.heldFor(),
+                    by));
+        }
+        saved(order);
     }
 
     /**
@@ -1266,13 +1316,22 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             resourceType = "order", resourceId = "#orderId")
     public OrderSummary closeRemainder(UUID orderId, CancellationReasonCode reasonCode, String note,
                                        com.stockflow.order.api.CancellationFee fee, UUID by) {
-        return closeRest(lockOrder(orderId), reasonCode, note, fee, by, clock.instant());
+        return closeRest(lockOrder(orderId), reasonCode, note, fee, java.util.Set.of(), by, clock.instant());
     }
 
-    /** The closure of the rest of a locked order: its units closed, their holds freed, the money settled, saved. */
+    /**
+     * The closure of the rest of a locked order: its units closed, their holds freed, the money settled, saved.
+     *
+     * @param waiveShippingFeeOf shipments whose units are owed again and close here, whose share of the shipping fee
+     *                           payment waives as for a carrier's return (Q-19; A1, decided by the caller); empty for
+     *                           none - the fee lines stay owed (D30, D32)
+     */
     private OrderSummary closeRest(Order order, CancellationReasonCode reasonCode, String note,
-                                   com.stockflow.order.api.CancellationFee fee, UUID by, java.time.Instant now) {
+                                   com.stockflow.order.api.CancellationFee fee, java.util.Set<UUID> waiveShippingFeeOf,
+                                   UUID by, java.time.Instant now) {
         UUID orderId = order.id().value();
+        // Measured before the closure, at the order's prices: the goods whose trip failed, for Q-19's share.
+        BigDecimal broughtBack = waiveShippingFeeOf.isEmpty() ? null : order.goodsValueOf(waiveShippingFeeOf);
         java.util.Map<UUID, Integer> closedBefore = order.lines().stream()
                 .collect(Collectors.toMap(OrderLine::id, OrderLine::cancelledQuantity));
         // WF4-CLOSE-REST (owner decision 2026-11-13, 17 §4.8 step 33): the cartons checked and labelled for it and not
@@ -1308,7 +1367,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                     orderId, order.lastClosureId(), closed, fee == null ? null : fee.amount(),
                     fee == null ? null : fee.reason(), fee == null ? null : fee.detail(), by, now,
                     HandedOverBatches.of(order), shippingFeeOf(order), delivering,
-                    fee == null ? null : paymentBearer(fee.bearer())))
+                    fee == null ? null : paymentBearer(fee.bearer()), broughtBack))
                     .map(com.stockflow.payment.api.OrderSettlementResult::shippingFeeWaived)
                     .orElse(BigDecimal.ZERO);
         }

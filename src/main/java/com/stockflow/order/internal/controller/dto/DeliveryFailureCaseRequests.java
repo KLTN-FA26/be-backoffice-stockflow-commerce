@@ -30,7 +30,20 @@ public final class DeliveryFailureCaseRequests {
 
             @Schema(description = "Who bears the agreed fee (D46, D50): the customer is charged it, or the company bears it - the "
                     + "customer is charged nothing. Required with agreedFee, no default; refused without one", nullable = true)
-            com.stockflow.order.api.CancellationFeeBearer feeBearer
+            com.stockflow.order.api.CancellationFeeBearer feeBearer,
+
+            @Schema(description = "The actual cause Sales found, as agreed with the customer (redelivery spec r2): "
+                    + "CUSTOMER_ABSENT, REFUSED, WRONG_ADDRESS (the customer's), DAMAGED, LOST, OTHER (not the "
+                    + "customer's). Required when the case is OPEN (400 VALIDATION_FAILED, field cause); ignored when a "
+                    + "redelivery is withdrawn. Recorded on the case as decidedCause; the shipment's failureReason "
+                    + "stays as the carrier gave it", nullable = true)
+            com.stockflow.order.api.DeliveryFailureReason cause
     ) {
+
+        /** Without a cause: a client written before r2. */
+        public Cancellation(String note, CancellationFeeRequest agreedFee,
+                            com.stockflow.order.api.CancellationFeeBearer feeBearer) {
+            this(note, agreedFee, feeBearer, null);
+        }
     }
 }

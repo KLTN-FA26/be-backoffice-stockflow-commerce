@@ -36,7 +36,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             c.id, c.order_id, c.shipment_id, c.delivery_batch_id, c.receipt_id, c.receipt_number, c.warehouse_id,
             c.failure_reason, c.failure_note, c.opened_at, c.status, c.decided_by, c.decided_at, c.decision_note,
             c.failed_trip_fee, c.fee_installment_id, c.carrier_claim, c.released_at, c.released_by,
-            c.redelivery_shipment_id, c.redelivered_at, c.closed_at, c.closed_by, c.version""";
+            c.redelivery_shipment_id, c.redelivered_at, c.closed_at, c.closed_by, c.version, c.decided_cause""";
 
     private final EntityManager entityManager;
 
@@ -90,6 +90,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                redelivered_at = CAST(:redeliveredAt AS TIMESTAMPTZ),
                                closed_at = CAST(:closedAt AS TIMESTAMPTZ),
                                closed_by = CAST(:closedBy AS UUID),
+                               decided_cause = CAST(:decidedCause AS VARCHAR),
                                version = version + 1
                          WHERE id = :id AND version = :version""")
                 .setParameter("status", c.status().name())
@@ -100,6 +101,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                 .setParameter("redelivery", c.redeliveryShipmentId())
                 .setParameter("redeliveredAt", timestamp(c.redeliveredAt()))
                 .setParameter("closedAt", timestamp(c.closedAt())).setParameter("closedBy", c.closedBy())
+                .setParameter("decidedCause", c.decidedCause() == null ? null : c.decidedCause().name())
                 .setParameter("id", c.id()).setParameter("version", c.version())
                 .executeUpdate();
         if (updated != 1) {
@@ -144,23 +146,24 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
 
     @Override
     public List<DeliveryFailureCase> list(DeliveryFailureCase.Status status, Collection<UUID> warehouses,
-                                          Collection<UUID> customers, int limit) {
+                                          Collection<UUID> customers, Overdue overdue, int limit) {
         if (keepsNone(warehouses, customers)) {
             return List.of();
         }
         Map<String, Object> parameters = new LinkedHashMap<>();
-        String where = where(status, warehouses, customers, parameters);
+        String where = where(status, warehouses, customers, overdue, parameters);
         return query(where + " ORDER BY c.opened_at DESC, c.id DESC", parameters, limit);
     }
 
     @Override
-    public long count(DeliveryFailureCase.Status status, Collection<UUID> warehouses, Collection<UUID> customers) {
+    public long count(DeliveryFailureCase.Status status, Collection<UUID> warehouses, Collection<UUID> customers,
+                      Overdue overdue) {
         if (keepsNone(warehouses, customers)) {
             return 0;
         }
         Map<String, Object> parameters = new LinkedHashMap<>();
         var select = entityManager.createNativeQuery("SELECT count(*) FROM ordering.delivery_failure_case c "
-                + where(status, warehouses, customers, parameters));
+                + where(status, warehouses, customers, overdue, parameters));
         parameters.forEach(select::setParameter);
         return ((Number) select.getSingleResult()).longValue();
     }
@@ -182,8 +185,23 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
      * the order's, read by a subquery in this schema.
      */
     private static String where(DeliveryFailureCase.Status status, Collection<UUID> warehouses,
-                                Collection<UUID> customers, Map<String, Object> parameters) {
+                                Collection<UUID> customers, Overdue overdue, Map<String, Object> parameters) {
         StringBuilder where = new StringBuilder("WHERE TRUE");
+        if (overdue != null) {
+            // R3, as FailedDeliveryReplyDays counts it: OPEN, the shipment's units owed again (they left it with no
+            // value settled), and the start of the day after the last day to answer reached - the days from the
+            // order's live contract, or the default for a contract without the clause.
+            where.append(" AND c.status = 'OPEN'")
+                    .append(" AND EXISTS (SELECT 1 FROM ordering.order_shipment s WHERE s.id = c.shipment_id")
+                    .append(" AND s.units_closed_at IS NOT NULL AND s.closed_goods_value IS NULL)")
+                    .append(" AND (CAST(CAST(c.opened_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE)")
+                    .append(" + COALESCE((SELECT sc.failed_delivery_reply_days FROM ordering.sales_contract sc")
+                    .append(" WHERE sc.order_id = c.order_id AND sc.status <> 'CANCELLED' LIMIT 1),")
+                    .append(" CAST(:defaultReplyDays AS INTEGER)) + 1 AS TIMESTAMP)")
+                    .append(" AT TIME ZONE 'Asia/Ho_Chi_Minh') <= CAST(:overdueAt AS TIMESTAMPTZ)");
+            parameters.put("defaultReplyDays", overdue.defaultReplyDays());
+            parameters.put("overdueAt", Timestamp.from(overdue.now()));
+        }
         if (status != null) {
             where.append(" AND c.status = :status");
             parameters.put("status", status.name());
@@ -335,6 +353,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                 instant(r[9]), DeliveryFailureCase.Status.valueOf((String) r[10]), (UUID) r[11], instant(r[12]),
                 (String) r[13], (BigDecimal) r[14], (UUID) r[15], Boolean.TRUE.equals(r[16]), instant(r[17]),
                 (UUID) r[18], (UUID) r[19], instant(r[20]), instant(r[21]), (UUID) r[22],
+                r[24] == null ? null : DeliveryFailureReason.valueOf((String) r[24]),
                 ((Number) r[23]).longValue())).toList();
     }
 

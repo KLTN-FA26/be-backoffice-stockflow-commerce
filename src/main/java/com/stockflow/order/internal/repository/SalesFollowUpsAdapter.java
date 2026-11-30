@@ -122,6 +122,28 @@ class SalesFollowUpsAdapter implements SalesFollowUps {
                 .getResultList();
     }
 
+    @Override
+    @SuppressWarnings("unchecked")
+    public List<AwaitingDecision> deliveryFailuresAwaitingDecision(int defaultReplyDays, int limit) {
+        // Owed again: the shipment's units left it with no value settled (OrderShipment.owedAgain) - what the order
+        // still owes for Sales to decide. The days are the live contract's (uk_sales_contract_order_live: one).
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT c.id, c.order_id, o.order_number, o.customer_id, c.receipt_number, c.opened_at,
+                               COALESCE(sc.failed_delivery_reply_days, CAST(:defaultDays AS INTEGER)) AS reply_days
+                          FROM ordering.delivery_failure_case c
+                          JOIN ordering.customer_order o ON o.id = c.order_id
+                          JOIN ordering.order_shipment s ON s.id = c.shipment_id
+                          LEFT JOIN ordering.sales_contract sc ON sc.order_id = c.order_id AND sc.status <> 'CANCELLED'
+                         WHERE c.status = 'OPEN' AND s.units_closed_at IS NOT NULL AND s.closed_goods_value IS NULL
+                         ORDER BY c.opened_at DESC, c.id
+                         LIMIT :limit""")
+                .setParameter("defaultDays", defaultReplyDays)
+                .setParameter("limit", limit)
+                .getResultList();
+        return rows.stream().map(r -> new AwaitingDecision((UUID) r[0], (UUID) r[1], (String) r[2], (UUID) r[3],
+                (String) r[4], instant(r[5]), ((Number) r[6]).intValue())).toList();
+    }
+
     private static WaitingOrder waiting(Object[] r) {
         return new WaitingOrder((UUID) r[0], (String) r[1], (UUID) r[2], instant(r[3]));
     }
