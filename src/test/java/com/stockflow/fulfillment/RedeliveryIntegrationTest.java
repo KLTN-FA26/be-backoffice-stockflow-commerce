@@ -355,7 +355,7 @@ class RedeliveryIntegrationTest {
                 task)).isEqualTo(caseId);
 
         JsonNode cancelled = data(sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"),
-                "{\"note\":\"Customer cancelled after all\"}")).andExpect(status().isOk()));
+                "{\"note\":\"Customer cancelled after all\",\"basis\":\"AGREED\"}")).andExpect(status().isOk()));
         assertThat(cancelled.path("status").asText()).isEqualTo("CANCELLED");
         assertThat(cancelled.path("redeliveryFeeNet").decimalValue()).as("the decision stays on record")
                 .isEqualByComparingTo("200000");
@@ -383,7 +383,7 @@ class RedeliveryIntegrationTest {
                 "{\"locationCode\":\"" + line.get("location_code") + "\",\"lpn\":\"" + line.get("lpn") + "\"}"))
                 .andExpect(status().isOk());
 
-        sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"), "{\"note\":\"Cancel\"}"))
+        sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"), "{\"note\":\"Cancel\",\"basis\":\"AGREED\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_INVALID_TRANSITION"));
         assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERY");
@@ -454,7 +454,7 @@ class RedeliveryIntegrationTest {
         String path = failures(raced.orderId()) + "/" + racedCase;
         List<Integer> both = atOnce(
                 body(post(path + "/redelivery"), redeliver("OWN_TRIP", null, "REFUSED", "100000", null)),
-                body(post(path + "/cancellation"), "{\"note\":\"Customer cancels\",\"cause\":\"REFUSED\"}"));
+                body(post(path + "/cancellation"), "{\"note\":\"Customer cancels\",\"cause\":\"REFUSED\",\"basis\":\"AGREED\"}"));
         assertThat(both.get(1)).as("the termination always goes through: from OPEN, or withdrawing").isEqualTo(200);
         assertThat(caseRow(racedCase)).containsEntry("status", "CANCELLED");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.order_settlement WHERE order_id = ? "
@@ -518,7 +518,7 @@ class RedeliveryIntegrationTest {
                 .as("never invoiced").isEmpty();
         refusedBySql("UPDATE ordering.delivery_failure_case SET redelivery_mode = 'OWN_TRIP' WHERE id = ?", caseId);
 
-        sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"), "{\"note\":\"Customer cancels\"}"))
+        sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"), "{\"note\":\"Customer cancels\",\"basis\":\"AGREED\"}"))
                 .andExpect(status().isOk());
         assertThat(caseRow(caseId)).containsEntry("status", "CANCELLED").containsEntry("fee_installment_id", item);
         assertThat((BigDecimal) caseRow(caseId).get("failed_trip_fee")).isEqualByComparingTo("850000");
@@ -549,7 +549,7 @@ class RedeliveryIntegrationTest {
         assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
 
         sales(body(post(failures(orderId) + "/" + secondCase + "/cancellation"),
-                "{\"note\":\"Customer cancels\",\"cause\":\"REFUSED\"}")).andExpect(status().isOk());
+                "{\"note\":\"Customer cancels\",\"cause\":\"REFUSED\",\"basis\":\"AGREED\"}")).andExpect(status().isOk());
         assertThat(jdbc.queryForObject("SELECT SUM(cancelled_quantity) FROM ordering.order_line WHERE order_id = ?",
                 Integer.class, orderId)).as("closed once").isEqualTo(4);
         UUID rest = awaitDraft(orderId, "the rest invoice", "type = 'ORIGINAL' AND shipment_id IS NULL");
@@ -562,6 +562,91 @@ class RedeliveryIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM invoicing.einvoice_line l JOIN invoicing.einvoice i "
                 + "ON i.id = l.einvoice_id WHERE i.order_id = ? AND l.fee_kind = 'REDELIVERY_FEE' "
                 + "AND i.status <> 'VOIDED_DRAFT'", Long.class, orderId)).as("once").isEqualTo(1L);
+    }
+
+    // ---- on PR 1's report-time case and suspended holds -------------------------------------------------------------
+
+    @Test
+    @DisplayName("PR 1's case opens at the carrier's report: while the goods are on their way only a termination is "
+            + "offered, a redelivery and a fee suggestion are 409 DELIVERY_FAILURE_GOODS_NOT_RECEIVED; received, a hold "
+            + "Sales raised meanwhile is suspended, and the redelivery holds the order for it again instead of letting "
+            + "it go - released only once that hold is resolved")
+    void aRedeliveryWaitsForTheReceiptAndRestoresTheHoldsItSuspended() throws Exception {
+        OrderSummary order = ftlOrder(2, tx.execute(s -> ReferenceRows.customer(entityManager)));
+        UUID orderId = order.orderId();
+        UUID[] first = handedOver(order, ghn);
+        failedAndCameBack(first[0], "CUSTOMER_ABSENT");
+        UUID caseId = jdbc.queryForObject("SELECT id FROM ordering.delivery_failure_case WHERE shipment_id = ?",
+                UUID.class, first[0]);
+        JsonNode onTheWay = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
+        assertThat(onTheWay.path("awaitingReceipt").asBoolean()).isTrue();
+        assertThat(onTheWay.path("decisionOptions").toString()).isEqualTo("[\"TERMINATE\"]");
+        sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"),
+                redeliver("OWN_TRIP", null, "CUSTOMER_ABSENT", "0", null))).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_GOODS_NOT_RECEIVED"));
+        sales(body(post(failures(orderId) + "/" + caseId + "/redelivery-fee-suggestions"), "{\"mode\":\"OWN_TRIP\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_GOODS_NOT_RECEIVED"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.delivery_failure_fee_suggestion WHERE case_id = ?",
+                Long.class, caseId)).isZero();
+
+        assertThat(receivedBack(first[0])).isEqualTo(caseId);
+        releasedFromQuarantine(first[0]);
+        Await.until("the goods that came back held for their order again", ASYNC, () -> heldForCase(caseId) == 4);
+        sales(body(post(ORDERS + "/" + orderId + "/hold"), "{\"reasonCode\":\"OTHER\","
+                + "\"note\":\"Waiting for the accountant\"}")).andExpect(status().isOk());
+        assertThat(openHolds(orderId)).containsExactlyInAnyOrder("DELIVERY_FAILED", "OTHER");
+
+        sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"),
+                redeliver("OWN_TRIP", null, "CUSTOMER_ABSENT", "0", null))).andExpect(status().isOk());
+        OrderSummary held = orders.findById(orderId).orElseThrow();
+        assertThat(held.status()).as("the suspended hold holds it again").isEqualTo(OrderStatus.ON_HOLD);
+        assertThat(held.lifecycle().holdReason()).isEqualTo(com.stockflow.order.api.HoldReason.OTHER);
+        assertThat(openHolds(orderId)).containsExactly("OTHER");
+        assertThat(catchThrowable(() -> release(orderId))).as("not past the hold")
+                .isInstanceOf(com.stockflow.common.error.BusinessException.class);
+
+        sales(body(post(ORDERS + "/" + orderId + "/hold/resolution"), "{\"note\":\"Checked\"}"))
+                .andExpect(status().isOk());
+        assertThat(release(orderId).status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(caseRow(caseId).get("released_at")).isNotNull();
+    }
+
+    @Test
+    @DisplayName("Owner 2026-12-01: a redelivery charged 400,000 comes back again; the second, free, is delivered - "
+            + "its invoice carries the first trip's fee (the next goods invoice after it), once, and none of its own; "
+            + "the returned shipments' waits are ended by the handovers, the order's units shipped once")
+    void aRedeliveryThatComesBackAgainRidesOnTheNextInvoice() throws Exception {
+        UUID customer = invoicedCustomer();
+        OrderSummary order = ftlOrder(2, customer);
+        UUID orderId = order.orderId();
+        UUID firstCase = decidedOwnTrip(order, "400000");
+        UUID[] trip = handedOver(release(orderId), ghtk);
+        assertThat(jdbc.queryForObject("SELECT owed_again_ended_at IS NOT NULL FROM ordering.order_shipment s "
+                + "JOIN ordering.delivery_failure_case c ON c.shipment_id = s.id WHERE c.id = ?", Boolean.class,
+                firstCase)).as("the handover ended the wait").isTrue();
+
+        failedAndCameBack(trip[0], "REFUSED");
+        UUID secondCase = receivedBack(trip[0]);
+        releasedFromQuarantine(trip[0]);
+        Await.until("the goods held for the second case", ASYNC, () -> heldForCase(secondCase) == 4);
+        sales(body(post(failures(orderId) + "/" + secondCase + "/redelivery"),
+                redeliver("OWN_TRIP", null, "REFUSED", "0", null))).andExpect(status().isOk());
+        UUID[] again = handedOver(release(orderId), ghn);
+        oc(body(post(BASE + "/shipments/" + again[0] + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
+                .andExpect(status().isOk());
+
+        UUID invoice = awaitDraft(orderId, "the second redelivery's invoice", "shipment_id = ?", again[0]);
+        List<Map<String, Object>> lines = jdbc.queryForList("SELECT amount, delivery_failure_case_id, item_name "
+                + "FROM invoicing.einvoice_line WHERE einvoice_id = ? AND fee_kind = 'REDELIVERY_FEE'", invoice);
+        assertThat(lines).singleElement().satisfies(line -> {
+            assertThat((BigDecimal) line.get("amount")).isEqualByComparingTo("400000");
+            assertThat(line.get("delivery_failure_case_id")).isEqualTo(firstCase);
+        });
+        assertThat(feeItems(orderId)).as("the first trip's fee item, nothing for the free one").hasSize(1);
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.DELIVERED);
+        assertThat(jdbc.queryForObject("SELECT SUM(cancelled_quantity) FROM ordering.order_line WHERE order_id = ?",
+                Integer.class, orderId)).isZero();
     }
 
     // ---- fixtures -------------------------------------------------------------------------------------------------
@@ -880,9 +965,10 @@ class RedeliveryIntegrationTest {
             }
             return receipts.confirm(draft.id(), picker);
         });
-        Await.until("the delivery failure case opened by the return receipt", ASYNC, () -> jdbc.queryForObject(
-                "SELECT count(*) FROM ordering.delivery_failure_case WHERE shipment_id = ? AND status = 'OPEN'",
-                Long.class, shipment) == 1);
+        // PR 1 opens the case at the carrier's report; the receipt attaches itself to it (receipt_id).
+        Await.until("the return receipt on the delivery failure case", ASYNC, () -> jdbc.queryForObject(
+                "SELECT count(*) FROM ordering.delivery_failure_case WHERE shipment_id = ? AND status = 'OPEN' "
+                        + "AND receipt_id IS NOT NULL", Long.class, shipment) == 1);
         return jdbc.queryForObject("SELECT id FROM ordering.delivery_failure_case WHERE shipment_id = ?", UUID.class,
                 shipment);
     }
