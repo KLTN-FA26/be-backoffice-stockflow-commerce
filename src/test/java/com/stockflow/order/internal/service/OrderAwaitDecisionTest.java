@@ -38,7 +38,10 @@ class OrderAwaitDecisionTest {
         return NOW.plus(Duration.ofDays(days));
     }
 
-    /** S1 (all cups) delivered, S2 (all lids) failed for {@code reason} and reported back: PARTIALLY_FULFILLED. */
+    /**
+     * S1 (all cups) delivered, S2 (all lids) failed for {@code reason} and reported back: DELIVERY_FAILED while goods
+     * of a reason Sales decide are on their way back (17 §4.15 step 62), PARTIALLY_FULFILLED otherwise.
+     */
     private static Order partlyReturned(DeliveryFailureReason reason) {
         Order order = OrderFixtures.released();
         order.decidePartialShipment(true);
@@ -106,7 +109,8 @@ class OrderAwaitDecisionTest {
         assertThat(order.deliveriesOver()).isFalse();
         assertThat(order.endedByCarrier()).isFalse();
         assertThat(order.deliveredInFullAt()).isEmpty();
-        assertThat(order.pullTransitions()).extracting(t -> t.to()).containsExactly(OrderStatus.ON_HOLD);
+        assertThat(order.pullTransitions()).as("from DELIVERY_FAILED, kept while the goods were on their way")
+                .extracting(t -> t.to()).containsExactly(OrderStatus.PARTIALLY_FULFILLED, OrderStatus.ON_HOLD);
         assertThat(order.pullDomainEvents()).as("no ShipmentReturnSettled").noneMatch(e ->
                 e instanceof com.stockflow.order.internal.domain.OrderEvent.ShipmentSettled);
     }
@@ -135,7 +139,8 @@ class OrderAwaitDecisionTest {
     }
 
     @Test
-    @DisplayName("from RETURNED (nothing delivered): through PARTIALLY_FULFILLED to ON_HOLD, as ck_order_delivery_failed_hold "
+    @DisplayName("nothing delivered: reported back, the order stays DELIVERY_FAILED (not RETURNED) while the goods "
+            + "are on their way; at the receipt through PARTIALLY_FULFILLED to ON_HOLD, as ck_order_delivery_failed_hold "
             + "wants")
     void fromReturned() {
         Order whole = OrderFixtures.released();
@@ -146,7 +151,9 @@ class OrderAwaitDecisionTest {
                 new ShipmentHandover.Line(whole.lines().get(1).id(), 5)), NOW, STAFF));
         whole.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.REFUSED, null, day(1), STAFF);
         whole.recordShipmentReturned(S2, day(2), STAFF);
-        assertThat(whole.status()).isEqualTo(OrderStatus.RETURNED);
+        assertThat(whole.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        assertThat(whole.awaitsDecisionFromReport(S2)).isTrue();
+        assertThat(whole.returnAwaitingDecision()).as("G1: no later batch released from the report on").isTrue();
         whole.pullTransitions();
 
         whole.awaitDecisionOnReturn(S2, day(4), STAFF);
@@ -154,6 +161,41 @@ class OrderAwaitDecisionTest {
         assertThat(whole.pullTransitions()).extracting(t -> t.to())
                 .containsExactly(OrderStatus.PARTIALLY_FULFILLED, OrderStatus.ON_HOLD);
         assertThat(whole.endedWithNothingDeliveredAt()).isEmpty();
+        assertThat(whole.returnAwaitingDecision()).as("the hold takes over from the receipt").isFalse();
+    }
+
+    @Test
+    @DisplayName("review C1 / M1: Sales terminate while the goods are on their way back - their units leave the shipment "
+            + "owed again, the order goes PARTIALLY_FULFILLED for the closure, and once the rest is closed nothing more "
+            + "waits: the receipt only books the goods in")
+    void terminatedBeforeTheReceipt() {
+        Order order = partlyReturned(DeliveryFailureReason.REFUSED);
+        assertThat(order.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+
+        assertThat(order.releaseReturnsOnTheirWay(day(3), STAFF)).containsExactly(S2);
+
+        OrderShipment s2 = shipment(order, S2);
+        assertThat(s2.owedAgain()).isTrue();
+        assertThat(s2.pathFixedAt()).isEqualTo(day(3));
+        assertThat(s2.awaitsDecision()).isTrue();
+        assertThat(order.status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(order.returnAwaitingDecision()).isFalse();
+        assertThat(order.releaseReturnsOnTheirWay(day(3), STAFF)).as("once").isEmpty();
+    }
+
+    @Test
+    @DisplayName("review C1: once the rest was closed, a shipment that comes back later waits for nobody - no case at "
+            + "the report, no hold at the receipt")
+    void nothingWaitsAfterTheRestWasClosed() {
+        Order order = partlyReturned(DeliveryFailureReason.REFUSED);
+        order.releaseReturnsOnTheirWay(day(3), STAFF);
+        order.closeRemainder(com.stockflow.order.api.CancellationReasonCode.DELIVERY_FAILED, "Khách huỷ phần còn lại",
+                null, STAFF, day(3));
+
+        assertThat(order.canAwaitDecision()).isFalse();
+        assertThat(shipment(order, S2).awaitsDecision()).as("the termination ended it").isFalse();
+        assertThat(shipment(order, S2).owedAgainEndedAt()).isEqualTo(day(3));
+        assertThat(order.owesUnitsOf(S2)).isFalse();
     }
 
     @Test

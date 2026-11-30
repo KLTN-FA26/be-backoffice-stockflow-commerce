@@ -83,7 +83,7 @@ class CreditHoldServiceTest {
 
     private OrderHoldJpaEntity openHold(Order order) {
         OrderHoldJpaEntity hold = new OrderHoldJpaEntity(UUID.randomUUID(), order.id().value(), "CREDIT", NOW);
-        when(holds.findFirstByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(order.id().value()))
+        when(holds.findFirstByOrderIdAndResolvedAtIsNullAndSuspendedAtIsNullOrderByRaisedAtDesc(order.id().value()))
                 .thenReturn(Optional.of(hold));
         when(creditChecks.latest(order.id().value())).thenReturn(Optional.of(new CreditChecks.Check(
                 order.id().value(), NOW, new BigDecimal("1000000"), new BigDecimal("900000"), new BigDecimal("1100000"),
@@ -231,9 +231,9 @@ class CreditHoldServiceTest {
         @DisplayName("a credit hold with no open hold row of reason CREDIT is ORDER_NOT_ON_CREDIT_HOLD, nothing saved")
         void noOpenHoldRow() {
             Order order = onCreditHold();
-            when(holds.findFirstByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(order.id().value()))
-                    .thenReturn(Optional.of(new OrderHoldJpaEntity(UUID.randomUUID(), order.id().value(), "PAYMENT",
-                            NOW)));
+            when(holds.findFirstByOrderIdAndResolvedAtIsNullAndSuspendedAtIsNullOrderByRaisedAtDesc(
+                    order.id().value())).thenReturn(Optional.of(new OrderHoldJpaEntity(UUID.randomUUID(),
+                    order.id().value(), "PAYMENT", NOW)));
 
             assertThat(codeOf(() -> service.approve(order.id().value(), "ok", STAFF)))
                     .isEqualTo(ErrorCode.ORDER_NOT_ON_CREDIT_HOLD);

@@ -109,7 +109,7 @@ class OrderDeliveredInFullTest {
     void partialCarrierReturnClosesAtReceipt() {
         Order order = twoShipments();
         order.recordShipmentDelivered(S1, day(1), STAFF);
-        order.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.REFUSED, null, day(1), STAFF);
+        order.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.DAMAGED, null, day(1), STAFF);
         order.recordShipmentReturned(S2, day(2), STAFF);
 
         assertThat(order.status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
@@ -166,7 +166,7 @@ class OrderDeliveredInFullTest {
     void wholeCarrierReturn() {
         Order order = twoShipments();
         for (UUID shipment : List.of(S1, S2)) {
-            order.recordShipmentDeliveryFailed(shipment, DeliveryFailureReason.REFUSED, null, day(1), STAFF);
+            order.recordShipmentDeliveryFailed(shipment, DeliveryFailureReason.DAMAGED, null, day(1), STAFF);
             order.recordShipmentReturned(shipment, day(2), STAFF);
         }
         assertThat(order.status()).isEqualTo(OrderStatus.RETURNED);

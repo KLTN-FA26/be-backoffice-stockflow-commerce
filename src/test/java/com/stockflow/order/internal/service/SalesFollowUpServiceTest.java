@@ -363,18 +363,22 @@ class SalesFollowUpServiceTest {
     }
 
     @Test
-    @DisplayName("redelivery spec R3: a return waiting for Sales is told once as soon as it is seen, and once more when "
-            + "its answer period - the contract's days, the default 7 asked for - is over; nothing is decided")
+    @DisplayName("redelivery spec R3 (17 §4.15 steps 62, 66): a return waiting for Sales is told once from the carrier's "
+            + "report, and once more when its answer period - from the receipt, the contract's days or the default 7 - "
+            + "is over; nothing is decided")
     void returnedGoodsWaitingForADecision() {
         UUID fresh = UUID.randomUUID();
         UUID late = UUID.randomUUID();
         UUID order = UUID.randomUUID();
-        // Opened 12/11 (VN), 7 days: not over on 13/11. Opened 01/11 with the contract's 3 days: over since 05/11.
-        when(followUps.deliveryFailuresAwaitingDecision(eq(7), anyInt())).thenReturn(List.of(
-                new SalesFollowUps.AwaitingDecision(fresh, order, "SO-1", customer, "RR-1",
-                        Instant.parse("2026-11-12T03:00:00Z"), 7),
-                new SalesFollowUps.AwaitingDecision(late, order, "SO-1", customer, "RR-2",
-                        Instant.parse("2026-11-01T03:00:00Z"), 3)));
+        // Reported 12/11 (VN), goods not back yet. Reported 31/10, received 01/11 with the contract's 3 days: over
+        // since 05/11.
+        SalesFollowUps.AwaitingDecision onItsWay = new SalesFollowUps.AwaitingDecision(fresh, order, "SO-1", customer,
+                null, Instant.parse("2026-11-12T03:00:00Z"), null, 7);
+        SalesFollowUps.AwaitingDecision overdue = new SalesFollowUps.AwaitingDecision(late, order, "SO-1", customer,
+                "RR-2", Instant.parse("2026-10-31T03:00:00Z"), Instant.parse("2026-11-01T03:00:00Z"), 3);
+        when(followUps.deliveryFailuresAwaitingDecision(eq(7), org.mockito.ArgumentMatchers.isNull(), anyInt()))
+                .thenReturn(List.of(onItsWay, overdue));
+        when(followUps.deliveryFailuresAwaitingDecision(eq(7), eq(NOW), anyInt())).thenReturn(List.of(overdue));
 
         SalesFollowUpService.Reminded reminded = service(Duration.ofDays(3), Duration.ofDays(3)).remind();
 
@@ -385,8 +389,10 @@ class SalesFollowUpServiceTest {
         assertThat(told.getAllValues()).extracting(InboxMessage::dedupeKey).containsExactly(
                 "delivery-failure-open:" + fresh, "delivery-failure-open:" + late, "delivery-failure-overdue:" + late);
         assertThat(told.getAllValues()).extracting(InboxMessage::link).containsOnly("/admin/orders/" + order);
-        assertThat(told.getAllValues().get(1).body()).contains("RR-2", "01/11/2026", "04/11/2026");
+        assertThat(told.getAllValues().get(0).body()).as("the report's day, the days to answer")
+                .contains("SO-1", "12/11/2026", "7");
         assertThat(told.getAllValues().get(2).severity()).isEqualTo(InboxSeverity.WARN);
-        assertThat(told.getAllValues().get(2).body()).contains("3", "04/11/2026");
+        assertThat(told.getAllValues().get(2).body()).as("three days from the receipt: the last is 04/11")
+                .contains("RR-2", "3", "04/11/2026");
     }
 }
