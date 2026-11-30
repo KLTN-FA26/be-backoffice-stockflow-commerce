@@ -90,34 +90,33 @@ class InstallmentBatchDeliveriesTest {
 
     @Test
     @DisplayName("BE-2 review m3: \"delivered, not collected\" (AFTER_DELIVERY and owing) leaves out the installments "
-            + "of a batch closed with nothing delivered - and only those; other lists leave out nothing")
+            + "of a batch closed with nothing delivered, as the order module picks them from the list's own batches; "
+            + "other lists leave out nothing")
     @SuppressWarnings("unchecked")
     void deliveredNotCollectedLeavesOutClosedUndeliveredBatches() {
-        UUID closedAfterDelivery = UUID.randomUUID();
-        UUID open = UUID.randomUUID();
         when(installments.today()).thenReturn(LocalDate.of(2026, 12, 3));
-        when(installments.batchesOwingAfterDelivery()).thenReturn(Set.of(BATCH_1, BATCH_2, closedAfterDelivery,
-                open));
         when(installments.installments(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), anyInt(), anyInt(), any())).thenReturn(PageResponse.of(List.of(), 0, 20, 0));
-        when(deliveries.of(any())).thenReturn(Map.of(BATCH_1, new BatchDeliveries.BatchDelivery(DELIVERED, false),
-                BATCH_2, new BatchDeliveries.BatchDelivery(null, true),
-                closedAfterDelivery, new BatchDeliveries.BatchDelivery(DELIVERED, true)));
+        when(deliveries.closedUndelivered(any())).thenReturn(Set.of(BATCH_2));
 
         controller.list(null, null, null, null, InstallmentMilestone.AFTER_DELIVERY, null, null, null, true, null,
                 false, 0, 20, null, accountant);
 
-        ArgumentCaptor<Set<UUID>> left = ArgumentCaptor.forClass(Set.class);
+        ArgumentCaptor<java.util.function.UnaryOperator<Set<UUID>>> leaveOut =
+                ArgumentCaptor.forClass(java.util.function.UnaryOperator.class);
         verify(installments).installments(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), left.capture(), anyInt(), anyInt(), any());
-        assertThat(left.getValue()).as("closed and never delivered").containsExactly(BATCH_2);
+                any(), any(), leaveOut.capture(), anyInt(), anyInt(), any());
+        assertThat(leaveOut.getValue()).as("the preset picks what to leave out").isNotNull();
+        assertThat(leaveOut.getValue().apply(Set.of(BATCH_1, BATCH_2))).as("the order module's closed, never "
+                + "delivered").containsExactly(BATCH_2);
+        verify(deliveries).closedUndelivered(Set.of(BATCH_1, BATCH_2));
 
         org.mockito.Mockito.clearInvocations(installments, deliveries);
         controller.list(null, null, null, null, InstallmentMilestone.AFTER_DELIVERY, null, null, null, null, null,
                 false, 0, 20, null, accountant);
         verify(installments).installments(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), isNull(), anyInt(), anyInt(), any());
-        verify(installments, never()).batchesOwingAfterDelivery();
+        verify(deliveries, never()).closedUndelivered(any());
     }
 
     @Test

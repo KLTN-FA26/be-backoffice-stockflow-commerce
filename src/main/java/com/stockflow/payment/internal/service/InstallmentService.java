@@ -518,16 +518,20 @@ public class InstallmentService {
     }
 
     /**
-     * The same, leaving out the installments tied to the delivery batches {@code notOfBatches} (null: none left out):
+     * The same, leaving out the installments tied to the delivery batches {@code leaveOut} picks (null: none left out):
      * the accountant's "delivered, not collected" without the batches closed with nothing delivered (BE-2 review,
-     * business m3).
+     * business m3). {@code leaveOut} is handed only the batches the installments this list keeps are tied to
+     * ({@link InstallmentSearch#batchesOf}, one statement of ids) and answers those of them to leave out: what it has to
+     * work out grows with the list asked for - its customer, search, "mine" - never with every owing batch of the book
+     * (BE-2 re-review N-1). Nothing to pick from, it is not asked.
      */
     @Transactional(readOnly = true)
     public PageResponse<Installment> installments(UUID customerId, java.util.Collection<UUID> customerIds,
                                                   String term, UUID orderId, InstallmentStatus status,
                                                   InstallmentMilestone milestone, LocalDate dueBefore, Boolean reached,
                                                   Boolean overdue, Boolean owing, BigDecimal outstanding,
-                                                  java.util.Set<UUID> responsibleTo, java.util.Set<UUID> notOfBatches,
+                                                  java.util.Set<UUID> responsibleTo,
+                                                  java.util.function.UnaryOperator<java.util.Set<UUID>> leaveOut,
                                                   int page, int size, String sort) {
         if (status == InstallmentStatus.OVERDUE) {
             throw new BusinessException(ErrorCode.INSTALLMENT_OVERDUE_IS_A_FLAG,
@@ -538,15 +542,16 @@ public class InstallmentService {
         if (responsibleTo != null && responsibleTo.isEmpty()) {
             return PageResponse.empty(page, size);
         }
-        return Pages.toResponse(search.installments(new InstallmentSearch.InstallmentFilter(customerId, orderId, status,
-                milestone, dueBefore, reached, overdue, overdue == null ? null : today(), null, customerIds, owing,
-                null, term, outstanding, responsibleTo, notOfBatches), pageable));
-    }
-
-    /** The delivery batches still-owing AFTER_DELIVERY installments are tied to ({@code owing=true}'s reading). */
-    @Transactional(readOnly = true)
-    public java.util.Set<UUID> batchesOwingAfterDelivery() {
-        return search.batchesOwingAfterDelivery();
+        var filter = new InstallmentSearch.InstallmentFilter(customerId, orderId, status, milestone, dueBefore,
+                reached, overdue, overdue == null ? null : today(), null, customerIds, owing, null, term, outstanding,
+                responsibleTo);
+        if (leaveOut != null) {
+            java.util.Set<UUID> candidates = search.batchesOf(filter);
+            if (!candidates.isEmpty()) {
+                filter = filter.leavingOut(leaveOut.apply(candidates));
+            }
+        }
+        return Pages.toResponse(search.installments(filter, pageable));
     }
 
     /**

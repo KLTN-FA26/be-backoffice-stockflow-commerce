@@ -49,4 +49,21 @@ public interface BatchDeliveries {
         });
         return delivered;
     }
+
+    /**
+     * Of {@code deliveryBatchIds}, those closed with nothing delivered in full ({@link BatchDelivery#closed} and no
+     * {@link BatchDelivery#deliveredAt}): an installment after delivery tied to one falls due with the order's closure,
+     * not with a delivery, so it is not "delivered, not collected" (BE-2 review, business m3). {@link #of} without the
+     * others; the order module answers it without working out the batches of orders that cannot have closed (BE-2
+     * re-review N-1). Empty in, empty out.
+     */
+    default java.util.Set<UUID> closedUndelivered(Collection<UUID> deliveryBatchIds) {
+        java.util.Set<UUID> closed = new java.util.HashSet<>();
+        of(deliveryBatchIds).forEach((batch, state) -> {
+            if (state.closed() && state.deliveredAt() == null) {
+                closed.add(batch);
+            }
+        });
+        return closed;
+    }
 }

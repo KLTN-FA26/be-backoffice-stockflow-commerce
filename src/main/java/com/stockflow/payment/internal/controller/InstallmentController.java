@@ -118,7 +118,7 @@ class InstallmentController {
         var found = installments.installments(customerId, CustomerSearchTerms.idsMatching(customerSearch, search),
                 search, orderId, status, milestone, dueBefore, reached, overdue, owing, outstanding,
                 responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null,
-                deliveredNotCollected(milestone, owing) ? closedUndelivered() : null, page,
+                deliveredNotCollected(milestone, owing) ? batchDeliveries::closedUndelivered : null, page,
                 size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
         // One query for the names of the whole page - not one per row.
         var labels = customers.labels(found.items().stream().map(i -> i.customerId()).toList());
@@ -222,26 +222,6 @@ class InstallmentController {
     /** The accountant's "delivered, not collected" (HOP-DONG-API-2 §C6): {@code milestone=AFTER_DELIVERY&owing=true}. */
     private static boolean deliveredNotCollected(InstallmentMilestone milestone, Boolean owing) {
         return milestone == InstallmentMilestone.AFTER_DELIVERY && Boolean.TRUE.equals(owing);
-    }
-
-    /**
-     * Of the batches still-owing AFTER_DELIVERY installments are tied to, those closed with nothing delivered (BE-2
-     * review, business m3): such an installment falls due with the order's closure, not with a delivery, so it is not
-     * "delivered, not collected" - it still shows in every other owing list. One read here, one call to the order
-     * module.
-     */
-    private java.util.Set<UUID> closedUndelivered() {
-        java.util.Set<UUID> owing = installments.batchesOwingAfterDelivery();
-        if (owing.isEmpty()) {
-            return java.util.Set.of();
-        }
-        java.util.Set<UUID> closed = new java.util.HashSet<>();
-        batchDeliveries.of(owing).forEach((batch, state) -> {
-            if (state.closed() && state.deliveredAt() == null) {
-                closed.add(batch);
-            }
-        });
-        return closed;
     }
 
     private UUID customerOf(CurrentUser user) {

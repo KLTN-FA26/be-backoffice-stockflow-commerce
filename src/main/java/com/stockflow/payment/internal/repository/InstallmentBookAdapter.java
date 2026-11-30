@@ -256,7 +256,27 @@ class InstallmentBookAdapter implements InstallmentBook, InstallmentSearch {
 
     @Override
     public Page<Installment> installments(InstallmentFilter filter, Pageable pageable) {
-        Specification<InstallmentJpaEntity> spec = Specification
+        return installments.findAll(specOf(filter), pageable).map(InstallmentBookAdapter::toDomain);
+    }
+
+    /**
+     * One statement, the batch ids alone (no entity is loaded): the same predicate as {@link #installments}, so the
+     * candidates are exactly the batches the list could show.
+     */
+    @Override
+    public java.util.Set<UUID> batchesOf(InstallmentFilter filter) {
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<UUID> query = cb.createQuery(UUID.class);
+        Root<InstallmentJpaEntity> root = query.from(InstallmentJpaEntity.class);
+        var matching = specOf(filter.leavingOut(null)).toPredicate(root, query, cb);
+        var tied = cb.isNotNull(root.get("deliveryBatchId"));
+        query.select(root.get("deliveryBatchId")).distinct(true)
+                .where(matching == null ? tied : cb.and(matching, tied));
+        return java.util.Set.copyOf(entityManager.createQuery(query).getResultList());
+    }
+
+    private Specification<InstallmentJpaEntity> specOf(InstallmentFilter filter) {
+        return Specification
                 .<InstallmentJpaEntity>where(Specs.eq("customerId", filter.customerId()))
                 .and(Specs.eq("orderId", filter.orderId()))
                 .and(Specs.eq("status", filter.status()))
@@ -281,17 +301,6 @@ class InstallmentBookAdapter implements InstallmentBook, InstallmentSearch {
                 .and(filter.notOfBatches() == null ? null : (root, query, cb) -> cb.or(
                         cb.isNull(root.get("deliveryBatchId")),
                         cb.not(root.get("deliveryBatchId").in(filter.notOfBatches()))));
-        return installments.findAll(spec, pageable).map(InstallmentBookAdapter::toDomain);
-    }
-
-    @Override
-    public java.util.Set<UUID> batchesOwingAfterDelivery() {
-        return java.util.Set.copyOf(entityManager.createQuery("select distinct i.deliveryBatchId "
-                        + "from InstallmentJpaEntity i where i.milestone = :milestone and i.deliveryBatchId is not null "
-                        + "and i.reachedAt is not null and i.status in :owing", UUID.class)
-                .setParameter("milestone", com.stockflow.payment.internal.domain.InstallmentMilestone.AFTER_DELIVERY)
-                .setParameter("owing", List.of(InstallmentStatus.DUE, InstallmentStatus.PARTIALLY_PAID))
-                .getResultList());
     }
 
     /**

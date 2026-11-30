@@ -74,6 +74,12 @@ public interface InstallmentSearch {
             responsibleTo = responsibleTo == null ? null : java.util.List.copyOf(responsibleTo);
         }
 
+        /** The same filter leaving out the installments tied to {@code batches} instead (null or empty: none). */
+        public InstallmentFilter leavingOut(java.util.Collection<UUID> batches) {
+            return new InstallmentFilter(customerId, orderId, status, milestone, dueBefore, reached, overdue, overdueOn,
+                    dueFrom, customerIds, owing, unannounced, search, outstanding, responsibleTo, batches);
+        }
+
         /** Leaving out no delivery batch. */
         public InstallmentFilter(UUID customerId, UUID orderId, InstallmentStatus status,
                                  InstallmentMilestone milestone, LocalDate dueBefore, Boolean reached,
@@ -131,10 +137,12 @@ public interface InstallmentSearch {
     Page<Installment> installments(InstallmentFilter filter, Pageable pageable);
 
     /**
-     * The delivery batches AFTER_DELIVERY installments still owing are tied to ({@code owing=true}'s reading): those
-     * whose state the order module is asked about when the list is "delivered, not collected".
+     * The delivery batches the installments {@code filter} keeps are tied to, ignoring its {@code notOfBatches}: the
+     * only batches whose state can change what that list shows - those the order module is asked about when the list is
+     * "delivered, not collected" (BE-2 re-review N-1: never every owing batch of the book, whatever the list's
+     * customer, search or "mine").
      */
-    java.util.Set<UUID> batchesOwingAfterDelivery();
+    java.util.Set<UUID> batchesOf(InstallmentFilter filter);
 
     /**
      * Every filter null means "any"; {@code reference} matches the statement reference as BR-03 compares it - case and

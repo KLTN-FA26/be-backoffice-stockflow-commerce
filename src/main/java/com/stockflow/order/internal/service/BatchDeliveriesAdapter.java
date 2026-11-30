@@ -25,6 +25,10 @@ import java.util.UUID;
 @Component
 class BatchDeliveriesAdapter implements BatchDeliveries {
 
+    /** The order states whose batches the schedule can show CLOSED ({@code DeliveryBatchService.stateOf}). */
+    private static final String[] CLOSED_STATES = {com.stockflow.order.api.OrderStatus.CANCELLED.name(),
+            com.stockflow.order.api.OrderStatus.CLOSED.name(), com.stockflow.order.api.OrderStatus.COMPLETED.name()};
+
     private final NamedParameterJdbcTemplate jdbc;
     private final DeliveryBatchService batches;
 
@@ -54,5 +58,40 @@ class BatchDeliveriesAdapter implements BatchDeliveries {
             }
         });
         return found;
+    }
+
+    /**
+     * {@link BatchDeliveries#closedUndelivered}, worked out only for the orders that can have a CLOSED batch: the
+     * schedule shows one only for an order cancelled, closed or completed ({@code DeliveryBatchService.stateOf}). The
+     * batches' orders in those states are found in one statement, and only those are loaded and judged by the same rule
+     * as {@link #of} - an open order, whatever it owes, is never loaded to build the accountant's "delivered, not
+     * collected" (BE-2 re-review N-1: every open of that preset loaded every owing order of the book).
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> closedUndelivered(Collection<UUID> deliveryBatchIds) {
+        if (deliveryBatchIds == null || deliveryBatchIds.isEmpty()) {
+            return Set.of();
+        }
+        Set<UUID> asked = new HashSet<>(deliveryBatchIds);
+        List<UUID> orderIds = jdbc.queryForList("""
+                        SELECT DISTINCT k.order_id
+                          FROM ordering.delivery_batch b
+                          JOIN ordering.sales_contract k ON k.id = b.contract_id
+                          JOIN ordering.customer_order o ON o.id = k.order_id
+                         WHERE b.id = ANY(CAST(:batches AS uuid[]))
+                           AND o.status = ANY(CAST(:closed AS text[]))""",
+                new MapSqlParameterSource("batches", IdLists.uuidArray(asked)).addValue("closed", CLOSED_STATES),
+                UUID.class);
+        Set<UUID> closed = new HashSet<>();
+        if (orderIds.isEmpty()) {
+            return closed;
+        }
+        batches.batchDeliveriesOfOrders(orderIds).forEach((batchId, state) -> {
+            if (asked.contains(batchId) && state.closed() && state.deliveredAt() == null) {
+                closed.add(batchId);
+            }
+        });
+        return closed;
     }
 }
