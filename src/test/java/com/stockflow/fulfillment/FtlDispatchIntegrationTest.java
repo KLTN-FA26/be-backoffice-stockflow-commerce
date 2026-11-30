@@ -4304,7 +4304,7 @@ class FtlDispatchIntegrationTest {
             + "the order RETURNED with no hold, nothing closed or settled on the carrier's word; the return receipt "
             + "takes the cartons into quarantine, closes the units and settles them with no fee (SHIPMENT_RETURNED), "
             + "and opens a case CANCELLED at once, a record of what came back: nothing to deliver again "
-            + "(no redelivery endpoint) and nothing to cancel (409); the nightly settlement leaves the order while the "
+            + "(409 on the redelivery) and nothing to cancel (409); the nightly settlement leaves the order while the "
             + "refund is not made, and the refund recorded moves it to REFUNDED")
     void aReturnedShipmentReturnsTheOrderUntilItIsRefunded() throws Exception {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
@@ -4410,10 +4410,12 @@ class FtlDispatchIntegrationTest {
             caseAt(caseId, HCM);
         }
 
-        // Nothing is left to decide: sending the goods again is a new order.
-        int redelivery = sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"), "{\"note\":\"giao lại\"}"))
-                .andReturn().getResponse().getStatus();
-        assertThat(redelivery).as("the decision to deliver again is gone").isIn(404, 405);
+        // Nothing is left to decide: the carrier's return was settled, so the goods are not delivered again on this
+        // order (redelivery spec PR 2 delivers again only a case that waits for Sales).
+        sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"), "{\"mode\":\"OWN_TRIP\",\"cause\":"
+                + "\"DAMAGED\",\"redeliveryFee\":0,\"note\":\"giao lại\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_INVALID_TRANSITION"));
         sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"), cancelKeeping(4_000_000)))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_INVALID_TRANSITION"));

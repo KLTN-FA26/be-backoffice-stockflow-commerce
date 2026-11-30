@@ -1,0 +1,788 @@
+package com.stockflow.fulfillment;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockflow.common.id.Identifiers;
+import com.stockflow.common.security.DataScope;
+import com.stockflow.order.api.OrderService;
+import com.stockflow.order.api.OrderStatus;
+import com.stockflow.order.api.OrderSummary;
+import com.stockflow.order.internal.domain.WindowChangeReason;
+import com.stockflow.order.internal.service.DeliveryBatchService;
+import com.stockflow.order.internal.service.OrderReleases;
+import com.stockflow.order.internal.service.SalesContracts;
+import com.stockflow.support.Await;
+import com.stockflow.support.ChatRows;
+import com.stockflow.support.ConfirmedOrders;
+import com.stockflow.support.CustomerSkuRows;
+import com.stockflow.support.DemoData;
+import com.stockflow.support.IntegrationTest;
+import com.stockflow.support.PostgresContainer;
+import com.stockflow.support.RedisContainer;
+import com.stockflow.support.ReferenceRows;
+import com.stockflow.support.WithCurrentUser;
+import jakarta.persistence.EntityManager;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * WF-05 redelivery spec PR 2 end to end (D58 (3)-(4); kltn-docs 17 §4.15, 15 §4.10, 21 BR-16): Sales deliver again the
+ * goods of a shipment the customer made fail - on a trip of their own or with the next batch, with the redelivery fee -
+ * through the real filter chain, the release, a second pick of the returned cartons, the check station, a vehicle, the
+ * handover that opens the fee item, the delivery and the e-invoice that carries the fee once. The release, pick, carton
+ * check and handover chain keyed by {@code redelivery_case_id} had no test since 19/11 (44b9f822d); these are its tests.
+ *
+ * <p>Its own context, hence its own database. Helpers are those of {@link FtlDispatchIntegrationTest}, kept here so the
+ * two classes can change apart.</p>
+ */
+@IntegrationTest
+@Import({PostgresContainer.class, RedisContainer.class})
+@AutoConfigureMockMvc
+@TestPropertySource(properties = {"stockflow.security.enabled=true", "stockflow.catalog.projection-retry-ms=3600000",
+        "stockflow.fulfillment.packing.dim-divisor=6000", "stockflow.fulfillment.load-planning.solver-budget=PT2S",
+        "stockflow.fulfillment.load-planning.solver-wall-limit=PT2S", "stockflow.test.context=redelivery",
+        "stockflow.upload-inspection.enabled=false", "stockflow.fulfillment.carrier-booking-sweep-interval=PT24H"})
+class RedeliveryIntegrationTest {
+
+    private static final Duration ASYNC = Duration.ofSeconds(20);
+    private static final UUID HCM = DemoData.WAREHOUSE_HCM;
+    private static final String ORDERS = "/api/v1/orders";
+    private static final String BASE = "/api/v1/fulfillment";
+    private static final String PLANS = BASE + "/load-plans";
+    private static final String LOADS = BASE + "/loads";
+
+    @Autowired MockMvc mvc;
+    @MockitoBean JwtDecoder decoder;
+    @MockitoBean com.stockflow.fulfillment.internal.service.CarrierBookingGateway carrierGateway;
+    @Autowired OrderService orders;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired TransactionTemplate tx;
+    @Autowired EntityManager entityManager;
+    @Autowired ApplicationContext context;
+    @Autowired ObjectMapper json;
+
+    private UUID coordinator;
+    private UUID sales;
+    private UUID picker;
+    private UUID dispatcher;
+    private UUID accountant;
+    private UUID truck5t;
+    private UUID ghn;
+    private UUID ghtk;
+    private ConfirmedOrders confirmedOrders;
+
+    @BeforeEach
+    void setUp() {
+        coordinator = staff("WAREHOUSE_MANAGER", HCM);
+        sales = staff("SALES_STAFF");
+        picker = staff("WAREHOUSE_STAFF", HCM);
+        dispatcher = staff("WAREHOUSE_STAFF", HCM);
+        accountant = staff("ACCOUNTANT");
+        truck5t = jdbc.queryForObject("SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-5T'", UUID.class);
+        ghn = tx.execute(s -> ReferenceRows.truckCarrier(entityManager, "Xe tải Nhanh"));
+        ghtk = tx.execute(s -> ReferenceRows.truckCarrier(entityManager, "Xe tải Tiết Kiệm"));
+        confirmedOrders = new ConfirmedOrders(context);
+    }
+
+    // ---- R2a: a trip of its own, charged at its handover --------------------------------------------------------
+
+    @Test
+    @DisplayName("R2a end to end: batch 1 comes back (customer absent); the fee is required, above 0 only for a cause of "
+            + "the customer's; a suggestion is stored; Sales decide OWN_TRIP for 500,000 - nothing charged yet; the "
+            + "release frees the returned cartons alone and batch 2 waits (DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT); a "
+            + "second pick, the carton check and a vehicle hand it over: the case REDELIVERED, the FAILED_TRIP_FEE item "
+            + "opened for the fee with its VAT, batch 1's BEFORE_DELIVERY reached once; delivered, batch 1's "
+            + "AFTER_DELIVERY falls due from that delivery and its e-invoice carries one REDELIVERY_FEE line - a second "
+            + "one is refused by the database; then batch 2 is released")
+    void anOwnTripRedeliveryIsChargedAtItsHandover() throws Exception {
+        UUID customer = invoicedCustomer();
+        UUID orderId = batchedOrder(customer);
+        List<UUID> batches = batchIds(orderId);
+        OrderSummary order = confirmedOrders.release(orderId, HCM, coordinator);
+        payBeforeDelivery(customer, orderId, batches.get(0));
+        UUID[] first = handedOver(order, ghn);
+        Await.until("batch 1's BEFORE_DELIVERY reached by its release", ASYNC,
+                () -> beforeDelivery(orderId, batches.get(0)).get("reached_at") != null);
+        Map<String, Object> beforeBatch1 = beforeDelivery(orderId, batches.get(0));
+
+        failedAndCameBack(first[0], "CUSTOMER_ABSENT");
+        UUID caseId = receivedBack(first[0]);
+        releasedFromQuarantine(first[0]);
+        Await.until("the goods that came back held for their order again", ASYNC, () -> heldForCase(caseId) == 4);
+
+        JsonNode open = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
+        assertThat(open.path("awaitingDecision").asBoolean()).isTrue();
+        assertThat(open.path("decisionOptions").toString()).contains("OWN_TRIP", "WITH_NEXT_BATCH", "TERMINATE");
+        assertThat(open.path("nextBatch").path("id").asText()).isEqualTo(batches.get(1).toString());
+        assertThat(open.path("nextBatch").path("seq").asInt()).isEqualTo(2);
+
+        // r2: a suggestion, stored; never a rule.
+        JsonNode suggestion = data(sales(body(post(failures(orderId) + "/" + caseId + "/redelivery-fee-suggestions"),
+                "{\"mode\":\"OWN_TRIP\"}")).andExpect(status().isOk()));
+        assertThat(suggestion.path("source").asText()).isEqualTo("VEHICLE_RENTAL_ESTIMATE");
+        assertThat(suggestion.path("withReturnedGoods").path("cartons").asLong()).isEqualTo(2);
+        assertThat(absent(suggestion.path("amount")) == !absent(suggestion.path("notPricedBecause")))
+                .as("an amount, or why there is none").isTrue();
+        String suggestionId = suggestion.path("suggestionId").asText();
+        assertThat(data(sales(get(failures(orderId) + "/" + caseId + "/redelivery-fee-suggestions"))
+                .andExpect(status().isOk())).findValuesAsText("suggestionId")).containsExactly(suggestionId);
+
+        String redelivery = failures(orderId) + "/" + caseId + "/redelivery";
+        // G10: a fee above 0 needs a cause of the customer's; the fee is required.
+        sales(body(post(redelivery), redeliver("OWN_TRIP", null, "OTHER", "500000", null)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.fieldErrors[0].field").value("redeliveryFee"));
+        sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", null, null)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        sales(body(post(redelivery), redeliver("WITH_NEXT_BATCH", batches.get(1), "REFUSED", "500000", suggestionId)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("feeSuggestionId"));
+        oc(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "500000", null)))
+                .andExpect(status().isForbidden());
+        assertThat(caseRow(caseId)).containsEntry("status", "OPEN");
+
+        JsonNode decided = data(sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "500000",
+                suggestionId))).andExpect(status().isOk()));
+        assertThat(decided.path("status").asText()).isEqualTo("REDELIVERY");
+        assertThat(decided.path("decidedCause").asText()).isEqualTo("REFUSED");
+        assertThat(decided.path("failureReason").asText()).as("the carrier's word").isEqualTo("CUSTOMER_ABSENT");
+        assertThat(decided.path("redeliveryMode").asText()).isEqualTo("OWN_TRIP");
+        assertThat(decided.path("redeliveryFeeNet").decimalValue()).isEqualByComparingTo("500000");
+        BigDecimal tax = decided.path("redeliveryFeeTax").decimalValue();
+        BigDecimal rate = decided.path("redeliveryFeeTaxRate").decimalValue();
+        assertThat(tax).isEqualByComparingTo(new BigDecimal("500000").multiply(rate)
+                .divide(BigDecimal.valueOf(100), 0, java.math.RoundingMode.HALF_UP));
+        BigDecimal gross = new BigDecimal("500000").add(tax);
+        assertThat(decided.path("redeliveryFeeTotal").decimalValue()).isEqualByComparingTo(gross);
+        assertThat(decided.path("feeSuggestionId").asText()).isEqualTo(suggestionId);
+        assertThat(decided.path("feeSuggestionSource").asText()).isEqualTo("VEHICLE_RENTAL_ESTIMATE");
+        assertThat(absent(decided.path("failedTripFee"))).as("A7: nothing charged at the decision").isTrue();
+        assertThat(decided.path("orderStatus").asText()).isEqualTo("PARTIALLY_FULFILLED");
+        assertThat(feeItems(orderId)).isEmpty();
+        assertThat(openHolds(orderId)).isEmpty();
+        sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "0", null)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_INVALID_TRANSITION"));
+        refusedBySql("UPDATE ordering.delivery_failure_case SET redelivery_fee_net = 1 WHERE id = ?", caseId);
+
+        // The release: the returned cartons alone; batch 2 waits for their handover (A9).
+        OrderSummary released = release(orderId);
+        assertThat(released.status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(caseRow(caseId).get("released_at")).isNotNull();
+        assertThat(releaseRefused(orderId)).isEqualTo("DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT");
+        assertThat(beforeDelivery(orderId, batches.get(0))).as("BEFORE_DELIVERY reached once")
+                .isEqualTo(beforeBatch1);
+
+        // A second pick of the very cartons, the check station, a vehicle.
+        UUID[] again = handedOver(released, ghtk);
+        assertThat(again[1]).isNotEqualTo(first[1]);
+        assertThat(jdbc.queryForObject("SELECT redelivery_case_id FROM fulfillment.pick WHERE id = ?", UUID.class,
+                again[1])).isEqualTo(caseId);
+        JsonNode task = data(oc(get(BASE + "/tasks/" + again[1])).andExpect(status().isOk()));
+        assertThat(task.path("redeliveryCaseId").asText()).isEqualTo(caseId.toString());
+        assertThat(absent(task.path("travelsWithBatchSeq"))).isTrue();
+        assertThat(jdbc.queryForObject("SELECT delivery_batch_id FROM ordering.order_shipment WHERE id = ?", UUID.class,
+                again[0])).as("booked to its own batch").isEqualTo(batches.get(0));
+        Map<String, Object> handed = caseRow(caseId);
+        assertThat(handed).containsEntry("status", "REDELIVERED").containsEntry("redelivery_shipment_id", again[0]);
+        assertThat((BigDecimal) handed.get("failed_trip_fee")).isEqualByComparingTo(gross);
+        List<Map<String, Object>> fees = feeItems(orderId);
+        assertThat(fees).hasSize(1);
+        assertThat(fees.get(0)).containsEntry("status", "DUE").containsEntry("id", handed.get("fee_installment_id"));
+        assertThat((BigDecimal) fees.get(0).get("amount")).isEqualByComparingTo(gross);
+        assertThat(beforeDelivery(orderId, batches.get(0))).isEqualTo(beforeBatch1);
+        assertThat(afterDeliveryStatus(orderId, batches.get(0))).as("nothing delivered of batch 1 yet")
+                .isEqualTo("NOT_DUE");
+
+        oc(body(post(BASE + "/shipments/" + again[0] + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
+                .andExpect(status().isOk());
+        Await.until("batch 1's AFTER_DELIVERY due from the redelivery", ASYNC,
+                () -> "DUE".equals(afterDeliveryStatus(orderId, batches.get(0))));
+        UUID invoice = awaitDraft(orderId, "the redelivery's invoice", "shipment_id = ?", again[0]);
+        List<Map<String, Object>> feeLines = jdbc.queryForList("SELECT id, amount, delivery_failure_case_id, line_no "
+                + "FROM invoicing.einvoice_line WHERE einvoice_id = ? AND fee_kind = 'REDELIVERY_FEE'", invoice);
+        assertThat(feeLines).hasSize(1);
+        assertThat((BigDecimal) feeLines.get(0).get("amount")).isEqualByComparingTo("500000");
+        assertThat(feeLines.get(0)).containsEntry("delivery_failure_case_id", caseId);
+        // 21 BR-16 once, keyed by the case: a hand-written second line of it is refused.
+        refusedBySql("invoiced once", """
+                INSERT INTO invoicing.einvoice_line (id, einvoice_id, line_no, kind, fee_kind, item_name, unit,
+                    quantity, unit_price, tax_rate, amount, tax_amount, delivery_failure_case_id)
+                SELECT gen_random_uuid(), einvoice_id, 99, kind, fee_kind, item_name, unit, quantity, unit_price,
+                       tax_rate, amount, tax_amount, delivery_failure_case_id
+                  FROM invoicing.einvoice_line WHERE id = ?""", feeLines.get(0).get("id"));
+
+        // Batch 1 is on its way: batch 2 may go now.
+        assertThat(release(orderId).status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(jdbc.queryForList("SELECT delivery_batch_id FROM ordering.delivery_batch_release WHERE order_id = ? "
+                + "ORDER BY seq", UUID.class, orderId)).containsExactlyElementsOf(batches);
+    }
+
+    // ---- R2b: with the next batch, on one vehicle -----------------------------------------------------------------
+
+    @Test
+    @DisplayName("R2b end to end: Sales decide WITH_NEXT_BATCH for 300,000 (another batch named: DELIVERY_BATCH_NOT_NEXT); "
+            + "one release frees the returned cartons and batch 2 together, batch 2's BEFORE_DELIVERY reached and batch "
+            + "1's left as it was; two tasks, the redelivery's tagged with batch 2; the order wants both on the vehicle; "
+            + "handed over together - each shipment booked to its own batch, the fee item opened; delivered, the fee "
+            + "line is on the redelivery shipment's invoice only, and each batch's AFTER_DELIVERY falls due")
+    void aReturnedBatchRidesWithTheNext() throws Exception {
+        UUID customer = invoicedCustomer();
+        UUID orderId = batchedOrder(customer);
+        List<UUID> batches = batchIds(orderId);
+        OrderSummary order = confirmedOrders.release(orderId, HCM, coordinator);
+        payBeforeDelivery(customer, orderId, batches.get(0));
+        UUID[] first = handedOver(order, ghn);
+        Await.until("batch 1's BEFORE_DELIVERY reached by its release", ASYNC,
+                () -> beforeDelivery(orderId, batches.get(0)).get("reached_at") != null);
+        Map<String, Object> beforeBatch1 = beforeDelivery(orderId, batches.get(0));
+        failedAndCameBack(first[0], "WRONG_ADDRESS");
+        UUID caseId = receivedBack(first[0]);
+        releasedFromQuarantine(first[0]);
+        Await.until("the goods that came back held for their order again", ASYNC, () -> heldForCase(caseId) == 4);
+
+        String redelivery = failures(orderId) + "/" + caseId + "/redelivery";
+        sales(body(post(redelivery), redeliver("WITH_NEXT_BATCH", batches.get(0), "WRONG_ADDRESS", "300000", null)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("DELIVERY_BATCH_NOT_NEXT"));
+        JsonNode decided = data(sales(body(post(redelivery), redeliver("WITH_NEXT_BATCH", batches.get(1),
+                "WRONG_ADDRESS", "300000", null))).andExpect(status().isOk()));
+        assertThat(decided.path("redeliveryMode").asText()).isEqualTo("WITH_NEXT_BATCH");
+        assertThat(decided.path("travelsWithBatchSeq").asInt()).isEqualTo(2);
+        BigDecimal gross = decided.path("redeliveryFeeTotal").decimalValue();
+
+        // Batch 2 opens two weeks out: moved to today, with the customer's consent, so both may leave now.
+        LocalDate today = LocalDate.now(ConfirmedOrders.VIETNAM);
+        UUID consent = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
+        WithCurrentUser.call(confirmedOrders.sales(), DataScope.ALL, () -> context.getBean(DeliveryBatchService.class)
+                .changeWindow(confirmedOrders.sales(), orderId, batches.get(1), new DeliveryBatchService.WindowChange(
+                        today, today.plusDays(2), WindowChangeReason.CUSTOMER_REQUEST, "With the returned goods", null,
+                        consent)));
+
+        OrderSummary released = release(orderId);
+        assertThat(released.status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(caseRow(caseId).get("released_at")).as("released together").isNotNull();
+        assertThat(jdbc.queryForList("SELECT delivery_batch_id FROM ordering.delivery_batch_release WHERE order_id = ? "
+                + "ORDER BY seq", UUID.class, orderId)).containsExactlyElementsOf(batches);
+        assertThat(beforeDelivery(orderId, batches.get(0))).as("never due twice").isEqualTo(beforeBatch1);
+        Await.until("batch 2's BEFORE_DELIVERY reached by its release", ASYNC,
+                () -> beforeDelivery(orderId, batches.get(1)).get("reached_at") != null);
+        payBeforeDelivery(customer, orderId, batches.get(1));
+        assertThat(orders.unitsDueTogether(List.of(orderId))).as("the returned units and batch 2's leave together")
+                .containsEntry(orderId, 8);
+
+        UUID[] returnedAgain = packed(released);
+        UUID[] next = packed(released);
+        assertThat(jdbc.queryForObject("SELECT redelivery_case_id FROM fulfillment.pick WHERE id = ?", UUID.class,
+                returnedAgain[1])).isEqualTo(caseId);
+        assertThat(jdbc.queryForObject("SELECT delivery_batch_id FROM fulfillment.pick WHERE id = ?", UUID.class,
+                next[1])).isEqualTo(batches.get(1));
+        assertThat(data(oc(get(BASE + "/tasks/" + returnedAgain[1])).andExpect(status().isOk()))
+                .path("travelsWithBatchSeq").asInt()).isEqualTo(2);
+
+        JsonNode plan = confirmed(List.of(returnedAgain[0], next[0]));
+        for (int seq = 1; seq <= plan.path("vehicles").size(); seq++) {
+            String loadId = loadOf(plan, seq);
+            loadAll(loadId, ghtk);
+            handOver(loadId).andExpect(status().isOk());
+        }
+        assertThat(jdbc.queryForObject("SELECT delivery_batch_id FROM ordering.order_shipment WHERE id = ?", UUID.class,
+                returnedAgain[0])).isEqualTo(batches.get(0));
+        assertThat(jdbc.queryForObject("SELECT delivery_batch_id FROM ordering.order_shipment WHERE id = ?", UUID.class,
+                next[0])).isEqualTo(batches.get(1));
+        assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERED")
+                .containsEntry("redelivery_shipment_id", returnedAgain[0]);
+        assertThat(feeItems(orderId)).hasSize(1);
+        assertThat((BigDecimal) feeItems(orderId).get(0).get("amount")).isEqualByComparingTo(gross);
+
+        // Batch 2 recorded delivered first: its invoice still carries no fee.
+        oc(body(post(BASE + "/shipments/" + next[0] + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
+                .andExpect(status().isOk());
+        UUID nextInvoice = awaitDraft(orderId, "batch 2's invoice", "shipment_id = ?", next[0]);
+        assertThat(afterDeliveryStatus(orderId, batches.get(0))).as("batch 1 not delivered yet").isEqualTo("NOT_DUE");
+        oc(body(post(BASE + "/shipments/" + returnedAgain[0] + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
+                .andExpect(status().isOk());
+        UUID redeliveryInvoice = awaitDraft(orderId, "the redelivery's invoice", "shipment_id = ?", returnedAgain[0]);
+        assertThat(redeliveryFeeLines(nextInvoice)).as("never on the next batch's invoice").isZero();
+        assertThat(redeliveryFeeLines(redeliveryInvoice)).isEqualTo(1);
+        Await.until("each batch's AFTER_DELIVERY due from its own delivery", ASYNC,
+                () -> "DUE".equals(afterDeliveryStatus(orderId, batches.get(0)))
+                        && "DUE".equals(afterDeliveryStatus(orderId, batches.get(1))));
+    }
+
+    // ---- withdrawn, or not -----------------------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("WF-05 review F3 with PR 2: a redelivery released with a fee, its task opened, nothing picked - Sales "
+            + "terminate: the case CANCELLED, the task CANCELLED (RedeliveryWithdrawn), no fee item ever opened (A7)")
+    void aReleasedRedeliveryIsWithdrawnWithTheCancellation() throws Exception {
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        OrderSummary order = ftlOrder(2, customer);
+        UUID orderId = order.orderId();
+        UUID caseId = decidedOwnTrip(order, "200000");
+        release(orderId);
+        UUID task = taskOf(orderId);
+        assertThat(jdbc.queryForObject("SELECT redelivery_case_id FROM fulfillment.pick WHERE id = ?", UUID.class,
+                task)).isEqualTo(caseId);
+
+        JsonNode cancelled = data(sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"),
+                "{\"note\":\"Customer cancelled after all\"}")).andExpect(status().isOk()));
+        assertThat(cancelled.path("status").asText()).isEqualTo("CANCELLED");
+        assertThat(cancelled.path("redeliveryFeeNet").decimalValue()).as("the decision stays on record")
+                .isEqualByComparingTo("200000");
+        Await.until("fulfillment cancels the redelivery's task", ASYNC, () -> "CANCELLED".equals(jdbc.queryForObject(
+                "SELECT status FROM fulfillment.pick WHERE id = ?", String.class, task)));
+        assertThat(feeItems(orderId)).as("no trip, no fee").isEmpty();
+        assertThat(caseRow(caseId).get("failed_trip_fee")).isNull();
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.RETURNED);
+    }
+
+    @Test
+    @DisplayName("WF-05 review F3, refused: the redelivery's picker took a carton - terminating is 409 "
+            + "DELIVERY_FAILURE_INVALID_TRANSITION and nothing changes; the case offers no decision any more")
+    void aRedeliveryPickedAlreadyIsNotWithdrawn() throws Exception {
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        OrderSummary order = ftlOrder(2, customer);
+        UUID orderId = order.orderId();
+        UUID caseId = decidedOwnTrip(order, "0");
+        release(orderId);
+        UUID task = taskOf(orderId);
+        packer(post(BASE + "/tasks/" + task + "/picking-start")).andExpect(status().isOk());
+        Map<String, Object> line = jdbc.queryForList("SELECT id, location_code, lpn FROM fulfillment.pick_line "
+                + "WHERE pick_id = ? ORDER BY id", task).get(0);
+        packer(body(post(BASE + "/tasks/" + task + "/pick-lines/" + line.get("id") + "/confirmation"),
+                "{\"locationCode\":\"" + line.get("location_code") + "\",\"lpn\":\"" + line.get("lpn") + "\"}"))
+                .andExpect(status().isOk());
+
+        sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"), "{\"note\":\"Cancel\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_INVALID_TRANSITION"));
+        assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERY");
+        assertThat(data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0).path("decisionOptions"))
+                .isEmpty();
+        // Nor around the case: the generic closure of the rest would leave it REDELIVERY for units no longer owed.
+        sales(body(post(ORDERS + "/" + orderId + "/remainder-closure"), "{\"reasonCode\":\"CUSTOMER_REQUEST\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("ORDER_DELIVERY_FAILURE_USE_DECISION"));
+        assertThat(jdbc.queryForObject("SELECT SUM(cancelled_quantity) FROM ordering.order_line WHERE order_id = ?",
+                Integer.class, orderId)).isZero();
+    }
+
+    @Test
+    @DisplayName("A6 (owner-confirmed): a contract sent before the failed-delivery clause takes a redelivery fee of 0 - "
+            + "above 0 is 409 DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT; WITH_NEXT_BATCH on a single batch is "
+            + "DELIVERY_FAILURE_NO_NEXT_BATCH; 0 is accepted")
+    void aFeeNeedsTheClause() throws Exception {
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        OrderSummary order = ftlOrder(2, customer);
+        UUID orderId = order.orderId();
+        // A contract sent before PR 1: its days are written once, so the trigger is off for this one update.
+        String trigger = "tg_sales_contract_failed_delivery_reply_days";
+        tx.executeWithoutResult(s -> jdbc.execute("ALTER TABLE ordering.sales_contract DISABLE TRIGGER " + trigger));
+        try {
+            tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.sales_contract SET failed_delivery_reply_days "
+                    + "= NULL WHERE order_id = ?", orderId));
+        } finally {
+            tx.executeWithoutResult(s -> jdbc.execute("ALTER TABLE ordering.sales_contract ENABLE TRIGGER " + trigger));
+        }
+        UUID caseId = returnedAndOpen(order, "REFUSED");
+        JsonNode open = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
+        assertThat(open.path("contractHasFailedDeliveryClause").asBoolean()).isFalse();
+        assertThat(open.path("decisionOptions").toString()).doesNotContain("WITH_NEXT_BATCH");
+        String redelivery = failures(orderId) + "/" + caseId + "/redelivery";
+
+        sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "100000", null)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT"));
+        sales(body(post(redelivery), redeliver("WITH_NEXT_BATCH", UUID.randomUUID(), "REFUSED", "0", null)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_NO_NEXT_BATCH"));
+        JsonNode decided = data(sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "0", null)))
+                .andExpect(status().isOk()));
+        assertThat(decided.path("redeliveryFeeNet").decimalValue()).isEqualByComparingTo("0");
+        assertThat(decided.path("redeliveryFeeTax").decimalValue()).isEqualByComparingTo("0");
+        // ck_delivery_failure_case_fee: a fee row with a cause that is not the customer's never stands.
+        refusedBySql("UPDATE ordering.delivery_failure_case SET decided_cause = 'DAMAGED' WHERE id = ?", caseId);
+    }
+
+    // ---- fixtures -------------------------------------------------------------------------------------------------
+
+    /** A customer whose deliveries are invoiced: a legal profile, a tax code and an invoice e-mail; credit approved. */
+    private UUID invoicedCustomer() {
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        String taxCode = "03" + (10_000_000 + java.util.concurrent.ThreadLocalRandom.current().nextInt(89_999_999));
+        confirmedOrders.legalProfile(customer);
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE customer.customer SET tax_code = ? WHERE id = ?", taxCode, customer);
+            jdbc.update("UPDATE customer.customer_legal_profile SET invoice_email = ? WHERE customer_id = ?",
+                    "ke.toan@" + customer + ".example.com", customer);
+            jdbc.update("""
+                    INSERT INTO customer.credit_profile (id, customer_id, credit_limit, credit_term_days, approved_by,
+                                                         approved_at)
+                    VALUES (?, ?, 10000000000, 30, ?, NOW())""", Identifiers.newId(), customer, accountant);
+        });
+        return customer;
+    }
+
+    /**
+     * Four cartons in two batches, at 10% VAT; 30% on signing (paid), and per batch 10% before delivery and 25% after
+     * (10 days).
+     */
+    private UUID batchedOrder(UUID customer) {
+        CustomerSkuRows.Issued cup = cupOf(customer);
+        CustomerSkuRows.stock(jdbc, tx, cup.sku(), 2 * 4);
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.products SET tax_class = 'STANDARD' WHERE id = ?",
+                cup.productId()));
+        UUID draft = confirmedOrders.draft(customer, List.of(ConfirmedOrders.Line.cartons(cup, 4, 6_000_000)
+                .withTax(BigDecimal.TEN)));
+        List<SalesContracts.Installment> plan = List.of(
+                new SalesContracts.Installment("Deposit", "ON_SIGNING", null, new BigDecimal("30"), 0, null),
+                new SalesContracts.Installment("Before batch 1", "BEFORE_DELIVERY", null, BigDecimal.TEN, null, 1),
+                new SalesContracts.Installment("After batch 1", "AFTER_DELIVERY", null, new BigDecimal("25"), 10, 1),
+                new SalesContracts.Installment("Before batch 2", "BEFORE_DELIVERY", null, BigDecimal.TEN, null, 2),
+                new SalesContracts.Installment("After batch 2", "AFTER_DELIVERY", null, new BigDecimal("25"), 10, 2));
+        return confirmedOrders.pay(confirmedOrders.sign(draft, plan, 2)).orderId();
+    }
+
+    private List<UUID> batchIds(UUID orderId) {
+        return jdbc.queryForList("""
+                SELECT b.id FROM ordering.delivery_batch b JOIN ordering.sales_contract c ON c.id = b.contract_id
+                 WHERE c.order_id = ? ORDER BY b.seq""", UUID.class, orderId);
+    }
+
+    private void payBeforeDelivery(UUID customer, UUID orderId, UUID batch) {
+        Map<String, Object> row = jdbc.queryForMap("SELECT id, amount FROM payment.installment WHERE order_id = ? "
+                + "AND milestone = 'BEFORE_DELIVERY' AND delivery_batch_id = ?", orderId, batch);
+        confirmedOrders.pay(customer, (UUID) row.get("id"), (BigDecimal) row.get("amount"));
+    }
+
+    /** The batch's BEFORE_DELIVERY installment: when it was reached and how it stands. */
+    private Map<String, Object> beforeDelivery(UUID orderId, UUID batch) {
+        return jdbc.queryForMap("SELECT reached_at, due_date FROM payment.installment WHERE order_id = ? "
+                + "AND milestone = 'BEFORE_DELIVERY' AND delivery_batch_id = ?", orderId, batch);
+    }
+
+    private String afterDeliveryStatus(UUID orderId, UUID batch) {
+        return jdbc.queryForObject("SELECT status FROM payment.installment WHERE order_id = ? "
+                + "AND milestone = 'AFTER_DELIVERY' AND delivery_batch_id = ?", String.class, orderId, batch);
+    }
+
+    private List<Map<String, Object>> feeItems(UUID orderId) {
+        return jdbc.queryForList("SELECT id, status, amount FROM payment.installment WHERE order_id = ? "
+                + "AND milestone = 'FAILED_TRIP_FEE'", orderId);
+    }
+
+    private long redeliveryFeeLines(UUID invoice) {
+        return jdbc.queryForObject("SELECT count(*) FROM invoicing.einvoice_line WHERE einvoice_id = ? "
+                + "AND fee_kind = 'REDELIVERY_FEE'", Long.class, invoice);
+    }
+
+    /** A one-batch order handed over, back for {@code reason}, received, put away and held for its case again. */
+    private UUID returnedAndOpen(OrderSummary order, String reason) throws Exception {
+        UUID[] first = handedOver(order, ghn);
+        failedAndCameBack(first[0], reason);
+        UUID caseId = receivedBack(first[0]);
+        releasedFromQuarantine(first[0]);
+        Await.until("the goods that came back held for their order again", ASYNC, () -> heldForCase(caseId) == 4);
+        return caseId;
+    }
+
+    private UUID decidedOwnTrip(OrderSummary order, String fee) throws Exception {
+        UUID caseId = returnedAndOpen(order, "REFUSED");
+        sales(body(post(failures(order.orderId()) + "/" + caseId + "/redelivery"),
+                redeliver("OWN_TRIP", null, "REFUSED", fee, null))).andExpect(status().isOk());
+        return caseId;
+    }
+
+    private UUID taskOf(UUID orderId) throws Exception {
+        return UUID.fromString(data(oc(body(post(BASE + "/tasks"), "{\"orderId\":\"" + orderId
+                + "\",\"assignedUserId\":\"" + picker + "\"}")).andExpect(status().isCreated())).path("taskId").asText());
+    }
+
+    /** A field the answer leaves out or sends as null. */
+    private static boolean absent(JsonNode node) {
+        return node.isMissingNode() || node.isNull();
+    }
+
+    private static String redeliver(String mode, UUID travelsWith, String cause, String fee, String suggestion) {
+        return "{\"mode\":\"" + mode + "\"" + (travelsWith == null ? "" : ",\"travelsWithBatchId\":\"" + travelsWith
+                + "\"") + ",\"cause\":\"" + cause + "\"" + (fee == null ? "" : ",\"redeliveryFee\":" + fee)
+                + (suggestion == null ? "" : ",\"feeSuggestionId\":\"" + suggestion + "\"")
+                + ",\"note\":\"Customer agreed to a new delivery\"}";
+    }
+
+    private OrderSummary release(UUID orderId) {
+        return WithCurrentUser.call(confirmedOrders.sales(), DataScope.ALL,
+                () -> context.getBean(OrderReleases.class).release(orderId, HCM, coordinator));
+    }
+
+    private String releaseRefused(UUID orderId) {
+        Throwable refused = catchThrowable(() -> release(orderId));
+        assertThat(refused).isInstanceOf(com.stockflow.common.error.BusinessException.class);
+        return ((com.stockflow.common.error.BusinessException) refused).errorCode().name();
+    }
+
+    private void refusedBySql(String sql, Object... args) {
+        assertThatThrownBy(() -> tx.executeWithoutResult(s -> jdbc.update(sql, args)))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+
+    private void refusedBySql(String because, String sql, Object... args) {
+        assertThatThrownBy(() -> tx.executeWithoutResult(s -> jdbc.update(sql, args)))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class).hasMessageContaining(because);
+    }
+
+    private UUID awaitDraft(UUID orderId, String what, String where, Object... args) {
+        Object[] all = new Object[args.length + 1];
+        all[0] = orderId;
+        System.arraycopy(args, 0, all, 1, args.length);
+        String sql = "SELECT id FROM invoicing.einvoice WHERE order_id = ? AND status = 'DRAFT' AND " + where;
+        Await.until(what, ASYNC, () -> jdbc.queryForList(sql, UUID.class, all).size() == 1);
+        return jdbc.queryForObject(sql, UUID.class, all);
+    }
+
+    private List<String> openHolds(UUID orderId) {
+        return jdbc.queryForList("SELECT reason FROM ordering.order_hold WHERE order_id = ? AND resolved_at IS NULL",
+                String.class, orderId);
+    }
+
+    // ---- the warehouse's road, as FtlDispatchIntegrationTest drives it ----------------------------------------------
+
+    private UUID staff(String role, UUID... warehouses) {
+        UUID user = tx.execute(s -> ReferenceRows.user(entityManager));
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO identity.user_role (id, user_id, role_id, version, created_at)
+                    SELECT gen_random_uuid(), ?, id, 0, NOW() FROM identity.app_role WHERE code = ?""", user, role);
+            for (UUID warehouse : warehouses) {
+                jdbc.update("""
+                        INSERT INTO identity.user_warehouse (id, user_id, warehouse_id, version, created_at)
+                        VALUES (gen_random_uuid(), ?, ?, 0, NOW())""", user, warehouse);
+            }
+        });
+        return user;
+    }
+
+    private String token(UUID user, String role) {
+        String value = UUID.randomUUID().toString();
+        when(decoder.decode(value)).thenReturn(Jwt.withTokenValue(value).header("alg", "RS256")
+                .subject(user.toString()).claim("roles", List.of(role)).build());
+        return "Bearer " + value;
+    }
+
+    private ResultActions as(UUID user, String role, MockHttpServletRequestBuilder request) throws Exception {
+        return mvc.perform(request.header("Authorization", token(user, role)));
+    }
+
+    private ResultActions dispatch(MockHttpServletRequestBuilder request) throws Exception {
+        return as(dispatcher, "WAREHOUSE_STAFF", request);
+    }
+
+    private ResultActions oc(MockHttpServletRequestBuilder request) throws Exception {
+        return as(coordinator, "WAREHOUSE_MANAGER", request);
+    }
+
+    private ResultActions sales(MockHttpServletRequestBuilder request) throws Exception {
+        return as(sales, "SALES_STAFF", request);
+    }
+
+    private ResultActions packer(MockHttpServletRequestBuilder request) throws Exception {
+        return as(picker, "WAREHOUSE_STAFF", request);
+    }
+
+    private JsonNode data(ResultActions result) throws Exception {
+        return json.readTree(result.andReturn().getResponse().getContentAsString()).path("data");
+    }
+
+    private static MockHttpServletRequestBuilder body(MockHttpServletRequestBuilder request, String content) {
+        return request.contentType("application/json").content(content);
+    }
+
+    private OrderSummary ftlOrder(int cartons, UUID customer) {
+        CustomerSkuRows.Issued issued = cupOf(customer);
+        CustomerSkuRows.stock(jdbc, tx, issued.sku(), 2 * cartons);
+        ConfirmedOrders.Signed signed = confirmedOrders.signed(customer, ConfirmedOrders.paidOnSigning(),
+                ConfirmedOrders.Line.cartons(issued, cartons, 6_000_000));
+        return confirmedOrders.release(confirmedOrders.pay(signed).orderId(), HCM, coordinator);
+    }
+
+    private final Map<UUID, CustomerSkuRows.Issued> cupSkus = new java.util.HashMap<>();
+
+    private CustomerSkuRows.Issued cupOf(UUID customer) {
+        return cupSkus.computeIfAbsent(customer, c -> {
+            CustomerSkuRows.Issued issued = CustomerSkuRows.like(jdbc, tx, entityManager, c, DemoData.SKU_STOCKED, 2);
+            CartonStationSupport.giveCartonsASize(tx, jdbc, issued.sku());
+            return issued;
+        });
+    }
+
+    /** The order's next task picked and checked: one shipment. Returns the shipment and the task. */
+    private UUID[] packed(OrderSummary order) throws Exception {
+        UUID task = taskOf(order.orderId());
+        packer(post(BASE + "/tasks/" + task + "/picking-start")).andExpect(status().isOk());
+        for (Map<String, Object> line : jdbc.queryForList(
+                "SELECT id, location_code, lpn AS scan FROM fulfillment.pick_line WHERE pick_id = ?", task)) {
+            packer(body(post(BASE + "/tasks/" + task + "/pick-lines/" + line.get("id") + "/confirmation"),
+                    "{\"locationCode\":\"" + line.get("location_code") + "\",\"lpn\":\"" + line.get("scan")
+                            + "\"}")).andExpect(status().isOk());
+        }
+        packer(post(BASE + "/tasks/" + task + "/picking-completion")).andExpect(status().isOk());
+        UUID shipment = CartonStationSupport.ship(this::packer, jdbc, json, task, null);
+        return new UUID[] {shipment, task};
+    }
+
+    private static String ids(List<UUID> ids) {
+        return ids.stream().map(id -> "\"" + id + "\"").reduce((a, b) -> a + "," + b).map(s -> "[" + s + "]")
+                .orElse("[]");
+    }
+
+    private JsonNode step(JsonNode plan, String path, String content) throws Exception {
+        return data(dispatch(body(post(PLANS + "/" + plan.path("loadPlanId").asText() + path), content))
+                .andExpect(status().isOk()));
+    }
+
+    private static String version(JsonNode plan) {
+        return "{\"expectedVersion\":" + plan.path("version").asLong() + "}";
+    }
+
+    private JsonNode confirmed(List<UUID> shipments) throws Exception {
+        JsonNode plan = data(dispatch(body(post(PLANS), "{\"requestId\":\"" + UUID.randomUUID() + "\",\"warehouseId\":\""
+                + HCM + "\",\"shipmentIds\":" + ids(shipments) + ",\"vehicleTypeIds\":[\"" + truck5t
+                + "\"],\"selectionMode\":\"SINGLE_TYPE\"}")).andExpect(status().isCreated()));
+        plan = step(plan, "/calculation", version(plan));
+        plan = step(plan, "/confirmation", version(plan));
+        assertThat(plan.path("status").asText()).isEqualTo("CONFIRMED");
+        return plan;
+    }
+
+    private String loadOf(JsonNode plan, int seq) {
+        for (JsonNode v : plan.path("vehicles")) {
+            if (v.path("seq").asInt() == seq) {
+                return v.path("load").path("loadId").asText();
+            }
+        }
+        throw new AssertionError("no vehicle " + seq);
+    }
+
+    private JsonNode load(String loadId) throws Exception {
+        return data(dispatch(get(LOADS + "/" + loadId)).andExpect(status().isOk()));
+    }
+
+    private void loadAll(String loadId, UUID carrier) throws Exception {
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier + "\",\"vehiclePlate\":"
+                + "\"51C-" + loadId.substring(0, 6) + "\",\"driverName\":\"Tai\",\"waybillNo\":\"WB-" + loadId + "\"}"))
+                .andExpect(status().isOk());
+        dispatch(post(LOADS + "/" + loadId + "/loading-start")).andExpect(status().isOk());
+        List<String> labels = new ArrayList<>();
+        load(loadId).path("shipments").forEach(s -> s.path("packages")
+                .forEach(p -> labels.add(p.path("labelCode").asText())));
+        for (String label : labels) {
+            dispatch(body(post(LOADS + "/" + loadId + "/scans"), "{\"scanId\":\"" + UUID.randomUUID()
+                    + "\",\"packageCode\":\"" + label + "\"}")).andExpect(status().isOk());
+        }
+    }
+
+    private ResultActions handOver(String loadId) throws Exception {
+        long version = load(loadId).path("version").asLong();
+        return dispatch(body(post(LOADS + "/" + loadId + "/handover"), "{\"version\":" + version
+                + ",\"carrierRepresentative\":\"Nguyen Van Tai\",\"signed\":true}"));
+    }
+
+    private UUID[] handedOver(OrderSummary order, UUID carrier) throws Exception {
+        UUID[] made = packed(order);
+        String loadId = loadOf(confirmed(List.of(made[0])), 1);
+        loadAll(loadId, carrier);
+        handOver(loadId).andExpect(status().isOk());
+        return made;
+    }
+
+    private List<String> lpnsOf(UUID shipment) {
+        return jdbc.queryForList("SELECT lpn FROM fulfillment.package WHERE shipment_id = ? ORDER BY package_no",
+                String.class, shipment);
+    }
+
+    private void failedAndCameBack(UUID shipment, String reason) throws Exception {
+        oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"), "{\"outcome\":\"DELIVERY_FAILED\","
+                + "\"failureReason\":\"" + reason + "\"}")).andExpect(status().isOk());
+        oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"), "{\"outcome\":\"RETURNED\"}"))
+                .andExpect(status().isOk());
+    }
+
+    private UUID receivedBack(UUID shipment) {
+        var receipts = context.getBean(com.stockflow.procurement.internal.service.ReturnReceiptService.class);
+        var clerk = new com.stockflow.common.security.CurrentUser(picker, "clerk",
+                java.util.Set.of(com.stockflow.common.security.Role.WAREHOUSE_STAFF), java.util.Set.of(),
+                DataScope.WAREHOUSE, java.util.Set.of("HCM"), java.util.Set.of(HCM));
+        WithCurrentUser.call(clerk, DataScope.WAREHOUSE, () -> {
+            var draft = receipts.create(new com.stockflow.procurement.internal.service.ReturnReceiptService.Create(
+                    shipment, null, "HCM-QC01", "back from the carrier"), picker);
+            for (String lpn : lpnsOf(shipment)) {
+                receipts.scan(draft.id(), lpn, null, picker);
+            }
+            return receipts.confirm(draft.id(), picker);
+        });
+        Await.until("the delivery failure case opened by the return receipt", ASYNC, () -> jdbc.queryForObject(
+                "SELECT count(*) FROM ordering.delivery_failure_case WHERE shipment_id = ? AND status = 'OPEN'",
+                Long.class, shipment) == 1);
+        return jdbc.queryForObject("SELECT id FROM ordering.delivery_failure_case WHERE shipment_id = ?", UUID.class,
+                shipment);
+    }
+
+    private void releasedFromQuarantine(UUID shipment) {
+        var quarantine = context.getBean(com.stockflow.inventory.internal.service.CartonQuarantineService.class);
+        var putaway = context.getBean(com.stockflow.inventory.internal.service.PutawayService.class);
+        WithCurrentUser.run(confirmedOrders.sales(), DataScope.ALL, () -> {
+            for (String lpn : lpnsOf(shipment)) {
+                UUID task = quarantine.release(lpn, coordinator);
+                String bin = putaway.get(task).suggestions().stream().map(s -> s.locationCode()).findFirst()
+                        .orElse("HCM-A01-1-A");
+                putaway.confirm(task, bin, lpn, coordinator);
+            }
+        });
+    }
+
+    private long heldForCase(UUID caseId) {
+        return jdbc.queryForObject("SELECT COALESCE(SUM(r.cartons * r.units_per_carton), 0) FROM "
+                + "ordering.delivery_failure_case_hold h JOIN inventory.stock_reservation r ON r.id = h.reservation_id "
+                + "WHERE h.case_id = ? AND r.status = 'HELD'", Long.class, caseId);
+    }
+
+    private Map<String, Object> caseRow(UUID caseId) {
+        return jdbc.queryForMap("SELECT status, failure_reason, failed_trip_fee, fee_installment_id, carrier_claim, "
+                + "released_at, redelivery_shipment_id, delivery_batch_id, closed_at FROM ordering.delivery_failure_case "
+                + "WHERE id = ?", caseId);
+    }
+
+    private String failures(UUID orderId) {
+        return ORDERS + "/" + orderId + "/delivery-failures";
+    }
+}
