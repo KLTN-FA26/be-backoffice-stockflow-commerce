@@ -1446,6 +1446,15 @@ public class EInvoiceDrafts {
                 differs |= surcharge.differsFromContract();
                 continue;
             }
+            if (line.feeKind() == EInvoiceLine.FeeKind.REDELIVERY_FEE) {
+                // The line keeps the rate fixed on its case; only a different rate of the day is worth a flag.
+                for (DeliveredShipment.RedeliveryFee fee : delivered.redeliveryFees()) {
+                    if (fee.caseId().equals(line.deliveryFailureCaseId())) {
+                        differs |= differs(fee.taxRate(), fee.contractTaxRate());
+                    }
+                }
+                continue;
+            }
             if (line.kind() == EInvoiceLine.Kind.GOODS) {
                 for (DeliveredShipment.Line goods : delivered.lines()) {
                     if (goods.orderLineId().equals(line.orderLineId())) {
@@ -1494,6 +1503,10 @@ public class EInvoiceDrafts {
                 RateCheck surcharge = addressChangeRates(line, fees.addressChangeFees());
                 outOfDate |= surcharge.outOfDate();
                 differs |= surcharge.differsFromContract();
+                continue;
+            }
+            if (line.feeKind() == EInvoiceLine.FeeKind.REDELIVERY_FEE) {
+                // 21 BR-16: a redelivery fee is invoiced on its shipment's original only, never on the rest's.
                 continue;
             }
             DeliveredShipment.Fee fee = line.feeKind() == EInvoiceLine.FeeKind.SHIPPING_FEE ? fees.fee()
@@ -1556,6 +1569,20 @@ public class EInvoiceDrafts {
         BigDecimal rate = change.contractTaxRate() != null ? change.contractTaxRate() : change.taxRate();
         return EInvoiceLine.fee(Identifiers.newId(), lineNo, EInvoiceLine.FeeKind.ADDRESS_CHANGE_FEE, null,
                 t.getString("einvoice.line.addressChangeFee"), t.getString("einvoice.unit.fee"), change.amount(), rate);
+    }
+
+    /**
+     * The line of one delivery failure case's redelivery fee (21 BR-16): its amount at the rate fixed on the case, so the
+     * line's VAT is exactly what the case's fee item collected, as {@link #addressChangeLine} does for a surcharge; a
+     * STANDARD rate of the invoice's day other than that one is flagged, never recomputed (D34).
+     */
+    private static EInvoiceLine redeliveryLine(DeliveredShipment.RedeliveryFee fee, String shipmentCode, int lineNo,
+                                               ResourceBundle t) {
+        BigDecimal rate = fee.contractTaxRate() != null ? fee.contractTaxRate() : fee.taxRate();
+        String name = shipmentCode == null ? t.getString("einvoice.line.redeliveryFee.plain")
+                : t.getString("einvoice.line.redeliveryFee").formatted(shipmentCode);
+        return EInvoiceLine.redeliveryFee(Identifiers.newId(), lineNo, fee.caseId(), name,
+                t.getString("einvoice.unit.fee"), fee.amount(), rate);
     }
 
     /**
@@ -1787,6 +1814,13 @@ public class EInvoiceDrafts {
                 delivered.addressChangeFees(), DeliveredShipment.AddressChangeFee::amount, invoiced)) {
             lines.add(addressChangeLine(change, lines.size() + 1, t));
             differs |= addressChangeRateDiffers(change);
+        }
+        // WF-05 redelivery spec PR 2 (21 BR-16): the redelivery fee of each case this shipment carried again, on this
+        // shipment's own original - not the next batch's riding on the same vehicle - once in force, by its case.
+        for (DeliveredShipment.RedeliveryFee fee : FeeAllocation.redeliveriesToCarry(delivered.redeliveryFees(),
+                DeliveredShipment.RedeliveryFee::caseId, invoiced)) {
+            lines.add(redeliveryLine(fee, delivered.shipmentCode(), lines.size() + 1, t));
+            differs |= differs(fee.taxRate(), fee.contractTaxRate());
         }
         return new Lines(lines, differs, notOnContract, classUnknown);
     }

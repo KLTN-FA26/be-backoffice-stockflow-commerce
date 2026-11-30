@@ -29,18 +29,46 @@ import java.util.UUID;
  * @param addressChangeFees     the shipping surcharges agreed for changes of the delivery address after signing
  *                              (HOP-DONG-API-2 §C3.2), oldest first, whole: the invoice decides which original carries
  *                              them. Empty for an order with none, and for a CANCELLED order
+ * @param redeliveryFees        WF-05 redelivery spec PR 2 (21 BR-16): the redelivery fees this shipment carries - it
+ *                              is the shipment that carried again the goods of those delivery failure cases, and their
+ *                              fee item was opened. Each goes on this shipment's original, once, keyed by its case
  */
 public record DeliveredShipment(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
                                 UUID shipmentId, String shipmentCode, UUID deliveryBatchId, Instant deliveredAt,
                                 String currency, List<Line> lines, List<Fee> fees, long orderUnits,
                                 long unitsInShipment, BigDecimal orderGoodsValue, ShippingFeeWaiver shippingFeeWaiver,
-                                List<AddressChangeFee> addressChangeFees) {
+                                List<AddressChangeFee> addressChangeFees, List<RedeliveryFee> redeliveryFees) {
 
     public DeliveredShipment {
         lines = List.copyOf(lines);
         fees = List.copyOf(fees);
         shippingFeeWaiver = shippingFeeWaiver == null ? ShippingFeeWaiver.NONE : shippingFeeWaiver;
         addressChangeFees = addressChangeFees == null ? List.of() : List.copyOf(addressChangeFees);
+        redeliveryFees = redeliveryFees == null ? List.of() : List.copyOf(redeliveryFees);
+    }
+
+    /** Without redelivery fees. */
+    public DeliveredShipment(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
+                             UUID shipmentId, String shipmentCode, UUID deliveryBatchId, Instant deliveredAt,
+                             String currency, List<Line> lines, List<Fee> fees, long orderUnits,
+                             long unitsInShipment, BigDecimal orderGoodsValue, ShippingFeeWaiver shippingFeeWaiver,
+                             List<AddressChangeFee> addressChangeFees) {
+        this(orderId, orderNumber, customerId, contractNumber, shipmentId, shipmentCode, deliveryBatchId, deliveredAt,
+                currency, lines, fees, orderUnits, unitsInShipment, orderGoodsValue, shippingFeeWaiver,
+                addressChangeFees, List.of());
+    }
+
+    /**
+     * The redelivery fee of one delivery failure case (WF-05 redelivery spec PR 2; 21 BR-16): the price of the trip that
+     * carried its goods again, a charge for carriage of the STANDARD class, invoiced on a line of its own at the rate
+     * fixed at Sales' decision - the VAT its fee item collected - on the original of the shipment that made the trip.
+     *
+     * @param caseId          the case: what makes the line once (never its amount: two cases may cost the same)
+     * @param amount          the fee before VAT, whole VND, &gt; 0
+     * @param taxRate         the STANDARD rate of the delivery day
+     * @param contractTaxRate the rate fixed on the case: a different {@code taxRate} is flagged, never recomputed (D34)
+     */
+    public record RedeliveryFee(UUID caseId, BigDecimal amount, BigDecimal taxRate, BigDecimal contractTaxRate) {
     }
 
     /** Without address-change surcharges. */

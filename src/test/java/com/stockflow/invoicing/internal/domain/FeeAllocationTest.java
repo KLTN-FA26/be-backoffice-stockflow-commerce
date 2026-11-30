@@ -243,4 +243,24 @@ class FeeAllocationTest {
         assertThat(new Invoiced(1, null, null, null).addressChangeFee()).as("the short form carries none")
                 .isEqualByComparingTo("0");
     }
+
+    @Test
+    @DisplayName("WF-05 redelivery spec PR 2 (21 BR-16): a redelivery fee is carried once, by its case - two cases of "
+            + "the same amount are two fees, a case already on an invoice in force is not carried again")
+    void redeliveriesAreCarriedOnceByTheirCase() {
+        java.util.UUID first = java.util.UUID.randomUUID();
+        java.util.UUID second = java.util.UUID.randomUUID();
+        record Fee(java.util.UUID caseId, BigDecimal amount) {
+        }
+        List<Fee> fees = List.of(new Fee(first, new BigDecimal("500000")), new Fee(second, new BigDecimal("500000")),
+                new Fee(first, new BigDecimal("500000")));
+
+        assertThat(FeeAllocation.redeliveriesToCarry(fees, Fee::caseId, Invoiced.NOTHING))
+                .as("the same amount twice is two cases; a case listed twice is one").hasSize(2)
+                .extracting(Fee::caseId).containsExactly(first, second);
+        Invoiced carried = new Invoiced(4, BigDecimal.ZERO, Set.of(), BigDecimal.ZERO, List.of(), Set.of(first));
+        assertThat(FeeAllocation.redeliveriesToCarry(fees, Fee::caseId, carried)).extracting(Fee::caseId)
+                .containsExactly(second);
+        assertThat(new Invoiced(1, null, null, null).redeliveryCases()).isEmpty();
+    }
 }

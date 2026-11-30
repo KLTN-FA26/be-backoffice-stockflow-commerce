@@ -220,7 +220,9 @@ public class EInvoiceAgreementPaperService {
 
     /** What makes two lines the same item on both invoices: the order line sold, or the fee charged. */
     private static String key(EInvoiceLine line) {
-        return line.kind() == EInvoiceLine.Kind.GOODS ? "G:" + line.orderLineId() : "F:" + line.feeKind();
+        // A redelivery fee is one per delivery failure case: its case tells two of them apart.
+        return line.kind() == EInvoiceLine.Kind.GOODS ? "G:" + line.orderLineId() : "F:" + line.feeKind()
+                + (line.deliveryFailureCaseId() == null ? "" : ":" + line.deliveryFailureCaseId());
     }
 
     private static String quantity(ResourceBundle t, long quantity, String unit) {

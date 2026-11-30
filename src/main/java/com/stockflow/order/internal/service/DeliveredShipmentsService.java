@@ -62,10 +62,13 @@ class DeliveredShipmentsService implements DeliveredShipments {
     private final ProductService products;
     private final ShippingFeeWaivers waivers;
     private final ShippingAddressChanges addressChanges;
+    private final com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures;
 
     DeliveredShipmentsService(OrderRepository orders, SalesContractRepository contracts, TaxRates taxRates,
                               ProductService products, ShippingFeeWaivers waivers,
-                              ShippingAddressChanges addressChanges) {
+                              ShippingAddressChanges addressChanges,
+                              com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures) {
+        this.deliveryFailures = deliveryFailures;
         this.addressChanges = addressChanges;
         this.orders = orders;
         this.contracts = contracts;
@@ -125,7 +128,21 @@ class DeliveredShipmentsService implements DeliveredShipments {
                 contractNumber, shipmentId, shipment.carriage() == null ? null : shipment.carriage().shipmentCode(),
                 shipment.deliveryBatchId(), deliveredAt, currency(order), lines, fees, orderUnits(order),
                 units(shipment), orderGoodsValue(order), shippingFeeWaiver(order),
-                addressChangeFees(order, rates)));
+                addressChangeFees(order, rates), redeliveryFees(shipmentId, rates)));
+    }
+
+    /**
+     * WF-05 redelivery spec PR 2 (21 BR-16): the fees of the delivery failure cases {@code shipmentId} carried again,
+     * opened at its handover (a fee above 0, decided since PR 2) - each at the day's STANDARD rate beside the rate fixed
+     * on the case. Cases decided before PR 2 have no {@code redelivery()} and are never invoiced (R5).
+     */
+    private List<DeliveredShipment.RedeliveryFee> redeliveryFees(UUID shipmentId, Map<String, BigDecimal> rates) {
+        return deliveryFailures.findByRedeliveryShipment(shipmentId).stream()
+                .filter(c -> c.redelivery() != null && c.failedTripFee() != null && c.redelivery().charges())
+                .map(c -> new DeliveredShipment.RedeliveryFee(c.id(), c.redelivery().feeNet(),
+                        rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, c.redelivery().feeTaxRate()),
+                        c.redelivery().feeTaxRate()))
+                .toList();
     }
 
     /**
