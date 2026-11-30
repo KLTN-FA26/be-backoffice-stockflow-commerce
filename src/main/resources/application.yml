@@ -905,7 +905,7 @@ stockflow:
       solver-wall-limit: PT12S
       # The Sales shipping estimate of a quote (HOP-DONG-API-2 SE2): a figure for a price, not a plan, asked while
       # Sales type, so each vehicle type gets a much smaller search than a load plan, a real cap of its own, and only
-      # the first few active types are tried.
+      # a few active types are tried: those likely to cost least for the cartons (QUYET-DINH B9).
       quote-estimate-budget: PT2S        # work budget per vehicle type (SE2)
       quote-estimate-wall-limit: PT3S    # real cap per vehicle type
       quote-estimate-max-vehicle-types: 4

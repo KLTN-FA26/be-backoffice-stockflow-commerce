@@ -16,8 +16,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
-import org.springframework.data.domain.Sort;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
 
@@ -39,14 +37,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * The vehicles of a quote's cartons (HOP-DONG-API-2 SE2; QUYET-DINH C4): one SINGLE_TYPE plan per type, at most the
- * configured number of active types, lightest payload first, all planned at once with the quote estimate's own budget
- * and real time cap - a type that does not come back in time is answered cut off, not waited for. The planner is a
- * fake here, with a clock of the test's own: what is proved is how the service drives it.
+ * The vehicles of a quote's cartons (HOP-DONG-API-2 SE2; QUYET-DINH C4, B9): one SINGLE_TYPE plan per type, at most the
+ * configured number of active types - those likely to cost the business least for these cartons - all planned at once
+ * with the quote estimate's own budget and real time cap, a type that does not come back in time answered cut off, not
+ * waited for; the answer cheapest first, incomplete options last. The planner is a fake here, with a clock of the
+ * test's own: what is proved is how the service drives it.
  */
 class QuoteShippingEstimatorServiceTest {
 
@@ -60,7 +58,7 @@ class QuoteShippingEstimatorServiceTest {
     @BeforeEach
     void aCatalogue() {
         when(transactions.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
-        when(vehicleTypes.findAll(any(Sort.class))).thenAnswer(call -> List.copyOf(catalogue));
+        when(vehicleTypes.findAll()).thenAnswer(call -> List.copyOf(catalogue));
     }
 
     @AfterEach
@@ -74,6 +72,42 @@ class QuoteShippingEstimatorServiceTest {
                 rentalPrice == null ? null : new BigDecimal(rentalPrice), status);
         catalogue.add(t);
         return t;
+    }
+
+    /** A type of its own size, ten of it allowed, with a door no smaller than its cargo box. */
+    private VehicleTypeJpaEntity type(String code, String kind, int lengthMm, int widthMm, int heightMm, String payload,
+                                      String rentalPrice) {
+        return type(code, kind, lengthMm, widthMm, heightMm, payload, 10, rentalPrice);
+    }
+
+    private VehicleTypeJpaEntity type(String code, String kind, int lengthMm, int widthMm, int heightMm, String payload,
+                                      int available, String rentalPrice) {
+        VehicleTypeJpaEntity t = new VehicleTypeJpaEntity(UUID.randomUUID(), code);
+        t.apply("Vehicle " + code, kind, lengthMm, widthMm, heightMm, 0, null, null, new BigDecimal(payload),
+                available, rentalPrice == null ? null : new BigDecimal(rentalPrice), "ACTIVE");
+        catalogue.add(t);
+        return t;
+    }
+
+    /** The preset catalogue's sizes and payloads (baseline migration), each with a rental price of its own. */
+    private void thePresetSizesPriced() {
+        type("PICKUP", "PICKUP", 1500, 1140, 500, "800", "500000");
+        type("TRUCK-1T25", "TRUCK", 3100, 1600, 1600, "1250", "800000");
+        type("TRUCK-2T5", "TRUCK", 4300, 1800, 1800, "2500", "1200000");
+        type("TRUCK-5T", "TRUCK", 5200, 2050, 2050, "5000", "1800000");
+        type("TRUCK-8T", "TRUCK", 7400, 2350, 2300, "8000", "2500000");
+        type("TRUCK-15T", "TRUCK", 9300, 2350, 2400, "15000", "3200000");
+        type("40HC", "CONTAINER", 12032, 2352, 2698, "26500", "4000000");
+    }
+
+    /** {@code count} cartons of 50 x 40 x 30 cm, 6.5 kg: 0.06 m³ each. */
+    private static List<QuoteShippingEstimator.Carton> cups(int count) {
+        return List.of(new QuoteShippingEstimator.Carton("CUP-A", 500, 400, 300, new BigDecimal("6.5"), count));
+    }
+
+    /** A planner whose every type comes back complete with the vehicles given for it. */
+    private static Function<LoadPlanRequest, LoadPlanResult> needs(Map<String, Integer> vehicles) {
+        return request -> plan(request, vehicles.get(request.vehicleTypes().getFirst().code()), "80", 0, false);
     }
 
     private QuoteShippingEstimatorService service(Duration budget, Duration wall, int maxTypes,
@@ -139,9 +173,9 @@ class QuoteShippingEstimatorServiceTest {
     }
 
     @Test
-    @DisplayName("at most the configured number of types, active ones only, in the catalogue's order by payload then "
-            + "code; each plan SINGLE_TYPE on its one type with the quote estimate's budget and real time cap, every "
-            + "carton rotatable")
+    @DisplayName("at most the configured number of types, active ones only - a small load fits one of each, so the one "
+            + "priced type first, then the unpriced by payload; each plan SINGLE_TYPE on its one type with the quote "
+            + "estimate's budget and real time cap, every carton rotatable")
     void capAndBudgetPerType() {
         type("PICKUP", "800", "ACTIVE", "450000.4");
         type("RETIRED", "900", "INACTIVE", null);
@@ -157,9 +191,6 @@ class QuoteShippingEstimatorServiceTest {
         assertThat(options).extracting(QuoteShippingEstimator.VehicleOption::code)
                 .containsExactly("PICKUP", "TRUCK-1T25", "TRUCK-2T5", "TRUCK-5T");
         assertThat(asked).containsOnlyKeys("PICKUP", "TRUCK-1T25", "TRUCK-2T5", "TRUCK-5T");
-        ArgumentCaptor<Sort> sort = ArgumentCaptor.forClass(Sort.class);
-        verify(vehicleTypes).findAll(sort.capture());
-        assertThat(sort.getValue()).isEqualTo(Sort.by("maxPayloadKg", "code"));
         assertThat(asked.values()).allSatisfy(request -> {
             assertThat(request.mode()).isEqualTo(SelectionMode.SINGLE_TYPE);
             assertThat(request.vehicleTypes()).hasSize(1);
@@ -210,6 +241,127 @@ class QuoteShippingEstimatorServiceTest {
         assertThat(options.get(1).vehicles()).isZero();
         assertThat(options.get(1).unplacedCartons()).isEqualTo(5);
         assertThat(options.get(1).budgetExhausted()).isTrue();
+    }
+
+    @Test
+    @DisplayName("a large load is planned on the types that cost least for it - big trucks and the container, whose "
+            + "few vehicles cost less than many small ones - never on the lightest four; the answer cheapest first")
+    void aLargeLoadGetsTheTypesThatCostLeast() {
+        thePresetSizesPriced();
+        // 2000 cartons: 120 m³ and 13 t. Lower bounds: PICKUP 141 and TRUCK-1T25 16 (more than the 10 allowed),
+        // TRUCK-2T5 9 (10.8 M), TRUCK-5T 6 (10.8 M), TRUCK-8T 4 (10 M), TRUCK-15T 3 (9.6 M), 40HC 2 (8 M).
+        var service = service(Duration.ofSeconds(2), Duration.ofSeconds(3), 4,
+                needs(Map.of("40HC", 2, "TRUCK-15T", 3, "TRUCK-8T", 5, "TRUCK-5T", 6)), Duration.ofSeconds(10));
+
+        List<QuoteShippingEstimator.VehicleOption> options = service.estimate(cups(2000));
+
+        assertThat(asked).as("the four cheapest by their lower bound; TRUCK-2T5 ties TRUCK-5T on cost, more vehicles")
+                .containsOnlyKeys("40HC", "TRUCK-15T", "TRUCK-8T", "TRUCK-5T");
+        assertThat(options).extracting(QuoteShippingEstimator.VehicleOption::code).as("by what the plans cost: 8 M, "
+                + "9.6 M, then six 5 t trucks (10.8 M) before the five 8 t ones the planner needed (12.5 M)")
+                .containsExactly("40HC", "TRUCK-15T", "TRUCK-5T", "TRUCK-8T");
+    }
+
+    @Test
+    @DisplayName("a type with no price is ranked after every priced one, however few vehicles it needs; among them the "
+            + "fewer vehicles first, then the lighter payload, then the code")
+    void typesWithNoPriceComeLast() {
+        type("BIG-NOPRICE", "TRUCK", 9300, 2350, 2400, "15000", null);
+        type("SMALL-NOPRICE-B", "TRUCK", 5200, 2050, 2050, "5000", null);
+        type("SMALL-NOPRICE-A", "TRUCK", 5200, 2050, 2050, "5000", null);
+        type("SMALL-PRICED", "TRUCK", 4300, 1800, 1800, "2500", "1200000");
+        type("MID-PRICED", "TRUCK", 5200, 2050, 2050, "5000", "1800000");
+        List<QuoteShippingEstimator.Carton> load = cups(500); // 30 m³: lower bounds 1, 2, 2, 3 and 2
+
+        assertThat(QuoteShippingEstimatorService.candidates(List.copyOf(catalogue), load, 5))
+                .extracting(VehicleTypeJpaEntity::getCode).as("3.6 M before 3.6 M on fewer vehicles, then the "
+                        + "unpriced: 1 vehicle, then 2 of the same payload by code")
+                .containsExactly("MID-PRICED", "SMALL-PRICED", "BIG-NOPRICE", "SMALL-NOPRICE-A", "SMALL-NOPRICE-B");
+        assertThat(QuoteShippingEstimatorService.candidates(List.copyOf(catalogue), load, 2))
+                .extracting(VehicleTypeJpaEntity::getCode).containsExactly("MID-PRICED", "SMALL-PRICED");
+    }
+
+    @Test
+    @DisplayName("a type no carton fits, or of which none may be used, is not planned even when cheapest; one that "
+            + "takes only some cartons, or would need more vehicles than allowed, after those that can take them all")
+    void typesThatCannotTakeTheCartonsAreNotPlannedFirst() {
+        type("TOO-LOW", "TRUCK", 6000, 2400, 250, "5000", "1");
+        type("NONE-LEFT", "TRUCK", 6000, 2400, 2400, "5000", 0, "1");
+        type("TOO-SHORT-FOR-PIPE", "TRUCK", 1500, 2400, 2400, "5000", "100");
+        type("TOO-FEW", "TRUCK", 3100, 400, 400, "5000", 2, "200"); // takes both, but 1.47 m³ needs 3
+        type("FITS-ALL", "TRUCK", 6000, 2400, 2400, "5000", "1000000");
+        List<QuoteShippingEstimator.Carton> load = List.of(
+                new QuoteShippingEstimator.Carton("CUP-A", 500, 400, 300, new BigDecimal("6.5"), 20),
+                new QuoteShippingEstimator.Carton("PIPE", 3000, 300, 300, new BigDecimal("40"), 1));
+
+        assertThat(QuoteShippingEstimatorService.candidates(List.copyOf(catalogue), load, 4))
+                .extracting(VehicleTypeJpaEntity::getCode)
+                .containsExactly("FITS-ALL", "TOO-SHORT-FOR-PIPE", "TOO-FEW");
+    }
+
+    @Test
+    @DisplayName("when no type takes any carton, every type is still planned and answered as it plans: cartons left "
+            + "out, not a refusal")
+    void noTypeTakesAnyCarton() {
+        type("A", "TRUCK", 1500, 1140, 500, "800", "500000");
+        type("B", "TRUCK", 3100, 1600, 1600, "1250", null);
+        var service = service(Duration.ofSeconds(2), Duration.ofSeconds(3), 4,
+                request -> plan(request, 0, "0", 1, false), Duration.ofSeconds(10));
+
+        List<QuoteShippingEstimator.VehicleOption> options = service.estimate(List.of(
+                new QuoteShippingEstimator.Carton("SLAB", 5000, 3000, 3000, new BigDecimal("10"), 1)));
+
+        assertThat(options).extracting(QuoteShippingEstimator.VehicleOption::code).containsExactly("A", "B");
+        assertThat(options).allSatisfy(o -> assertThat(o.unplacedCartons()).isEqualTo(1));
+    }
+
+    @Test
+    @DisplayName("each set ranks its own candidates from its own totals: the whole quote gets the big types, one even "
+            + "batch of it the small ones")
+    void theBatchRanksItsOwnCandidates() {
+        thePresetSizesPriced();
+        var service = service(Duration.ofSeconds(2), Duration.ofSeconds(3), 4, request -> plan(request, 1, "50", 0,
+                false), Duration.ofSeconds(10));
+
+        service.estimate(cups(2000));
+        Set<String> whole = Set.copyOf(asked.keySet());
+        asked.clear();
+        // One batch of 20: ceil(2000 / 20) = 100 cartons, 6 m³ and 650 kg. Lower bounds: PICKUP 8 (4 M), the trucks
+        // and the container 1 each (0.8 M, 1.2 M, 1.8 M, 2.5 M, 3.2 M, 4 M).
+        service.estimate(cups(100));
+
+        assertThat(whole).containsExactlyInAnyOrder("40HC", "TRUCK-15T", "TRUCK-8T", "TRUCK-5T");
+        assertThat(asked).containsOnlyKeys("TRUCK-1T25", "TRUCK-2T5", "TRUCK-5T", "TRUCK-8T");
+    }
+
+    @Test
+    @DisplayName("the answer by real cost: complete options first, by vehicles x rental price, a type with no price "
+            + "after the priced ones and then fewer vehicles; an option with cartons left out or cut short by its time "
+            + "after every complete one, fewer cartons left out first")
+    void theAnswerIsSortedByCostIncompleteLast() {
+        type("CHEAP-EACH", "TRUCK", 6000, 2400, 2400, "5000", "1000000");
+        type("CHEAPEST-TOTAL", "TRUCK", 6000, 2400, 2400, "5000", "2500000");
+        type("LEAVES-TWO", "TRUCK", 6000, 2400, 2400, "5000", "100");
+        type("CUT-SHORT", "TRUCK", 6000, 2400, 2400, "5000", "200");
+        type("NO-PRICE-3", "TRUCK", 6000, 2400, 2400, "5000", null);
+        type("NO-PRICE-2", "TRUCK", 6000, 2400, 2400, "5000", null);
+        type("LEAVES-ONE", "TRUCK", 6000, 2400, 2400, "5000", null);
+        Function<LoadPlanRequest, LoadPlanResult> planner = request -> switch (
+                request.vehicleTypes().getFirst().code()) {
+            case "CHEAP-EACH" -> plan(request, 3, "50", 0, false);      // 3 M
+            case "CHEAPEST-TOTAL" -> plan(request, 1, "90", 0, false);  // 2.5 M
+            case "LEAVES-TWO" -> plan(request, 1, "100", 2, false);
+            case "CUT-SHORT" -> plan(request, 1, "100", 0, true);
+            case "NO-PRICE-3" -> plan(request, 3, "30", 0, false);
+            case "NO-PRICE-2" -> plan(request, 2, "30", 0, false);
+            default -> plan(request, 1, "100", 1, false);
+        };
+        var service = service(Duration.ofSeconds(2), Duration.ofSeconds(3), 7, planner, Duration.ofSeconds(10));
+
+        List<QuoteShippingEstimator.VehicleOption> options = service.estimate(cups(20));
+
+        assertThat(options).extracting(QuoteShippingEstimator.VehicleOption::code).containsExactly(
+                "CHEAPEST-TOTAL", "CHEAP-EACH", "NO-PRICE-2", "NO-PRICE-3", "CUT-SHORT", "LEAVES-ONE", "LEAVES-TWO");
     }
 
     @Test

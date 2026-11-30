@@ -18,7 +18,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -29,6 +28,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -42,16 +42,24 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 /**
- * Fulfillment's answer to {@link QuoteShippingEstimator} (HOP-DONG-API-2 SE2): how many vehicles of each of the first
- * active vehicle types a quote's cartons fill. The same planner as a load plan, asked a smaller question: one
- * {@link SelectionMode#SINGLE_TYPE} plan per type, so Sales see "N trucks of 5 t or M of 8 t" rather than the one best
- * type a single plan picks.
+ * Fulfillment's answer to {@link QuoteShippingEstimator} (HOP-DONG-API-2 SE2): how many vehicles of each of the active
+ * vehicle types likely to cost the business least a quote's cartons fill, cheapest first. The same planner as a load
+ * plan, asked a smaller question: one {@link SelectionMode#SINGLE_TYPE} plan per type, so Sales see "N trucks of 5 t or
+ * M of 8 t" rather than the one best type a single plan picks.
  *
- * <p>Fast enough to ask while pricing (QUYET-DINH C4): at most {@code quote-estimate-max-vehicle-types} types, the
- * lightest payloads first, each with its own small work budget and real time cap, all planned at once on a bounded pool
- * of this service's own - so the answer takes about the time of one type, and a burst of requests queues on the pool
- * instead of taking every core. A caller that asks for two sets of cartons at once (the whole quote and one even
- * batch) shares the same pool.</p>
+ * <p><b>Cheapest first</b> (owner decision, QUYET-DINH B9): the business hires its own vehicles, so the figure Sales
+ * price shipping with must be what costs it least - the lightest types alone made a large quote's figure meaningless
+ * (dozens of pickups). Which types are planned is decided before any search, from the cartons' totals: each active
+ * type's lower bound of vehicles (the cargo's volume over the type's inner volume, its weight over the payload, the
+ * larger, rounded up) times its rental price ({@link #candidates}). The answer is then ordered by its real cost
+ * ({@link #cheapestFirst}), so its first option, when complete and priced, is the suggestion. Still a reference: the
+ * warehouse's load plan on the real goods is the official one, and the customer never sees it.</p>
+ *
+ * <p>Fast enough to ask while pricing (QUYET-DINH C4): at most {@code quote-estimate-max-vehicle-types} types, each
+ * with its own small work budget and real time cap, all planned at once on a bounded pool of this service's own - so
+ * the answer takes about the time of one type, and a burst of requests queues on the pool instead of taking every
+ * core. A caller that asks for two sets of cartons at once (the whole quote and one even batch) shares the same pool;
+ * each set ranks its own candidates from its own totals.</p>
  *
  * <p>No transaction is open while it plans ({@link Propagation#NOT_SUPPORTED}): the vehicle types are read in a short
  * read-only transaction first, and the seconds of search hold no connection.</p>
@@ -121,7 +129,8 @@ class QuoteShippingEstimatorService implements QuoteShippingEstimator, Disposabl
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<VehicleOption> estimate(List<Carton> cartons) {
-        List<VehicleTypeJpaEntity> types = reads.execute(s -> activeTypes());
+        List<VehicleTypeJpaEntity> types = candidates(reads.execute(s -> activeTypes()), cartons,
+                properties.quoteEstimateMaxVehicleTypes());
         List<CargoPackage> packages = packages(cartons);
         List<Future<LoadPlanResult>> plans = new ArrayList<>();
         for (VehicleTypeJpaEntity type : types) {
@@ -135,21 +144,129 @@ class QuoteShippingEstimatorService implements QuoteShippingEstimator, Disposabl
         for (int i = 0; i < types.size(); i++) {
             options.add(option(types.get(i), await(plans.get(i), deadline, types.get(i)), packages.size()));
         }
-        return options;
+        return cheapestFirst(options);
     }
 
-    /**
-     * The active types, lightest payload first then by code, at most as many as configured. Read whole and filtered
-     * here: the catalogue is a handful of rows.
-     */
+    /** The active types. Read whole and filtered here: the catalogue is a handful of rows. */
     private List<VehicleTypeJpaEntity> activeTypes() {
-        List<VehicleTypeJpaEntity> active = vehicleTypes.findAll(Sort.by("maxPayloadKg", "code")).stream()
-                .filter(VehicleTypeJpaEntity::isActive).limit(properties.quoteEstimateMaxVehicleTypes()).toList();
+        List<VehicleTypeJpaEntity> active = vehicleTypes.findAll().stream().filter(VehicleTypeJpaEntity::isActive)
+                .toList();
         if (active.isEmpty()) {
             throw new BusinessException(ErrorCode.QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE,
                     "No vehicle type is in use to estimate with");
         }
         return active;
+    }
+
+    /** How far a type can go with the cartons, told without planning. */
+    enum Reach {
+        /** Every carton fits it alone, and the lower bound is within the vehicles of the type the catalogue allows. */
+        ALL,
+        /** Some cartons only, or more vehicles than allowed: its plan is bound to leave cartons out. */
+        SOME,
+        /** No carton fits it, or none of it may be used: its plan places nothing. */
+        NONE
+    }
+
+    /**
+     * An active type as a candidate for these cartons.
+     *
+     * @param lowerBound fewer vehicles than this cannot carry the cartons even packed solid
+     * @param cost       the lower bound times the type's rental price; null without a price
+     */
+    record Candidate(VehicleTypeJpaEntity type, Reach reach, long lowerBound, BigDecimal cost) {
+    }
+
+    /**
+     * The types to plan for these cartons, the likely cheapest first, at most {@code max} of them. Each type's lower
+     * bound of vehicles comes from the cartons' totals and the capacity the planner works with - the inner volume
+     * (length x width x height of the cargo box) and {@code maxPayloadKg}: the larger of {@code ceil(volume / inner
+     * volume)} and {@code ceil(weight / payload)}. Ranked by:
+     * <ol>
+     *   <li>reach: a type that can take every carton before one bound to leave some out; a type that takes none is
+     *       dropped - unless no type takes any, when all are kept and answered as they plan;</li>
+     *   <li>lower-bound cost ascending, a type with no price after every priced one;</li>
+     *   <li>then the lower bound, {@code maxPayloadKg} and {@code code}, ascending.</li>
+     * </ol>
+     */
+    static List<VehicleTypeJpaEntity> candidates(List<VehicleTypeJpaEntity> active, List<Carton> cartons, int max) {
+        List<Candidate> all = active.stream().map(t -> candidate(t, cartons)).toList();
+        boolean anyTakes = all.stream().anyMatch(c -> c.reach() != Reach.NONE);
+        return all.stream().filter(c -> !anyTakes || c.reach() != Reach.NONE)
+                .sorted(Comparator.comparing(Candidate::reach)
+                        .thenComparing(Candidate::cost, Comparator.nullsLast(Comparator.<BigDecimal>naturalOrder()))
+                        .thenComparingLong(Candidate::lowerBound)
+                        .thenComparing(c -> c.type().getMaxPayloadKg())
+                        .thenComparing(c -> c.type().getCode()))
+                .limit(max).map(Candidate::type).toList();
+    }
+
+    static Candidate candidate(VehicleTypeJpaEntity type, List<Carton> cartons) {
+        VehicleSpec spec = spec(type);
+        long volumeMm3 = 0;
+        BigDecimal weightKg = BigDecimal.ZERO;
+        int taken = 0;
+        for (Carton c : cartons) {
+            volumeMm3 += (long) c.lengthMm() * c.widthMm() * c.heightMm() * c.count();
+            weightKg = weightKg.add(c.weightKg().multiply(BigDecimal.valueOf(c.count())));
+            if (takes(spec, c)) {
+                taken++;
+            }
+        }
+        long innerMm3 = (long) type.getInnerLengthMm() * type.getInnerWidthMm() * type.getInnerHeightMm();
+        long byVolume = (volumeMm3 + innerMm3 - 1) / innerMm3;
+        long byWeight = weightKg.divide(type.getMaxPayloadKg(), 0, RoundingMode.CEILING).longValueExact();
+        long lowerBound = Math.max(byVolume, byWeight);
+        Reach reach = taken == 0 || type.getAvailableCount() == 0 ? Reach.NONE
+                : taken < cartons.size() || lowerBound > type.getAvailableCount() ? Reach.SOME : Reach.ALL;
+        BigDecimal cost = type.getRentalPrice() == null ? null
+                : type.getRentalPrice().multiply(BigDecimal.valueOf(lowerBound));
+        return new Candidate(type, reach, lowerBound, cost);
+    }
+
+    /**
+     * Whether one carton, turned any way (every carton may turn, SE rule), fits the empty cargo box through its door
+     * and is not over the payload. Cheap and only necessary: the corner clearance is left to the planner, which reports
+     * a carton it still cannot place.
+     */
+    static boolean takes(VehicleSpec type, Carton carton) {
+        if (carton.weightKg().compareTo(type.maxPayloadKg()) > 0) {
+            return false;
+        }
+        int l = carton.lengthMm();
+        int w = carton.widthMm();
+        int h = carton.heightMm();
+        int[][] turns = {{l, w, h}, {l, h, w}, {w, l, h}, {w, h, l}, {h, l, w}, {h, w, l}};
+        for (int[] e : turns) {
+            // e[0] across, e[1] up, e[2] along the length: the door sees e[0] x e[1].
+            if (e[0] <= type.innerWidthMm() && e[1] <= type.innerHeightMm() && e[2] <= type.innerLengthMm()
+                    && type.passesDoor(e[0], e[1])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The options by what they would really cost, so the first complete and priced one is the suggestion: a complete
+     * option (every carton placed, the search not cut short) before an incomplete one, and among incomplete ones fewer
+     * cartons left out first; then a priced option before one with no price, the total ({@code vehicles x
+     * rentalPrice}) ascending, then fewer vehicles. Options alike in all of these keep the candidates' order.
+     */
+    static List<VehicleOption> cheapestFirst(List<VehicleOption> options) {
+        List<VehicleOption> sorted = new ArrayList<>(options);
+        sorted.sort(Comparator.comparing((VehicleOption o) -> o.unplacedCartons() > 0 || o.budgetExhausted())
+                .thenComparingInt(VehicleOption::unplacedCartons)
+                .thenComparing(QuoteShippingEstimatorService::totalCost,
+                        Comparator.nullsLast(Comparator.<BigDecimal>naturalOrder()))
+                .thenComparingInt(VehicleOption::vehicles));
+        return List.copyOf(sorted);
+    }
+
+    /** What the option's vehicles would cost: {@code vehicles x rentalPrice}, or null without a price. */
+    private static BigDecimal totalCost(VehicleOption option) {
+        return option.rentalPrice() == null ? null
+                : option.rentalPrice().multiply(BigDecimal.valueOf(option.vehicles()));
     }
 
     /** One package per carton; a line's cartons share their line as source. Every carton may turn (SE rule). */
