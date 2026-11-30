@@ -6,6 +6,7 @@ import com.stockflow.common.id.Identifiers;
 import com.stockflow.order.api.DeliveredShipment;
 import com.stockflow.order.api.DeliveryFailureReason;
 import com.stockflow.order.api.FeeKind;
+import com.stockflow.order.api.OrderShippingFee;
 import com.stockflow.order.api.ShipmentHandover;
 import com.stockflow.order.api.ShippingFeeWaiver;
 import com.stockflow.order.api.ShippingFeeWaivers;
@@ -59,8 +60,9 @@ class DeliveredShipmentsServiceTest {
     private final ProductService products = mock(ProductService.class);
     /** What payment waived and the order kept (Q-19): the one source of the waiver, stubbed per test. */
     private final ShippingFeeWaivers waivers = mock(ShippingFeeWaivers.class);
+    private final ShippingAddressChanges addressChanges = mock(ShippingAddressChanges.class);
     private final DeliveredShipmentsService service = new DeliveredShipmentsService(orders, contracts, taxRates,
-            products, waivers);
+            products, waivers, addressChanges);
     private Order order;
 
     /**
@@ -375,5 +377,68 @@ class DeliveredShipmentsServiceTest {
         // A fee line lowered after payment waived the old one: the invoice is told the fee, never a negative rest.
         when(waivers.waivedOf(order.id().value())).thenReturn(new BigDecimal("200000"));
         assertThat(service.shippingFeeWaiver(order).waived()).isEqualByComparingTo("165000");
+    }
+
+    // ---- HOP-DONG-API-2 C3.2: the address-change surcharges ---------------------------------------------------------
+
+    private static ShippingAddressChanges.SignedChange change(Instant at, String surcharge, String rate, String tax) {
+        return new ShippingAddressChanges.SignedChange(UUID.randomUUID(), null, null, at,
+                new BigDecimal(surcharge), rate == null ? null : new BigDecimal(rate),
+                tax == null ? null : new BigDecimal(tax));
+    }
+
+    @Test
+    @DisplayName("C3.2: a delivery hands over the surcharges above 0, oldest first, at the delivery day's STANDARD rate "
+            + "beside the rate fixed on each change")
+    void aDeliveryHandsOverTheSurchargesOldestFirst() {
+        ShippingAddressChanges.SignedChange older = change(PLACED, "1000000", "8", "80000");
+        ShippingAddressChanges.SignedChange none = change(PLACED.plusSeconds(60), "0", null, null);
+        ShippingAddressChanges.SignedChange newer = change(PLACED.plusSeconds(120), "500000", "10", "50000");
+        when(addressChanges.signedChanges(order.id().value())).thenReturn(List.of(older, none, newer));
+        order.recordShipmentDelivered(S1, FIRST_DELIVERY, STAFF);
+
+        DeliveredShipment delivered = find(S1);
+
+        assertThat(delivered.addressChangeFees()).extracting(DeliveredShipment.AddressChangeFee::addressChangeId)
+                .containsExactly(older.id(), newer.id());
+        assertThat(delivered.addressChangeFees().getFirst()).satisfies(fee -> {
+            assertThat(fee.amount()).isEqualByComparingTo("1000000");
+            assertThat(fee.taxRate()).as("the delivery day's STANDARD").isEqualByComparingTo("10");
+            assertThat(fee.contractTaxRate()).as("fixed on the change").isEqualByComparingTo("8");
+            assertThat(fee.changedOn()).isEqualTo(LocalDate.of(2026, 11, 2));
+        });
+
+        OrderShippingFee fees = service.orderFees(order.id().value(), SECOND_DELIVERY).orElseThrow();
+        assertThat(fees.addressChangeFees()).hasSize(2);
+        assertThat(service.shippingFee(order.id().value(), SECOND_DELIVERY).orElseThrow().addressChangeFees())
+                .as("shippingFee is unchanged").isEmpty();
+    }
+
+    @Test
+    @DisplayName("C3.2: an order whose only fees are surcharges answers orderFees; a CANCELLED order hands over none")
+    void surchargeOnlyOrdersAnswerAndCancelledOrdersCarryNone() {
+        Order bare = mock(Order.class);
+        UUID id = UUID.randomUUID();
+        when(bare.id()).thenReturn(new OrderId(id));
+        when(bare.orderNumber()).thenReturn(OrderNumber.of(LocalDate.of(2026, 11, 2), 10));
+        when(bare.fees()).thenReturn(List.of());
+        when(bare.lines()).thenReturn(List.of());
+        when(bare.shipments()).thenReturn(List.of());
+        when(bare.status()).thenReturn(com.stockflow.order.api.OrderStatus.CONFIRMED);
+        when(orders.findById(new OrderId(id))).thenReturn(Optional.of(bare));
+        when(addressChanges.signedChanges(id)).thenReturn(List.of(change(PLACED, "1000000", "10", "100000")));
+
+        OrderShippingFee fees = service.orderFees(id, SECOND_DELIVERY).orElseThrow();
+        assertThat(fees.fee()).isNull();
+        assertThat(fees.plateFees()).isEmpty();
+        assertThat(fees.addressChangeFees()).singleElement()
+                .satisfies(fee -> assertThat(fee.amount()).isEqualByComparingTo("1000000"));
+
+        when(bare.status()).thenReturn(com.stockflow.order.api.OrderStatus.CANCELLED);
+        assertThat(service.orderFees(id, SECOND_DELIVERY)).as("cancelled: nothing to invoice").isEmpty();
+
+        when(bare.status()).thenReturn(com.stockflow.order.api.OrderStatus.CONFIRMED);
+        when(addressChanges.signedChanges(id)).thenReturn(List.of(change(PLACED, "0", null, null)));
+        assertThat(service.orderFees(id, SECOND_DELIVERY)).as("surcharge 0: no fee at all").isEmpty();
     }
 }

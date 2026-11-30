@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
@@ -68,11 +69,15 @@ class CustomerOrdersService implements CustomerOrders {
     private final LineNames lineNames;
     private final com.stockflow.design.api.SkuDesigns skuDesigns;
 
+    /** AC: when the address last changed after signing, for the customer's note and appendix link. */
+    private final ShippingAddressChanges addressChanges;
+
     CustomerOrdersService(OrderSearchRepository search, OrderService orders, CreditChecks creditChecks,
                           com.stockflow.order.internal.domain.CancellationRequestRepository cancellationRequests,
                           OrderRepository orderRepository, ReturnAllowances returnAllowances,
                           DeliveredAndReturnedUnits deliveredAndReturned, Clock clock, LineNames lineNames,
-                          com.stockflow.design.api.SkuDesigns skuDesigns) {
+                          com.stockflow.design.api.SkuDesigns skuDesigns, ShippingAddressChanges addressChanges) {
+        this.addressChanges = addressChanges;
         this.skuDesigns = skuDesigns;
         this.lineNames = lineNames;
         this.cancellationRequests = cancellationRequests;
@@ -177,7 +182,9 @@ class CustomerOrdersService implements CustomerOrders {
                         .map(r -> new CancellationRequestView(r.status().name(), r.reasonCode(), r.note(),
                                 r.requestedAt(), r.decidedAt(), r.decisionNote()))
                         .orElse(null),
-                shipments(summary, claimable(summary)), charges(summary));
+                shipments(summary, claimable(summary)), charges(summary),
+                addressChanges.signedChanges(orderId).stream().map(ShippingAddressChanges.SignedChange::changedAt)
+                        .max(Instant::compareTo).orElse(null));
     }
 
     /**

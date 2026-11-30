@@ -188,9 +188,11 @@ class Wf02SalesFlowIntegrationTest {
     }
 
     /** From 2 cartons at 3,000 a piece, from 4 at 2,800; 3 cartons proposed. */
+    /** HOP-DONG-API-2 QF: planned in 3 deliveries to Ho Chi Minh City - the contracts below draw 2 (CT2's warning). */
     private Quotes.Draft draft(List<Quotes.Fee> fees) {
         return new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 3, List.of(
-                new Quotes.Tier(2, new BigDecimal("3000")), new Quotes.Tier(4, new BigDecimal("2800"))))), null, fees);
+                new Quotes.Tier(2, new BigDecimal("3000")), new Quotes.Tier(4, new BigDecimal("2800"))))), null, fees,
+                3, "79", "Thành phố Hồ Chí Minh");
     }
 
     /**
@@ -368,9 +370,17 @@ class Wf02SalesFlowIntegrationTest {
         assertThat(amounts(drafted.paymentPlan())).containsExactly(deposit, half, half);
         assertThat(drafted.paymentPlan()).extracting(SalesContracts.InstallmentView::milestone)
                 .containsExactly("ON_SIGNING", "BEFORE_DELIVERY", "AFTER_DELIVERY");
+        // CT2 (QUYET-DINH C1): the quote planned 3 deliveries, the schedule has 2 - Sales is warned, never stopped.
+        assertThat(drafted.plannedDeliveryBatches()).isEqualTo(3);
+        assertThat(drafted.scheduleWarning()).isEqualTo(new SalesContracts.ScheduleWarning(3, 2));
 
         SalesContracts.ContractView sent = asSales(() -> contracts.send(sales, orderId, drafted.version()));
         assertThat(sent.status()).isEqualTo("SENT");
+        assertThat(sent.plannedDeliveryBatches()).isEqualTo(3);
+        assertThat(sent.scheduleWarning()).as("sent: nothing left to change").isNull();
+        SalesContracts.ContractView theirs = contracts.customerContract(customerId, orderId);
+        assertThat(theirs.plannedDeliveryBatches()).isEqualTo(3);
+        assertThat(theirs.scheduleWarning()).isNull();
         assertThat(status(orderId)).isEqualTo(OrderStatus.PENDING_CONTRACT);
 
         SalesContracts.ContractView signedContract = signed(orderId, sent);

@@ -128,7 +128,8 @@ class InstallmentBookAdapter implements InstallmentBook, InstallmentSearch {
         return decimal(entityManager.createNativeQuery("""
                         SELECT COALESCE(SUM(amount - reduced_amount - paid_amount), 0) FROM payment.installment
                          WHERE customer_id = :customer
-                           AND milestone IN ('AFTER_DELIVERY', 'CANCELLATION_FEE', 'FAILED_TRIP_FEE')
+                           AND milestone IN ('AFTER_DELIVERY', 'CANCELLATION_FEE', 'FAILED_TRIP_FEE',
+                                             'ADDRESS_CHANGE_FEE')
                            AND status NOT IN ('PAID', 'CANCELLED')""")
                 .setParameter("customer", customerId)
                 .getSingleResult());
@@ -159,7 +160,8 @@ class InstallmentBookAdapter implements InstallmentBook, InstallmentSearch {
         List<Object[]> rows = entityManager.createNativeQuery("""
                         SELECT customer_id,
                                COALESCE(SUM(amount - reduced_amount - paid_amount) FILTER (WHERE milestone IN
-                                   ('AFTER_DELIVERY', 'CANCELLATION_FEE', 'FAILED_TRIP_FEE')), 0),
+                                   ('AFTER_DELIVERY', 'CANCELLATION_FEE', 'FAILED_TRIP_FEE',
+                                    'ADDRESS_CHANGE_FEE')), 0),
                                COALESCE(SUM(amount - reduced_amount - paid_amount) FILTER (WHERE due_date < :today), 0),
                                MIN(due_date) FILTER (WHERE due_date < :today)
                           FROM payment.installment
@@ -254,7 +256,27 @@ class InstallmentBookAdapter implements InstallmentBook, InstallmentSearch {
 
     @Override
     public Page<Installment> installments(InstallmentFilter filter, Pageable pageable) {
-        Specification<InstallmentJpaEntity> spec = Specification
+        return installments.findAll(specOf(filter), pageable).map(InstallmentBookAdapter::toDomain);
+    }
+
+    /**
+     * One statement, the batch ids alone (no entity is loaded): the same predicate as {@link #installments}, so the
+     * candidates are exactly the batches the list could show.
+     */
+    @Override
+    public java.util.Set<UUID> batchesOf(InstallmentFilter filter) {
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<UUID> query = cb.createQuery(UUID.class);
+        Root<InstallmentJpaEntity> root = query.from(InstallmentJpaEntity.class);
+        var matching = specOf(filter.leavingOut(null)).toPredicate(root, query, cb);
+        var tied = cb.isNotNull(root.get("deliveryBatchId"));
+        query.select(root.get("deliveryBatchId")).distinct(true)
+                .where(matching == null ? tied : cb.and(matching, tied));
+        return java.util.Set.copyOf(entityManager.createQuery(query).getResultList());
+    }
+
+    private Specification<InstallmentJpaEntity> specOf(InstallmentFilter filter) {
+        return Specification
                 .<InstallmentJpaEntity>where(Specs.eq("customerId", filter.customerId()))
                 .and(Specs.eq("orderId", filter.orderId()))
                 .and(Specs.eq("status", filter.status()))
@@ -275,8 +297,10 @@ class InstallmentBookAdapter implements InstallmentBook, InstallmentSearch {
                 .and(Boolean.TRUE.equals(filter.owing()) ? owing() : null)
                 .and(Boolean.TRUE.equals(filter.unannounced()) ? (root, query, cb) -> cb.or(
                         cb.isNull(root.get("overdueAnnouncedFor")),
-                        cb.notEqual(root.get("overdueAnnouncedFor"), root.get("dueDate"))) : null);
-        return installments.findAll(spec, pageable).map(InstallmentBookAdapter::toDomain);
+                        cb.notEqual(root.get("overdueAnnouncedFor"), root.get("dueDate"))) : null)
+                .and(filter.notOfBatches() == null ? null : (root, query, cb) -> cb.or(
+                        cb.isNull(root.get("deliveryBatchId")),
+                        cb.not(root.get("deliveryBatchId").in(filter.notOfBatches()))));
     }
 
     /**

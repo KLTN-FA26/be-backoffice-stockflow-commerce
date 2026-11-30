@@ -214,7 +214,7 @@ class DeliveryBatchReleaseIntegrationTest {
         ChatRows.message(jdbc, tx, stranger, null, "CUSTOMER", "Khach khac", now.minusSeconds(10));
 
         List<DeliveryBatchService.ConsentMessageView> offered = WithCurrentUser.call(sales, DataScope.ALL,
-                () -> batches.consentMessages(orderId, second));
+                () -> batches.consentMessages(sales, orderId, second));
         assertThat(offered).extracting(DeliveryBatchService.ConsentMessageView::messageId)
                 .as("the customer's own words about this order or none, newest first; no agent, no other order, "
                         + "no stranger, nothing taken back")
@@ -224,11 +224,29 @@ class DeliveryBatchReleaseIntegrationTest {
         assertThat(offered.getFirst().sentAt()).isNotNull();
         assertThat(offered.getFirst().subject()).isEqualTo("Lich giao");
         assertThat(((BusinessException) catchThrowable(() -> WithCurrentUser.call(sales, DataScope.ALL,
-                () -> batches.consentMessages(orderId, UUID.randomUUID())))).errorCode())
+                () -> batches.consentMessages(sales, orderId, UUID.randomUUID())))).errorCode())
                 .isEqualTo(ErrorCode.DELIVERY_BATCH_NOT_FOUND);
         assertThat(((BusinessException) catchThrowable(() -> WithCurrentUser.call(sales, DataScope.ALL,
-                () -> batches.consentMessages(UUID.randomUUID(), second)))).errorCode())
+                () -> batches.consentMessages(sales, UUID.randomUUID(), second)))).errorCode())
                 .isEqualTo(ErrorCode.NOT_FOUND);
+
+        // BE-2 review S2-2: another salesperson - not the owner, no cover, the customer owned by an active one - may
+        // move the window but may not read this customer's chat: offered nothing. Assigned the open conversation of
+        // the general message, they are offered that one only (the chat's own read rule, A1).
+        com.stockflow.support.StaffFixtures staffRows = new com.stockflow.support.StaffFixtures(jdbc, tx,
+                entityManager);
+        UUID otherId = staffRows.staff("SALES_STAFF");
+        CurrentUser other = new CurrentUser(otherId, "other-" + otherId, java.util.Set.of(
+                com.stockflow.common.security.Role.SALES_STAFF), java.util.Set.of(), DataScope.ALL, java.util.Set.of(),
+                java.util.Set.of());
+        assertThat(WithCurrentUser.call(other, DataScope.ALL, () -> batches.consentMessages(other, orderId, second)))
+                .as("not the customer's Sales: none of their words").isEmpty();
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE chat.conversation SET status = 'ASSIGNED', "
+                + "assigned_agent_id = ?, assigned_at = NOW() WHERE id = (SELECT conversation_id FROM chat.message "
+                + "WHERE id = ?)", otherId, general));
+        assertThat(WithCurrentUser.call(other, DataScope.ALL, () -> batches.consentMessages(other, orderId, second)))
+                .extracting(DeliveryBatchService.ConsentMessageView::messageId)
+                .as("the open conversation assigned to them, and nothing else").containsExactly(general);
 
         WithCurrentUser.call(sales, DataScope.ALL, () -> batches.changeWindow(sales, orderId, second,
                 new DeliveryBatchService.WindowChange(today.plusDays(21), today.plusDays(23),
@@ -243,6 +261,26 @@ class DeliveryBatchReleaseIntegrationTest {
             assertThat(m.deleted()).isFalse();
         });
         assertThat(staff.note()).isEqualTo("Khach xin nhan som qua chat");
+
+        // BE-2 review S2-5: a window moved on consent on file keeps that file from the orphaned-file sweep. The row as
+        // a file consent would leave it, written by hand (the history is append-only; an upload is another test's),
+        // then put back as it was for the rest of the test.
+        String consentFile = "documents/window-consent-" + orderId + ".pdf";
+        UUID changeRow = jdbc.queryForObject("SELECT id FROM ordering.delivery_batch_window_change "
+                + "WHERE delivery_batch_id = ? AND evidence_message_id = ?", UUID.class, second, general);
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("UPDATE ordering.delivery_batch_window_change SET evidence_message_id = NULL, "
+                    + "evidence_file_key = ?, evidence_file_name = 'dong-y.pdf' WHERE id = ?", consentFile, changeRow);
+        });
+        assertThat(ShippingAddressChangeIntegrationTest.documentsKept(context,
+                java.util.Set.of(consentFile, "documents/nobody-" + orderId + ".pdf")))
+                .as("the sweep keeps the consent file, and only what a row names").containsExactly(consentFile);
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("UPDATE ordering.delivery_batch_window_change SET evidence_file_key = NULL, "
+                    + "evidence_file_name = NULL, evidence_message_id = ? WHERE id = ?", general, changeRow);
+        });
 
         DeliveryBatchService.WindowChangeView theirs = as(() -> batches.scheduleOfCustomer(customer, orderId))
                 .batches().get(1).windowChanges().getFirst();
@@ -271,6 +309,38 @@ class DeliveryBatchReleaseIntegrationTest {
                 () -> batches.changeWindow(sales, orderId, batchId, change)));
         assertThat(thrown).isInstanceOf(BusinessException.class);
         return ((BusinessException) thrown).errorCode();
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("BS3, BE-2 review m3: the batches of an order closed before they were delivered "
+            + "are CLOSED with no delivery - what payment's installment lists read as \"đã đóng\", not \"chưa giao\"; an "
+            + "open order's batches are neither")
+    void batchesOfAnOrderClosedBeforeDeliveryReadClosed() {
+        ConfirmedOrders orders = new ConfirmedOrders(context);
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        CustomerSkuRows.Issued sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 2);
+        UUID orderId = orders.signedInBatches(customer, 2, ConfirmedOrders.Line.cartons(sku, 4, 6_000)).orderId();
+        List<UUID> batchIds = schedule(orderId).batches().stream().map(DeliveryBatchService.BatchView::batchId).toList();
+        com.stockflow.payment.api.BatchDeliveries deliveries = context.getBean(
+                com.stockflow.payment.api.BatchDeliveries.class);
+        assertThat(batchIds).hasSize(2);
+        assertThat(deliveries.of(batchIds)).as("open: neither delivered nor closed").isEmpty();
+
+        // The order's rest closed with nothing delivered, as the closure leaves the order row - written by hand: the
+        // closure's money is another test's.
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("UPDATE ordering.customer_order SET status = 'CLOSED', closed_at = NOW() WHERE id = ?",
+                    orderId);
+        });
+
+        assertThat(schedule(orderId).batches()).extracting(DeliveryBatchService.BatchView::state)
+                .containsOnly(DeliveryBatchService.BatchState.CLOSED);
+        assertThat(deliveries.of(batchIds)).containsOnlyKeys(batchIds).allSatisfy((batch, state) -> {
+            assertThat(state.closed()).isTrue();
+            assertThat(state.deliveredAt()).isNull();
+        });
+        assertThat(deliveries.deliveredAt(batchIds)).as("nothing delivered").isEmpty();
     }
 
     private DeliveryBatchService.Schedule schedule(UUID orderId) {

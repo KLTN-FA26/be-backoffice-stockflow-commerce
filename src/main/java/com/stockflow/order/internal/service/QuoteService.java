@@ -38,6 +38,7 @@ import com.stockflow.inventory.api.UomConversion;
 import com.stockflow.inventory.api.UomConversionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -130,6 +131,12 @@ class QuoteService implements Quotes {
     private final BigDecimal priceApprovalPercent;
     /** 14 BR-25, BR-26: who may work on a customer's quotes, and whose customer it is when one is drawn up. */
     private final CustomerOwnership ownership;
+    /**
+     * HOP-DONG-API-2 SE: the Sales shipping estimate kept for each revision sent. Looked up rather than required: the
+     * estimate is advice that never stops an offer from going out, and the module's implementation of it lands on its
+     * own (A11) - until it does, a send records nothing.
+     */
+    private final ObjectProvider<QuoteShippingSnapshots> shippingSnapshots;
 
     QuoteService(QuoteRepository quotes, QuoteSearch search, CustomerService customers,
                  UomConversionService units, QuotedOrders quotedOrders, OrderService orders, ObjectMapper json,
@@ -142,7 +149,7 @@ class QuoteService implements Quotes {
                  QuotePriceReviews priceReviews,
                  @org.springframework.beans.factory.annotation.Value(
                          "${stockflow.order.quote.price-approval-percent:10}") BigDecimal priceApprovalPercent,
-                 CustomerOwnership ownership) {
+                 CustomerOwnership ownership, ObjectProvider<QuoteShippingSnapshots> shippingSnapshots) {
         if (priceApprovalPercent == null || priceApprovalPercent.signum() < 0
                 || priceApprovalPercent.compareTo(BigDecimal.valueOf(100)) >= 0) {
             throw new IllegalArgumentException("stockflow.order.quote.price-approval-percent must be in [0, 100)");
@@ -150,6 +157,7 @@ class QuoteService implements Quotes {
         this.priceReviews = priceReviews;
         this.priceApprovalPercent = priceApprovalPercent;
         this.ownership = ownership;
+        this.shippingSnapshots = shippingSnapshots;
         this.lineNames = lineNames;
         this.skuDesigns = skuDesigns;
         this.identities = identities;
@@ -404,6 +412,7 @@ class QuoteService implements Quotes {
         quotes.save(quote);
         transition(quote,quote.revision(), from, QuoteStatus.SENT, null, offerJson(quote),
                 quote.sentAt(), user.userId());
+        recordShippingSnapshot(quote);
         log.info("Quote {} revision {} sent", quote.quoteNumber(), quote.revision());
         return view(quote);
     }
@@ -438,6 +447,7 @@ class QuoteService implements Quotes {
         // follows it with the customer - the chat card goes out in their name (sentBy), not the approver's.
         quotes.recordTransition(quote.id(), quote.revision(), QuoteStatus.DRAFT, QuoteStatus.SENT, null,
                 offerJson(quote), now, user.userId());
+        recordShippingSnapshot(quote);
         events.publishEvent(new com.stockflow.contracts.QuoteStatusChanged(quote.id(), quote.quoteNumber(),
                 quote.customerId(), quote.revision(), QuoteStatus.DRAFT.name(), QuoteStatus.SENT.name(),
                 review.submittedBy(), now));
@@ -913,7 +923,8 @@ class QuoteService implements Quotes {
                     "The requested delivery date cannot be in the past").localized("refusal.quote.requestedDatePast");
         }
         return new Quote.Offer(draft.validUntil().truncatedTo(java.time.temporal.ChronoUnit.MICROS), draft.terms(),
-                draft.requestedDeliveryDate(), lines, fees);
+                draft.requestedDeliveryDate(), lines, fees, draft.plannedDeliveryBatches(), draft.deliveryProvinceCode(),
+                draft.deliveryProvinceName());
     }
 
     /**
@@ -1153,6 +1164,17 @@ class QuoteService implements Quotes {
         return UUID.nameUUIDFromBytes(("quote-conversion:" + quoteId).getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * HOP-DONG-API-2 SE: the shipping estimate of the revision just sent, kept in the transaction that sent it - as
+     * {@code sentBy} sent it, who follows it with the customer. Never refuses the send.
+     */
+    private void recordShippingSnapshot(Quote quote) {
+        shippingSnapshots.ifAvailable(snapshots -> snapshots.recordAtSend(quote.id(), quote.revision(),
+                quote.offer().plannedDeliveryBatches(), quote.offer().lines().stream()
+                        .map(line -> new QuoteShippingSnapshots.SentLine(line.sku().code(), line.quantity())).toList(),
+                quote.sentBy(), quote.sentAt()));
+    }
+
     /** The offer as sent, kept on the SENT history row: what the customer saw at that revision. */
     private String offerJson(Quote quote) {
         Quote.Offer offer = quote.offer();
@@ -1162,6 +1184,9 @@ class QuoteService implements Quotes {
         document.put("terms", offer.terms());
         document.put("requestedDeliveryDate",
                 offer.requestedDeliveryDate() == null ? null : offer.requestedDeliveryDate().toString());
+        document.put("plannedDeliveryBatches", offer.plannedDeliveryBatches());
+        document.put("deliveryProvinceCode", offer.deliveryProvinceCode());
+        document.put("deliveryProvinceName", offer.deliveryProvinceName());
         document.put("lines", offer.lines().stream().map(line -> {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("lineNo", line.lineNo());
@@ -1316,7 +1341,8 @@ class QuoteService implements Quotes {
                 row.version(), label == null ? null : label.name(), label == null ? null : label.code(),
                 forCustomer || quote.sentBy() == null ? null : names.get(quote.sentBy()),
                 forCustomer || shownRespondedBy == null ? null : names.get(shownRespondedBy),
-                !forCustomer && quote.priceReviewPending(), priceReview, priceCheck);
+                !forCustomer && quote.priceReviewPending(), priceReview, priceCheck, offer.plannedDeliveryBatches(),
+                offer.deliveryProvinceCode(), offer.deliveryProvinceName());
     }
 
     /** The offer a reader is shown of a quote, at which revision, and whether it is a revision being written. */
@@ -1449,7 +1475,10 @@ class QuoteService implements Quotes {
                     textOrNull(sent.path("terms")),
                     sent.path("requestedDeliveryDate").isTextual()
                             ? LocalDate.parse(sent.path("requestedDeliveryDate").asText()) : null,
-                    lines, fees);
+                    lines, fees,
+                    // QF: an offer sent before the delivery plan existed has none.
+                    sent.path("plannedDeliveryBatches").isNumber() ? sent.path("plannedDeliveryBatches").asInt() : null,
+                    textOrNull(sent.path("deliveryProvinceCode")), textOrNull(sent.path("deliveryProvinceName")));
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Unreadable offer on the history of quote " + quote.quoteNumber(), e);
         }

@@ -180,7 +180,9 @@ class EInvoiceRepositoryAdapter implements EInvoiceRepository {
                            AS units,
                        COALESCE(sum(l.amount) FILTER (WHERE l.fee_kind = 'SHIPPING_FEE'), 0) AS shipping,
                        COALESCE(sum(l.amount) FILTER (WHERE l.kind = 'GOODS'), 0) AS goods_value,
-                       COALESCE(array_agg(DISTINCT l.sku) FILTER (WHERE l.fee_kind = 'PLATE_FEE'), '{}') AS plate_skus
+                       COALESCE(array_agg(DISTINCT l.sku) FILTER (WHERE l.fee_kind = 'PLATE_FEE'), '{}') AS plate_skus,
+                       COALESCE(array_agg(l.amount) FILTER (WHERE l.fee_kind = 'ADDRESS_CHANGE_FEE'), '{}')
+                           AS address_change_lines
                   FROM invoicing.einvoice i
                   JOIN invoicing.einvoice_line l ON l.einvoice_id = i.id
                  WHERE i.order_id = ? AND i.type = 'ORIGINAL' AND i.status <> 'VOIDED_DRAFT'
@@ -191,7 +193,9 @@ class EInvoiceRepositoryAdapter implements EInvoiceRepository {
                            AND x.created_at >= i.created_at))""",
                 (row, n) -> new FeeAllocation.Invoiced(row.getLong("units"), row.getBigDecimal("shipping"),
                         plateSkus((String[]) row.getArray("plate_skus").getArray()),
-                        row.getBigDecimal("goods_value")), orderId);
+                        row.getBigDecimal("goods_value"),
+                        java.util.List.of((java.math.BigDecimal[]) row.getArray("address_change_lines")
+                                .getArray())), orderId);
     }
 
     private static java.util.Set<String> plateSkus(String[] skus) {

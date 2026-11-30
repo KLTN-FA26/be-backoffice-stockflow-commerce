@@ -26,16 +26,30 @@ import java.util.UUID;
  *                              lines less what was closed, at their prices: what the shipping fee is shared out by
  *                              (WF-05 Q-19: by value, as payment waives it). Null from a caller that does not say
  * @param shippingFeeWaiver     the part of the shipping fee waived for shipments that ended undelivered (Q-19)
+ * @param addressChangeFees     the shipping surcharges agreed for changes of the delivery address after signing
+ *                              (HOP-DONG-API-2 §C3.2), oldest first, whole: the invoice decides which original carries
+ *                              them. Empty for an order with none, and for a CANCELLED order
  */
 public record DeliveredShipment(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
                                 UUID shipmentId, String shipmentCode, UUID deliveryBatchId, Instant deliveredAt,
                                 String currency, List<Line> lines, List<Fee> fees, long orderUnits,
-                                long unitsInShipment, BigDecimal orderGoodsValue, ShippingFeeWaiver shippingFeeWaiver) {
+                                long unitsInShipment, BigDecimal orderGoodsValue, ShippingFeeWaiver shippingFeeWaiver,
+                                List<AddressChangeFee> addressChangeFees) {
 
     public DeliveredShipment {
         lines = List.copyOf(lines);
         fees = List.copyOf(fees);
         shippingFeeWaiver = shippingFeeWaiver == null ? ShippingFeeWaiver.NONE : shippingFeeWaiver;
+        addressChangeFees = addressChangeFees == null ? List.of() : List.copyOf(addressChangeFees);
+    }
+
+    /** Without address-change surcharges. */
+    public DeliveredShipment(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
+                             UUID shipmentId, String shipmentCode, UUID deliveryBatchId, Instant deliveredAt,
+                             String currency, List<Line> lines, List<Fee> fees, long orderUnits,
+                             long unitsInShipment, BigDecimal orderGoodsValue, ShippingFeeWaiver shippingFeeWaiver) {
+        this(orderId, orderNumber, customerId, contractNumber, shipmentId, shipmentCode, deliveryBatchId, deliveredAt,
+                currency, lines, fees, orderUnits, unitsInShipment, orderGoodsValue, shippingFeeWaiver, List.of());
     }
 
     /** As before the fee was shared by value: no goods value said, nothing waived. */
@@ -78,6 +92,20 @@ public record DeliveredShipment(UUID orderId, String orderNumber, UUID customerI
                     BigDecimal unitPrice, BigDecimal taxRate, BigDecimal contractTaxRate) {
             this(orderLineId, sku, name, cartons, unitsPerCarton, units, unitPrice, taxRate, contractTaxRate, false);
         }
+    }
+
+    /**
+     * A shipping surcharge agreed for a change of the delivery address after signing (HOP-DONG-API-2 §C3.2): a charge
+     * for carriage, so of the STANDARD class, invoiced on a line of its own at the rate fixed on the change - the VAT
+     * its fee item collected - and carried whole, once, by one original, as a plate fee is.
+     *
+     * @param amount          the surcharge before VAT, whole VND, &gt; 0
+     * @param taxRate         the STANDARD rate of the day asked about (the delivery's, or the rest invoice's)
+     * @param contractTaxRate the rate fixed on the change: a different {@code taxRate} is flagged, never recomputed
+     *                        (D34)
+     */
+    public record AddressChangeFee(UUID addressChangeId, java.time.LocalDate changedOn, BigDecimal amount,
+                                   BigDecimal taxRate, BigDecimal contractTaxRate) {
     }
 
     /**

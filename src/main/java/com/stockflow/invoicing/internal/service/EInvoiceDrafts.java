@@ -195,12 +195,30 @@ public class EInvoiceDrafts {
      * @param plates      the plate fees no invoice of the order carries: on the same invoice (BE-62)
      * @param overCarried the shipping fee, before tax, the order's rest invoices carry beyond what payment now keeps -
      *                    its share was waived after they were issued (Q-19): a reduction of them
+     * @param addressChanges the address changes whose surcharge no invoice of the order carries once its deliveries are
+     *                    over (HOP-DONG-API-2 §C3.2): on the same invoice, after the plate fees, a line each
      */
-    record FeeRest(BigDecimal shipping, List<DeliveredShipment.Fee> plates, BigDecimal overCarried) {
+    record FeeRest(BigDecimal shipping, List<DeliveredShipment.Fee> plates, BigDecimal overCarried,
+                   List<DeliveredShipment.AddressChangeFee> addressChanges) {
 
-        /** Whether a new rest invoice is drawn up: some shipping fee or a plate fee on no invoice. */
+        FeeRest {
+            addressChanges = addressChanges == null ? List.of() : List.copyOf(addressChanges);
+        }
+
+        /** Without address-change surcharges. */
+        FeeRest(BigDecimal shipping, List<DeliveredShipment.Fee> plates, BigDecimal overCarried) {
+            this(shipping, plates, overCarried, List.of());
+        }
+
+        /** The surcharges of {@link #addressChanges}, before tax, all told. */
+        BigDecimal addressChange() {
+            return addressChanges.stream().map(DeliveredShipment.AddressChangeFee::amount)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+        }
+
+        /** Whether a new rest invoice is drawn up: some shipping fee, a plate fee or a surcharge on no invoice. */
         boolean toDrawUp() {
-            return shipping.signum() > 0 || !plates.isEmpty();
+            return shipping.signum() > 0 || !plates.isEmpty() || !addressChanges.isEmpty();
         }
 
         /** Whether anything of the rest is still to invoice or to take off. */
@@ -249,7 +267,13 @@ public class EInvoiceDrafts {
             shipping = shipping.compareTo(REST_ROUNDING) <= 0 ? BigDecimal.ZERO : shipping;
             overCarried = overCarried.compareTo(REST_ROUNDING) <= 0 ? BigDecimal.ZERO : overCarried;
         }
-        return new FeeRest(shipping, plates, overCarried);
+        // §C3.2: a surcharge rides whole on the first original drawn up after its change; one no original in force
+        // carries once the deliveries are over - the invoice that carried it reversed, or nothing delivered - is owed
+        // all the same, on this invoice, as a plate fee is (BE-62).
+        List<DeliveredShipment.AddressChangeFee> addressChanges = !deliveriesOver ? List.of()
+                : FeeAllocation.addressChangesToCarry(order.addressChangeFees(),
+                        DeliveredShipment.AddressChangeFee::amount, invoiced);
+        return new FeeRest(shipping, plates, overCarried, addressChanges);
     }
 
     /**
@@ -417,6 +441,12 @@ public class EInvoiceDrafts {
             notOnContract |= plate.contractTaxRate() == null;
             classUnknown |= plate.taxClassUnknown();
         }
+        for (DeliveredShipment.AddressChangeFee change : rest.addressChanges()) {
+            // §C3.2: a line per change, carrying the VAT the change collected (BE-2 review m2); flagged when the
+            // invoice's day taxes carriage at another rate (D34).
+            lines.add(addressChangeLine(change, lines.size() + 1, t));
+            differs |= addressChangeRateDiffers(change);
+        }
         Instant completedAt = closedAt != null ? closedAt : clock.instant();
         LocalDate completedOn = BusinessCalendar.date(completedAt);
         EInvoice invoice = EInvoice.drawUpOriginal(Identifiers.newId(), invoices.nextCode(completedOn),
@@ -435,18 +465,29 @@ public class EInvoiceDrafts {
                 .map(EInvoiceLine::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
+    /** The amounts of an invoice's own address-change surcharge lines, smallest first. */
+    private static List<BigDecimal> addressChangeLinesOn(EInvoice invoice) {
+        return invoice.lines().stream().filter(line -> line.feeKind() == EInvoiceLine.FeeKind.ADDRESS_CHANGE_FEE)
+                .map(line -> line.amount().setScale(0, RoundingMode.HALF_UP)).sorted().toList();
+    }
+
     /** What the order's invoices carry without {@code rest}, a rest invoice decided again. */
-    private static FeeAllocation.Invoiced without(FeeAllocation.Invoiced invoiced, EInvoice rest) {
+    static FeeAllocation.Invoiced without(FeeAllocation.Invoiced invoiced, EInvoice rest) {
         java.util.Set<String> plates = new java.util.HashSet<>(invoiced.plateFeeSkus());
         rest.lines().stream().filter(line -> line.feeKind() == EInvoiceLine.FeeKind.PLATE_FEE)
                 .forEach(line -> plates.remove(line.sku()));
+        List<BigDecimal> surcharges = new java.util.ArrayList<>();
+        invoiced.addressChangeLines().forEach(line -> surcharges.add(line.setScale(0, RoundingMode.HALF_UP)));
+        addressChangeLinesOn(rest).forEach(surcharges::remove);
         return new FeeAllocation.Invoiced(invoiced.units(), invoiced.shippingFee().subtract(shippingOn(rest)), plates,
-                invoiced.goodsValue());
+                invoiced.goodsValue(), surcharges);
     }
 
     /** Whether a rest invoice not issued yet carries exactly what {@code rest} draws up. */
-    private static boolean carries(EInvoice draft, FeeRest rest) {
-        if (shippingOn(draft).compareTo(rest.shipping()) != 0) {
+    static boolean carries(EInvoice draft, FeeRest rest) {
+        if (shippingOn(draft).compareTo(rest.shipping()) != 0 || !addressChangeLinesOn(draft).equals(
+                rest.addressChanges().stream().map(change -> change.amount().setScale(0, RoundingMode.HALF_UP))
+                        .sorted().toList())) {
             return false;
         }
         Map<String, BigDecimal> onDraft = new HashMap<>();
@@ -1399,6 +1440,12 @@ public class EInvoiceDrafts {
             BigDecimal contract = null;
             boolean unknown = false;
             boolean found = false;
+            if (line.feeKind() == EInvoiceLine.FeeKind.ADDRESS_CHANGE_FEE) {
+                RateCheck surcharge = addressChangeRates(line, delivered.addressChangeFees());
+                outOfDate |= surcharge.outOfDate();
+                differs |= surcharge.differsFromContract();
+                continue;
+            }
             if (line.kind() == EInvoiceLine.Kind.GOODS) {
                 for (DeliveredShipment.Line goods : delivered.lines()) {
                     if (goods.orderLineId().equals(line.orderLineId())) {
@@ -1443,6 +1490,12 @@ public class EInvoiceDrafts {
             if (line.kind() != EInvoiceLine.Kind.FEE) {
                 continue;
             }
+            if (line.feeKind() == EInvoiceLine.FeeKind.ADDRESS_CHANGE_FEE) {
+                RateCheck surcharge = addressChangeRates(line, fees.addressChangeFees());
+                outOfDate |= surcharge.outOfDate();
+                differs |= surcharge.differsFromContract();
+                continue;
+            }
             DeliveredShipment.Fee fee = line.feeKind() == EInvoiceLine.FeeKind.SHIPPING_FEE ? fees.fee()
                     : fees.plateFees().stream().filter(plate -> java.util.Objects.equals(plate.sku(), line.sku()))
                     .findFirst().orElse(null);
@@ -1455,6 +1508,54 @@ public class EInvoiceDrafts {
             classUnknown |= fee.taxClassUnknown();
         }
         return new RateCheck(outOfDate, differs, notOnContract, classUnknown);
+    }
+
+    /**
+     * An {@code ADDRESS_CHANGE_FEE} line before it is issued (§C3.2), against its change as the order has it on the
+     * day asked about - the change whose amount and fixed rate the line carries. The line keeps the rate and VAT its
+     * change fixed and collected ({@link #addressChangeLine}): a STANDARD rate of the day other than that one is
+     * {@link EInvoice.Warning#TAX_RATE_DIFFERS_FROM_CONTRACT}, flagged for the accountant and never recomputed (D34),
+     * as a goods or fee line whose day's rate is not the contract's. Only a change that fixed no rate, whose line took
+     * the day's, can be out of date.
+     */
+    private static RateCheck addressChangeRates(EInvoiceLine line, List<DeliveredShipment.AddressChangeFee> fees) {
+        BigDecimal amount = line.amount().setScale(0, RoundingMode.HALF_UP);
+        boolean outOfDate = false;
+        boolean differs = false;
+        for (DeliveredShipment.AddressChangeFee change : fees) {
+            if (change.amount().setScale(0, RoundingMode.HALF_UP).compareTo(amount) != 0) {
+                continue;
+            }
+            if (change.contractTaxRate() == null) {
+                outOfDate |= change.taxRate().compareTo(line.taxRate()) != 0;
+            } else if (change.contractTaxRate().compareTo(line.taxRate()) == 0) {
+                differs |= addressChangeRateDiffers(change);
+            }
+        }
+        return new RateCheck(outOfDate, differs, false, false);
+    }
+
+    /**
+     * Whether the STANDARD rate of the invoice's day is not the rate fixed on {@code change}, which its line carries
+     * (D34; the warning one surcharge line of the day's rate used to raise, kept now that each line follows its
+     * change): the accountant sees that the invoice taxes this carriage otherwise than the day would.
+     */
+    private static boolean addressChangeRateDiffers(DeliveredShipment.AddressChangeFee change) {
+        return differs(change.taxRate(), change.contractTaxRate());
+    }
+
+    /**
+     * The line of one address change's surcharge (§C3.2; BE-2 review m2): its amount at the rate fixed on the change, so
+     * the line's VAT - {@link EInvoiceLine#vat}, half up to the dong as {@code Vat.of} rounds the change's - is exactly
+     * the VAT the change's fee item collected. The invoice states what was collected: one line per change, not one line
+     * of their sum taxed once, which could come a dong away from the fee items, and not the invoice day's rate, which
+     * could tax a change at a rate other than the one it was charged at.
+     */
+    private static EInvoiceLine addressChangeLine(DeliveredShipment.AddressChangeFee change, int lineNo,
+                                                  ResourceBundle t) {
+        BigDecimal rate = change.contractTaxRate() != null ? change.contractTaxRate() : change.taxRate();
+        return EInvoiceLine.fee(Identifiers.newId(), lineNo, EInvoiceLine.FeeKind.ADDRESS_CHANGE_FEE, null,
+                t.getString("einvoice.line.addressChangeFee"), t.getString("einvoice.unit.fee"), change.amount(), rate);
     }
 
     /**
@@ -1678,6 +1779,14 @@ public class EInvoiceDrafts {
             differs |= differs(fee.taxRate(), fee.contractTaxRate());
             notOnContract |= fee.contractTaxRate() == null;
             classUnknown |= fee.taxClassUnknown();
+        }
+        // §C3.2: the address-change surcharges no invoice in force carries yet ride whole on this one, a line per
+        // change carrying the VAT it collected - the first original drawn up after the change, which is the order's
+        // first (a change precedes the first label).
+        for (DeliveredShipment.AddressChangeFee change : FeeAllocation.addressChangesToCarry(
+                delivered.addressChangeFees(), DeliveredShipment.AddressChangeFee::amount, invoiced)) {
+            lines.add(addressChangeLine(change, lines.size() + 1, t));
+            differs |= addressChangeRateDiffers(change);
         }
         return new Lines(lines, differs, notOnContract, classUnknown);
     }

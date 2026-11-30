@@ -3,6 +3,7 @@ package com.stockflow.payment.internal.domain;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
+import com.stockflow.payment.api.FeeBearer;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -49,12 +50,14 @@ public final class OrderSettlement {
 
     /**
      * The fee kept (17 §4.8 step 30): a share of the money collected, or an amount agreed with the customer with its
-     * reason (at most 500 characters) and detail (at most 2,000) - never both - or none.
+     * reason (at most 500 characters) and detail (at most 2,000) - never both - or none. A fee has its bearer (D46,
+     * D50), chosen by Sales and never defaulted: the customer is charged it, or the company bears it and the customer
+     * is charged nothing ({@link #chargedOn}); no fee has none.
      */
-    public record Fee(BigDecimal percent, BigDecimal amount, String reason, String detail) {
+    public record Fee(BigDecimal percent, BigDecimal amount, String reason, String detail, FeeBearer bearer) {
 
         public static Fee none() {
-            return new Fee(null, null, null, null);
+            return new Fee(null, null, null, null, null);
         }
 
         /**
@@ -84,10 +87,25 @@ public final class OrderSettlement {
                 throw invalid("A reason and a detail go with an agreed amount",
                         "refusal.settlement.feeReasonWithoutAmount");
             }
+            if ((percent != null || amount != null) && bearer == null) {
+                throw invalid("A fee needs its bearer, the customer or the company", "refusal.settlement.feeBearer");
+            }
+            if (percent == null && amount == null && bearer != null) {
+                throw invalid("No fee is kept, so no one bears one", "refusal.settlement.feeBearerWithoutFee");
+            }
         }
 
         boolean any() {
             return percent != null || amount != null;
+        }
+
+        boolean borneByCompany() {
+            return bearer == FeeBearer.COMPANY;
+        }
+
+        /** What the customer is charged on {@code collected}: the fee, or nothing when the company bears it (D50). */
+        BigDecimal chargedOn(BigDecimal collected) {
+            return borneByCompany() ? BigDecimal.ZERO : on(collected);
         }
 
         /** The fee on {@code collected}: the agreed amount, or the share rounded to the dong (half up). */
@@ -126,6 +144,8 @@ public final class OrderSettlement {
     private final BigDecimal surplus;
     private final BigDecimal fee;
     private final Fee feeTerms;
+    /** D50: the fee the company bears (the customer is charged {@link #fee} = 0 then); 0 when the customer does. */
+    private final BigDecimal companyFee;
     private final BigDecimal feeCovered;
     private final BigDecimal refundable;
     private final BigDecimal feeOwed;
@@ -197,6 +217,11 @@ public final class OrderSettlement {
         this.surplus = Objects.requireNonNull(surplus, "surplus");
         this.fee = Objects.requireNonNull(fee, "fee");
         this.feeTerms = feeTerms == null ? Fee.none() : feeTerms;
+        // ck_order_settlement_fee_bearer: whom the fee is charged to - the company's share is the customer's nothing.
+        this.companyFee = this.feeTerms.borneByCompany() ? this.feeTerms.on(collected) : BigDecimal.ZERO;
+        if (this.feeTerms.borneByCompany() && fee.signum() != 0) {
+            throw new IllegalArgumentException("A fee the company bears charges the customer nothing");
+        }
         this.feeCovered = Objects.requireNonNull(feeCovered, "feeCovered");
         this.refundable = Objects.requireNonNull(refundable, "refundable");
         this.feeOwed = Objects.requireNonNull(feeOwed, "feeOwed");
@@ -232,19 +257,24 @@ public final class OrderSettlement {
      * The order was cancelled (15 §4.6 step 18, BR-15): its installments not paid in full are cancelled, the money
      * collected on them pays {@code fee} first, the rest is refundable, a shortfall is owed on a fee item due today.
      *
+     * <p>The address change surcharge's item is settled as a row of the plan here, not as a fee item
+     * (HOP-DONG-API-2 §C3.1): unpaid, it is cancelled; what was paid on it is collected - it pays the agreed fee first
+     * and the rest is refundable - and a PAID one stays PAID with its money there. A cancellation always precedes the
+     * first label, so no trip to the new address was made. A cancellation fee item is still never cancelled.</p>
+     *
      * @param ofOrder the order's installments, locked by the caller; at least one
      */
     public static Outcome cancel(List<Installment> ofOrder, Fee fee, UUID by, Instant at, LocalDate day) {
         Installment first = contractRow(ofOrder);
         Fee terms = fee == null ? Fee.none() : fee;
-        BigDecimal collected = collected(ofOrder);
+        BigDecimal collected = collectedOnCancellation(ofOrder);
         List<Installment> changed = new ArrayList<>();
         for (Installment installment : ofOrder) {
             if (installment.cancel(at)) {
                 changed.add(installment);
             }
         }
-        BigDecimal amount = terms.on(collected);
+        BigDecimal amount = terms.chargedOn(collected);
         return settle(first, ofOrder, Kind.ORDER_CANCELLED, first.orderId(), collected, BigDecimal.ZERO, List.of(),
                 collected, amount, terms, by, at, day, "Cancellation fee", changed);
     }
@@ -361,7 +391,7 @@ public final class OrderSettlement {
                 carried = carried.add(owes);
             }
         }
-        BigDecimal agreed = terms.on(collected);
+        BigDecimal agreed = terms.chargedOn(collected);
         // What the fee item is for, as the installment lists show it beside its milestone.
         String name = carried.signum() == 0 ? "Fee for the rest closed"
                 : agreed.signum() == 0 ? "Fee lines of the batches closed"
@@ -648,7 +678,7 @@ public final class OrderSettlement {
                 case AFTER_DELIVERY -> 0;
                 case BEFORE_DELIVERY -> 1;
                 case ON_SIGNING -> 2;
-                case CANCELLATION_FEE, FAILED_TRIP_FEE -> 3;
+                case CANCELLATION_FEE, FAILED_TRIP_FEE, ADDRESS_CHANGE_FEE -> 3;
             })
             .thenComparing(Installment::seq, Comparator.reverseOrder());
 
@@ -685,13 +715,8 @@ public final class OrderSettlement {
         BigDecimal owed = fee.subtract(covered);
         Installment feeItem = null;
         if (owed.add(carried).signum() > 0) {
-            int seq = ofOrder.stream().filter(Installment::isFeeItem).mapToInt(Installment::seq)
-                    .max().orElse(Installment.FIRST_FEE_SEQ - 1) + 1;
-            if (seq > Installment.LAST_FEE_SEQ) {
-                throw new IllegalStateException("Contract %s has no room for another fee item"
-                        .formatted(first.contractNumber()));
-            }
-            feeItem = Installment.openFee(first, seq, feeItemName, owed.add(carried), at, day);
+            feeItem = Installment.openFee(first, Installment.nextFeeSeq(ofOrder), feeItemName, owed.add(carried), at,
+                    day);
         }
         BigDecimal reduced = reductions.stream().map(Reduction::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
         OrderSettlement settlement = new OrderSettlement(Identifiers.newId(), first.orderId(), first.contractId(),
@@ -701,9 +726,23 @@ public final class OrderSettlement {
         return new Outcome(settlement, changed, feeItem);
     }
 
-    /** 15 BR-14: what the order's plan installments were paid - a fee item's money is the fee's, never refunded. */
+    /**
+     * 15 BR-14: what the order's plan installments were paid - a fee item's money is the fee's, never refunded. The
+     * address change surcharge's too: every settlement but a whole cancellation leaves that item owed and its money
+     * its own ({@code payment.check_order_settlement} says the same).
+     */
     private static BigDecimal collected(List<Installment> ofOrder) {
         return ofOrder.stream().filter(i -> !i.isFeeItem()).map(Installment::paidAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    /**
+     * What a whole cancellation counts as collected: {@link #collected} and what was paid on the address change
+     * surcharge, which the cancellation settles as a row of the plan ({@link InstallmentMilestone#followsCancellation},
+     * HOP-DONG-API-2 §C3.1).
+     */
+    private static BigDecimal collectedOnCancellation(List<Installment> ofOrder) {
+        return ofOrder.stream().filter(i -> i.milestone().followsCancellation()).map(Installment::paidAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
@@ -734,6 +773,10 @@ public final class OrderSettlement {
     public BigDecimal surplus() { return surplus; }
     public BigDecimal fee() { return fee; }
     public Fee feeTerms() { return feeTerms; }
+    /** D46, D50: who bears the fee entered; null when none was. */
+    public FeeBearer feeBearer() { return feeTerms.bearer(); }
+    /** D50: the fee the company bears - its cost, never charged nor owed; 0 when the customer bears it or none was kept. */
+    public BigDecimal companyFee() { return companyFee; }
     public BigDecimal feeCovered() { return feeCovered; }
     public BigDecimal refundable() { return refundable; }
     public BigDecimal feeOwed() { return feeOwed; }

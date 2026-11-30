@@ -67,7 +67,7 @@ class ContractLiquidationFactsTest {
     private final ContractLiquidationDocument document = mock(ContractLiquidationDocument.class);
     private final ContractPaperService papers = new ContractPaperService(contracts, mock(DeliveryBatchService.class),
             orders, returns, ledger, shared, mock(ContractAppendixDocument.class), document,
-            Clock.fixed(Instant.parse("2026-12-28T03:00:00Z"), ZoneOffset.UTC));
+            mock(ShippingAddressChanges.class), Clock.fixed(Instant.parse("2026-12-28T03:00:00Z"), ZoneOffset.UTC));
     private Order order;
 
     /** 10 cups and 5 lids, a plate fee and a shipping fee; S1 carries 6 cups, S2 the other 4 and the lids. */

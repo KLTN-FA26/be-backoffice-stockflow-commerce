@@ -8,6 +8,7 @@ import com.stockflow.order.api.FeeKind;
 import com.stockflow.order.api.OrderShipmentStatus;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.Order;
+import com.stockflow.order.internal.domain.OrderAddressSnapshot;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderLine;
 import com.stockflow.order.internal.domain.OrderRepository;
@@ -43,7 +44,9 @@ import java.util.stream.Collectors;
  * window (17 BR-28), moved with the customer's consent on record. Every batch whose window in force differs from the
  * one the contract was signed with is a row - what the contract says beside what it now says - so one appendix always
  * carries the whole difference, and a second window change redraws it rather than adding "appendix 02" on top of a
- * first nobody signed. A contract with no window moved has no appendix (404).</p>
+ * first nobody signed. Since HOP-DONG-API-2 AC it states the delivery address too: the place as signed beside the one
+ * in force, and each shipping surcharge agreed for a change of it, with its VAT. A contract with no window moved and no
+ * address changed has no appendix (404).</p>
  *
  * <p><b>The liquidation</b> is for a contract that has ended: COMPLETED or LIQUIDATED with its order (WF-05 Q-6),
  * or signed and its order then cancelled, refunded or closed. One still being performed is refused (409): its figures
@@ -76,11 +79,14 @@ public class ContractPaperService {
     private final SalesDocumentFacts shared;
     private final ContractAppendixDocument appendix;
     private final ContractLiquidationDocument liquidation;
+    private final ShippingAddressChanges addressChanges;
     private final Clock clock;
 
     ContractPaperService(SalesContracts contracts, DeliveryBatchService batches, OrderRepository orders,
                          ReturnRequestRepository returns, ContractLedger ledger, SalesDocumentFacts shared,
-                         ContractAppendixDocument appendix, ContractLiquidationDocument liquidation, Clock clock) {
+                         ContractAppendixDocument appendix, ContractLiquidationDocument liquidation,
+                         ShippingAddressChanges addressChanges, Clock clock) {
+        this.addressChanges = addressChanges;
         this.contracts = contracts;
         this.batches = batches;
         this.orders = orders;
@@ -143,6 +149,11 @@ public class ContractPaperService {
                     window(t, batch.windowStart(), batch.windowEnd())));
             moves.addAll(batch.windowChanges());
         }
+        // AC (HOP-DONG-API-2 §C3): the delivery address as signed beside the one in force, and each surcharge agreed.
+        List<ShippingAddressChanges.SignedChange> signed = addressChanges.signedChanges(contract.orderId());
+        OrderAddressSnapshot now = signed.isEmpty() ? null : orders.findById(new OrderId(contract.orderId()))
+                .map(Order::shippingAddress).orElse(null);
+        changes.addAll(addressRows(t, now, signed));
         if (changes.isEmpty()) {
             throw new BusinessException(ErrorCode.NOT_FOUND, ("Contract %s was not changed since it was signed: it "
                     + "has no appendix").formatted(contract.contractNumber()));
@@ -150,7 +161,9 @@ public class ContractPaperService {
         String reason = moves.stream().map(move -> move.reason().name()).distinct()
                 .map(code -> t.getString("contract-papers.appendix.reason." + code))
                 .collect(Collectors.joining("; "));
-        LocalDate dated = moves.stream().map(DeliveryBatchService.WindowChangeView::changedAt)
+        LocalDate dated = java.util.stream.Stream.concat(
+                        moves.stream().map(DeliveryBatchService.WindowChangeView::changedAt),
+                        signed.stream().map(ShippingAddressChanges.SignedChange::changedAt))
                 .max(Instant::compareTo).map(at -> LocalDate.ofInstant(at, BUSINESS_ZONE)).orElseGet(this::today);
         String number = "PL01-" + contract.contractNumber();
         byte[] pdf = appendix.render(new ContractAppendixDocument.Facts(1, number, contract.contractNumber(),
@@ -298,6 +311,57 @@ public class ContractPaperService {
             case COMPLETED, CANCELLED, CLOSED, REFUNDED, PARTIALLY_REFUNDED -> true;
             default -> false;
         };
+    }
+
+    /**
+     * The appendix rows of the address changes made under the signed contract (AC): the delivery place as signed - the
+     * address before the first of them - beside the one in force, when they differ (an address changed and changed
+     * back has nothing to state), then one row per change that agreed a surcharge, its amount before VAT, the VAT at
+     * the rate fixed on the change, and the two together.
+     */
+    static List<ContractAppendixDocument.Change> addressRows(ResourceBundle t, OrderAddressSnapshot now,
+                                                            List<ShippingAddressChanges.SignedChange> signed) {
+        List<ContractAppendixDocument.Change> rows = new ArrayList<>();
+        if (signed.isEmpty()) {
+            return rows;
+        }
+        OrderAddressSnapshot asSigned = signed.getFirst().previous();
+        if (asSigned != null && now != null && !asSigned.equals(now)) {
+            rows.add(new ContractAppendixDocument.Change(t.getString("contract-papers.appendix.address"),
+                    place(asSigned), place(now)));
+        }
+        for (ShippingAddressChanges.SignedChange change : signed) {
+            if (!change.surcharged()) {
+                continue;
+            }
+            rows.add(new ContractAppendixDocument.Change(t.getString("contract-papers.appendix.addressSurcharge")
+                    .formatted(DocumentFormats.date(LocalDate.ofInstant(change.changedAt(), BUSINESS_ZONE))),
+                    "\u2014",
+                    t.getString("contract-papers.appendix.addressSurchargeAmount").formatted(
+                            DocumentFormats.money(change.surcharge()),
+                            change.surchargeTaxRate().stripTrailingZeros().toPlainString(),
+                            DocumentFormats.money(change.surchargeTaxAmount()),
+                            DocumentFormats.money(change.surcharge().add(change.surchargeTaxAmount())))));
+        }
+        return rows;
+    }
+
+    /** Whether {@link #addressRows} has a row: what makes an appendix of the address changes alone. */
+    static boolean addressChanged(OrderAddressSnapshot now, List<ShippingAddressChanges.SignedChange> signed) {
+        if (signed.isEmpty()) {
+            return false;
+        }
+        OrderAddressSnapshot asSigned = signed.getFirst().previous();
+        return asSigned != null && now != null && !asSigned.equals(now)
+                || signed.stream().anyMatch(ShippingAddressChanges.SignedChange::surcharged);
+    }
+
+    /** A delivery place as the contract's clause 4 writes it: the address, then who receives the goods. */
+    private static String place(OrderAddressSnapshot address) {
+        String where = SalesContractDocument.address(address);
+        String who = address.recipientName() == null ? "" : address.recipientName()
+                + (address.phone() == null ? "" : ", " + address.phone());
+        return who.isEmpty() ? where : where + " - " + who;
     }
 
     private static String window(ResourceBundle t, LocalDate start, LocalDate end) {

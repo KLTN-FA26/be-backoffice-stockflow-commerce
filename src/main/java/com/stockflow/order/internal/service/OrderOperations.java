@@ -128,7 +128,16 @@ public class OrderOperations {
     /** 17 §4.8: {@link CancellationRequestService#approve}. */
     public OrderSummary approveCancellationRequest(UUID orderId, UUID requestId, BigDecimal retainedPercent,
                                                    CancellationFee agreedFee, String note, UUID by) {
-        OrderSummary order = cancellationRequests.approve(orderId, requestId, retainedPercent, agreedFee, note, by);
+        return approveCancellationRequest(orderId, requestId, retainedPercent, agreedFee, null, note, by);
+    }
+
+    /** The same, with who bears a percentage fee (D46, D50); an agreed fee names its own bearer. */
+    public OrderSummary approveCancellationRequest(UUID orderId, UUID requestId, BigDecimal retainedPercent,
+                                                   CancellationFee agreedFee,
+                                                   com.stockflow.order.api.CancellationFeeBearer feeBearer,
+                                                   String note, UUID by) {
+        OrderSummary order = cancellationRequests.approve(orderId, requestId, retainedPercent, agreedFee, feeBearer,
+                note, by);
         onBehalf.record(orderId, by, OnBehalfAction.APPROVE_CANCELLATION_REQUEST);
         return order;
     }
@@ -179,10 +188,15 @@ public class OrderOperations {
         return views;
     }
 
-    /** 17 BR-16: {@link ShippingAddressChanges#change}. */
-    public OrderSummary changeShippingAddress(UUID orderId, UUID shippingAddressId, UUID by) {
-        OrderSummary order = addressChanges.change(orderId, shippingAddressId, by);
-        onBehalf.record(orderId, by, OnBehalfAction.CHANGE_SHIPPING_ADDRESS);
-        return order;
+    /**
+     * 17 BR-16: {@link ShippingAddressChanges#change}. Opens no transaction of its own: after signing the change keeps
+     * the customer's consent file with no lock held (HOP-DONG-API-2 AC), so the entry is written inside the change's own
+     * write transaction, through its callback, and commits with it.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    public OrderSummary changeShippingAddress(com.stockflow.common.security.CurrentUser user, UUID orderId,
+                                              ShippingAddressChanges.AddressChange change) {
+        return addressChanges.change(user, orderId, change,
+                () -> onBehalf.record(orderId, user.userId(), OnBehalfAction.CHANGE_SHIPPING_ADDRESS));
     }
 }

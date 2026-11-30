@@ -4,6 +4,7 @@ import com.stockflow.common.validation.ValidSku;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -61,7 +62,19 @@ public final class QuoteRequests {
             @Schema(description = "4B-3: fee lines. A plate fee (PLATE_FEE, its sku, amount) prices the one the system adds "
                     + "for a SKU produced for the first time; one SHIPPING_FEE with its amount, if the customer pays it")
             @Size(max = 51, message = "at most 51 fee lines")
-            List<@Valid Fee> fees) {
+            List<@Valid Fee> fees,
+            @Schema(description = "QF: in how many deliveries the goods are expected to go, 1 to 20; optional. Advice for "
+                    + "the contract's schedule, which may differ")
+            @Min(value = 1, message = "plannedDeliveryBatches is 1 to 20")
+            @Max(value = 20, message = "plannedDeliveryBatches is 1 to 20")
+            Integer plannedDeliveryBatches,
+            @Schema(description = "QF: the province the goods are expected to go to, its code; with deliveryProvinceName, "
+                    + "both or neither")
+            @Size(max = 20, message = "deliveryProvinceCode is at most 20 characters")
+            String deliveryProvinceCode,
+            @Schema(description = "QF: the name of deliveryProvinceCode")
+            @Size(max = 120, message = "deliveryProvinceName is at most 120 characters")
+            String deliveryProvinceName) {
     }
 
     public record Edit(
@@ -76,7 +89,19 @@ public final class QuoteRequests {
             @Schema(description = "4B-3: fee lines. A plate fee (PLATE_FEE, its sku, amount) prices the one the system adds "
                     + "for a SKU produced for the first time; one SHIPPING_FEE with its amount, if the customer pays it")
             @Size(max = 51, message = "at most 51 fee lines")
-            List<@Valid Fee> fees) {
+            List<@Valid Fee> fees,
+            @Schema(description = "QF: in how many deliveries the goods are expected to go, 1 to 20; optional. Advice for "
+                    + "the contract's schedule, which may differ")
+            @Min(value = 1, message = "plannedDeliveryBatches is 1 to 20")
+            @Max(value = 20, message = "plannedDeliveryBatches is 1 to 20")
+            Integer plannedDeliveryBatches,
+            @Schema(description = "QF: the province the goods are expected to go to, its code; with deliveryProvinceName, "
+                    + "both or neither")
+            @Size(max = 20, message = "deliveryProvinceCode is at most 20 characters")
+            String deliveryProvinceCode,
+            @Schema(description = "QF: the name of deliveryProvinceCode")
+            @Size(max = 120, message = "deliveryProvinceName is at most 120 characters")
+            String deliveryProvinceName) {
     }
 
     public record Version(@NotNull(message = "version is required") Long version) {

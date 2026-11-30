@@ -159,12 +159,22 @@ public class InstallmentService {
     /** {@link com.stockflow.payment.api.PaymentService#dueBeforeHandover(UUID, UUID)}. */
     @Transactional(readOnly = true)
     public java.math.BigDecimal dueBeforeHandover(UUID orderId, UUID deliveryBatchId) {
-        return book.ofOrder(orderId).stream().filter(i -> i.status() != InstallmentStatus.CANCELLED)
-                .filter(i -> i.milestone() == InstallmentMilestone.ON_SIGNING
-                        || i.milestone() == InstallmentMilestone.BEFORE_DELIVERY
-                        && (deliveryBatchId == null || i.deliveryBatchId() == null
-                                || deliveryBatchId.equals(i.deliveryBatchId())))
+        return book.ofOrder(orderId).stream().filter(i -> holdsHandoverBack(i, deliveryBatchId))
                 .map(Installment::outstanding).reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+    }
+
+    /**
+     * 4B-8 (15 BR-08, 17 §4.5): whether {@code installment} is paid before the goods of {@code deliveryBatchId} leave -
+     * one on signing, or one before delivery tied to that batch or to none; not cancelled. Null batch: the order handed
+     * over whole, every one before delivery. The one rule {@link #dueBeforeHandover} and the schedule's view of it
+     * ({@link HandoverBlocksService}) share, so they never disagree.
+     */
+    static boolean holdsHandoverBack(Installment installment, UUID deliveryBatchId) {
+        return installment.status() != InstallmentStatus.CANCELLED
+                && (installment.milestone() == InstallmentMilestone.ON_SIGNING
+                        || installment.milestone() == InstallmentMilestone.BEFORE_DELIVERY
+                        && (deliveryBatchId == null || installment.deliveryBatchId() == null
+                                || deliveryBatchId.equals(installment.deliveryBatchId())));
     }
 
     /**
@@ -503,6 +513,26 @@ public class InstallmentService {
                                                   InstallmentMilestone milestone, LocalDate dueBefore, Boolean reached,
                                                   Boolean overdue, Boolean owing, BigDecimal outstanding,
                                                   java.util.Set<UUID> responsibleTo, int page, int size, String sort) {
+        return installments(customerId, customerIds, term, orderId, status, milestone, dueBefore, reached, overdue,
+                owing, outstanding, responsibleTo, null, page, size, sort);
+    }
+
+    /**
+     * The same, leaving out the installments tied to the delivery batches {@code leaveOut} picks (null: none left out):
+     * the accountant's "delivered, not collected" without the batches closed with nothing delivered (BE-2 review,
+     * business m3). {@code leaveOut} is handed only the batches the installments this list keeps are tied to
+     * ({@link InstallmentSearch#batchesOf}, one statement of ids) and answers those of them to leave out: what it has to
+     * work out grows with the list asked for - its customer, search, "mine" - never with every owing batch of the book
+     * (BE-2 re-review N-1). Nothing to pick from, it is not asked.
+     */
+    @Transactional(readOnly = true)
+    public PageResponse<Installment> installments(UUID customerId, java.util.Collection<UUID> customerIds,
+                                                  String term, UUID orderId, InstallmentStatus status,
+                                                  InstallmentMilestone milestone, LocalDate dueBefore, Boolean reached,
+                                                  Boolean overdue, Boolean owing, BigDecimal outstanding,
+                                                  java.util.Set<UUID> responsibleTo,
+                                                  java.util.function.UnaryOperator<java.util.Set<UUID>> leaveOut,
+                                                  int page, int size, String sort) {
         if (status == InstallmentStatus.OVERDUE) {
             throw new BusinessException(ErrorCode.INSTALLMENT_OVERDUE_IS_A_FLAG,
                     "OVERDUE is not an installment status any more; filter with overdue=true")
@@ -512,9 +542,16 @@ public class InstallmentService {
         if (responsibleTo != null && responsibleTo.isEmpty()) {
             return PageResponse.empty(page, size);
         }
-        return Pages.toResponse(search.installments(new InstallmentSearch.InstallmentFilter(customerId, orderId, status,
-                milestone, dueBefore, reached, overdue, overdue == null ? null : today(), null, customerIds, owing,
-                null, term, outstanding, responsibleTo), pageable));
+        var filter = new InstallmentSearch.InstallmentFilter(customerId, orderId, status, milestone, dueBefore,
+                reached, overdue, overdue == null ? null : today(), null, customerIds, owing, null, term, outstanding,
+                responsibleTo);
+        if (leaveOut != null) {
+            java.util.Set<UUID> candidates = search.batchesOf(filter);
+            if (!candidates.isEmpty()) {
+                filter = filter.leavingOut(leaveOut.apply(candidates));
+            }
+        }
+        return Pages.toResponse(search.installments(filter, pageable));
     }
 
     /**

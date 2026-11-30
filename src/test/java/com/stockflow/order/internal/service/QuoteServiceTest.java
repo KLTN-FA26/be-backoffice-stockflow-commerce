@@ -82,10 +82,18 @@ class QuoteServiceTest {
             mock(com.stockflow.order.internal.domain.QuotePriceReviews.class);
     /** 14 BR-25, BR-26: who may work on the customer's quotes, and its owner when one is drawn up. */
     private final CustomerOwnership ownership = mock(CustomerOwnership.class);
+    private final QuoteShippingSnapshots shippingSnapshots = mock(QuoteShippingSnapshots.class);
     private final QuoteService service = new QuoteService(quotes, search, customers, units, quotedOrders,
             orders, new ObjectMapper(), Clock.fixed(NOW, ZoneOffset.UTC), catalog, events, products, customerSkus,
             taxRates, production, mock(com.stockflow.design.api.SkuDesigns.class), identities,
-            new LineNames(products, customerSkus), priceReviews, BigDecimal.TEN, ownership);
+            new LineNames(products, customerSkus), priceReviews, BigDecimal.TEN, ownership, snapshots(shippingSnapshots));
+
+    /** HOP-DONG-API-2 SE: the estimate kept at each send, as Spring hands it over - present here. */
+    static org.springframework.beans.factory.ObjectProvider<QuoteShippingSnapshots> snapshots(
+            QuoteShippingSnapshots snapshots) {
+        return new org.springframework.beans.factory.support.StaticListableBeanFactory(
+                Map.of("quoteShippingSnapshots", snapshots)).getBeanProvider(QuoteShippingSnapshots.class);
+    }
 
     private final UUID customer = UUID.randomUUID();
     private final UUID portalUser = UUID.randomUUID();
@@ -719,5 +727,109 @@ class QuoteServiceTest {
         assertThat(mine.respondedByName()).isNull();
         assertThat(mine.lines()).extracting(Quotes.LineView::productName).containsExactly("Paper cup 12oz");
         verify(identities).displayNames(anyCollection());   // the customer's copy asked for no name
+    }
+
+    // ---- HOP-DONG-API-2 QF: the delivery plan of a quote ----------------------------------------------------------
+
+    private Quote.Offer planned(Integer batches, String provinceCode, String provinceName) {
+        return new Quote.Offer(NOW.plusSeconds(3600), null, null, List.of(line(1, SKU, 20, null, null)), List.of(),
+                batches, provinceCode, provinceName);
+    }
+
+    @Test
+    void aDraftAndItsEditCarryTheDeliveryPlan() {
+        when(quotes.findByRequestId(any())).thenReturn(Optional.empty());
+        when(quotes.nextNumber(any())).thenReturn("QT-9");
+        ArgumentCaptor<Quote> saved = ArgumentCaptor.forClass(Quote.class);
+
+        Quotes.QuoteView view = service.create(sales, new Quotes.Create(UUID.randomUUID(), customer, new Quotes.Draft(
+                NOW.plusSeconds(3600), null, List.of(new Quotes.Line(SKU, 20, List.of(new Quotes.Tier(10,
+                new BigDecimal("2000"))))), null, List.of(), 3, " 79 ", "Thành phố Hồ Chí Minh")));
+
+        verify(quotes).save(saved.capture());
+        assertThat(saved.getValue().offer().plannedDeliveryBatches()).isEqualTo(3);
+        assertThat(saved.getValue().offer().deliveryProvinceCode()).as("trimmed").isEqualTo("79");
+        assertThat(view.plannedDeliveryBatches()).isEqualTo(3);
+        assertThat(view.deliveryProvinceCode()).isEqualTo("79");
+        assertThat(view.deliveryProvinceName()).isEqualTo("Thành phố Hồ Chí Minh");
+
+        Quote draft = stored(QuoteStatus.DRAFT, planned(3, "79", "Thành phố Hồ Chí Minh"));
+        Quotes.QuoteView edited = service.edit(sales, draft.id(), 7, new Quotes.Draft(NOW.plusSeconds(3600), null,
+                List.of(new Quotes.Line(SKU, 20, List.of(new Quotes.Tier(10, new BigDecimal("2000")))))));
+        assertThat(draft.offer().plannedDeliveryBatches()).as("omitted clears it, as the requested date").isNull();
+        assertThat(edited.deliveryProvinceCode()).isNull();
+
+        assertThatThrownBy(() -> service.edit(sales, draft.id(), 7, new Quotes.Draft(NOW.plusSeconds(3600), null,
+                List.of(new Quotes.Line(SKU, 20, null)), null, List.of(), null, "79", null)))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+                    assertThat(e.fieldErrors()).extracting(com.stockflow.common.api.FieldError::field)
+                            .containsExactly("deliveryProvinceName");
+                });
+    }
+
+    @Test
+    void sendingKeepsThePlanInTheOfferAsSentAndRecordsTheShippingEstimate() throws Exception {
+        Quote draft = stored(QuoteStatus.DRAFT, planned(3, "79", "Thành phố Hồ Chí Minh"));
+        ArgumentCaptor<String> offer = ArgumentCaptor.forClass(String.class);
+
+        service.send(sales, draft.id(), 7);
+
+        verify(quotes).recordTransition(org.mockito.ArgumentMatchers.eq(draft.id()), org.mockito.ArgumentMatchers.eq(1),
+                any(), org.mockito.ArgumentMatchers.eq(QuoteStatus.SENT), any(), offer.capture(), any(), any());
+        com.fasterxml.jackson.databind.JsonNode sent = new ObjectMapper().readTree(offer.getValue());
+        assertThat(sent.path("plannedDeliveryBatches").asInt()).isEqualTo(3);
+        assertThat(sent.path("deliveryProvinceCode").asText()).isEqualTo("79");
+        assertThat(sent.path("deliveryProvinceName").asText()).isEqualTo("Thành phố Hồ Chí Minh");
+        // HOP-DONG-API-2 SE: in the send's own transaction, as the Sales account that sent it.
+        verify(shippingSnapshots).recordAtSend(draft.id(), 1, 3, List.of(new QuoteShippingSnapshots.SentLine(SKU, 20)),
+                sales.userId(), NOW);
+    }
+
+    @Test
+    void aSendRecordsNoEstimateWhenNoEstimateServiceIsThere() {
+        QuoteService without = new QuoteService(quotes, search, customers, units, quotedOrders, orders,
+                new ObjectMapper(), Clock.fixed(NOW, ZoneOffset.UTC), catalog, events, products, customerSkus, taxRates,
+                production, mock(com.stockflow.design.api.SkuDesigns.class), identities,
+                new LineNames(products, customerSkus), priceReviews, BigDecimal.TEN, ownership,
+                new org.springframework.beans.factory.support.StaticListableBeanFactory()
+                        .getBeanProvider(QuoteShippingSnapshots.class));
+        Quote draft = stored(QuoteStatus.DRAFT, planned(null, null, null));
+
+        without.send(sales, draft.id(), 7);
+
+        assertThat(draft.status()).isEqualTo(QuoteStatus.SENT);
+    }
+
+    @Test
+    void theCustomerReadsThePlanOfTheOfferLastSentAndNoneFromAnOfferSentBeforeIt() throws Exception {
+        Quote first = stored(QuoteStatus.DRAFT, planned(2, "01", "Thành phố Hà Nội"));
+        ArgumentCaptor<String> offer = ArgumentCaptor.forClass(String.class);
+        service.send(sales, first.id(), 7);
+        verify(quotes).recordTransition(any(), org.mockito.ArgumentMatchers.anyInt(), any(), any(), any(),
+                offer.capture(), any(), any());
+        String asSent = offer.getValue();
+
+        // Revision 2 is being written with another plan: the customer still reads revision 1's.
+        Quote revising = stored(QuoteStatus.DRAFT, planned(5, "79", "Thành phố Hồ Chí Minh"));
+        when(search.history(revising.id())).thenReturn(List.of(
+                new QuoteSearch.Transition(1, QuoteStatus.DRAFT, QuoteStatus.SENT, null, asSent, NOW, sales.userId())));
+        Quotes.QuoteView mine = service.get(portal, revising.id());
+        assertThat(mine.plannedDeliveryBatches()).isEqualTo(2);
+        assertThat(mine.deliveryProvinceCode()).isEqualTo("01");
+        assertThat(mine.deliveryProvinceName()).isEqualTo("Thành phố Hà Nội");
+        Quotes.QuoteView staff = service.get(sales, revising.id());
+        assertThat(staff.plannedDeliveryBatches()).as("Sales reads the draft").isEqualTo(5);
+
+        // An offer sent before the plan existed has none.
+        com.fasterxml.jackson.databind.node.ObjectNode old =
+                (com.fasterxml.jackson.databind.node.ObjectNode) new ObjectMapper().readTree(asSent);
+        old.remove(List.of("plannedDeliveryBatches", "deliveryProvinceCode", "deliveryProvinceName"));
+        when(search.history(revising.id())).thenReturn(List.of(new QuoteSearch.Transition(1, QuoteStatus.DRAFT,
+                QuoteStatus.SENT, null, old.toString(), NOW, sales.userId())));
+        Quotes.QuoteView before = service.get(portal, revising.id());
+        assertThat(before.plannedDeliveryBatches()).isNull();
+        assertThat(before.deliveryProvinceCode()).isNull();
+        assertThat(before.deliveryProvinceName()).isNull();
     }
 }

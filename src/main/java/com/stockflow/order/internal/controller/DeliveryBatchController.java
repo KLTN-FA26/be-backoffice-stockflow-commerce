@@ -61,7 +61,10 @@ class DeliveryBatchController {
     @GetMapping("/{orderId}/delivery-batches")
     @Operation(summary = "The order's delivery schedule in force: each batch's window (the contract's and the one in "
             + "force), state (AWAITING_STOCK, READY, IN_DELIVERY, DELIVERED, CLOSED), late flag, cartons held, release "
-            + "and window changes")
+            + "and window changes; when it was delivered in full (deliveredAt) and what still holds its handover back "
+            + "(payment: dueBeforeHandover - what the handover itself checks - and the installments behind it, those "
+            + "only for a caller holding payment-installments:READ, null otherwise; payment null for an order not paid "
+            + "by contract)")
     @RequiresPermission(resource = OrderResources.DELIVERY_BATCHES, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<DeliveryBatchService.Schedule> schedule(@PathVariable UUID orderId,
                                                                @AuthenticatedUser CurrentUser user) {
@@ -71,18 +74,21 @@ class DeliveryBatchController {
         if (!warehouseVisibility.visible(orderId, user)) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "No order " + orderId);
         }
-        return ApiResponse.ok(batches.schedule(orderId));
+        // The blocking installments' figures only for who may read installments (BE-2 review S2-4), as the order list.
+        return ApiResponse.ok(batches.schedule(orderId, user.can(OrderController.PAYMENT_INSTALLMENTS, Action.READ)));
     }
 
     @GetMapping("/me/{orderId}/delivery-batches")
-    @Operation(summary = "The signed-in customer's order: its delivery schedule in force (17 BR-28)")
+    @Operation(summary = "The signed-in customer's order: its delivery schedule in force (17 BR-28) - each batch's "
+            + "windows, state, late flag, delivery and what it carries; not the cartons held for it, nor what holds its "
+            + "handover back (HOP-DONG-API-2 §C6 BS2)")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.OWN)
-    public ApiResponse<DeliveryBatchService.Schedule> mySchedule(@PathVariable UUID orderId,
-                                                                 @AuthenticatedUser CurrentUser user) {
+    public ApiResponse<DeliveryBatchService.CustomerSchedule> mySchedule(@PathVariable UUID orderId,
+                                                                         @AuthenticatedUser CurrentUser user) {
         UUID customerId = customers.findByUserId(user.userId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND))
                 .customerId();
-        return ApiResponse.ok(batches.scheduleOfCustomer(customerId, orderId));
+        return ApiResponse.ok(batches.customerSchedule(customerId, orderId));
     }
 
     @PostMapping("/{orderId}/delivery-batches/{batchId}/window-change/evidence/uploads")
@@ -99,13 +105,15 @@ class DeliveryBatchController {
     @GetMapping("/{orderId}/delivery-batches/{batchId}/window-change/evidence/messages")
     @Operation(summary = "The customer's chat messages Sales may cite as consent to move this batch's window (17 "
             + "BR-28): the customer's own words in their conversations about this order or about none, newest first - "
-            + "text and time, to be sent back as evidenceMessageId")
+            + "text and time, to be sent back as evidenceMessageId. Only messages of conversations the caller may read "
+            + "on the chat screen (chat supervisor, who may act for the customer, the open conversation's agent); "
+            + "anyone else gets an empty list and cites an uploaded file")
     @RequiresPermission(resource = OrderResources.SALES_CONTRACTS, action = Action.UPDATE)
     public ApiResponse<List<DeliveryBatchService.ConsentMessageView>> consentMessages(@PathVariable UUID orderId,
                                                                                       @PathVariable UUID batchId,
                                                                                       @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(batches.consentMessages(orderId, batchId));
+        return ApiResponse.ok(batches.consentMessages(user, orderId, batchId));
     }
 
     @PostMapping("/{orderId}/delivery-batches/{batchId}/window-change")

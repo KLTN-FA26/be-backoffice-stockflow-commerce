@@ -17,8 +17,8 @@ import java.util.UUID;
  * ({@code ix_installment_customer} serves the one-customer reading).
  *
  * <p>Which installments, as kltn-docs 15 words it and {@code InstallmentBookAdapter.afterDeliveryUnpaid} counts for the
- * credit check: those paid after delivery and the fee items (a cancellation's, a failed trip's), not PAID and not
- * CANCELLED. What each still owes is {@code amount - paid_amount - reduced_amount} (a closure or a return lowers what is
+ * credit check: those paid after delivery and the fee items (a cancellation's, an address change's, a failed trip's),
+ * not PAID and not CANCELLED. What each still owes is {@code amount - paid_amount - reduced_amount} (a closure or a return lowers what is
  * owed, 4B-9, 4D-3). An installment after delivery is <i>receivable</i> once its milestone was reached - its goods
  * delivered, so it has a due day (ck_installment_due_date) - and <i>committed</i> until then; a fee item is receivable
  * from the day it is charged (15 §5.1: "đến hạn ngay"). The two together are exactly what
@@ -69,11 +69,12 @@ class ReceivablesAdapter implements Receivables {
                   FROM (SELECT customer_id, currency, due_date,
                                amount - paid_amount - reduced_amount AS owed,
                                milestone = 'ON_SIGNING' AS signing,
-                               milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE')
+                               milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE', 'ADDRESS_CHANGE_FEE')
                                    OR (milestone = 'AFTER_DELIVERY' AND reached_at IS NOT NULL) AS receivable,
                                CAST(:today AS date) - due_date AS age
                           FROM payment.installment
-                         WHERE (milestone IN ('AFTER_DELIVERY', 'CANCELLATION_FEE', 'FAILED_TRIP_FEE')
+                         WHERE (milestone IN ('AFTER_DELIVERY', 'CANCELLATION_FEE', 'FAILED_TRIP_FEE',
+                                              'ADDRESS_CHANGE_FEE')
                                 OR (milestone = 'ON_SIGNING' AND due_date < CAST(:today AS date)))
                            AND status NOT IN ('PAID', 'CANCELLED')
                            %s) owing

@@ -2,7 +2,10 @@ package com.stockflow.invoicing.internal.domain;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * How an order's fee lines are spread over the invoices of its deliveries (plan §1.4 "dòng phí"; owner's decision
@@ -32,6 +35,12 @@ import java.util.Set;
  * of the pieces the order then meant to deliver: no delivery is left to take the rest of the fee. The closing step
  * puts that rest on an invoice of its own ({@link #shippingRest}); while a delivery is still to be invoiced - in
  * transit, or delivered and not yet drawn up - that delivery takes it as above, and the closing step draws nothing.</p>
+ *
+ * <p><b>An address-change surcharge goes on the first invoice drawn up after it</b> (HOP-DONG-API-2 §C3.2), whole, as a
+ * plate fee does: it is the one-off price of the change, not of each delivery, so it is not shared. One line per change
+ * ({@link #addressChangesToCarry}), each carrying exactly the VAT its change collected; a change is carried while a
+ * surcharge line of its amount is on an original in force. A change always precedes the first label, so that is the
+ * order's first original; an invoice reversed after carrying it stops counting and leaves it to the next one.</p>
  */
 public final class FeeAllocation {
 
@@ -42,15 +51,37 @@ public final class FeeAllocation {
      * @param shippingFee   the shipping fee on their fee lines, before tax
      * @param plateFeeSkus  the SKUs whose plate fee is on one of them
      * @param goodsValue    what their goods lines come to before tax (WF-05 Q-19: the fee is shared by value)
+     * @param addressChangeLines the amounts, before tax, of their address-change surcharge lines - one line per change
+     *                           (§C3.2, BE-2 review m2) - so a change is known as carried by the line of its amount
      */
-    public record Invoiced(long units, BigDecimal shippingFee, Set<String> plateFeeSkus, BigDecimal goodsValue) {
+    public record Invoiced(long units, BigDecimal shippingFee, Set<String> plateFeeSkus, BigDecimal goodsValue,
+                           List<BigDecimal> addressChangeLines) {
 
-        public static final Invoiced NOTHING = new Invoiced(0, BigDecimal.ZERO, Set.of(), BigDecimal.ZERO);
+        public static final Invoiced NOTHING = new Invoiced(0, BigDecimal.ZERO, Set.of(), BigDecimal.ZERO,
+                List.of());
 
         public Invoiced {
             shippingFee = shippingFee == null ? BigDecimal.ZERO : shippingFee;
             plateFeeSkus = plateFeeSkus == null ? Set.of() : Set.copyOf(plateFeeSkus);
             goodsValue = goodsValue == null ? BigDecimal.ZERO : goodsValue;
+            addressChangeLines = addressChangeLines == null ? List.of() : List.copyOf(addressChangeLines);
+        }
+
+        /** With the surcharges as one line of {@code addressChangeFee}, or none when it is 0. */
+        public Invoiced(long units, BigDecimal shippingFee, Set<String> plateFeeSkus, BigDecimal goodsValue,
+                        BigDecimal addressChangeFee) {
+            this(units, shippingFee, plateFeeSkus, goodsValue, addressChangeFee == null || addressChangeFee.signum() == 0
+                    ? List.<BigDecimal>of() : List.of(addressChangeFee));
+        }
+
+        /** The address-change surcharges they carry, before tax, all told. */
+        public BigDecimal addressChangeFee() {
+            return addressChangeLines.stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+        }
+
+        /** Without address-change surcharges. */
+        public Invoiced(long units, BigDecimal shippingFee, Set<String> plateFeeSkus, BigDecimal goodsValue) {
+            this(units, shippingFee, plateFeeSkus, goodsValue, BigDecimal.ZERO);
         }
 
         /** Without the goods' value: shares are then measured in pieces only. */
@@ -87,6 +118,41 @@ public final class FeeAllocation {
         }
         BigDecimal waivedNet = net.multiply(waivedGross).divide(feeGross, 0, RoundingMode.HALF_UP);
         return net.subtract(waivedNet).max(BigDecimal.ZERO);
+    }
+
+    /**
+     * The order's address-change surcharges this invoice carries (§C3.2): each change whole, on a line of its own, the
+     * changes no invoice of the order in force carries yet - oldest first, as {@code changes} come. One line per change
+     * (BE-2 review m2): each line then carries exactly the VAT its change collected, where one line of the sum, taxed
+     * once, could invoice a dong more or less than the changes' fee items. A change is carried when a surcharge line in
+     * force has its amount (whole dong); each line answers for one change. Whole, never shared, as
+     * {@link #carriesPlateFee} does a plate fee.
+     */
+    public static <T> List<T> addressChangesToCarry(List<T> changes, Function<T, BigDecimal> amountOf,
+                                                    Invoiced invoiced) {
+        List<BigDecimal> onInvoices = new ArrayList<>();
+        invoiced.addressChangeLines().forEach(line -> onInvoices.add(line.setScale(0, RoundingMode.HALF_UP)));
+        List<T> carry = new ArrayList<>();
+        for (T change : changes) {
+            BigDecimal amount = amountOf.apply(change);
+            if (amount == null || amount.signum() <= 0) {
+                continue;
+            }
+            BigDecimal whole = amount.setScale(0, RoundingMode.HALF_UP);
+            int carried = -1;
+            for (int i = 0; i < onInvoices.size(); i++) {
+                if (onInvoices.get(i).compareTo(whole) == 0) {
+                    carried = i;
+                    break;
+                }
+            }
+            if (carried >= 0) {
+                onInvoices.remove(carried);
+            } else {
+                carry.add(change);
+            }
+        }
+        return List.copyOf(carry);
     }
 
     /** Whether this invoice carries the plate fee of {@code sku}: no invoice of the order carries it yet. */

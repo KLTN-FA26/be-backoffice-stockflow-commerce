@@ -52,9 +52,28 @@ public final class Quote {
      * @param requestedDeliveryDate the date the customer asks to receive the goods (SCRUM-502, PROD-DUE): copied onto
      *                              every print line of the order the quote becomes. Null when the customer asked for
      *                              none.
+     * @param plannedDeliveryBatches in how many deliveries the goods are expected to go (HOP-DONG-API-2 QF, QUYET-DINH
+     *                              C1): the delivery plan the shipping fee was priced for, 1 to
+     *                              {@link ContractTerms#MAX_ROWS} - a contract has no more batches than that. Advice
+     *                              only: the contract's schedule is agreed on its own and only warned about when it
+     *                              differs. Null when Sales gave none
+     * @param deliveryProvinceCode  the province the goods are expected to go to (QF), as an address names it - code and
+     *                              name together, both or neither - so the shipping fee can be read against where the
+     *                              order is delivered. Never checked against the address the order is given
+     * @param deliveryProvinceName  its name, as the province list Sales chose it from names it
      */
     public record Offer(Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate,
-                        List<QuoteLine> lines, List<QuoteFee> fees) {
+                        List<QuoteLine> lines, List<QuoteFee> fees, Integer plannedDeliveryBatches,
+                        String deliveryProvinceCode, String deliveryProvinceName) {
+
+        public static final int MAX_PROVINCE_CODE = 20;
+        public static final int MAX_PROVINCE_NAME = 120;
+
+        /** An offer without a delivery plan (QF). */
+        public Offer(Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate,
+                     List<QuoteLine> lines, List<QuoteFee> fees) {
+            this(validUntil, terms, requestedDeliveryDate, lines, fees, null, null, null);
+        }
 
         /** An offer without fee lines. */
         public Offer(Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate,
@@ -77,6 +96,25 @@ public final class Quote {
             if (lines == null || lines.isEmpty()) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A quote needs at least one line")
                         .localized("refusal.quote.noLine");
+            }
+            if (plannedDeliveryBatches != null
+                    && (plannedDeliveryBatches < 1 || plannedDeliveryBatches > ContractTerms.MAX_ROWS)) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The planned deliveries are 1 to "
+                        + ContractTerms.MAX_ROWS + ", not " + plannedDeliveryBatches,
+                        List.of(com.stockflow.common.api.FieldError.of("plannedDeliveryBatches",
+                                "1 to " + ContractTerms.MAX_ROWS)));
+            }
+            deliveryProvinceCode = deliveryProvinceCode == null || deliveryProvinceCode.isBlank() ? null
+                    : deliveryProvinceCode.strip();
+            deliveryProvinceName = deliveryProvinceName == null || deliveryProvinceName.isBlank() ? null
+                    : deliveryProvinceName.strip();
+            if ((deliveryProvinceCode == null) != (deliveryProvinceName == null)
+                    || deliveryProvinceCode != null && (deliveryProvinceCode.length() > MAX_PROVINCE_CODE
+                    || deliveryProvinceName.length() > MAX_PROVINCE_NAME)) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The delivery province is a code of at most "
+                        + MAX_PROVINCE_CODE + " characters with its name of at most " + MAX_PROVINCE_NAME
+                        + ", both or neither", List.of(com.stockflow.common.api.FieldError.of("deliveryProvinceName",
+                                "code and name, both or neither")));
             }
             var numbers = new HashSet<Integer>();
             var quoted = new HashSet<String>();

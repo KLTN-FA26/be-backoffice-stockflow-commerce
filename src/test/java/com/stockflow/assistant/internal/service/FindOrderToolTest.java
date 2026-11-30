@@ -14,6 +14,7 @@ import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.Role;
 import com.stockflow.fulfillment.api.OrderPicking;
 import com.stockflow.fulfillment.api.OrderPickingQueries;
+import com.stockflow.order.api.CancellationFeeBearer;
 import com.stockflow.order.api.CancellationReasonCode;
 import com.stockflow.order.api.DeliveryFailureReason;
 import com.stockflow.order.api.HandoverBlock;
@@ -232,7 +233,8 @@ class FindOrderToolTest {
                 PLACED, "sales", null, null, "Nguyễn Văn A", "a@khach.vn", "0903123456", null, null,
                 UUID.randomUUID(), PLACED,
                 new OrderSummary.Cancellation(CancellationReasonCode.CUSTOMER_REQUEST, "Khách đổi mẫu, gọi 0903 123 456",
-                        BigDecimal.ZERO, "PRINTED", null, BigDecimal.valueOf(10_000_000)),
+                        BigDecimal.ZERO, "PRINTED", null, BigDecimal.valueOf(10_000_000),
+                        CancellationFeeBearer.CUSTOMER),
                 lifecycle(null, null, List.of(), false));
         standing(order, new InstallmentStanding(order.orderId(), true, true, BigDecimal.valueOf(31_500_000),
                 BigDecimal.valueOf(31_500_000), BigDecimal.valueOf(45_000_000), BigDecimal.valueOf(13_500_000),
@@ -244,7 +246,26 @@ class FindOrderToolTest {
         assertThat(answer.payment().paid()).isEqualByComparingTo("13500000");
         assertThat(answer.cancellation().reasonCode()).isEqualTo("CUSTOMER_REQUEST");
         assertThat(answer.cancellation().feeAmount()).isEqualByComparingTo("10000000");
+        assertThat(answer.cancellation().feeBearer()).as("whose fee it is").isEqualTo("CUSTOMER");
         assertThat(answer.cancellation().reason()).contains("[phone]").doesNotContain("0903");
+    }
+
+    @Test
+    @DisplayName("a fee the company bears says so: it is the company's cost, not the customer's fee (D46, D50)")
+    void aFeeTheCompanyBearsIsNamedAsSuch() {
+        OrderSummary cancelled = new OrderSummary(UUID.randomUUID(), "SO-20261020-000045", UUID.randomUUID(),
+                OrderStatus.CANCELLED, Money.vnd(45_000_000), List.of(line(UUID.randomUUID(), "CUP-12OZ", true)),
+                PLACED, "sales", null, null, "Nguyễn Văn A", "a@khach.vn", "0903123456", null, null,
+                UUID.randomUUID(), PLACED,
+                new OrderSummary.Cancellation(CancellationReasonCode.CUSTOMER_REQUEST, "Khách đổi mẫu",
+                        BigDecimal.ZERO, "Lỗi in của xưởng", "500 ly in sai màu", BigDecimal.valueOf(2_000_000),
+                        CancellationFeeBearer.COMPANY),
+                lifecycle(null, null, List.of(), false));
+
+        FindOrderTool.Cancellation cancellation = find(cancelled, List.of()).cancellation();
+
+        assertThat(cancellation.feeAmount()).isEqualByComparingTo("2000000");
+        assertThat(cancellation.feeBearer()).isEqualTo("COMPANY");
     }
 
     @Test

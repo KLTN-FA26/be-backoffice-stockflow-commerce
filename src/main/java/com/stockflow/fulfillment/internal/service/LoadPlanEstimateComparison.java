@@ -24,6 +24,8 @@ import java.util.UUID;
  * A load plan against the advisory estimates made before packing (design v2 §1 "comparison with the estimate", §5
  * {@code reconciliation.vsEstimate}; SCRUM-287 PR D on top of PR EST): for each order of the plan its CURRENT estimate
  * (LP2-1: advisory only - nothing is refused on it), compared by vehicle type, by order line (boxes), volume and weight.
+ * Only the whole order's estimate is compared (HOP-DONG-API-2 LE): an order may hold a current estimate of each of its
+ * delivery batches beside it, which loads part of the order only.
  *
  * <p>Only an estimate of the plan's own warehouse is compared: the warehouse an order's shipments - and so the plan -
  * leave from is the one the order was released to ({@link OrderSummary#warehouseId()}). A CURRENT estimate of another
@@ -71,7 +73,9 @@ class LoadPlanEstimateComparison {
                 orders.stream().map(OrderSummary::orderId).toList());
         for (OrderSummary order : orders) {
             LoadEstimates.LoadEstimateView e = current.get(order.orderId());
-            if (e == null || order.warehouseId() == null || !order.warehouseId().equals(e.warehouseId())) {
+            // A batch's estimate loads part of the order: no figure of the plan's whole order to compare it with.
+            if (e == null || e.deliveryBatchId() != null || order.warehouseId() == null
+                    || !order.warehouseId().equals(e.warehouseId())) {
                 without.add(order.orderId());
                 continue;
             }

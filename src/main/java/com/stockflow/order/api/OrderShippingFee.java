@@ -21,14 +21,29 @@ import java.util.UUID;
  *                        {@code fee} there means the order has plate fees and no shipping fee
  * @param shippingFeeWaiver the part of the shipping fee waived for shipments of the order that ended undelivered
  *                          (WF-05 Q-19, {@link ShippingFeeWaiver}); {@link ShippingFeeWaiver#NONE} when none did
+ * @param addressChangeFees the shipping surcharges of address changes after signing (HOP-DONG-API-2 §C3.2), oldest
+ *                          first, each with the VAT rate of the day asked about - only from
+ *                          {@link DeliveredShipments#orderFees}, empty from {@code shippingFee}; empty for a CANCELLED
+ *                          order. An order whose only fees are surcharges answers with a null {@code fee} and no plate
+ *                          fees
  */
 public record OrderShippingFee(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
                                String currency, DeliveredShipment.Fee fee, long orderUnits, Instant lastDeliveredAt,
-                               List<DeliveredShipment.Fee> plateFees, ShippingFeeWaiver shippingFeeWaiver) {
+                               List<DeliveredShipment.Fee> plateFees, ShippingFeeWaiver shippingFeeWaiver,
+                               List<DeliveredShipment.AddressChangeFee> addressChangeFees) {
 
     public OrderShippingFee {
         plateFees = plateFees == null ? List.of() : List.copyOf(plateFees);
         shippingFeeWaiver = shippingFeeWaiver == null ? ShippingFeeWaiver.NONE : shippingFeeWaiver;
+        addressChangeFees = addressChangeFees == null ? List.of() : List.copyOf(addressChangeFees);
+    }
+
+    /** Without address-change surcharges. */
+    public OrderShippingFee(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
+                            String currency, DeliveredShipment.Fee fee, long orderUnits, Instant lastDeliveredAt,
+                            List<DeliveredShipment.Fee> plateFees, ShippingFeeWaiver shippingFeeWaiver) {
+        this(orderId, orderNumber, customerId, contractNumber, currency, fee, orderUnits, lastDeliveredAt, plateFees,
+                shippingFeeWaiver, List.of());
     }
 
     /** No part of the shipping fee waived. */

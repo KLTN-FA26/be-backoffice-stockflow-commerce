@@ -255,4 +255,28 @@ class QuoteDocumentTest {
         assertThat(ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"), exact)
                 .getString("error.SELLER_PROFILE_UNAVAILABLE")).contains("báo giá", "hợp đồng", "hoá đơn");
     }
+
+    /** The same quote with a delivery plan (HOP-DONG-API-2 QF). */
+    private static Quotes.QuoteView planned(Quotes.QuoteView q, Integer batches, String code, String name) {
+        return new Quotes.QuoteView(q.id(), q.quoteNumber(), q.customerId(), q.status(), q.revision(), q.validUntil(),
+                q.terms(), q.requestedDeliveryDate(), q.legacy(), q.lines(), q.fees(), q.priced(), q.proposed(),
+                q.accepted(), q.proposedTotal(), q.acceptedTotal(), q.sentAt(), q.sentBy(), q.respondedAt(),
+                q.respondedBy(), q.customerFeedback(), q.cancellationReason(), q.convertedOrder(), q.convertedAt(),
+                q.history(), q.createdAt(), q.createdBy(), q.version(), q.customerName(), q.customerCode(),
+                q.sentByName(), q.respondedByName(), q.priceReviewPending(), q.priceReview(), q.priceCheck(), batches,
+                code, name);
+    }
+
+    @Test
+    @DisplayName("QF: the planned deliveries and the delivery province follow the delivery term, only when set")
+    void theDeliveryPlanFollowsTheDeliveryTerm() throws IOException {
+        Quotes.QuoteView sent = quote(QuoteStatus.SENT, List.of(cartonLine(null)), offered(), null);
+        String text = SalesDocumentSamples.text(document.render(facts(planned(sent, 3, "79",
+                "Thành phố Hồ Chí Minh"))));
+        assertThat(text.replaceAll("\\s+", " ")).containsSubsequence("dự kiến ngày 15/12/2026",
+                "Dự kiến giao thành 3 đợt.", "Địa bàn giao hàng dự kiến: Thành phố Hồ Chí Minh.", "Dung sai số lượng");
+
+        String without = SalesDocumentSamples.text(document.render(facts(sent)));
+        assertThat(without).doesNotContain("Dự kiến giao thành", "Địa bàn giao hàng dự kiến");
+    }
 }

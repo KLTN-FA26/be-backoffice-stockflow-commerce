@@ -39,7 +39,20 @@ public interface LoadEstimates {
         ORDER
     }
 
-    record Source(SourceType type, UUID id) { }
+    /**
+     * What to estimate: an order, whole, or one delivery batch of it (HOP-DONG-API-2 LE). A batch is a part of its order,
+     * not a source of its own: the order's warehouse scopes it and a change of that warehouse supersedes it with the
+     * order's other estimates.
+     *
+     * @param deliveryBatchId a batch of the order's signed schedule, or null for the whole order
+     */
+    record Source(SourceType type, UUID id, UUID deliveryBatchId) {
+
+        /** The whole order. */
+        public Source(SourceType type, UUID id) {
+            this(type, id, null);
+        }
+    }
 
     /**
      * @param sources        what to estimate; one source per estimate for now
@@ -108,16 +121,38 @@ public interface LoadEstimates {
                         boolean budgetExhausted, long elapsedMillis, long bestFoundMillis, int placedBoxes,
                         int unplacedBoxes, List<Map<String, Integer>> kitBalance, List<KitWarning> kitWarnings) { }
 
+    /**
+     * @param deliveryBatchId  the delivery batch estimated, or null for the whole order
+     * @param deliveryBatchSeq that batch's place in the schedule, or null
+     */
     record LoadEstimateView(UUID id, SourceType sourceType, UUID sourceId, UUID warehouseId, String status,
                             SelectionMode selectionMode, List<UUID> vehicleTypeIds, List<EstimateLine> lines,
                             List<MissingLine> missing, boolean incomplete, List<EstimateWarning> warnings,
-                            List<Layout> vehicles, List<Layout.UnplacedLine> unplaced, EstimateMeta meta, Instant createdAt, String createdBy) { }
+                            List<Layout> vehicles, List<Layout.UnplacedLine> unplaced, EstimateMeta meta, Instant createdAt,
+                            String createdBy, UUID deliveryBatchId, Integer deliveryBatchSeq) {
+
+        /** An estimate of the whole order. */
+        public LoadEstimateView(UUID id, SourceType sourceType, UUID sourceId, UUID warehouseId, String status,
+                                SelectionMode selectionMode, List<UUID> vehicleTypeIds, List<EstimateLine> lines,
+                                List<MissingLine> missing, boolean incomplete, List<EstimateWarning> warnings,
+                                List<Layout> vehicles, List<Layout.UnplacedLine> unplaced, EstimateMeta meta,
+                                Instant createdAt, String createdBy) {
+            this(id, sourceType, sourceId, warehouseId, status, selectionMode, vehicleTypeIds, lines, missing,
+                    incomplete, warnings, vehicles, unplaced, meta, createdAt, createdBy, null, null);
+        }
+    }
 
     /**
-     * Estimates a source and makes it the current estimate of that source, superseding the previous one.
+     * Estimates a source and makes it the current estimate of that source, superseding the previous one. A batch's
+     * estimate supersedes only the previous estimate of that batch; the whole order's only the whole order's.
+     *
+     * <p>A delivery batch is estimated only while nothing of it was handed over and the order is not closed - state
+     * AWAITING_STOCK or READY - so all its units are still to ship: its estimate loads exactly the batch's units.</p>
      *
      * @throws com.stockflow.common.error.BusinessException
-     *         {@code NOT_FOUND} (no such order or warehouse), {@code VALIDATION_FAILED} (a CONFIRMED order without a
+     *         {@code NOT_FOUND} (no such order or warehouse), {@code DELIVERY_BATCH_NOT_FOUND} (a batch that is not of
+     *         the order's signed schedule), {@code LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE} (a batch handed over in part or
+     *         whole, delivered or closed - also when it became so while it was planned), {@code VALIDATION_FAILED} (a CONFIRMED order without a
      *         warehouse, or a released one with another), {@code LOAD_ESTIMATE_SOURCE_NOT_ELIGIBLE} (DRAFT,
      *         PENDING_PAYMENT, ON_HOLD, shipped or later, nothing left to ship - also when the order changed so while it
      *         was planned, its shipping warehouse included: an estimate of the old warehouse is never stored current),
@@ -178,7 +213,15 @@ public interface LoadEstimates {
      *         change has not superseded yet; {@code OUT_OF_DATA_SCOPE} for an order shipping from a warehouse the
      *         caller is not assigned to
      */
-    LoadEstimateView current(SourceType sourceType, UUID sourceId);
+    default LoadEstimateView current(SourceType sourceType, UUID sourceId) {
+        return current(sourceType, sourceId, null);
+    }
+
+    /**
+     * {@link #current(SourceType, UUID)} of one delivery batch of the order, or of the whole order when
+     * {@code deliveryBatchId} is null: the whole order's estimate and a batch's are not each other's.
+     */
+    LoadEstimateView current(SourceType sourceType, UUID sourceId, UUID deliveryBatchId);
 
     /**
      * An estimate of another warehouse, left behind by a change of the order's shipping warehouse: labels only, so the
@@ -207,19 +250,28 @@ public interface LoadEstimates {
      *         {@code LOAD_ESTIMATE_WAREHOUSE_NOT_CHOSEN}, {@code OUT_OF_DATA_SCOPE} for an order shipping from a
      *         warehouse the caller is not assigned to
      */
-    OrderEstimateState orderState(UUID orderId);
+    default OrderEstimateState orderState(UUID orderId) {
+        return orderState(orderId, null);
+    }
 
     /**
-     * The CURRENT estimates of these orders, by order id, <b>without any scope check</b>: for a caller whose own read
-     * is already limited to one warehouse and that keeps only the estimates of it (a load plan's reconciliation). An
+     * {@link #orderState(UUID)} of one delivery batch of the order, or of the whole order when {@code deliveryBatchId}
+     * is null: the current and the stale estimate are those of that part only.
+     */
+    OrderEstimateState orderState(UUID orderId, UUID deliveryBatchId);
+
+    /**
+     * The CURRENT whole-order estimates of these orders, by order id, <b>without any scope check</b>: for a caller whose
+     * own read is already limited to one warehouse and that keeps only the estimates of it (a load plan's
+     * reconciliation, which compares a plan with the whole order only). A batch's estimate is never one of them. An
      * order with none is absent. One statement.
      */
     Map<UUID, LoadEstimateView> currentOfOrders(Collection<UUID> orderIds);
 
     /**
-     * The order now ships from {@code warehouseId}: every CURRENT estimate of it made for another warehouse is
-     * superseded, under the same advisory lock on the source that storing an estimate takes, so neither can miss the
-     * other. An estimate of {@code warehouseId} - made after the change - is never touched, nor one of the warehouse the
+     * The order now ships from {@code warehouseId}: every CURRENT estimate of it made for another warehouse - the whole
+     * order's and every batch's - is superseded, under the same advisory locks storing an estimate takes (the order's,
+     * and each batch's whose estimate is current), so neither can miss the other. An estimate of {@code warehouseId} - made after the change - is never touched, nor one of the warehouse the
      * order ships from when this runs (a later change back, whose own event follows). Idempotent: a repeated call finds
      * nothing left to supersede.
      *

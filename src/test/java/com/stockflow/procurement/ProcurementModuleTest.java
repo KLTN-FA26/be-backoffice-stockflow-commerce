@@ -76,6 +76,12 @@ class ProcurementModuleTest {
     /** The contract liquidation reads payment's books for the order's papers (business documents). */
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.payment.api.ContractLedger contractLedgerMock;
+    /** Role screens wave 2 (BS1): order's delivery schedule asks payment which installments hold a batch back. */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.payment.api.HandoverBlocks handoverBlocksMock;
+    /** Role screens wave 2 (AC3): an address change after signing opens its surcharge's fee item in payment. */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.payment.api.AddressChangeFees addressChangeFeesMock;
     /** Order's port for the customer's word in their conversation (a delivery window moved on it), chat's to answer. */
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.order.api.ConsentMessages consentMessagesMock;

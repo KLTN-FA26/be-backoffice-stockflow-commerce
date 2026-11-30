@@ -17,6 +17,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * 03-state-machines §18, BR-ORD-007/008 and kltn-docs 14 BR-04, BR-07, BR-08 (4B-2) on the aggregate: lines of cartons
@@ -400,5 +401,54 @@ class QuoteTest {
         assertThatThrownBy(() -> new QuoteFee(UUID.randomUUID(), com.stockflow.order.api.FeeKind.SHIPPING_FEE,
                 new Sku("LY12-ACME-01"), Money.vnd(1), "STANDARD", new BigDecimal("10"))).as("names no SKU")
                 .isInstanceOf(BusinessException.class);
+    }
+
+    // ---- HOP-DONG-API-2 QF ----------------------------------------------------------------------------------------
+
+    private static Quote.Offer planned(Integer batches, String code, String name) {
+        return new Quote.Offer(VALID_UNTIL, "Net of VAT", null, List.of(line(1, 20)), List.of(), batches, code, name);
+    }
+
+    private static ErrorCode refusal(Integer batches, String code, String name) {
+        Throwable thrown = catchThrowable(() -> planned(batches, code, name));
+        assertThat(thrown).isInstanceOf(BusinessException.class);
+        return ((BusinessException) thrown).errorCode();
+    }
+
+    @Test
+    void theDeliveryPlanIsOneToTwentyBatchesAndAProvinceCodeWithItsName() {
+        assertThat(planned(1, "79", "Thành phố Hồ Chí Minh").plannedDeliveryBatches()).isEqualTo(1);
+        assertThat(planned(ContractTerms.MAX_ROWS, null, null).plannedDeliveryBatches()).isEqualTo(20);
+        assertThat(refusal(0, null, null)).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(refusal(21, null, null)).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(refusal(null, "79", null)).as("a code without its name").isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(refusal(null, null, "Hà Nội")).as("a name without its code").isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(refusal(null, "  ", "Hà Nội")).as("a blank code is none").isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(refusal(null, "7".repeat(21), "X")).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(refusal(null, "79", "x".repeat(121))).isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        Quote.Offer trimmed = planned(null, " 79 ", " Thành phố Hồ Chí Minh ");
+        assertThat(trimmed.deliveryProvinceCode()).isEqualTo("79");
+        assertThat(trimmed.deliveryProvinceName()).isEqualTo("Thành phố Hồ Chí Minh");
+        Quote.Offer blank = planned(null, " ", "");
+        assertThat(blank.deliveryProvinceCode()).isNull();
+        assertThat(blank.deliveryProvinceName()).isNull();
+        // The short offers are offers without a plan.
+        assertThat(offer(line(1, 20)).plannedDeliveryBatches()).isNull();
+        assertThat(offer(line(1, 20)).deliveryProvinceCode()).isNull();
+    }
+
+    @Test
+    void onlyADraftChangesThePlanAndAcceptingNeverDoes() {
+        Quote quote = Quote.draft(UUID.randomUUID(), "QT-20261014-0003", UUID.randomUUID(), UUID.randomUUID(),
+                planned(3, "79", "Thành phố Hồ Chí Minh"));
+        quote.revise(planned(2, "01", "Thành phố Hà Nội"));
+        assertThat(quote.offer().plannedDeliveryBatches()).isEqualTo(2);
+
+        quote.send(sales, NOW);
+        assertThatThrownBy(() -> quote.revise(planned(4, null, null))).isInstanceOf(BusinessException.class);
+        quote.accept(Map.of(quote.offer().lines().getFirst().id(), 30), customerUser, NOW);
+        assertThat(quote.offer().plannedDeliveryBatches()).as("accepting changes cartons, never the plan").isEqualTo(2);
+        assertThat(quote.offer().deliveryProvinceCode()).isEqualTo("01");
     }
 }

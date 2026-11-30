@@ -263,7 +263,10 @@ class SalesContractDocument {
         clauses.point("quality.design");
     }
 
-    /** Clause 4: where the goods go, the delivery schedule as a table, the handover record of each delivery. */
+    /**
+     * Clause 4: where the goods go, the delivery schedule as a table, the handover record of each delivery, what the
+     * shipping fee covers and how a change or a late collection is agreed.
+     */
     private void delivery(Clauses clauses, Facts facts) {
         ResourceBundle t = clauses.t;
         SalesContracts.ContractView c = facts.contract();
@@ -300,6 +303,15 @@ class SalesContractDocument {
         clauses.point("delivery.record");
         clauses.point("delivery.check");
         clauses.point("delivery.risk");
+        // CT1 (QUYET-DINH C1, C2): what the shipping fee covers, and that a change of place, schedule or batches costing
+        // more, or goods kept past their window, are agreed in an appendix. The three are printed on every contract
+        // (kltn-docs 14 §4.3 step 13, BR-36: "luôn in"), the freight point too when the order has no shipping fee line
+        // (BE-2 review, business m1): the business analysis wins over the wave-2 API contract, which had made it
+        // conditional. Template text: it does not make a contract non-standard (ContractAgreement.deviates is not
+        // touched).
+        clauses.point("delivery.freight");
+        clauses.point("delivery.changes");
+        clauses.point("delivery.storage");
     }
 
     /**
@@ -398,7 +410,7 @@ class SalesContractDocument {
         }
     }
 
-    private static String address(OrderAddressSnapshot a) {
+    static String address(OrderAddressSnapshot a) {
         StringJoiner joined = new StringJoiner(", ");
         for (String part : new String[] {a.line1(), a.line2(), a.wardName(), a.provinceName()}) {
             if (part != null && !part.isBlank()) {

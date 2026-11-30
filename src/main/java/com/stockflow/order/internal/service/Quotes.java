@@ -61,9 +61,18 @@ public interface Quotes {
     /**
      * @param requestedDeliveryDate the date the customer asks to receive the goods (SCRUM-502); Sales sets it while
      *                              the quote is a draft, it must not be in the past, and null means none was asked
+     * @param plannedDeliveryBatches in how many deliveries the goods are expected to go, 1..20 (QF); null for none
+     * @param deliveryProvinceCode  the province the goods are expected to go to (QF), with its name: both or neither
      */
     record Draft(Instant validUntil, String terms, List<Line> lines, java.time.LocalDate requestedDeliveryDate,
-                 List<Fee> fees) {
+                 List<Fee> fees, Integer plannedDeliveryBatches, String deliveryProvinceCode,
+                 String deliveryProvinceName) {
+
+        /** A draft without a delivery plan (QF). */
+        public Draft(Instant validUntil, String terms, List<Line> lines, java.time.LocalDate requestedDeliveryDate,
+                     List<Fee> fees) {
+            this(validUntil, terms, lines, requestedDeliveryDate, fees, null, null, null);
+        }
 
         /** A draft without fee lines Sales entered (a plate fee the system adds still comes, unpriced). */
         public Draft(Instant validUntil, String terms, List<Line> lines, java.time.LocalDate requestedDeliveryDate) {
@@ -207,6 +216,8 @@ public interface Quotes {
      *                      it; null when there was none, and on the customer's copy
      * @param priceCheck    14 BR-10: how a draft's prices stand against their references right now - what sending it
      *                      would decide; null once sent, and on the customer's copy
+     * @param plannedDeliveryBatches the delivery plan of the offer shown (QF): for the customer, of the offer as last
+     *                      sent - null for an offer sent before the plan existed
      */
     record QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
                      Instant validUntil, String terms,
@@ -218,7 +229,25 @@ public interface Quotes {
                      ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
                      Instant createdAt, String createdBy, long version, String customerName, String customerCode,
                      String sentByName, String respondedByName, boolean priceReviewPending,
-                     PriceReviewView priceReview, PriceCheckView priceCheck) {
+                     PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
+                     String deliveryProvinceCode, String deliveryProvinceName) {
+
+        /** Without the delivery plan (QF). */
+        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
+                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
+                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
+                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
+                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
+                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
+                         Instant createdAt, String createdBy, long version, String customerName, String customerCode,
+                         String sentByName, String respondedByName, boolean priceReviewPending,
+                         PriceReviewView priceReview, PriceCheckView priceCheck) {
+            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
+                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
+                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
+                    createdBy, version, customerName, customerCode, sentByName, respondedByName, priceReviewPending,
+                    priceReview, priceCheck, null, null, null);
+        }
 
         /** Without the price review (14 BR-10). */
         public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,

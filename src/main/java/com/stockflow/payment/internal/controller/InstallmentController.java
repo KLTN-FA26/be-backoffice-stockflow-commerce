@@ -15,9 +15,11 @@ import com.stockflow.common.security.ScopeGuards;
 import com.stockflow.customer.api.CustomerSearch;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.customer.api.SalesReach;
+import com.stockflow.payment.api.BatchDeliveries;
 import com.stockflow.payment.internal.controller.dto.InstallmentResponse;
 import com.stockflow.payment.internal.controller.dto.InstallmentTransferResponse;
 import com.stockflow.payment.internal.controller.dto.OrderInstallmentsResponse;
+import com.stockflow.payment.internal.domain.Installment;
 import com.stockflow.payment.internal.domain.InstallmentBook;
 import com.stockflow.payment.internal.domain.InstallmentMilestone;
 import com.stockflow.payment.internal.domain.InstallmentStatus;
@@ -60,13 +62,19 @@ class InstallmentController {
     private final CustomerSearch customerSearch;
     /** Role screens Q-9: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
     private final SalesReach reach;
+    /** HOP-DONG-API-2 §C6 BS3: when the tied batches were delivered, asked once per answer (the order module's). */
+    private final BatchDeliveries batchDeliveries;
+    private final com.stockflow.payment.internal.service.RefundService refunds;
 
     InstallmentController(InstallmentService installments, CustomerService customers, CustomerSearch customerSearch,
-                          SalesReach reach) {
+                          SalesReach reach, BatchDeliveries batchDeliveries,
+                          com.stockflow.payment.internal.service.RefundService refunds) {
         this.installments = installments;
         this.customers = customers;
         this.customerSearch = customerSearch;
         this.reach = reach;
+        this.batchDeliveries = batchDeliveries;
+        this.refunds = refunds;
     }
 
     @GetMapping
@@ -76,8 +84,10 @@ class InstallmentController {
             + "whether they are overdue (the aged-receivables reading: overdue is a flag worked out from the due day, "
             + "not a status: status=OVERDUE is refused with 400 INSTALLMENT_OVERDUE_IS_A_FLAG) and whether they are "
             + "owing: owing=true keeps what is due and still owed - the milestone came and it is DUE or PARTIALLY_PAID, "
-            + "fee items and overdue ones included; owing=false or absent filters nothing; responsibleToMe=true keeps "
-            + "the customers the caller owns or covers today (none for a caller who owns or covers none)")
+            + "fee items and overdue ones included; owing=false or absent filters nothing; with milestone=AFTER_DELIVERY "
+            + "too (delivered, not collected) those tied to a batch closed with nothing delivered are left out; "
+            + "responsibleToMe=true keeps the customers the caller owns or covers today (none for a caller who owns or "
+            + "covers none)")
     @RequiresPermission(resource = PaymentResources.INSTALLMENTS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<InstallmentResponse>> list(
             @RequestParam(required = false) UUID customerId,
@@ -107,11 +117,14 @@ class InstallmentController {
         // Role screens Q-9, QUYET-DINH B4: "mine" is whom the caller answers for today, worked out per request.
         var found = installments.installments(customerId, CustomerSearchTerms.idsMatching(customerSearch, search),
                 search, orderId, status, milestone, dueBefore, reached, overdue, owing, outstanding,
-                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null, page,
+                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null,
+                deliveredNotCollected(milestone, owing) ? batchDeliveries::closedUndelivered : null, page,
                 size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
         // One query for the names of the whole page - not one per row.
         var labels = customers.labels(found.items().stream().map(i -> i.customerId()).toList());
-        return ApiResponse.ok(found.map(i -> PaymentWebMapper.toResponse(i, null, today, labels)));
+        // And one for when their batches were delivered (BS3).
+        var delivered = deliveredOf(found.items());
+        return ApiResponse.ok(found.map(i -> PaymentWebMapper.toResponse(i, null, today, labels, delivered)));
     }
 
     @GetMapping("/me")
@@ -124,9 +137,10 @@ class InstallmentController {
             @RequestParam(required = false) Integer size,
             @AuthenticatedUser CurrentUser user) {
         LocalDate today = installments.today();
-        return ApiResponse.ok(installments.installments(customerOf(user), orderId, status, null, null, null, null,
-                page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, null)
-                .map(i -> PaymentWebMapper.toResponse(i, null, today, null)));
+        var found = installments.installments(customerOf(user), orderId, status, null, null, null, null,
+                page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, null);
+        var delivered = deliveredOf(found.items());
+        return ApiResponse.ok(found.map(i -> PaymentWebMapper.toResponse(i, null, today, null, delivered)));
     }
 
     @GetMapping("/me/orders/{orderId}")
@@ -134,8 +148,9 @@ class InstallmentController {
     @RequiresPermission(resource = PaymentResources.INSTALLMENTS, action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<OrderInstallmentsResponse> myOrder(@PathVariable UUID orderId,
                                                           @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(PaymentWebMapper.toResponse(installments.ofOrder(orderId, customerOf(user)),
-                installments.today(), null));
+        var order = installments.ofOrder(orderId, customerOf(user));
+        return ApiResponse.ok(PaymentWebMapper.toResponse(order, installments.today(), null,
+                deliveredOf(order.installments()), null));
     }
 
     @GetMapping("/me/{installmentId}")
@@ -147,7 +162,8 @@ class InstallmentController {
         // A voided receipt is the accountant's correction, not the customer's payment.
         List<InstallmentBook.ReceiptOfInstallment> live = detail.receipts().stream()
                 .filter(r -> r.status() == PaymentReceiptStatus.RECORDED).toList();
-        return ApiResponse.ok(PaymentWebMapper.toResponse(detail.installment(), live, installments.today(), null));
+        return ApiResponse.ok(PaymentWebMapper.toResponse(detail.installment(), live, installments.today(), null,
+                deliveredOf(List.of(detail.installment()))));
     }
 
     @GetMapping("/me/{installmentId}/transfer-instructions")
@@ -167,7 +183,8 @@ class InstallmentController {
         ScopeGuards.requireBackOffice(user);
         var order = installments.ofOrder(orderId, null);
         var labels = customers.labels(order.installments().stream().map(i -> i.customerId()).toList());
-        return ApiResponse.ok(PaymentWebMapper.toResponse(order, installments.today(), labels));
+        return ApiResponse.ok(PaymentWebMapper.toResponse(order, installments.today(), labels,
+                deliveredOf(order.installments()), refunds.feeBorneByCompany(orderId)));
     }
 
     @GetMapping("/{installmentId}")
@@ -179,7 +196,7 @@ class InstallmentController {
         var detail = installments.detail(installmentId, null);
         var labels = customers.labels(java.util.List.of(detail.installment().customerId()));
         return ApiResponse.ok(PaymentWebMapper.toResponse(detail.installment(), detail.receipts(),
-                installments.today(), labels));
+                installments.today(), labels, deliveredOf(List.of(detail.installment()))));
     }
 
     /** 15 §2, 16: the transfer details Sales sends the customer for one installment. */
@@ -190,6 +207,21 @@ class InstallmentController {
                                                                          @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(PaymentWebMapper.toResponse(installments.transferInstructions(installmentId, null)));
+    }
+
+    /**
+     * When the batches {@code shown} are tied to were delivered in full, and whether they were closed (HOP-DONG-API-2
+     * §C6 BS3): one call for the whole answer, never one per row; none when no installment of it is tied to a batch.
+     */
+    private java.util.Map<UUID, BatchDeliveries.BatchDelivery> deliveredOf(java.util.Collection<Installment> shown) {
+        java.util.Set<UUID> batches = shown.stream().map(Installment::deliveryBatchId)
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        return batches.isEmpty() ? java.util.Map.of() : batchDeliveries.of(batches);
+    }
+
+    /** The accountant's "delivered, not collected" (HOP-DONG-API-2 §C6): {@code milestone=AFTER_DELIVERY&owing=true}. */
+    private static boolean deliveredNotCollected(InstallmentMilestone milestone, Boolean owing) {
+        return milestone == InstallmentMilestone.AFTER_DELIVERY && Boolean.TRUE.equals(owing);
     }
 
     private UUID customerOf(CurrentUser user) {

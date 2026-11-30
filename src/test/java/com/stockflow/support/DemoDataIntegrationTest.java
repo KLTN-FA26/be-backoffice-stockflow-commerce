@@ -229,4 +229,19 @@ class DemoDataIntegrationTest {
             assertThat(StorageKeys.evidenceCopyOf(key, 256)).as(key).startsWith("evidence-copies/return-evidence/demo/");
         }
     }
+
+    @Test
+    @DisplayName("BE-2 re-review N-Q1: every preset vehicle type has a demo rental price per trip, so the quote's "
+            + "shipping estimate can suggest the cheapest option; a bigger truck never costs less a trip")
+    void everyPresetVehicleTypeIsPriced() {
+        List<Map<String, Object>> types = jdbc.queryForList("SELECT code, kind, rental_price FROM "
+                + "fulfillment.vehicle_type WHERE is_preset ORDER BY kind, max_payload_kg, code");
+        assertThat(types).hasSize(10);
+        assertThat(types).allSatisfy(t -> assertThat((java.math.BigDecimal) t.get("rental_price"))
+                .as(String.valueOf(t.get("code"))).isNotNull().isPositive());
+        List<java.math.BigDecimal> trucks = types.stream().filter(t -> !"CONTAINER".equals(t.get("kind")))
+                .map(t -> (java.math.BigDecimal) t.get("rental_price")).toList();
+        assertThat(trucks).as("PICKUP, then the box trucks by payload")
+                .isSortedAccordingTo(java.math.BigDecimal::compareTo);
+    }
 }

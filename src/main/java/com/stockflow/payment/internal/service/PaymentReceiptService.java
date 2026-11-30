@@ -313,6 +313,13 @@ public class PaymentReceiptService {
                 .map(OrderSettlement::settledAt).max(Instant::compareTo)
                 .filter(last -> !receipt.recordedAt().isAfter(last))
                 .ifPresent(last -> settledOnPaid.add(orderId)));
+        // HOP-DONG-API-2 §C3.1: a whole cancellation counts what was paid on the address change surcharge as collected,
+        // so a receipt it counted is settled with the order too; any other settlement leaves that item's money its own.
+        Set<UUID> cancelledOnPaid = new java.util.HashSet<>();
+        settledOf.forEach((orderId, ofOrder) -> ofOrder.stream()
+                .filter(s -> s.kind() == OrderSettlement.Kind.ORDER_CANCELLED)
+                .filter(s -> !receipt.recordedAt().isAfter(s.settledAt()))
+                .findAny().ifPresent(s -> cancelledOnPaid.add(orderId)));
         Map<UUID, HandedOverGoods> handedOver = new HashMap<>();
         for (PaymentReceipt.Line line : receipt.lines()) {
             Installment installment = installments.get(line.installmentId());
@@ -321,8 +328,13 @@ public class PaymentReceiptService {
                 throw new IllegalStateException("Receipt %s pays installment %s, which has no order"
                         .formatted(receipt.reference(), line.installmentId()));
             }
-            if (!installment.isFeeItem() && (installment.status() == InstallmentStatus.CANCELLED
-                    || SETTLED.contains(order.status()) || settledOnPaid.contains(installment.orderId()))) {
+            boolean countedAsCollected = (!installment.isFeeItem()
+                    && (installment.status() == InstallmentStatus.CANCELLED || SETTLED.contains(order.status())
+                            || settledOnPaid.contains(installment.orderId())))
+                    || (installment.milestone() == InstallmentMilestone.ADDRESS_CHANGE_FEE
+                    && (installment.status() == InstallmentStatus.CANCELLED
+                            || cancelledOnPaid.contains(installment.orderId())));
+            if (countedAsCollected) {
                 return java.util.Optional.of(new BusinessException(ErrorCode.PAYMENT_RECEIPT_VOID_NOT_ALLOWED,
                         ("Receipt %s paid order %s, which is %s: its money is settled with the order").formatted(
                                 receipt.reference(), order.orderNumber(), order.status()))
@@ -382,7 +394,7 @@ public class PaymentReceiptService {
             case ON_SIGNING -> handedOver.any();
             case BEFORE_DELIVERY -> installment.deliveryBatchId() == null ? handedOver.any()
                     : handedOver.batchIds().contains(installment.deliveryBatchId());
-            case AFTER_DELIVERY, CANCELLATION_FEE, FAILED_TRIP_FEE -> false;
+            case AFTER_DELIVERY, CANCELLATION_FEE, FAILED_TRIP_FEE, ADDRESS_CHANGE_FEE -> false;
         };
     }
 

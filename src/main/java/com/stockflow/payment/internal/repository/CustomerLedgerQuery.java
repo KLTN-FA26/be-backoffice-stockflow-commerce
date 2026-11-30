@@ -42,7 +42,7 @@ public class CustomerLedgerQuery {
                     cancelled, BigDecimal.ZERO);
         }
 
-        /** A cancellation's or a failed trip's fee rather than a row of the contract's plan. */
+        /** A cancellation's, an address change's or a failed trip's fee rather than a row of the contract's plan. */
         public boolean feeItem() {
             return milestone.endsWith("_FEE");
         }
@@ -177,7 +177,8 @@ public class CustomerLedgerQuery {
     public List<Receipt> receipts(UUID customerId) {
         return jdbc.query("""
                 SELECT r.received_on, r.reference, i.contract_number, i.seq,
-                       i.milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE') AS fee_item, l.amount,
+                       i.milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE', 'ADDRESS_CHANGE_FEE') AS fee_item,
+                       l.amount,
                        %s > 0 AS carries_goods
                   FROM payment.payment_receipt_line l
                   JOIN payment.payment_receipt r ON r.id = l.receipt_id
@@ -219,7 +220,8 @@ public class CustomerLedgerQuery {
         java.sql.Timestamp moment = java.sql.Timestamp.from(at);
         return jdbc.queryForObject("""
                 SELECT (SELECT COALESCE(SUM(i.amount), 0) FROM payment.installment i
-                         WHERE i.contract_id = ? AND i.milestone NOT IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE'))
+                         WHERE i.contract_id = ?
+                           AND i.milestone NOT IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE', 'ADDRESS_CHANGE_FEE'))
                            AS contract_value,
                        (SELECT COALESCE(SUM(r.amount), 0) FROM payment.installment_reduction r
                           JOIN payment.order_settlement s ON s.id = r.settlement_id
@@ -230,7 +232,8 @@ public class CustomerLedgerQuery {
                        (SELECT COALESCE(SUM(l.amount), 0) FROM payment.payment_receipt_line l
                           JOIN payment.payment_receipt p ON p.id = l.receipt_id
                           JOIN payment.installment i ON i.id = l.installment_id
-                         WHERE i.contract_id = ? AND i.milestone NOT IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE')
+                         WHERE i.contract_id = ?
+                           AND i.milestone NOT IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE', 'ADDRESS_CHANGE_FEE')
                            AND p.status = 'RECORDED' AND p.recorded_at <= ?)
                      + (SELECT COALESCE(SUM(LEAST(fee.carried, fee.paid)), 0) FROM (
                             SELECT (SELECT COALESCE(SUM(s.carried_to_fee_amount), 0) FROM payment.order_settlement s
@@ -240,7 +243,8 @@ public class CustomerLedgerQuery {
                                      WHERE l.installment_id = f.id AND p.status = 'RECORDED'
                                        AND p.recorded_at <= ?) AS paid
                               FROM payment.installment f
-                             WHERE f.contract_id = ? AND f.milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE')) fee)
+                             WHERE f.contract_id = ?
+                               AND f.milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE', 'ADDRESS_CHANGE_FEE')) fee)
                            AS paid""",
                 (rs, n) -> new StandingAt(rs.getBigDecimal("contract_value"), rs.getBigDecimal("reduced"),
                         rs.getBigDecimal("paid")), contractId, contractId, moment, contractId, moment, contractId,
