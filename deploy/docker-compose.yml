@@ -195,6 +195,8 @@ services:
       BANK_FEED_ACCOUNT_NUMBER: ${BANK_FEED_ACCOUNT_NUMBER:-${COMPANY_BANK_ACCOUNT_NUMBER:-}}
       BANK_FEED_API_TOKEN: ${BANK_FEED_API_TOKEN:-}
       BANK_FEED_API_BASE_URL: ${BANK_FEED_API_BASE_URL:-https://userapi.sepay.vn/v2}
+      # Goong address suggestions (kltn-docs 18 BR-13; .env.example). Blank: off, address inputs are plain text fields.
+      GOONG_API_KEY: ${GOONG_API_KEY:-}
       TRACE_SAMPLING: ${TRACE_SAMPLING:-1.0}
       # B2B onboarding (SCRUM-429): the portal page an invitation links to. Without it Sales cannot create a customer
       # (503 PORTAL_INVITATION_UNAVAILABLE) and, with self-registration gone, nobody can. Required, never guessed.

@@ -884,6 +884,15 @@ stockflow:
     # off (503 PORTAL_INVITATION_UNAVAILABLE) rather than failing startup. Set it per deployment.
     portal-activation-url: ${PORTAL_ACTIVATION_URL:}
 
+  geo:
+    # Address suggestions while an address is typed (kltn-docs 18 BR-13): Goong's place API, called from this server so
+    # the key never reaches a browser. No key: the feature is off - the suggestion endpoints answer nothing and every
+    # address input is a plain text field; the application starts either way.
+    goong:
+      api-key: ${GOONG_API_KEY:}
+      base-url: ${GOONG_BASE_URL:https://rsapi.goong.io}
+      read-timeout: ${GOONG_READ_TIMEOUT:PT3S}
+
   identity:
     portal-invitation:
       # How long an invitation link works, and how soon Sales may replace an open one.
