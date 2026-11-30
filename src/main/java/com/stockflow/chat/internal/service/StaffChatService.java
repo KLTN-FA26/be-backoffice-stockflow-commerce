@@ -254,18 +254,16 @@ public class StaffChatService {
      * {@code CUSTOMER_UNASSIGNED_CLAIM_ONLY} (case 18) - see {@link ChatOwnership#claimed}. Taking one that is the
      * caller's already changes nothing.
      *
-     * <p>A conversation the caller may not read answers {@code CHAT_CONVERSATION_NOT_FOUND} when it is someone's
-     * already - the caller's own included: the agent left on an ended conversation of a customer they no longer act for
-     * does not read it, and "taking" it again must not hand them its detail - and when it is closed. Only a
-     * conversation waiting for someone keeps the 409 of case 18 (role screens §C-C C-4 keeps that rule), which is the
-     * one answer a queue's conversation can give.</p>
+     * <p>A conversation the caller may not read answers {@code CHAT_CONVERSATION_NOT_FOUND}, whatever its state: the
+     * agent left on an ended conversation of a customer they no longer act for does not read it, and "taking" it again
+     * must not hand them its detail; and a queued one of a customer another salesperson owns is not theirs to see at
+     * all - the 409 of case 18 naming the owner would say it exists and whose it is (lead decision on review question
+     * Q1). That 409 is left for a caller who reads the conversation and still may not take it.</p>
      */
     public ChatConversationView claim(CurrentUser user, UUID conversationId) {
         Actor staff = callers.staff(user);
         Conversation c = writer.lock(conversationId);
-        if (c.assignedAgentId() != null || c.status() == ConversationStatus.CLOSED) {
-            access.requireReadable(user, c);
-        }
+        access.requireReadable(user, c);
         UUID before = c.assignedAgentId();
         if (c.claim(staff, clock.instant())) {
             ownership.claimed(staff, c);

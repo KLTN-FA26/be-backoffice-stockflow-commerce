@@ -45,7 +45,7 @@ class DeliveryBatchRecordsAdapter implements DeliveryBatchRecords {
 
     /**
      * The three reads of many orders bind the order ids as one {@code uuid[]} parameter, never one parameter per id:
-     * the driver takes 32,767 at most (review N-4). They join the unnested array rather than ask
+     * the driver takes 65,535 at most (review N-4). They join the unnested array rather than ask
      * {@code = ANY(array)}, which would compare each row with every id - with tens of thousands of ids that ran past
      * the statement timeout - where a join is hashed: linear in rows and ids.
      */

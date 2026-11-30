@@ -73,6 +73,15 @@ public class StaffSocketSessions implements WebSocketHandlerDecoratorFactory, Di
     public static final CloseStatus ACCESS_CHANGED = new CloseStatus(4001, "access-changed");
     /** The close of a socket whose token expired: reconnect with a fresh one. */
     public static final CloseStatus TOKEN_EXPIRED = new CloseStatus(4002, "token-expired");
+    /** The close of a socket that asked for more subscriptions than {@link #MAX_SUBSCRIPTIONS}. */
+    public static final CloseStatus TOO_MANY_SUBSCRIPTIONS = CloseStatus.POLICY_VIOLATION
+            .withReason("too-many-subscriptions");
+    /**
+     * Subscriptions kept per socket at most (review R2-1). A real client follows a handful of destinations - its user
+     * queue, the inbox, the conversations open on screen - so this is far above any honest use, and it bounds what one
+     * socket can make the server keep: the SUBSCRIBE past it is refused and the socket closed.
+     */
+    public static final int MAX_SUBSCRIPTIONS = 200;
 
     /**
      * One live subscription: the socket, the client's subscription id, where to, and the principal of the socket that
@@ -90,7 +99,7 @@ public class StaffSocketSessions implements WebSocketHandlerDecoratorFactory, Di
     private final Map<UUID, Set<String>> sessionsOf = new HashMap<>();
     private final Map<String, ScheduledFuture<?>> expiries = new HashMap<>();
     /** Session id, then subscription id. */
-    private final Map<String, Map<String, Subscription>> subscriptionsOf = new HashMap<>();
+    private final Map<String, Map<String, Kept>> subscriptionsOf = new HashMap<>();
     private final ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
 
     public StaffSocketSessions(Clock clock) {
@@ -145,29 +154,113 @@ public class StaffSocketSessions implements WebSocketHandlerDecoratorFactory, Di
     }
 
     /**
-     * A SUBSCRIBE arrived and is about to be judged: kept from now on, until {@link #unsubscribed} (an UNSUBSCRIBE, or
-     * the SUBSCRIBE refused) or the socket closes. Called before the judgement, never after (see the class javadoc).
-     * Nothing is kept for a socket that is gone.
+     * A SUBSCRIBE arrived and is about to be judged: kept from now on, until the SUBSCRIBE is refused
+     * ({@link #refused}) or the socket closes. Called before the judgement, never after (see the class javadoc).
+     *
+     * <p>What is kept here must hold every subscription the broker holds, or a recheck misses one (review finding
+     * N-1). It is kept as a superset, which needs no agreement on order with the broker - the broker handles one
+     * socket's frames on a pool of threads and may apply them in another order than they were checked here:</p>
+     * <ul>
+     *   <li>an entry is added before the broker can have the subscription, and removed only when the broker cannot
+     *       have it - the SUBSCRIBE refused before it was passed on, or the socket gone with all of it;</li>
+     *   <li>an UNSUBSCRIBE removes an entry only once the broker has certainly applied the SUBSCRIBE it ends
+     *       ({@link #unsubscribing}, review R2-1). Before that it might reach the broker first, end nothing, and the
+     *       SUBSCRIBE land after it, live - so the entry stays, is judged at a recheck, and at worst closes a socket that
+     *       no longer needed it;</li>
+     *   <li>an id kept here is not taken again: the broker keeps the <i>first</i> subscription under an id
+     *       ({@code putIfAbsent}), and a second SUBSCRIBE reusing it - STOMP 1.2 wants ids unique per connection, and
+     *       stomp.js never reuses one - is refused, so an entry here is never replaced by another destination. An id
+     *       whose entry an UNSUBSCRIBE removed may be used again: the broker meets that UNSUBSCRIBE after the first
+     *       SUBSCRIBE, so whichever order it meets the second in, it ends up holding the second or nothing, and the
+     *       second is kept here;</li>
+     *   <li>at most {@link #MAX_SUBSCRIPTIONS} entries per socket: the SUBSCRIBE past it is refused and the socket
+     *       closed ({@link #TOO_MANY_SUBSCRIPTIONS}) - the registry stays bounded and nothing live is forgotten;</li>
+     *   <li>no id, no destination, no principal, a socket that is gone: refused.</li>
+     * </ul>
+     *
+     * @return whether it is kept and may be judged; false - refuse the SUBSCRIBE
      */
-    public void subscribing(String sessionId, String subscriptionId, String destination, Principal principal) {
+    public boolean subscribing(String sessionId, String subscriptionId, String destination, Principal principal) {
         if (sessionId == null || subscriptionId == null || destination == null || principal == null) {
+            return false;
+        }
+        synchronized (lock) {
+            if (!open.containsKey(sessionId)) {
+                return false;
+            }
+            Map<String, Kept> theirs = subscriptionsOf.computeIfAbsent(sessionId, any -> new LinkedHashMap<>());
+            if (theirs.containsKey(subscriptionId)) {
+                return false;
+            }
+            if (theirs.size() < MAX_SUBSCRIPTIONS) {
+                theirs.put(subscriptionId, new Kept(new Subscription(sessionId, subscriptionId, destination, principal)));
+                return true;
+            }
+        }
+        log.warn("Socket {} asked for more than {} subscriptions; closing it", sessionId, MAX_SUBSCRIPTIONS);
+        close(sessionId, TOO_MANY_SUBSCRIPTIONS);
+        return false;
+    }
+
+    /**
+     * One handler of the inbound channel is done with a SUBSCRIBE kept here; once all {@code handlers} are, the broker
+     * holds it (or refused it) for certain: the simple broker registers a subscription while it handles the frame, and
+     * a user destination is passed on to it on the same thread (the broker channel has no executor,
+     * {@link WebSocketConfig}). Called after each handler, in any order, on the inbound channel's threads.
+     *
+     * @param handlers how many handlers the inbound channel has; 0 when unknown, and the entry never counts as applied
+     */
+    public void subscribeHandled(String sessionId, String subscriptionId, int handlers) {
+        if (sessionId == null || subscriptionId == null || handlers < 1) {
             return;
         }
         synchronized (lock) {
-            if (open.containsKey(sessionId)) {
-                subscriptionsOf.computeIfAbsent(sessionId, any -> new LinkedHashMap<>()).put(subscriptionId,
-                        new Subscription(sessionId, subscriptionId, destination, principal));
+            Map<String, Kept> theirs = subscriptionsOf.get(sessionId);
+            Kept kept = theirs == null ? null : theirs.get(subscriptionId);
+            if (kept != null && ++kept.handled >= handlers) {
+                kept.applied = true;
             }
         }
     }
 
-    /** The subscription ended (UNSUBSCRIBE) or was refused. */
-    public void unsubscribed(String sessionId, String subscriptionId) {
+    /**
+     * An UNSUBSCRIBE arrived, before it is passed on (review R2-1). Its entry is removed when every handler has applied
+     * the SUBSCRIBE it ends already ({@link #subscribeHandled}): the UNSUBSCRIBE is handed to the handlers only after
+     * this returns, so each meets it after the SUBSCRIBE, and the broker ends the subscription. Otherwise the two might
+     * still cross in the broker - the UNSUBSCRIBE first, ending nothing, the SUBSCRIBE after it, live - and the entry
+     * stays, as {@link #subscribing} keeps it: judged at a recheck until the socket closes, and counted against
+     * {@link #MAX_SUBSCRIPTIONS}. A real client unsubscribes long after its SUBSCRIBE was applied.
+     *
+     * @return whether the entry was removed
+     */
+    public boolean unsubscribing(String sessionId, String subscriptionId) {
+        if (sessionId == null || subscriptionId == null) {
+            return false;
+        }
+        synchronized (lock) {
+            Map<String, Kept> theirs = subscriptionsOf.get(sessionId);
+            Kept kept = theirs == null ? null : theirs.get(subscriptionId);
+            if (kept == null || !kept.applied) {
+                return false;
+            }
+            theirs.remove(subscriptionId);
+            if (theirs.isEmpty()) {
+                subscriptionsOf.remove(sessionId);
+            }
+            return true;
+        }
+    }
+
+    /**
+     * The SUBSCRIBE kept by {@link #subscribing} was refused before it was passed on to the broker: the broker never
+     * holds it. Not for an UNSUBSCRIBE (see {@link #subscribing}).
+     */
+    public void refused(String sessionId, String subscriptionId) {
         if (sessionId == null || subscriptionId == null) {
             return;
         }
         synchronized (lock) {
-            Map<String, Subscription> theirs = subscriptionsOf.get(sessionId);
+            Map<String, Kept> theirs = subscriptionsOf.get(sessionId);
             if (theirs != null) {
                 theirs.remove(subscriptionId);
                 if (theirs.isEmpty()) {
@@ -179,12 +272,17 @@ public class StaffSocketSessions implements WebSocketHandlerDecoratorFactory, Di
 
     /** The live subscriptions whose destination {@code destinations} accepts, of every open socket. */
     public List<Subscription> subscriptions(Predicate<String> destinations) {
+        return subscriptionsWhere(subscription -> destinations.test(subscription.destination()));
+    }
+
+    /** The live subscriptions {@code wanted} accepts, of every open socket. */
+    public List<Subscription> subscriptionsWhere(Predicate<Subscription> wanted) {
         List<Subscription> found = new ArrayList<>();
         synchronized (lock) {
-            for (Map<String, Subscription> theirs : subscriptionsOf.values()) {
-                for (Subscription subscription : theirs.values()) {
-                    if (destinations.test(subscription.destination())) {
-                        found.add(subscription);
+            for (Map<String, Kept> theirs : subscriptionsOf.values()) {
+                for (Kept kept : theirs.values()) {
+                    if (wanted.test(kept.subscription)) {
+                        found.add(kept.subscription);
                     }
                 }
             }
@@ -274,6 +372,21 @@ public class StaffSocketSessions implements WebSocketHandlerDecoratorFactory, Di
             if (expiry != null) {
                 expiry.cancel(false);
             }
+        }
+    }
+
+    /**
+     * A kept subscription, and how many of the inbound channel's handlers are done with its SUBSCRIBE; guarded by
+     * {@link #lock}.
+     */
+    private static final class Kept {
+
+        private final Subscription subscription;
+        private int handled;
+        private boolean applied;
+
+        private Kept(Subscription subscription) {
+            this.subscription = subscription;
         }
     }
 

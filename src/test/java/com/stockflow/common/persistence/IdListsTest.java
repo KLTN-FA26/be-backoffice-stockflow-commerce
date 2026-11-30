@@ -24,7 +24,7 @@ class IdListsTest {
         assertThat(pieces).allSatisfy(piece -> assertThat(piece).hasSizeLessThanOrEqualTo(IdLists.CHUNK));
         assertThat(pieces.stream().flatMap(List::stream).toList()).isEqualTo(ids);
         assertThat(IdLists.chunks(List.of())).isEmpty();
-        assertThat(IdLists.CHUNK).as("far under the driver's 32,767 parameters").isLessThan(32_767);
+        assertThat(IdLists.CHUNK).as("far under the driver's 65,535 parameters").isLessThan(65_535);
         assertThatThrownBy(() -> IdLists.chunks(ids, 0)).isInstanceOf(IllegalArgumentException.class);
     }
 

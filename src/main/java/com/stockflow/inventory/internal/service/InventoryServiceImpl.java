@@ -774,9 +774,12 @@ class InventoryServiceImpl implements InventoryService {
         // lock order does not change.
         held.stream().map(SkuReservation::sku).distinct()
                 .forEach(sku -> pools.put(sku, pickableCandidates(sku, warehouse, null)));
-        Map<String, StockAllocator.Point> points = locations.standPoints(pools.values().stream()
-                .flatMap(List::stream).map(c -> c.location().code()).collect(Collectors.toSet()));
-        StockAllocator.Point here = null;
+        // The walk starts where the cartons go: the warehouse's dispatch area, when the map has one.
+        Optional<String> dispatch = locations.dispatchArea(warehouse);
+        Map<String, StockAllocator.Point> points = locations.standPoints(Stream.concat(dispatch.stream(),
+                pools.values().stream().flatMap(List::stream).map(c -> c.location().code()))
+                .collect(Collectors.toSet()));
+        StockAllocator.Point here = dispatch.map(points::get).orElse(null);
         int sequence = 0;
         // Cartons of one count are their own stock (ADR-0011): room is asked for per SKU and count.
         record Wanted(Sku sku, int unitsPerCarton) { }

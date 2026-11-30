@@ -28,9 +28,9 @@ public interface PickLists {
 
     /**
      * Where the task's OPEN lines are on the map, in walking order: nearest first from the bin of the last carton
-     * taken (before any, from a STAGING task's staging area), the line to walk drawn round shelves - putaway's route
-     * (issue #410). Advice only: lines may be picked in any order. Same readers as {@link #lines}; empty once nothing
-     * is left to pick.
+     * taken - before any, from where the cartons go: a STAGING task's staging area, else the warehouse's dispatch
+     * area - with the line to walk drawn round shelves, putaway's route (issue #410). Advice only: lines may be picked
+     * in any order. Same readers as {@link #lines}; empty once nothing is left to pick.
      *
      * @throws com.stockflow.common.error.BusinessException {@code NOT_FOUND}, {@code OUT_OF_DATA_SCOPE}
      */

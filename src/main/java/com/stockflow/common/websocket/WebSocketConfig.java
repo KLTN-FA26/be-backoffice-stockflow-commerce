@@ -40,6 +40,10 @@ import org.springframework.web.socket.config.annotation.WebSocketTransportRegist
  * sockets are not held up). It is also what lets a test prove that nothing was sent: a frame the subscriber may receive,
  * published after the action, arrives after anything the action published to that socket.</p>
  *
+ * <p>What a client sends is <i>not</i> kept in order the same way ({@code setPreserveReceiveOrder}): it hands each
+ * inbound frame to a task, and a SUBSCRIBE refused there would no longer come back as an ERROR frame. The registry of
+ * live subscriptions ({@link StaffSocketSessions}) is built to need no such order instead.</p>
+ *
  * <h2>Origins</h2>
  *
  * <p>The handshake accepts the same origins as REST ({@code stockflow.security.cors.allowed-origin-patterns},

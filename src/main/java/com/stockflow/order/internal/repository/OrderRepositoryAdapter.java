@@ -81,7 +81,7 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
      * so the line's EAGER set of reservation ids is filled by that statement and not by one more per line when the
      * orders' lines are read; then the orders with those lines, their fee lines (a second bag, so a second fetch), and
      * their shipments with their quantities. Each order is then mapped exactly as {@link #findById} maps it. Chunked,
-     * as JPQL binds one parameter per id and the driver takes 32,767 at most (review N-4).
+     * as JPQL binds one parameter per id and the driver takes 65,535 at most (review N-4).
      */
     @Override
     public List<Order> findAllForReading(Collection<UUID> ids) {

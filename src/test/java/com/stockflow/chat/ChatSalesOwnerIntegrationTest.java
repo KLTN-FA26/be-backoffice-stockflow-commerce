@@ -211,18 +211,19 @@ class ChatSalesOwnerIntegrationTest {
     }
 
     @Test
-    @DisplayName("Case 18: another salesperson's claim of an owned customer's conversation is refused, naming the owner; "
-            + "the owner and the cover in force may take it")
+    @DisplayName("Case 18 / Q1: another salesperson's claim of an owned customer's conversation is 404, as for one "
+            + "that does not exist - no owner named; the owner and the cover in force may take it")
     void claimOfAnOwnedCustomer() throws Exception {
         Portal alice = portal();
         own(alice, owner);
         UUID queued = queuedRow(alice);
         String ownerName = identity.displayNames(List.of(owner)).get(owner);
 
-        staff(Role.SALES_STAFF, otherSales, post(STAFF + "/" + queued + "/claim")).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CUSTOMER_UNASSIGNED_CLAIM_ONLY"))
-                .andExpect(jsonPath("$.details.salesOwnerName").value(ownerName))
-                .andExpect(jsonPath("$.details.salesOwnerId").value(owner.toString()));
+        // They may not read it (role screens §C-C): the 409 naming the owner would say it exists and whose it is.
+        staff(Role.SALES_STAFF, otherSales, post(STAFF + "/" + queued + "/claim")).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_CONVERSATION_NOT_FOUND"))
+                .andExpect(jsonPath("$.details.salesOwnerName").doesNotExist());
+        assertThat(ownerName).isNotBlank();
         assertThat(statusOf(queued)).as("the refused claim took nothing").isEqualTo("QUEUED");
         assertThat(salesOwner(alice)).isEqualTo(owner);
 
