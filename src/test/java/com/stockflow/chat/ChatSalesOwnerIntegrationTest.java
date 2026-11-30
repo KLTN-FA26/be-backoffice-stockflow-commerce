@@ -461,6 +461,11 @@ class ChatSalesOwnerIntegrationTest {
         CustomerSalesOwnerChanged toB = new CustomerSalesOwnerChanged(alice.customer(), owner, otherSales,
                 SalesOwnerChangeReason.WORKLOAD, null, false, manager, Instant.now());
         // Between that check and the locks, the change to C commits and the chat applies it (another thread).
+        // Stub only once nothing else can call the spy: the change to B is applied before its listener is done (the
+        // push after its commit asks ResponsibleSales who reads the conversation, on the listener's thread), and a
+        // call on another thread between doAnswer(..).when(ownership) and ownerOf(..) takes the stubbing for itself -
+        // that call got null, and the stubbing line failed inside Mockito.
+        Await.until("the owner changes' listeners are done", WAIT, () -> pendingPublicationsOf(alice) == 0);
         AtomicBoolean raced = new AtomicBoolean();
         doAnswer(call -> {
             Object read = call.callRealMethod();
@@ -559,6 +564,12 @@ class ChatSalesOwnerIntegrationTest {
     private long applied(Portal portal) {
         return jdbc.queryForObject("SELECT count(*) FROM chat.sales_owner_change_applied WHERE customer_id = ?",
                 Long.class, portal.customer());
+    }
+
+    /** The events naming the customer that some after-commit listener has not finished with yet. */
+    private long pendingPublicationsOf(Portal portal) {
+        return jdbc.queryForObject("SELECT count(*) FROM event_publication WHERE completion_date IS NULL"
+                + " AND serialized_event LIKE ?", Long.class, "%" + portal.customer() + "%");
     }
 
     private long version(Portal portal) {
