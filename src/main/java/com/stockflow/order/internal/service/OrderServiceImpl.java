@@ -753,6 +753,10 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
         log.info("Order {}: shipment {} handed over, order {}", order.orderNumber(), handover.shipmentId(),
                 order.status());
+        // Redelivery spec PR 2: the units the returned shipment left owed again are carried by this one - their wait
+        // for Sales ends here, so its batch reads them as done (DeliveryBatchService) and nothing waits on them.
+        redelivery.filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released)
+                .ifPresent(failure -> order.redeliveredUnitsOf(failure.shipmentId(), handover.handedOverAt()));
         OrderSummary summary = saved(order);
         // After the order's rows are written: the case names the new shipment (check_delivery_failure_case).
         redelivery.filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released).ifPresent(failure -> {

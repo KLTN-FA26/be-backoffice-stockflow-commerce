@@ -203,6 +203,13 @@ public class RedeliveryFeeSuggestionService {
         DeliveryFailureCase failure = load(orderId, caseId);
         Order order = orders.findById(new OrderId(orderId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order " + orderId));
+        if (failure.status() == DeliveryFailureCase.Status.OPEN && failure.awaitingReceipt()) {
+            // Priced on what came back: refused, not guessed, while the goods are on their way (PR 1's report-time
+            // case) - the decision it would inform waits for the receipt too.
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_GOODS_NOT_RECEIVED, ("Order %s: the goods of the "
+                    + "shipment are still on their way back; a redelivery fee is suggested once they are received")
+                    .formatted(order.orderNumber()));
+        }
         if (failure.status() != DeliveryFailureCase.Status.OPEN || !order.owesUnitsOf(failure.shipmentId())) {
             throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case of "
                     + "receipt %s does not wait for a decision; there is no redelivery fee to suggest")

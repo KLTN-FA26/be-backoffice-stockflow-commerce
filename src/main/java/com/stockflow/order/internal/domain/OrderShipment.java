@@ -79,6 +79,12 @@ public final class OrderShipment {
      * were never owed again on this path.
      */
     private Instant owedAgainEndedAt;
+    /**
+     * Redelivery spec PR 2: when its units owed again left on a redelivery - {@link #owedAgainEndedAt} ended by a trip
+     * rather than a termination. The goods were then delivered on this order after all, so it does not count as ended
+     * undelivered ({@link #endedUndelivered}): a fully redelivered order is DELIVERED, not partly fulfilled.
+     */
+    private Instant redeliveredAt;
 
     public OrderShipment(UUID id, Map<UUID, Integer> quantities, BigDecimal amount, Instant handedOverAt,
                          UUID handedOverBy, OrderShipmentStatus status, Instant outcomeAt, UUID outcomeBy,
@@ -130,6 +136,18 @@ public final class OrderShipment {
         this.pathFixedAt = pathFixed;
         this.owedAgainEndedAt = owedAgainEnded;
         return this;
+    }
+
+    /** Rehydration of {@link #redeliveredAt}. */
+    public OrderShipment restoreRedelivered(Instant redelivered) {
+        this.redeliveredAt = redelivered;
+        return this;
+    }
+
+    /** Redelivery spec PR 2: its units owed again left on a redelivery handed over at {@code at}. */
+    void redelivered(Instant at) {
+        endOwedAgain(at);
+        this.redeliveredAt = at;
     }
 
     /** Rehydration of the batch it carried (4B-8). */
@@ -376,7 +394,7 @@ public final class OrderShipment {
      * What makes an order whose other shipments arrived partly fulfilled rather than delivered.
      */
     public boolean endedUndelivered() {
-        return status == OrderShipmentStatus.RETURNED || unitsClosedAt != null;
+        return (status == OrderShipmentStatus.RETURNED || unitsClosedAt != null) && redeliveredAt == null;
     }
 
     /** Still to be decided: in transit, or failed and neither delivered again, brought back nor closed as lost. */
@@ -387,6 +405,8 @@ public final class OrderShipment {
 
     public Instant pathFixedAt() { return pathFixedAt; }
     public Instant owedAgainEndedAt() { return owedAgainEndedAt; }
+    /** When its units owed again left on a redelivery; null otherwise. */
+    public Instant redeliveredAt() { return redeliveredAt; }
     public UUID id() { return id; }
     public Map<UUID, Integer> quantities() { return quantities; }
     public BigDecimal amount() { return amount; }

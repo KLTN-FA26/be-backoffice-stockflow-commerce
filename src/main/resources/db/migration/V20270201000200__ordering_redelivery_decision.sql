@@ -46,7 +46,7 @@ ALTER TABLE ordering.delivery_failure_case ADD CONSTRAINT ck_delivery_failure_ca
     AND (redelivery_mode IS NULL) = (redelivery_fee_tax_rate IS NULL)
     AND (redelivery_mode IS NULL) = (redelivery_fee_tax IS NULL)
     AND (redelivery_mode IS NOT DISTINCT FROM 'WITH_NEXT_BATCH') = (travels_with_batch_id IS NOT NULL)
-    AND travels_with_batch_id IS DISTINCT FROM delivery_batch_id
+    AND (travels_with_batch_id IS NULL OR travels_with_batch_id IS DISTINCT FROM delivery_batch_id)
     AND (redelivery_mode IS NULL OR status IN ('REDELIVERY', 'REDELIVERED', 'CANCELLED'))
     AND (redelivery_fee_net IS NULL OR (redelivery_fee_net >= 0 AND redelivery_fee_net = TRUNC(redelivery_fee_net)))
     AND (redelivery_fee_tax IS NULL OR (redelivery_fee_tax >= 0 AND redelivery_fee_tax = TRUNC(redelivery_fee_tax)))
@@ -132,6 +132,16 @@ ALTER TABLE ordering.delivery_failure_case
         (fee_suggestion_id IS NOT NULL OR redelivery_fee_suggested IS NULL)
         AND (fee_suggestion_id IS NULL OR redelivery_mode IS NOT NULL)
         AND (redelivery_fee_suggested IS NULL OR redelivery_fee_suggested >= 0));
+
+-- 6. On the shipment that came back: its units owed again left on a redelivery (OrderShipment.redeliveredAt) - the
+--    goods were delivered on this order after all, so it is not "ended undelivered" (a redelivered order is DELIVERED,
+--    not partly fulfilled). Ends the wait PR 1 records (owed_again_ended_at), at the same moment.
+ALTER TABLE ordering.order_shipment ADD COLUMN redelivered_at TIMESTAMPTZ;
+ALTER TABLE ordering.order_shipment ADD CONSTRAINT ck_order_shipment_redelivered CHECK (
+    redelivered_at IS NULL OR (redelivered_at = owed_again_ended_at AND path_fixed_at IS NOT NULL));
+COMMENT ON COLUMN ordering.order_shipment.redelivered_at IS
+    'Redelivery spec PR 2: when the units this returned shipment left owed again were handed over on a redelivery - '
+    'owed_again_ended_at ended by a trip, not a termination. NULL otherwise.';
 
 -- 5 (comments) ------------------------------------------------------------------------------------------------------
 COMMENT ON COLUMN ordering.delivery_failure_case.failed_trip_fee IS

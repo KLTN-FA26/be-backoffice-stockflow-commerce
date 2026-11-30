@@ -95,7 +95,8 @@ final class OrderPersistenceMapper {
                         .restoreDeliveryBatch(row.getDeliveryBatchId())
                         .restoreUnitsClosed(row.getUnitsClosedAt())
                         .restoreClosedMoney(row.getClosedGoodsValue(), row.getShippingFeeWaived())
-                        .restoreDecisionFacts(row.getPathFixedAt(), row.getOwedAgainEndedAt()))
+                        .restoreDecisionFacts(row.getPathFixedAt(), row.getOwedAgainEndedAt())
+                        .restoreRedelivered(row.getRedeliveredAt()))
                 .toList());
         return order;
     }

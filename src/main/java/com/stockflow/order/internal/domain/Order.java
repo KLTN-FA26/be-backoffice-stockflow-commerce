@@ -2321,6 +2321,23 @@ public final class Order extends AggregateRoot {
                 && shipment.quantities().keySet().stream().anyMatch(line -> unshippedUnits(line) > 0);
     }
 
+    /**
+     * Redelivery spec PR 2: the units owed again by {@code returnedShipmentId} left on a new shipment - the redelivery
+     * was handed over - so their wait ends there (PR 1's {@code owed_again_ended_at}): the returned shipment counts as
+     * done for its batch from then, and nothing reads it as waiting for Sales. A row backfilled before PR 1, or one whose
+     * wait ended already, is left as it is.
+     *
+     * @return whether the wait ended now
+     */
+    public boolean redeliveredUnitsOf(UUID returnedShipmentId, Instant at) {
+        OrderShipment shipment = requireShipment(returnedShipmentId);
+        if (!shipment.awaitsDecision()) {
+            return false;
+        }
+        shipment.redelivered(at);
+        return true;
+    }
+
     /** Units neither closed nor in a shipment that is still with the carrier or the customer. */
     public int outstandingUnits() {
         return lines.stream().mapToInt(l -> l.quantity() - l.cancelledQuantity() - shippedUnits(l.id())).sum();

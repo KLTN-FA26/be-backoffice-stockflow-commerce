@@ -440,6 +440,13 @@ public class DeliveryFailureService {
         java.util.Objects.requireNonNull(command, "command");
         Order order = lock(orderId);
         DeliveryFailureCase failure = load(orderId, caseId);
+        if (failure.status() == DeliveryFailureCase.Status.OPEN && failure.awaitingReceipt()) {
+            // PR 1 opens the case at the carrier's report; delivering again waits for the goods to be seen and stocked
+            // (ck_delivery_failure_case_receipt allows no REDELIVERY without a receipt). Terminating does not wait.
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_GOODS_NOT_RECEIVED, ("Order %s: the goods of the "
+                    + "shipment are still on their way back; they are delivered again once received")
+                    .formatted(order.orderNumber()));
+        }
         if (failure.status() != DeliveryFailureCase.Status.OPEN || !order.owesUnitsOf(failure.shipmentId())) {
             throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case of "
                     + "receipt %s is %s%s: only a case waiting for Sales is delivered again").formatted(
@@ -959,10 +966,14 @@ public class DeliveryFailureService {
         FailedDeliveryReplyDays.ReplyDays days = replyDays.of(order.id().value());
         Instant due = awaiting && failure.goodsBackAt() != null ? days.dueAt(failure.goodsBackAt()) : null;
         // Redelivery spec PR 2: what the decision dialog offers, read only for a case that waits for it.
-        NextBatch next = !awaiting ? null : batches.nextUnreleasedAfter(order, failure.deliveryBatchId())
+        NextBatch next = !awaiting || failure.awaitingReceipt() ? null
+                : batches.nextUnreleasedAfter(order, failure.deliveryBatchId())
                 .map(b -> new NextBatch(b.id(), b.seq(), b.windowStart(), b.windowEnd())).orElse(null);
         List<String> options = new java.util.ArrayList<>();
-        if (awaiting) {
+        if (awaiting && failure.awaitingReceipt()) {
+            // The goods are on their way back: Sales may terminate now; delivering again waits for the receipt.
+            options.add(TERMINATE);
+        } else if (awaiting) {
             options.add(OWN_TRIP);
             if (next != null) {
                 options.add(WITH_NEXT_BATCH);
