@@ -5058,9 +5058,208 @@ class FtlDispatchIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_INVALID_TRANSITION"));
         refusedBySql("UPDATE ordering.delivery_failure_case SET decided_cause = 'REFUSED' WHERE id = ?", caseId);
+        sales(get(ORDERS + "/" + orderId + "/contract/liquidation")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.details.reason").value("STILL_PERFORMED"));
         recordRefund(orderId, new BigDecimal("5200000"));
         Await.until("the order follows its refund", ASYNC,
                 () -> orders.findById(orderId).orElseThrow().status() == OrderStatus.PARTIALLY_REFUNDED);
+        // The terminated contract is liquidated on paper once its money is settled: the fee kept, the rest refunded.
+        byte[] liquidation = sales(get(ORDERS + "/" + orderId + "/contract/liquidation")).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsByteArray();
+        assertThat(new String(liquidation, 0, 5, java.nio.charset.StandardCharsets.ISO_8859_1)).isEqualTo("%PDF-");
+    }
+
+    @Test
+    @DisplayName("redelivery spec R1 with three batches: batch 1 delivered and invoiced, batch 2 comes back refused and "
+            + "waits; the termination closes batch 2's units and batch 3, never handed over - batch 1 stays delivered "
+            + "and its invoice untouched")
+    void aMultiBatchTerminationKeepsDeliveredBatches() throws Exception {
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        String taxCode = "03" + (10_000_000 + java.util.concurrent.ThreadLocalRandom.current().nextInt(89_999_999));
+        confirmedOrders().legalProfile(customer);
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE customer.customer SET tax_code = ? WHERE id = ?", taxCode, customer);
+            jdbc.update("UPDATE customer.customer_legal_profile SET invoice_email = ? WHERE customer_id = ?",
+                    "ke.toan@" + customer + ".example.com", customer);
+        });
+        CustomerSkuRows.Issued cup = cupOf(customer);
+        CustomerSkuRows.stock(jdbc, tx, cup.sku(), 2 * 6);
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.products SET tax_class = 'STANDARD' WHERE id = ?",
+                cup.productId()));
+        UUID orderId = confirmedOrders().pay(confirmedOrders().signedInBatches(customer, 3,
+                ConfirmedOrders.Line.cartons(cup, 6, 6_000_000).withTax(BigDecimal.TEN))).orderId();
+        List<UUID> batchIds = jdbc.queryForList("""
+                SELECT b.id FROM ordering.delivery_batch b JOIN ordering.sales_contract c ON c.id = b.contract_id
+                 WHERE c.order_id = ? ORDER BY b.seq""", UUID.class, orderId);
+        UUID first = handedOver(confirmedOrders().release(orderId, HCM, coordinator), ghn)[0];
+        oc(body(post(BASE + "/shipments/" + first + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
+                .andExpect(status().isOk());
+        UUID invoice = awaitDraft(orderId, "batch 1's invoice", "shipment_id = ?", first);
+
+        OrderSummary second = WithCurrentUser.call(confirmedOrders().sales(), DataScope.ALL,
+                () -> context.getBean(OrderReleases.class).release(orderId, HCM, coordinator));
+        LocalDate today = LocalDate.now(ConfirmedOrders.VIETNAM);
+        UUID consent = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
+        WithCurrentUser.call(confirmedOrders().sales(), DataScope.ALL, () -> context.getBean(
+                DeliveryBatchService.class).changeWindow(confirmedOrders().sales(), orderId, batchIds.get(1),
+                new DeliveryBatchService.WindowChange(today, today.plusDays(2), WindowChangeReason.CUSTOMER_REQUEST,
+                        "The customer takes it now", null, consent)));
+        UUID[] next = handedOver(second, ghtk);
+        failedAndCameBack(next[0], "REFUSED");
+        UUID caseId = receivedBack(next[0], null);
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
+        assertThat(releaseRefused(orderId)).as("batch 3 waits for the decision").isNotNull();
+
+        sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"), cancelBecause("REFUSED", null)))
+                .andExpect(status().isOk());
+
+        assertThat(jdbc.queryForObject("SELECT SUM(cancelled_quantity) FROM ordering.order_line WHERE order_id = ?",
+                Integer.class, orderId)).as("batch 2 back and batch 3 never shipped: 8 of 12").isEqualTo(8);
+        assertThat(shipmentStatus(first)).isEqualTo("DELIVERED");
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM invoicing.einvoice WHERE original_einvoice_id = ?",
+                Long.class, invoice)).as("batch 1's invoice is neither reduced nor replaced").isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM invoicing.einvoice WHERE shipment_id = ?", Long.class,
+                next[0])).as("the shipment that came back was never invoiced").isZero();
+        assertThat(settlement(orderId)).containsEntry("kind", "REMAINDER_CLOSED");
+    }
+
+    @Test
+    @DisplayName("redelivery spec A3 end to end: an order held for the customer has that hold superseded by the receipt "
+            + "of a refused shipment - the CUSTOMER row resolved 'Superseded', a DELIVERY_FAILED row open - and the "
+            + "termination resolves the DELIVERY_FAILED row; the other shipment, labelled, stays on the order")
+    void anOtherHoldIsSupersededByTheReceipt() throws Exception {
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        OrderSummary order = ftlOrder(2, customer);
+        UUID orderId = order.orderId();
+        UUID[] both = packedInTwo(order, false);
+        String loadId = loadOf(confirmed(List.of(both[0]), truck5t), 1);
+        loadAll(loadId, ghn);
+        handOver(loadId).andExpect(status().isOk());
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        sales(body(post(ORDERS + "/" + orderId + "/hold"), "{\"reasonCode\":\"CUSTOMER\","
+                + "\"note\":\"Khách hẹn lại lịch nhận\"}")).andExpect(status().isOk());
+        failedAndCameBack(both[0], "REFUSED");
+
+        UUID caseId = receivedBack(both[0], null);
+        OrderSummary held = orders.findById(orderId).orElseThrow();
+        assertThat(held.status()).isEqualTo(OrderStatus.ON_HOLD);
+        assertThat(held.lifecycle().holdReason()).isEqualTo(HoldReason.DELIVERY_FAILED);
+        assertThat(openHolds(orderId)).containsExactly("DELIVERY_FAILED");
+        assertThat(jdbc.queryForObject("SELECT resolution_note FROM ordering.order_hold WHERE order_id = ? "
+                + "AND reason = 'CUSTOMER'", String.class, orderId)).startsWith("Superseded");
+
+        sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"), cancelBecause("REFUSED", null)))
+                .andExpect(status().isOk());
+        assertThat(openHolds(orderId)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.order_hold WHERE order_id = ? "
+                + "AND reason = 'DELIVERY_FAILED' AND resolved_at IS NOT NULL", Long.class, orderId)).isEqualTo(1L);
+        assertThat(orders.findById(orderId).orElseThrow().status()).as("the labelled shipment still to leave")
+                .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+    }
+
+    @Test
+    @DisplayName("redelivery spec R1: goods of a waiting return, released from quarantine, are held for its case first "
+            + "- another order of the SKU gets none - and freed by the termination")
+    void goodsOfAWaitingCaseAreHeldForIt() throws Exception {
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        CustomerSkuRows.Issued cup = cupOf(customer);
+        Sku sku = new Sku(cup.sku());
+        var inventory = context.getBean(com.stockflow.inventory.api.InventoryService.class);
+        OrderSummary order = ftlOrder(2, customer);
+        UUID shipment = handedOver(order, ghn)[0];
+        failedAndCameBack(shipment, "CUSTOMER_ABSENT");
+        UUID caseId = receivedBack(shipment, null);
+
+        releasedFromQuarantine(shipment);
+        Await.until("the goods held for the case", ASYNC, () -> heldForCase(caseId) == 4);
+        assertThat(inventory.availableToPromise(sku, "HCM")).as("promised to the waiting case").isZero();
+        UUID other = confirmedOrders().pay(confirmedOrders().signed(customer, ConfirmedOrders.paidOnSigning(),
+                ConfirmedOrders.Line.cartons(cup, 2, 6_000_000))).orderId();
+        assertThat(confirmedOrders().ship(other, HCM).fullyHeld()).as("nothing left for another order").isFalse();
+
+        sales(body(post(failures(order.orderId()) + "/" + caseId + "/cancellation"), cancelBecause("REFUSED", null)))
+                .andExpect(status().isOk());
+        assertThat(heldForCase(caseId)).as("freed with the rest").isZero();
+        assertThat(heldForOrder(order.orderId())).isZero();
+    }
+
+    @Test
+    @DisplayName("Q-18 on a waiting return: a carton that comes back opened is recorded NOT_STOCKED and the case still "
+            + "opens OPEN for the shipment's units")
+    void anOpenedCartonStillOpensTheCase() throws Exception {
+        UUID approver = staff("WAREHOUSE_MANAGER", HCM);
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        OrderSummary order = ftlOrder(2, customer);
+        UUID shipment = handedOver(order, ghn)[0];
+        failedAndCameBack(shipment, "WRONG_ADDRESS");
+        var receipts = context.getBean(com.stockflow.procurement.internal.service.ReturnReceiptService.class);
+        var clerk = new com.stockflow.common.security.CurrentUser(picker, "clerk",
+                java.util.Set.of(com.stockflow.common.security.Role.WAREHOUSE_STAFF), java.util.Set.of(),
+                DataScope.WAREHOUSE, java.util.Set.of("HCM"), java.util.Set.of(HCM));
+        List<String> lpns = lpnsOf(shipment);
+        WithCurrentUser.call(clerk, DataScope.WAREHOUSE, () -> {
+            var draft = receipts.create(new com.stockflow.procurement.internal.service.ReturnReceiptService.Create(
+                    shipment, null, "HCM-QC01", "back from the carrier"), picker);
+            receipts.scan(draft.id(), lpns.get(0), "hộp bị mở", 1, picker);
+            receipts.scan(draft.id(), lpns.get(1), null, picker);
+            // Counted in part: someone other than the counter confirms it, with the manager's approval.
+            return receipts.confirm(draft.id(), approver, true);
+        });
+        Await.until("the case opened by the receipt", ASYNC, () -> jdbc.queryForObject(
+                "SELECT count(*) FROM ordering.delivery_failure_case WHERE shipment_id = ?", Long.class, shipment) == 1);
+
+        JsonNode failure = data(sales(get(failures(order.orderId()))).andExpect(status().isOk())).get(0);
+        assertThat(failure.path("status").asText()).isEqualTo("OPEN");
+        assertThat(failure.path("awaitingDecision").asBoolean()).isTrue();
+        assertThat(failure.path("lines").get(0).path("units").asInt()).as("the shipment's units, not the count")
+                .isEqualTo(4);
+        assertThat(failure.path("cartons").findValuesAsText("condition")).anyMatch(c -> c.startsWith("NOT_STOCKED"));
+        assertThat(failure.path("cartons").findValuesAsText("quantity")).contains("1");
+        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
+    }
+
+    @Test
+    @DisplayName("redelivery spec r2: a WEBHOOK_LOAD carrier's report brings a shipment back as OTHER - its receipt "
+            + "waits for Sales; Sales phone the customer and terminate with cause REFUSED, recorded beside the "
+            + "carrier's OTHER")
+    void aLoadCarriersReturnWaitsForSales() throws Exception {
+        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
+        String secret = "load-webhook-secret-r2-0123456789";
+        String code = "WR" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        UUID carrier = UUID.fromString(data(as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/carriers"),
+                "{\"code\":\"" + code + "\",\"name\":\"Xe tải webhook\",\"connection\":{\"connectionType\":"
+                        + "\"WEBHOOK_LOAD\",\"webhookSecret\":\"" + secret + "\"}}")).andExpect(status().isCreated()))
+                .path("carrierId").asText());
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        OrderSummary order = ftlOrder(2, customer);
+        UUID orderId = order.orderId();
+        UUID shipment = packed(order, false)[0];
+        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
+        String loadCode = load(loadId).path("code").asText();
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier
+                + "\",\"vehiclePlate\":\"51C-WR.12\",\"waybillNo\":\"WR-" + loadId + "\"}")).andExpect(status().isOk());
+        loadAndSign(loadId, "51C-WR.12");
+        String shipmentCode = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,
+                shipment);
+        String back = "{\"loadCode\":\"" + loadCode + "\",\"type\":\"RETURNED\",\"reportedAt\":\"" + Instant.now()
+                + "\",\"shipmentCode\":\"" + shipmentCode + "\"}";
+        hook(code, back, "X-Signature", com.stockflow.fulfillment.internal.service.CarrierWebhookTestSigner
+                .sign(secret, back)).andExpect(jsonPath("$.data.result").value("APPLIED"));
+        assertThat(shipmentStatus(shipment)).isEqualTo("RETURNED");
+
+        UUID caseId = receivedBack(shipment, null);
+        assertThat(caseRow(caseId)).containsEntry("status", "OPEN").containsEntry("failure_reason", "OTHER");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.order_settlement WHERE order_id = ?", Long.class,
+                orderId)).isZero();
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
+
+        sales(body(post(failures(orderId) + "/" + caseId + "/cancellation"), cancelBecause("REFUSED", null)))
+                .andExpect(status().isOk());
+        assertThat(jdbc.queryForMap("SELECT failure_reason, decided_cause FROM ordering.delivery_failure_case "
+                + "WHERE id = ?", caseId)).containsEntry("failure_reason", "OTHER")
+                .containsEntry("decided_cause", "REFUSED");
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.RETURNED);
     }
 
     @Test

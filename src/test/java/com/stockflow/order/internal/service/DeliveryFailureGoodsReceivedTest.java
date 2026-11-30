@@ -462,6 +462,26 @@ class DeliveryFailureGoodsReceivedTest {
     }
 
     @Test
+    @DisplayName("D58: a case of a row backfilled before RTM-RETURNED, decided now for a cause not the customer's, "
+            + "waives nothing - its termination keeps the money rules it had")
+    void aLegacyOwedCaseKeepsItsOldMoney() {
+        Order order = partlyReturned(DeliveryFailureReason.REFUSED);
+        order.restoreShipments(order.shipments().stream().map(s -> s.id().equals(S2)
+                ? copy(s).restoreUnitsClosed(day(2)) : s).toList());
+        DeliveryFailureCase failure = receivedWhileWaiting(order);
+        assertThat(failure.openedAt()).as("its own receipt, after the backfill's date").isEqualTo(day(4));
+        assertThat(DeliveryFailureService.owedAgainAtItsReceipt(order, failure)).isFalse();
+
+        service.cancelUndelivered(order.id().value(), failure.id(), new DeliveryFailureService.Cancel(
+                "Hãng giao sai, không do khách", null, DeliveryFailureReason.OTHER), STAFF);
+
+        verify(orderService).closeRemainder(eq(order.id().value()),
+                eq(com.stockflow.order.api.CancellationReasonCode.DELIVERY_FAILED), any(), any(), eq(STAFF));
+        verify(orderService, never()).closeRemainderOfReturn(any(), any(), any(), any(), any());
+        verify(orderService, never()).closeUndelivered(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("the A1 switch: the customer's three waive nothing, every other cause waives, no cause waives nothing")
     void theA1Switch() {
         for (DeliveryFailureReason cause : DeliveryFailureReason.values()) {
