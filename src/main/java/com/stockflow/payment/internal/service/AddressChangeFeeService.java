@@ -12,7 +12,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.ResourceBundle;
 import java.util.UUID;
 
 /**
@@ -36,8 +38,14 @@ public class AddressChangeFeeService implements AddressChangeFees {
 
     private static final Logger log = LoggerFactory.getLogger(AddressChangeFeeService.class);
 
-    /** What the installment lists show beside its milestone, as a settlement names the fee item it opens. */
-    static final String NAME = "Address change fee";
+    /**
+     * What the installment lists show beside its milestone, as a settlement names the fee item it opens - stored in the
+     * business's language, as Sales name the plan's rows: every reader (the order's payment card, the customer's
+     * schedule, the receipts, the chat's transfer card) prints the name as it is, and an English one showed through on
+     * the back office (run-through of wave 2, O2). Read from the Vietnamese bundle, so no Vietnamese is written in code.
+     */
+    static final String NAME = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"))
+            .getString("payment.fee-item-name.ADDRESS_CHANGE_FEE");
 
     private final InstallmentBook installments;
 

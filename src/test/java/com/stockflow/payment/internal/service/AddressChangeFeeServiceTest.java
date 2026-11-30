@@ -72,7 +72,10 @@ class AddressChangeFeeServiceTest {
         assertThat(fee.deliveryBatchId()).isNull();
         assertThat(fee.amount()).isEqualByComparingTo("1100006");
         assertThat(fee.seq()).isEqualTo(Installment.FIRST_FEE_SEQ);
-        assertThat(fee.name()).isEqualTo("Address change fee");
+        assertThat(fee.name()).as("O2: named in the business's language, from the Vietnamese bundle")
+                .isEqualTo(java.util.ResourceBundle.getBundle("i18n.messages", java.util.Locale.forLanguageTag("vi"))
+                        .getString("payment.fee-item-name.ADDRESS_CHANGE_FEE"))
+                .isNotEqualTo("Address change fee");
         assertThat(fee.status()).isEqualTo(InstallmentStatus.DUE);
         assertThat(fee.dueDays()).isZero();
         assertThat(fee.reachedAt()).isEqualTo(AT);
