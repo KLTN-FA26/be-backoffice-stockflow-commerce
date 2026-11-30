@@ -94,12 +94,6 @@ public final class Order extends AggregateRoot {
     private BigDecimal cancellationFeeAmount;
     private String cancellationFeeDetail;
     /**
-     * Who bears the cancellation's fee (D46, D50; HOP-DONG-API-2 §C7): the customer - a percentage, or an agreed amount
-     * paid from what was collected - or the company, whose cost the agreed amount then is. Null for no fee, and on an
-     * order cancelled before it was recorded ({@code ck_order_cancellation_fee_bearer}).
-     */
-    private com.stockflow.order.api.FeeBearer cancellationFeeBearer;
-    /**
      * When printing started for the order (audit of #109, decision 2026-10-17; 17 BR-11). Before it a cancellation is
      * refunded in full; from it Sales may keep an agreed fee. Printing is done by a producer outside the system
      * (kltn-docs 07/11): it is set once, when the first production order of the order enters In Production, whatever
@@ -1152,9 +1146,6 @@ public final class Order extends AggregateRoot {
         this.cancellationFeeAmount = agreed;
         this.cancellationFeeReason = agreedFee == null ? null : agreedFee.reason();
         this.cancellationFeeDetail = agreedFee == null ? null : agreedFee.detail();
-        // HOP-DONG-API-2 §C7: a percentage is always the customer's; an agreed amount says who bears it.
-        this.cancellationFeeBearer = agreedFee != null ? agreedFee.bearer()
-                : keepsSomething ? com.stockflow.order.api.FeeBearer.CUSTOMER : null;
         // The free-text column the timeline shows: the code, and the note when there is one.
         String reasonText = trimmed == null ? code.name() : code.name() + ": " + trimmed;
         transitionTo(OrderStatus.CANCELLED, by, reasonText, now);
@@ -1917,9 +1908,8 @@ public final class Order extends AggregateRoot {
             }
         }
         String reason = withNote("REMAINDER_CLOSED_" + code.name(), trimmed);
-        if (fee.signum() > 0 && !agreedFee.borneByCompany()) {
-            // The fee and why, in the order's history (the event carries amounts only); the column holds 500. A fee the
-            // company bears is its cost, not the customer's, who reads the history too: it is the closure's record.
+        if (fee.signum() > 0) {
+            // The fee and why, in the order's history (the event carries amounts only); the column holds 500.
             reason = reason + " (fee " + fee.stripTrailingZeros().toPlainString() + ": " + agreedFee.reason() + ")";
             reason = reason.length() > 500 ? reason.substring(0, 500) : reason;
         }
@@ -1933,8 +1923,7 @@ public final class Order extends AggregateRoot {
         // event carries no money of the order's own since 4B-10 (paid, refundable, retained and owed are 0).
         registerEvent(new OrderEvent.RemainderClosed(new com.stockflow.contracts.OrderRemainderClosed(id.value(),
                 orderNumber.value(), customerId, code.name(), closedLines, closed.amount(), billable(), BigDecimal.ZERO,
-                BigDecimal.ZERO, total().currency().getCurrencyCode(), by, at, lastClosureId,
-                agreedFee != null && agreedFee.borneByCompany() ? BigDecimal.ZERO : fee, BigDecimal.ZERO,
+                BigDecimal.ZERO, total().currency().getCurrencyCode(), by, at, lastClosureId, fee, BigDecimal.ZERO,
                 BigDecimal.ZERO)));
         return closed.amount();
     }
@@ -2603,8 +2592,6 @@ public final class Order extends AggregateRoot {
     public BigDecimal cancellationRetainedAmount() { return cancellationRetainedAmount; }
     public String cancellationFeeReason() { return cancellationFeeReason; }
     public BigDecimal cancellationFeeAmount() { return cancellationFeeAmount; }
-    /** Who bears the cancellation's fee; null for none (and before it was recorded). */
-    public com.stockflow.order.api.FeeBearer cancellationFeeBearer() { return cancellationFeeBearer; }
     public String cancellationFeeDetail() { return cancellationFeeDetail; }
 
     /** Rehydration of the printing and fulfilment facts the cancellation rules read. */
@@ -2826,11 +2813,6 @@ public final class Order extends AggregateRoot {
         this.cancellationFeeAmount = amount;
         this.cancellationFeeReason = reason;
         this.cancellationFeeDetail = detail;
-    }
-
-    /** Rehydration of who bears the cancellation's fee. */
-    public void restoreCancellationFeeBearer(com.stockflow.order.api.FeeBearer bearer) {
-        this.cancellationFeeBearer = bearer;
     }
     public UUID warehouseId() { return warehouseId; }
     public Instant releasedAt() { return releasedAt; }

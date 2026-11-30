@@ -598,11 +598,6 @@ public enum ErrorCode {
     ORDER_NOT_CANCELLABLE("This order can no longer be cancelled; raise a return instead", 409),
     /** Audit of #109 (decision 2026-10-17): before printing a cancellation is refunded in full - nothing is kept. */
     CANCELLATION_FEE_BEFORE_PRINTING("Printing has not started: the order is refunded in full, no fee is kept", 409),
-    /**
-     * HOP-DONG-API-2 FB: a fee entered on a cancellation or a closure says who bears it - the customer pays it, the
-     * company absorbs it - and there is no default, so the choice is always someone's.
-     */
-    CANCELLATION_FEE_BEARER_REQUIRED("Choose who bears the fee: the customer or the company", 400),
     /** Work for an order that has been cancelled (printing started, a package completed) is refused. */
     ORDER_CANCELLED("This order is cancelled", 409),
     /** Decision 2026-10-17: once printing started, only staff cancel an order (fee, blanks, printed goods). */

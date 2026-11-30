@@ -33,10 +33,6 @@ import java.util.Optional;
  * between the cancellation and its settlement. Settled after commit instead, a receipt recorded in that gap would have
  * been taken on an installment the cancellation had already ruled out, and the refund worked out without it.</p>
  *
- * <p>Who bears a fee (HOP-DONG-API-2 §C7, D46, D50): the customer, as before - or the company, in which case the money
- * is settled exactly as with no fee (no fee item, everything collected above the goods refundable) and the agreed
- * amount, with its reason and detail, is kept on the settlement as the company's cost.</p>
- *
  * <p>Idempotent per cancellation (the order), per closure (its id), per return (its id) and per shipment brought back
  * (its closure, and the shipment): a replay returns the settlement already made.</p>
  */
@@ -64,11 +60,8 @@ public class OrderSettlementService {
         if (ofOrder.isEmpty()) {
             return Optional.empty();
         }
-        OrderSettlement.Fee fee = "COMPANY".equals(command.feeBearer())
-                ? OrderSettlement.Fee.borneByCompany(command.companyFeeAmount(), command.feeReason(),
-                        command.feeDetail())
-                : new OrderSettlement.Fee(command.feePercent(), command.feeAmount(), command.feeReason(),
-                        command.feeDetail());
+        OrderSettlement.Fee fee = new OrderSettlement.Fee(command.feePercent(), command.feeAmount(),
+                command.feeReason(), command.feeDetail());
         OrderSettlement.Outcome outcome = OrderSettlement.cancel(ofOrder, fee, command.cancelledBy(),
                 command.cancelledAt(), day(command.cancelledAt()));
         OrderSettlement settlement = save(outcome);
@@ -94,10 +87,7 @@ public class OrderSettlementService {
         if (ofOrder.isEmpty()) {
             return Optional.empty();
         }
-        OrderSettlement.Fee fee = "COMPANY".equals(command.feeBearer())
-                ? OrderSettlement.Fee.borneByCompany(command.companyFeeAmount(), command.feeReason(),
-                        command.feeDetail())
-                : command.feeAmount() == null ? OrderSettlement.Fee.none()
+        OrderSettlement.Fee fee = command.feeAmount() == null ? OrderSettlement.Fee.none()
                 : new OrderSettlement.Fee(null, command.feeAmount(), command.feeReason(), command.feeDetail());
         // Read under the installments' lock, as for a shipment brought back: the earlier waivers cannot move under it.
         java.math.BigDecimal waived = OrderSettlement.shippingFeeShare(command.shippingFee().fee(),

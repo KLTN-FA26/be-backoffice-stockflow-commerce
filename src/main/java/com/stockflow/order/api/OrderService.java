@@ -298,14 +298,6 @@ public interface OrderService {
     java.util.List<RemainderClosure> remainderClosures(UUID orderId);
 
     /**
-     * Who bore the fees of each of {@code orderIds} (HOP-DONG-API-2 §C7, D50), in one read for a page: the
-     * cancellation's bearer and what the company bore - its cancellation fee and its closures'. Every id asked is a key;
-     * {@link FeeBearer.OfOrder#NONE} for an order with no such fee, or none at all. For the back office only: a
-     * company-borne fee is the company's cost, never shown to the customer.
-     */
-    java.util.Map<UUID, FeeBearer.OfOrder> feeBearers(java.util.Collection<UUID> orderIds);
-
-    /**
      * 4B-8 (kltn-docs 09 BR-18, 15 BR-08, 17 BR-29): the orders among {@code orderIds} whose goods may not leave at
      * {@code at} - an installment still owed before delivery, a delivery window not open yet, a hold - each with why
      * and what it owes. Empty: the vehicle may go. Fulfillment asks before handing a vehicle over, and refuses it whole.

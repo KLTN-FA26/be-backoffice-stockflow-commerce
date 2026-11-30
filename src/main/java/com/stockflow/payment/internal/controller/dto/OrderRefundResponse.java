@@ -59,25 +59,6 @@ public record OrderRefundResponse(UUID orderId, @Schema(example = "SO-20261108-0
                                      + "share of the plate and shipping fees - moved onto the closure's fee item "
                                      + "(feeItemId), due from the closure's day (audit r3 LM-3). Part of reduced; owed "
                                      + "on the fee item beside feeOwed. 0 otherwise")
-                             BigDecimal carriedToFee,
-                             @Schema(description = "Who bears the fee (D46, D50): CUSTOMER or COMPANY; null for no "
-                                     + "fee, for a fee settled before the bearer was recorded (the customer's), and "
-                                     + "always for the customer", allowableValues = {"CUSTOMER", "COMPANY"})
-                             String feeBearer,
-                             @Schema(description = "The agreed amount the company bears - its cost, no part of fee: "
-                                     + "the customer was settled as with no fee. 0 for none, and always 0 for the "
-                                     + "customer")
-                             BigDecimal companyBorneFee) {
-
-        /** Without the fee bearer: a reader that does not show it. */
-        public Settlement(UUID settlementId, String kind, BigDecimal collected, BigDecimal closed, BigDecimal reduced,
-                          BigDecimal surplus, BigDecimal fee, BigDecimal feePercent, String feeReason,
-                          String feeDetail, BigDecimal feeCovered, BigDecimal refundable, BigDecimal feeOwed,
-                          UUID feeItemId, Instant settledAt, UUID shipmentId, BigDecimal shippingFeeWaived,
-                          BigDecimal carriedToFee) {
-            this(settlementId, kind, collected, closed, reduced, surplus, fee, feePercent, feeReason, feeDetail,
-                    feeCovered, refundable, feeOwed, feeItemId, settledAt, shipmentId, shippingFeeWaived, carriedToFee,
-                    null, BigDecimal.ZERO);
-        }
+                             BigDecimal carriedToFee) {
     }
 }

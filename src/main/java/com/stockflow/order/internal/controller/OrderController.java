@@ -136,11 +136,10 @@ class OrderController {
                 .filter(order -> ownCustomerId != null || warehouseVisibility.visible(orderId, user))
                 .map(order -> ownCustomerId == null
                         // Staff read the customer's name on the order; a customer reads their own order as before.
-                        ? withFeeBearers(withWarehouse(withSettlement(OrderWebMapper.toResponse(order, true,
-                                OrderWebMapper.labelOf(customerService.labels(java.util.List.of(order.customerId())),
-                                        order.customerId()), extras(order)))))
-                        // HOP-DONG-API-2 §C7: a fee the company bore is its cost - the customer reads no trace of it.
-                        : withoutCompanyBorneFee(OrderWebMapper.toResponse(order, false, null, extras(order))))
+                        ? withWarehouse(withSettlement(OrderWebMapper.toResponse(order, true, OrderWebMapper.labelOf(
+                                customerService.labels(java.util.List.of(order.customerId())), order.customerId()),
+                                extras(order))))
+                        : OrderWebMapper.toResponse(order, false, null, extras(order)))
                 .map(ApiResponse::ok)
                 .orElseThrow(() -> new BusinessException(
                         ErrorCode.NOT_FOUND, "No order with id " + orderId));
@@ -213,20 +212,17 @@ class OrderController {
                                                   @Valid @RequestBody AdminCancelOrderRequest request,
                                                   @AuthenticatedUser CurrentUser user) {
         CancelOrderCommand command;
-        // HOP-DONG-API-2 §C7: who bears the fee is required with a fee, and travels inside it.
-        com.stockflow.order.api.CancellationFee fee = OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(),
-                request.retainedPercent());
         if (request.reasonCode() != null) {
             command = new CancelOrderCommand(request.reasonCode(), request.note(), request.retainedPercent(),
-                    user.userId(), fee);
+                    user.userId(), OrderWebMapper.toFee(request.agreedFee()));
         } else if (request.reason() != null && !request.reason().isBlank()) {
             CancelOrderCommand legacy = CancelOrderCommand.fromText(request.reason(), user.userId());
             command = new CancelOrderCommand(legacy.reasonCode(), legacy.note(), request.retainedPercent(),
-                    user.userId(), fee);
+                    user.userId(), OrderWebMapper.toFee(request.agreedFee()));
         } else {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "reasonCode is required");
         }
-        return ApiResponse.ok(withFeeBearers(OrderWebMapper.toResponse(operations.cancel(orderId, command))));
+        return ApiResponse.ok(OrderWebMapper.toResponse(operations.cancel(orderId, command)));
     }
 
     /**
@@ -246,10 +242,8 @@ class OrderController {
                                                      @Valid @RequestBody CloseRemainderRequest request,
                                                      @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        // HOP-DONG-API-2 §C7: who bears the agreed fee is required with it, and travels inside it.
-        return ApiResponse.ok(withFeeBearers(OrderWebMapper.toResponse(operations.closeRemainder(orderId,
-                request.reasonCode(), request.note(),
-                OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(), null), user.userId()))));
+        return ApiResponse.ok(OrderWebMapper.toResponse(operations.closeRemainder(orderId, request.reasonCode(),
+                request.note(), OrderWebMapper.toFee(request.agreedFee()), user.userId())));
     }
 
     /**
@@ -276,18 +270,14 @@ class OrderController {
             @RequestParam(required = false) UUID customerId,
             @RequestParam(required = false) LocalDate placedFrom,
             @RequestParam(required = false) LocalDate placedTo,
-            @RequestParam(required = false) String sort,
-            @io.swagger.v3.oas.annotations.Parameter(description = "HOP-DONG-API-2 §C7 (D50): true keeps the orders "
-                    + "with a cancellation or closure fee the company bears; false those without; absent filters "
-                    + "nothing")
-            @RequestParam(required = false) Boolean companyBorneFee) {
+            @RequestParam(required = false) String sort) {
         // Customers hold sales-orders:READ for their own orders; this list is every customer's.
         ScopeGuards.requireBackOffice(user);
         var found = orderService.list(new ListOrdersQuery(page,
                         size == null ? Pages.DEFAULT_PAGE_SIZE : size, search, OrderStatusFilter.parse(statuses),
                         customerId,
                         placedFrom, placedTo, sort,
-                        com.stockflow.order.internal.service.OrderWarehouseVisibility.limitOf(user), companyBorneFee));
+                        com.stockflow.order.internal.service.OrderWarehouseVisibility.limitOf(user)));
         // One query for the names of the whole page - not one per row.
         var labels = customerService.labels(found.items().stream().map(OrderSummary::customerId).toList());
         // And one for their warehouses.
@@ -297,11 +287,8 @@ class OrderController {
         var money = user.can(PAYMENT_INSTALLMENTS, Action.READ)
                 ? payments.paymentAmounts(found.items().stream().map(OrderSummary::orderId).toList())
                 : java.util.Map.<UUID, com.stockflow.payment.api.OrderPaymentAmounts>of();
-        // And one for who bore their fees (HOP-DONG-API-2 §C7).
-        var bearers = orderService.feeBearers(found.items().stream().map(OrderSummary::orderId).toList());
-        return ApiResponse.ok(found.map(order -> OrderWebMapper.withFeeBearers(OrderWebMapper.withPayment(
-                OrderWebMapper.withWarehouse(OrderWebMapper.toResponse(order,
-                        OrderWebMapper.labelOf(labels, order.customerId())), sites), money), bearers)));
+        return ApiResponse.ok(found.map(order -> OrderWebMapper.withPayment(OrderWebMapper.withWarehouse(
+                OrderWebMapper.toResponse(order, OrderWebMapper.labelOf(labels, order.customerId())), sites), money)));
     }
 
     @GetMapping("/{orderId}/history")
@@ -457,21 +444,6 @@ class OrderController {
         return customerService.findByUserId(user.userId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND))
                 .customerId();
-    }
-
-    /** The customer's reading of their order: a cancellation fee the company bore is not shown at all. */
-    private OrderResponse withoutCompanyBorneFee(OrderResponse response) {
-        if (response.cancellation() == null) {
-            return response;
-        }
-        var borne = orderService.feeBearers(java.util.List.of(response.orderId())).get(response.orderId());
-        return borne != null && borne.cancellationFeeBearer() == com.stockflow.order.api.FeeBearer.COMPANY
-                ? response.withoutCompanyBorneCancellationFee() : response;
-    }
-
-    /** Who bore the order's fees (HOP-DONG-API-2 §C7): the back office's answers only, never a customer's. */
-    private OrderResponse withFeeBearers(OrderResponse response) {
-        return OrderWebMapper.withFeeBearers(response, orderService.feeBearers(java.util.List.of(response.orderId())));
     }
 
     /** The staff detail names the warehouse it was released from (null until released). */

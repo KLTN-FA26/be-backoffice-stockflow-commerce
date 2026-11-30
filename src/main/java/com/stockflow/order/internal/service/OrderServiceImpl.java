@@ -484,9 +484,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      * 4B-9 (15 §4.6 step 18, 17 §4.8 step 30): a contract order's money is on its installments, so payment settles it
      * here, in the cancelling transaction and under the order's lock - the installments not paid in full cancelled, the
      * money collected paying the fee first, the rest to refund, a shortfall owed on a fee item. {@link Order#cancel} has
-     * already refused a fee before mass printing (BR-11) or above the order's worth. A fee the company bears
-     * (HOP-DONG-API-2 §C7, D50) reaches payment as the company's amount, with no fee of the customer's: the customer is
-     * settled as with no fee.
+     * already refused a fee before mass printing (BR-11) or above the order's worth.
      */
     private void settleContractMoney(Order order, CancelOrderCommand command, java.time.Instant at) {
         if (!order.paidByContract()) {
@@ -495,12 +493,9 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         com.stockflow.order.api.CancellationFee fee = command.agreedFee();
         BigDecimal percent = command.retainedPercent() == null || command.retainedPercent().signum() == 0 ? null
                 : command.retainedPercent();
-        boolean company = fee != null && fee.borneByCompany();
         paymentService.settleCancellation(new com.stockflow.payment.api.SettleCancellationCommand(order.id().value(),
-                percent, fee == null || company ? null : fee.amount(), fee == null ? null : fee.reason(),
-                fee == null ? null : fee.detail(), command.cancelledBy(), at,
-                order.cancellationFeeBearer() == null ? null : order.cancellationFeeBearer().name(),
-                company ? fee.amount() : BigDecimal.ZERO));
+                percent, fee == null ? null : fee.amount(), fee == null ? null : fee.reason(),
+                fee == null ? null : fee.detail(), command.cancelledBy(), at));
     }
 
     /**
@@ -536,7 +531,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         var criteria = new OrderSearchRepository.Criteria(query.search(), query.statuses(), query.customerId(),
                 query.placedFrom() == null ? null : query.placedFrom().atStartOfDay(BUSINESS_ZONE).toInstant(),
                 query.placedTo() == null ? null : query.placedTo().plusDays(1).atStartOfDay(BUSINESS_ZONE).toInstant(),
-                query.warehouseIds(), query.companyBorneFee());
+                query.warehouseIds());
         return Pages.toResponse(search.search(criteria, Pages.of(query.page(), query.size(), LIST_SORT.parse(query.sort()))));
     }
 
@@ -544,13 +539,6 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     @Transactional(readOnly = true)
     public List<OrderStatusChange> history(UUID orderId) {
         return search.history(orderId);
-    }
-
-    @Override
-    @Transactional(readOnly = true)
-    public java.util.Map<UUID, com.stockflow.order.api.FeeBearer.OfOrder> feeBearers(
-            java.util.Collection<UUID> orderIds) {
-        return orderIds == null || orderIds.isEmpty() ? java.util.Map.of() : search.feeBearers(orderIds);
     }
 
     @Override
@@ -1303,13 +1291,10 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             java.util.Set<UUID> delivering = order.outstandingUnits() == 0 ? java.util.Set.of()
                     : batches.inFlight(order).map(com.stockflow.order.internal.domain.BatchInFlight::batchId)
                             .map(java.util.Set::of).orElse(java.util.Set.of());
-            // HOP-DONG-API-2 §C7: a fee the company bears is its cost - payment settles the customer as with no fee.
-            boolean company = fee != null && fee.borneByCompany();
             waived = paymentService.settleRemainderClosure(new com.stockflow.payment.api.SettleRemainderClosureCommand(
-                    orderId, order.lastClosureId(), closed, fee == null || company ? null : fee.amount(),
+                    orderId, order.lastClosureId(), closed, fee == null ? null : fee.amount(),
                     fee == null ? null : fee.reason(), fee == null ? null : fee.detail(), by, now,
-                    HandedOverBatches.of(order), shippingFeeOf(order), delivering,
-                    fee == null ? null : fee.bearer().name(), company ? fee.amount() : BigDecimal.ZERO))
+                    HandedOverBatches.of(order), shippingFeeOf(order), delivering))
                     .map(com.stockflow.payment.api.OrderSettlementResult::shippingFeeWaived)
                     .orElse(BigDecimal.ZERO);
         }
@@ -1317,10 +1302,8 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         // the order's status (the checked cartons stay and it remains PARTIALLY_FULFILLED); a refused closure threw above.
         // Append-only, so written once payment answered: it keeps the shipping fee waived with it (Q-19 edge), which
         // invoicing reads (ShippingFeeWaivers).
-        // It keeps the fee agreed and who bears it too (D46, D50): the company's are what the order list filters on.
         remainderClosures.save(new OrderRemainderClosureJpaEntity(Identifiers.newId(), orderId, order.lastClosureId(),
-                reasonCode.name(), note, by, now, waived, fee == null ? null : fee.amount(),
-                fee == null ? null : fee.bearer()));
+                reasonCode.name(), note, by, now, waived));
         log.info("Order {}: rest closed ({}), {} {} worth; now {}", order.orderNumber(), reasonCode, closed,
                 order.total().currency(), order.status());
         OrderSummary summary = saved(order);

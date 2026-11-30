@@ -10,9 +10,8 @@ import java.util.UUID;
  * @param retainedPercent share of the money received kept for work already done (kltn-docs 17 §4.4,
  *                        15 §4.4); null or 0 keeps nothing
  * @param cancelledBy     the member of staff deciding
- * @param agreedFee       instead of a percentage, the amount agreed with the customer (decision Q2), with who
- *                        bears it - the customer or the company (D46, D50); null for none. A percentage is always
- *                        the customer's
+ * @param agreedFee       instead of a percentage, the amount agreed with the customer (decision Q2); null
+ *                        for none
  */
 public record CancelOrderCommand(CancellationReasonCode reasonCode, String note, BigDecimal retainedPercent,
                                  UUID cancelledBy, CancellationFee agreedFee) {
