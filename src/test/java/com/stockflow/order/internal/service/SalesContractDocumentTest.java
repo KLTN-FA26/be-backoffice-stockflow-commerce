@@ -316,8 +316,9 @@ class SalesContractDocumentTest {
     }
 
     @Test
-    @DisplayName("CT1: after the risk point, the freight point - only with a shipping fee - then the changes and the "
-            + "storage points; no clause outside ĐIỀU 4 is renumbered")
+    @DisplayName("CT1: after the risk point, the freight point - always, with or without a shipping fee line (14 "
+            + "BR-36: the three are always printed) - then the changes and the storage points; no clause outside "
+            + "ĐIỀU 4 is renumbered")
     void theDeliveryClauseSaysWhatTheShippingFeeCoversAndHowChangesAreAgreed() throws IOException {
         String freight = "Phí vận chuyển nêu tại hợp đồng là trọn gói";
         String changes = "Bên B yêu cầu đổi địa điểm, lịch giao hoặc số đợt giao";
@@ -329,12 +330,12 @@ class SalesContractDocumentTest {
                 "4." + (risk + 1) + ". " + freight, "4." + (risk + 2) + ". " + changes,
                 "4." + (risk + 3) + ". " + storage, "ĐIỀU 5. THANH TOÁN");
 
+        // No shipping fee line (14 BR-20 allows free shipping): the freight point is printed all the same.
         String without = SalesDocumentSamples.text(document.render(facts())).replaceAll("\\s+", " ");
         assertThat(riskPoint(without)).as("the points before it do not move").isEqualTo(risk);
-        assertThat(without).doesNotContain(freight)
-                .containsSubsequence("4." + risk + ". Quyền sở hữu", "4." + (risk + 1) + ". " + changes,
-                        "4." + (risk + 2) + ". " + storage, "ĐIỀU 5. THANH TOÁN", "ĐIỀU 6.", "ĐIỀU 7.",
-                        "ĐIỀU 8.", "ĐIỀU 9.", "ĐIỀU 10.", "ĐIỀU 11.", "ĐIỀU 12.");
+        assertThat(without).containsSubsequence("4." + risk + ". Quyền sở hữu", "4." + (risk + 1) + ". " + freight,
+                "4." + (risk + 2) + ". " + changes, "4." + (risk + 3) + ". " + storage, "ĐIỀU 5. THANH TOÁN",
+                "ĐIỀU 6.", "ĐIỀU 7.", "ĐIỀU 8.", "ĐIỀU 9.", "ĐIỀU 10.", "ĐIỀU 11.", "ĐIỀU 12.");
     }
 
     /** The number of clause 4's risk point, the last point before CT1's. */

@@ -303,12 +303,13 @@ class SalesContractDocument {
         clauses.point("delivery.record");
         clauses.point("delivery.check");
         clauses.point("delivery.risk");
-        // CT1 (QUYET-DINH C1, C2): what the shipping fee covers - only said of a fee the order has - and that a change
-        // of place, schedule or batches costing more, or goods kept past their window, are agreed in an appendix.
-        // Template text: it does not make a contract non-standard (ContractAgreement.deviates is not touched).
-        if (facts.order().fees().stream().anyMatch(fee -> fee.kind() == com.stockflow.order.api.FeeKind.SHIPPING_FEE)) {
-            clauses.point("delivery.freight");
-        }
+        // CT1 (QUYET-DINH C1, C2): what the shipping fee covers, and that a change of place, schedule or batches costing
+        // more, or goods kept past their window, are agreed in an appendix. The three are printed on every contract
+        // (kltn-docs 14 §4.3 step 13, BR-36: "luôn in"), the freight point too when the order has no shipping fee line
+        // (BE-2 review, business m1): the business analysis wins over the wave-2 API contract, which had made it
+        // conditional. Template text: it does not make a contract non-standard (ContractAgreement.deviates is not
+        // touched).
+        clauses.point("delivery.freight");
         clauses.point("delivery.changes");
         clauses.point("delivery.storage");
     }
