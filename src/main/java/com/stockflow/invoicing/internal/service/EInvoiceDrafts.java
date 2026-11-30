@@ -1487,10 +1487,12 @@ public class EInvoiceDrafts {
                 continue;
             }
             if (line.feeKind() == EInvoiceLine.FeeKind.REDELIVERY_FEE) {
-                // The line keeps the rate fixed on its case; only a different rate of the day is worth a flag.
+                // Review money M3 (21 BR-16, D34): the line carries the rate of the invoice's day; a draft whose day's
+                // rate moved is out of date, and a rate other than the case's is flagged.
                 for (DeliveredShipment.RedeliveryFee fee : delivered.redeliveryFees()) {
                     if (fee.caseId().equals(line.deliveryFailureCaseId())) {
-                        differs |= differs(fee.taxRate(), fee.contractTaxRate());
+                        outOfDate |= fee.taxRate().compareTo(line.taxRate()) != 0;
+                        differs |= differs(line.taxRate(), fee.contractTaxRate());
                     }
                 }
                 continue;
@@ -1546,10 +1548,11 @@ public class EInvoiceDrafts {
                 continue;
             }
             if (line.feeKind() == EInvoiceLine.FeeKind.REDELIVERY_FEE) {
-                // The line keeps the rate fixed on its case; only a different rate of the day is worth a flag.
+                // Review money M3: as on a delivery's invoice - the day's rate, flagged against the case's.
                 for (DeliveredShipment.RedeliveryFee fee : fees.redeliveryFees()) {
                     if (fee.caseId().equals(line.deliveryFailureCaseId())) {
-                        differs |= differs(fee.taxRate(), fee.contractTaxRate());
+                        outOfDate |= fee.taxRate().compareTo(line.taxRate()) != 0;
+                        differs |= differs(line.taxRate(), fee.contractTaxRate());
                     }
                 }
                 continue;
@@ -1617,12 +1620,13 @@ public class EInvoiceDrafts {
     }
 
     /**
-     * The line of one delivery failure case's redelivery fee (21 BR-16): its amount at the rate fixed on the case, so the
-     * line's VAT is exactly what the case's fee item collected, as {@link #addressChangeLine} does for a surcharge; a
-     * STANDARD rate of the invoice's day other than that one is flagged, never recomputed (D34).
+     * The line of one delivery failure case's redelivery fee (21 BR-16): its amount at the STANDARD rate of the invoice's
+     * day (review money M3, owner decision 6a: "hoá đơn dùng thuế suất ngày lập hoá đơn", BR-07). The fee item keeps the
+     * VAT fixed at the decision and is never recomputed (D34); a day's rate other than that one is flagged
+     * ({@code rateDiffersFromContract}) for the accountant, never silently taxed at the old rate.
      */
     private static EInvoiceLine redeliveryLine(DeliveredShipment.RedeliveryFee fee, int lineNo, ResourceBundle t) {
-        BigDecimal rate = fee.contractTaxRate() != null ? fee.contractTaxRate() : fee.taxRate();
+        BigDecimal rate = fee.taxRate();
         // It names the trip it is the price of, which is not always the shipment this invoice is for.
         String name = fee.tripCode() == null ? t.getString("einvoice.line.redeliveryFee.plain")
                 : t.getString("einvoice.line.redeliveryFee").formatted(fee.tripCode());

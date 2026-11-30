@@ -1481,8 +1481,8 @@ class EInvoiceDraftsTest {
     }
 
     @Test
-    @DisplayName("21 BR-16: the redelivery shipment's original carries its case's fee at the rate fixed on the case - "
-            + "flagged, not recomputed, when the day's is another; two cases of the same amount are two lines; a "
+    @DisplayName("21 BR-16, review money M3: the redelivery shipment's original carries its case's fee at the rate of "
+            + "the invoice day - flagged when the case fixed another; two cases of the same amount are two lines; a "
             + "second original of the order carries neither again")
     void theRedeliveryFeeRidesOnItsShipmentOncePerCase() {
         UUID first = UUID.randomUUID();
@@ -1496,8 +1496,9 @@ class EInvoiceDraftsTest {
             assertThat(line.deliveryFailureCaseId()).isEqualTo(first);
             assertThat(line.sku()).isNull();
             assertThat(line.amount()).isEqualByComparingTo("500000");
-            assertThat(line.taxRate()).as("the rate fixed at the decision").isEqualByComparingTo("8");
-            assertThat(line.taxAmount()).isEqualByComparingTo("40000");
+            assertThat(line.taxRate()).as("the rate of the invoice day, not the 8 fixed at the decision")
+                    .isEqualByComparingTo("10");
+            assertThat(line.taxAmount()).isEqualByComparingTo("50000");
             assertThat(line.itemName()).isEqualTo("Phí vận chuyển giao lại hàng (lô SO-20261101-0007-S1)");
         });
         assertThat(redeliveryLines(invoice).get(1).deliveryFailureCaseId()).isEqualTo(second);
