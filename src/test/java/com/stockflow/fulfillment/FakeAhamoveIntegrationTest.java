@@ -383,6 +383,68 @@ class FakeAhamoveIntegrationTest {
     }
 
     @Test
+    @DisplayName("09 BR-30: the booking dialog's price table - every vehicle type mapped in the pickup's province priced, "
+            + "the planned one flagged; the estimate sent exactly the points the booking then sent; a carrier booked "
+            + "outside the system has no table and no call")
+    void priceTableBeforeBooking() throws Exception {
+        UUID shipment = packed();
+        String loadId = plannedLoad(shipment);
+
+        JsonNode table = data(dispatch(get(LOADS + "/" + loadId + "/carrier-estimate")
+                .param("carrierId", carrier.toString()).param("pickupAt", "2026-12-20T02:00:00Z"))
+                .andExpect(status().isOk()));
+        assertThat(table.path("available").asBoolean()).isTrue();
+        assertThat(table.path("takenAt").asText()).isNotBlank();
+        assertThat(table.path("plannedVehicleTypeId").asText()).isEqualTo(truck1t25.toString());
+        assertThat(table.path("rows")).hasSize(3);
+        JsonNode planned = null;
+        for (JsonNode row : table.path("rows")) {
+            assertThat(row.path("totalPrice").isNumber()).as(row.toString()).isTrue();
+            if (row.path("planned").asBoolean()) {
+                assertThat(planned).as("one planned row").isNull();
+                planned = row;
+            }
+        }
+        assertThat(planned).isNotNull();
+        assertThat(planned.path("serviceCode").asText()).isEqualTo("SGN-TRUCK-1000");
+        assertThat(planned.path("vehicleTypeCode").asText()).isEqualTo("TRUCK-1T25");
+        assertThat(planned.path("totalPrice").decimalValue()).isEqualByComparingTo("464000");
+        assertThat(planned.path("distance").decimalValue()).isEqualByComparingTo("9.5");
+
+        book(loadId);
+        String priced = jdbc.queryForObject("SELECT request_body FROM fulfillment.carrier_api_call WHERE carrier_id = ? "
+                + "AND operation = 'ESTIMATE' ORDER BY called_at DESC LIMIT 1", String.class, carrier);
+        String booked = jdbc.queryForObject("SELECT request_body FROM fulfillment.carrier_api_call WHERE carrier_id = ? "
+                + "AND operation = 'BOOK' ORDER BY called_at DESC LIMIT 1", String.class, carrier);
+        assertThat(json.readTree(priced).path("path")).as("one builder (BookingRoutes) for both")
+                .isEqualTo(json.readTree(booked).path("path"));
+        assertThat(json.readTree(booked).path("service_id").asText()).isEqualTo("SGN-TRUCK-1000");
+
+        UUID manual = tx.execute(s -> {
+            UUID id = Identifiers.newId();
+            jdbc.update("""
+                    INSERT INTO fulfillment.carrier (id, code, name, status, connection_type, version, created_at,
+                                                     created_by)
+                    VALUES (?, ?, 'Nha xe', 'ACTIVE', 'MANUAL', 0, NOW(), 'test')""", id,
+                    "MAN-" + id.toString().substring(28).toUpperCase(java.util.Locale.ROOT));
+            return id;
+        });
+        long before = jdbc.queryForObject("SELECT count(*) FROM fulfillment.carrier_api_call", Long.class);
+        JsonNode none = data(dispatch(get(LOADS + "/" + loadId + "/carrier-estimate")
+                .param("carrierId", manual.toString())).andExpect(status().isOk()));
+        assertThat(none.path("available").asBoolean()).isFalse();
+        assertThat(none.path("reasonCode").asText()).isEqualTo("CARRIER_NOT_API_BOOKING");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.carrier_api_call", Long.class))
+                .isEqualTo(before);
+
+        JsonNode booked2 = data(dispatch(get(LOADS + "/" + loadId + "/carrier-estimate")
+                .param("carrierId", carrier.toString())).andExpect(status().isOk()));
+        assertThat(booked2.path("available").asBoolean()).as("a booked load: what booking would say").isFalse();
+        assertThat(booked2.path("reasonCode").asText()).isEqualTo("INVALID_LOAD_TRANSITION");
+        assertThat(booked2.path("reason").asText()).isNotBlank();
+    }
+
+    @Test
     @DisplayName("the carrier screen's service list comes from the fake, and a key cannot be saved without a secrets key "
             + "(which the fake does not need)")
     void servicesAndNoSecretsKey() throws Exception {
