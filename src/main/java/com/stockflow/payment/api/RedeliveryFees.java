@@ -1,0 +1,36 @@
+package com.stockflow.payment.api;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.UUID;
+
+/**
+ * The redelivery fee of a delivery failure case (WF-05 redelivery spec PR 2; kltn-docs 15 §4.10, BR-25; D58 (4)): the
+ * price of the trip that carries again the goods of a shipment that came back, owed on a fee item of its own - milestone
+ * {@code FAILED_TRIP_FEE}, revived for it - so it is collected and counted like every other part of the contract.
+ *
+ * <p>Called by the order module when the redelivery is handed over (the trip was made; a decision withdrawn before it
+ * charges nothing), in the transaction that records the handover, after the order row is locked. Implemented here: the
+ * installments are payment's, and {@code order} already depends on {@code payment :: api}.</p>
+ */
+public interface RedeliveryFees {
+
+    /**
+     * Opens the FAILED_TRIP_FEE item of the order's contract, due at once, for {@code net + taxAmount}; returns its id.
+     * The case must name the item and that amount in the same transaction
+     * ({@code payment.check_delivery_failure_fee_item}, checked at commit).
+     */
+    UUID charge(ChargeRedelivery command);
+
+    /**
+     * @param orderId   the order whose goods are delivered again; its contract is signed
+     * @param caseId    the delivery failure case the fee was decided on
+     * @param net       the fee before VAT, whole VND, &gt; 0
+     * @param taxAmount its VAT at the rate fixed at the decision, whole VND, &gt;= 0
+     * @param chargedBy who handed the goods over
+     * @param chargedAt when
+     */
+    record ChargeRedelivery(UUID orderId, UUID caseId, BigDecimal net, BigDecimal taxAmount, UUID chargedBy,
+                            Instant chargedAt) {
+    }
+}

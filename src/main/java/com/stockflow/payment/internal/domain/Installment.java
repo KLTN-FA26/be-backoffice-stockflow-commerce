@@ -157,6 +157,18 @@ public final class Installment {
     }
 
     /**
+     * The redelivery fee's item (WF-05 redelivery spec PR 2, 15 §4.10): the fee of a delivery failure case with the VAT
+     * fixed at Sales' decision ({@code owed}), due at once from the redelivery handover. A fee item like a cancellation
+     * fee's: never lowered by a closure, never cancelled ({@code ck_installment_fee_item}) - the trip was made.
+     *
+     * @param seq the contract's next free fee item number, {@link #FIRST_FEE_SEQ} to {@link #LAST_FEE_SEQ}
+     */
+    public static Installment openFailedTripFee(Installment ofContract, int seq, String name, BigDecimal owed,
+                                                Instant at, LocalDate day) {
+        return openFee(InstallmentMilestone.FAILED_TRIP_FEE, ofContract, seq, name, owed, at, day);
+    }
+
+    /**
      * The number the contract's next fee item takes: after its last fee item, {@link #FIRST_FEE_SEQ} for the first -
      * whichever kind the earlier ones are, since they share the range ({@code uk_installment_seq}).
      *
