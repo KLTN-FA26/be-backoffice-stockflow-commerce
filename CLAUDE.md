@@ -476,11 +476,19 @@ Sales terminate (POST /orders/{id}/delivery-failures/{caseId}/cancellation): cau
 Sales deliver again (POST .../{caseId}/redelivery, PR 2): mode OWN_TRIP | WITH_NEXT_BATCH, cause, redeliveryFee (before
     VAT, required, 0 allowed), only once the goods are received (DELIVERY_FAILURE_GOODS_NOT_RECEIVED before) →
     case REDELIVERY; once no other case waits the DELIVERY_FAILED hold is lifted and the holds it suspended come
-    back one by one (resumeAfterDeliveryFailure); nothing charged yet.
-    release (warehouse manager): OWN_TRIP releases the returned cartons alone and the next batch waits for their
-    handover (A9, DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT); WITH_NEXT_BATCH releases them and the next batch in one step
-    → a second pick (pick.redelivery_case_id), carton check, vehicle → handover: case REDELIVERED, FAILED_TRIP_FEE item
-    opened for the fee + VAT when above 0 → delivered: the redelivery shipment's e-invoice carries one REDELIVERY_FEE line.
+    back one by one (resumeAfterDeliveryFailure); nothing charged yet. Before its release Sales may withdraw it
+    (POST .../redelivery-withdrawal: back to OPEN, the order held again); terminating withdraws it at any time before
+    its handover, picked or not.
+    release (warehouse manager; GET .../release-warnings says what it will release): every path first refuses while
+    goods delivered again are released and not handed over (DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT) or a return awaits
+    Sales (G1, DELIVERY_FAILURE_DECISION_PENDING). OWN_TRIP releases the returned cartons alone, never while a batch is
+    on its way out (DELIVERY_FAILURE_BATCH_IN_FLIGHT); WITH_NEXT_BATCH (offered only while that batch may be released
+    now and ships from the warehouse holding the goods) releases every case riding with it and the batch in one step,
+    and they leave on one vehicle (DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER)
+    → a second pick (pick.redelivery_case_id), carton check, vehicle → handover: case REDELIVERED, nothing charged →
+    the trip's outcome: delivered, or back again for a cause of the customer's → FAILED_TRIP_FEE item for the fee + VAT
+    when above 0; back LOST, DAMAGED or for another cause → the fee dropped (redelivery_fee_cancelled_at). The
+    e-invoice line carries the rate of the invoice day, flagged against the case's.
 lost parcel (DELIVERY_FAILED, reason LOST) → Sales: POST /orders/{id}/shipments/{shipmentId}/lost-closure with the
     carrier's confirmation (sales-lost-shipment-closures:APPROVE) → closed and settled the same way, at that moment.
 refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.followRefunds; nightly too) → CLOSED.
@@ -543,11 +551,19 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   owed again. The fee: above 0 only for a decided cause of the customer's (G10) and a contract printing the clause
   (A6, `DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT`); VAT = `CarriageTax` at the STANDARD rate of the decision day, fixed on
   the case (`DeliveryFailureCase.Redelivery`, columns written once). `FAILED_TRIP_FEE` is revived as the redelivery fee
-  item: opened by `OrderServiceImpl.recordHandover` through `payment :: api RedeliveryFees` - never at the decision, so
-  a termination before the trip (the release withdrawn, `RedeliveryWithdrawn`) charges nothing; never lowered or
-  cancelled afterwards. WITH_NEXT_BATCH: one release, each part booked to its own batch, and while the redelivery is
-  released the batch in flight wants both sets of units (`inFlight`, `unitsDueTogether`), so a vehicle with one alone
-  is a partial shipment. Only the partner's release is an `OrderReleased`; `Installment.reach` never makes a
+  item: opened at the trip's outcome (owner decision 6, review round of #540/#541) through `payment :: api
+  RedeliveryFees` - `OrderServiceImpl.recordShipmentDelivered`, or `DeliveryFailureService` at the trip's return receipt
+  for a cause of the customer's - never at the decision nor at the handover; a trip back LOST/DAMAGED or for another
+  cause drops it (`dropRedeliveryFee`, `redelivery_fee_cancelled_at`), and a termination before the trip charges
+  nothing. Once opened it is never lowered or cancelled. The flight a shipment leaves on is `OrderServiceImpl.flight`:
+  an own trip alone (never released while a batch is on its way out, `DeliveryBatchService.onItsWayOut`), else the
+  latest batch with every case riding with it (`BatchInFlight.together`: one vehicle, checked by the order at each
+  handover and by `DispatchService.requireRidersOnOneVehicle`); units owed again by returns not on the flight are not due
+  on it (`Order.unitsOwedAgainExcept`), so an undecided return never makes a batch a partial shipment. WITH_NEXT_BATCH
+  is offered only while `DeliveryBatchService.rideableAfter` names the batch (releasable now, same warehouse); several
+  cases may ride with it and are released with it in one step (check_delivery_failure_case: the batch's release row at
+  the same moment). A batch counts a redelivered shipment's units only through the redelivery shipment once it is
+  DELIVERED (`deliveredBatches`, review M3). Only the partner's release is an `OrderReleased`; `Installment.reach` never makes a
   BEFORE_DELIVERY due twice. The fee is invoiced once **by case** (`FeeAllocation.redeliveriesToCarry`,
   `tg_einvoice_redelivery_fee_once`), on the redelivery shipment's original - or, when that trip never arrived
   (came back again, or lost: the fee item stays owed), on the order's next goods invoice drawn after it, like an
@@ -556,9 +572,12 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   redelivery ends its PR 1 wait at that handover (`Order.redeliveredUnitsOf`, `order_shipment.redelivered_at`) and is
   not "ended undelivered": a redelivered order is DELIVERED. A redelivery (and its fee suggestion) waits for the
   return receipt (`DELIVERY_FAILURE_GOODS_NOT_RECEIVED`; `ck_delivery_failure_case_receipt` allows no REDELIVERY
-  without one), while termination may come from the report. The closure of the rest is refused while a case is REDELIVERY
-  (`ORDER_DELIVERY_FAILURE_USE_DECISION`): terminate the case. Rows decided before PR 2 keep the old
-  `ck_delivery_failure_case_fee` branch and are never invoiced.
+  without one), while termination may come from the report - AGREED at any time, NOTICE only once the goods are back
+  and the answer period passed (`noticeAllowed`; 400 field basis). The closure of the rest is refused while a return
+  waits for Sales or a case is OPEN or REDELIVERY (`ORDER_DELIVERY_FAILURE_USE_DECISION`): terminate the case. A
+  termination weighs A1 per case, a REDELIVERY case by the cause recorded at its decision. An OPEN case holds only its
+  own cartons out of quarantine and put away (`CartonReturns.putAwayOf`, review S3). Rows decided before PR 2 keep the
+  old `ck_delivery_failure_case_fee` branch, are never invoiced, and do not block a release (review m1).
 - **Fee suggestion** (`RedeliveryFeeSuggestionService`, r2 §3.9): vehicles x the cheapest complete priced vehicle
   type's `rental_price` for the returned cartons (`CartonMeasures`, shared with the quote estimate); WITH_NEXT_BATCH the
   difference to the next batch alone, floored at 0. Asked with no transaction open, stored append-only
