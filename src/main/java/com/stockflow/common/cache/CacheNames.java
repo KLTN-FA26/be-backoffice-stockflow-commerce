@@ -50,6 +50,12 @@ public final class CacheNames {
     /** Warehouse, zone and bin definitions. Reference data. */
     public static final String WAREHOUSE_LAYOUT = "warehouseLayout";
 
+    /**
+     * An API carrier's price estimate for a set of points, service codes and pickup time rounded to five minutes
+     * (kltn-docs 09 BR-30). Short on purpose: the carrier keeps no quote, and its price moves with time.
+     */
+    public static final String CARRIER_ESTIMATES = "carrierEstimates";
+
     private CacheNames() {
     }
 
@@ -68,6 +74,8 @@ public final class CacheNames {
         // enough that the identity module is not queried on every single request.
         ttls.put(USER_PERMISSIONS, Duration.ofMinutes(5));
         ttls.put(WAREHOUSE_LAYOUT, Duration.ofHours(2));
+        // A dispatcher reopening the booking dialog or nudging the time sees the same table without a second call.
+        ttls.put(CARRIER_ESTIMATES, Duration.ofMinutes(3));
         return java.util.Collections.unmodifiableMap(ttls);
     }
 }

@@ -391,4 +391,39 @@ class FakeAhamoveTest {
         when(cipher.open(any(), any())).thenReturn("clear-key");
         assertThat(new CarrierSecrets(cipher).caller(carrier, null).apiKey()).isEqualTo("clear-key");
     }
+
+    // ---- the estimate (09 BR-30) ----------------------------------------------------------------
+
+    private List<CarrierBookingGateway.ServiceEstimate> estimate(List<String> codes) {
+        return gateway.estimate(caller, new CarrierBookingGateway.EstimateRequest(null, List.of(
+                new CarrierBookingGateway.Stop("1 Le Loi", "Kho HCM", "0909000111", null),
+                new CarrierBookingGateway.Stop("2 Hai Ba Trung", "Lan", "0912345678", "SH-1")), codes));
+    }
+
+    @Test
+    @DisplayName("estimate: a deterministic price per code - 150,000 + 200/kg + 12,000 per distance unit; one drop-off is "
+            + "a distance of 9.5")
+    void deterministicEstimate() {
+        List<CarrierBookingGateway.ServiceEstimate> found = estimate(List.of("SGN-TRUCK-1000", "SGN-TRUCK-2000"));
+
+        assertThat(found).extracting(e -> e.totalPrice().longValueExact()).containsExactly(464_000L, 664_000L);
+        assertThat(found.get(0).distance()).isEqualByComparingTo("9.5");
+        assertThat(estimate(List.of("SGN-TRUCK-1000"))).isEqualTo(estimate(List.of("SGN-TRUCK-1000")));
+    }
+
+    @Test
+    @DisplayName("estimate: a code ending -REFUSE is refused on its own row; one ending -FAILCALL fails the whole call "
+            + "unless asked alone")
+    void estimateRefusals() {
+        List<CarrierBookingGateway.ServiceEstimate> found = estimate(List.of("SGN-TRUCK-1000", "SGN-TRUCK-REFUSE"));
+        assertThat(found.get(0).priced()).isTrue();
+        assertThat(found.get(1).refusalCode()).isEqualTo("INVALID_PICKUP_AREA");
+
+        CarrierBookingGateway.CarrierCallFailed failed = org.assertj.core.api.Assertions.catchThrowableOfType(
+                CarrierBookingGateway.CarrierCallFailed.class,
+                () -> estimate(List.of("SGN-TRUCK-1000", "SGN-TRUCK-FAILCALL")));
+        assertThat(failed.answered()).isTrue();
+        assertThat(failed.code()).isEqualTo("SERVICE_NOT_VALID_AT_PICKUP");
+        assertThat(estimate(List.of("SGN-TRUCK-FAILCALL")).get(0).priced()).isTrue();
+    }
 }

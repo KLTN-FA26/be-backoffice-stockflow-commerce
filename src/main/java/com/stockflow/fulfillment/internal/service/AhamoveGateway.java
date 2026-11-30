@@ -11,12 +11,16 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.util.UriUtils;
 
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -52,8 +56,18 @@ class AhamoveGateway implements CarrierBookingGateway {
     static final String SERVICE = "ahamove";
     private static final Logger log = LoggerFactory.getLogger(AhamoveGateway.class);
 
+    /**
+     * The estimate's own read timeout (09 BR-30): a dispatcher waits for the price table while choosing a time, and a
+     * price that comes too late is worth less than "not available now". Booking keeps the shared timeout - an order that
+     * may have been created is waited for.
+     */
+    static final Duration ESTIMATE_READ_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration ESTIMATE_CONNECT_TIMEOUT = Duration.ofSeconds(3);
+
     private final RestClient staging;
     private final RestClient production;
+    private final RestClient estimateStaging;
+    private final RestClient estimateProduction;
     private final AhamoveProperties properties;
     private final CarrierApiCalls calls;
     private final ObjectMapper json;
@@ -62,6 +76,10 @@ class AhamoveGateway implements CarrierBookingGateway {
     AhamoveGateway(RestClientFactory clients, AhamoveProperties properties, CarrierApiCalls calls, ObjectMapper json) {
         this.staging = clients.forService(SERVICE, properties.stagingUrl()).build();
         this.production = clients.forService(SERVICE, properties.productionUrl()).build();
+        this.estimateStaging = clients.forService(SERVICE, properties.stagingUrl())
+                .requestFactory(estimateRequests()).build();
+        this.estimateProduction = clients.forService(SERVICE, properties.productionUrl())
+                .requestFactory(estimateRequests()).build();
         this.properties = properties;
         this.calls = calls;
         this.json = json;
@@ -73,11 +91,7 @@ class AhamoveGateway implements CarrierBookingGateway {
         body.put("order_time", order.pickupAt() == null ? 0 : order.pickupAt().getEpochSecond());
         ArrayNode path = body.putArray("path");
         for (Stop stop : order.route()) {
-            ObjectNode point = path.addObject();
-            point.put("address", stop.address());
-            putIfPresent(point, "name", stop.name());
-            putIfPresent(point, "mobile", stop.phone());
-            putIfPresent(point, "tracking_number", stop.trackingNumber());
+            putPoint(path, stop);
         }
         body.put("service_id", order.serviceCode());
         body.putArray("requests");
@@ -93,6 +107,85 @@ class AhamoveGateway implements CarrierBookingGateway {
             throw new CarrierCallFailed(true, null, "Ahamove answered without an order id");
         }
         return new Placed(orderId, text(placed, "shared_link"));
+    }
+
+    /**
+     * {@code POST /v3/orders/estimates} (https://developers.ahamove.com/docs/api-reference/order-apis/estimate-order-fee;
+     * 09 BR-30): the points written exactly as {@link #place} writes them, every code in one call as
+     * {@code services: [{_id, requests: []}]} (no add-ons, as booking sends none), the same payment method. The answer is
+     * an array, one entry per service: {@code {service_id, data: {distance, duration, distance_fee, request_fee, stop_fee,
+     * vat_fee, discount, total_fee, total_price}}}. The docs give no unit for {@code distance} or {@code duration} - they
+     * are passed on as answered - and do not say whether one service the carrier refuses comes back inside the array or
+     * fails the call: an entry without {@code data} is read as that code's refusal (its {@code code} / {@code error} and
+     * words), and a code missing from the answer as not priced; a refused call is the caller's to retry
+     * ({@link CarrierEstimates}).
+     */
+    @Override
+    public List<ServiceEstimate> estimate(Caller caller, EstimateRequest request) {
+        ObjectNode body = json.createObjectNode();
+        body.put("order_time", request.orderTime() == null ? 0 : request.orderTime().getEpochSecond());
+        ArrayNode path = body.putArray("path");
+        for (Stop stop : request.route()) {
+            putPoint(path, stop);
+        }
+        ArrayNode services = body.putArray("services");
+        for (String code : request.serviceCodes()) {
+            ObjectNode service = services.addObject();
+            service.put("_id", code);
+            service.putArray("requests");
+        }
+        body.put("payment_method", "BALANCE");
+        Answer answer = authorised(caller, "ESTIMATE", HttpMethod.POST, "/v3/orders/estimates", body.toString());
+        if (answer.json() == null || !answer.json().isArray()) {
+            throw new CarrierCallFailed(true, null, "Ahamove answered the estimate with nothing that reads as prices");
+        }
+        Map<String, ServiceEstimate> found = new java.util.LinkedHashMap<>();
+        for (JsonNode entry : answer.json()) {
+            String code = text(entry, "service_id");
+            if (code != null) {
+                found.putIfAbsent(code, estimateOf(code, entry));
+            }
+        }
+        List<ServiceEstimate> estimates = new ArrayList<>();
+        for (String code : request.serviceCodes()) {
+            estimates.add(found.getOrDefault(code, ServiceEstimate.refused(code, null,
+                    "Ahamove gave no price for this service")));
+        }
+        return estimates;
+    }
+
+    private static ServiceEstimate estimateOf(String code, JsonNode entry) {
+        JsonNode data = entry.get("data");
+        if (data != null && data.isObject() && data.path("total_price").isNumber()) {
+            return new ServiceEstimate(code, decimal(data, "total_price"), decimal(data, "distance_fee"),
+                    decimal(data, "request_fee"), decimal(data, "stop_fee"), decimal(data, "vat_fee"),
+                    decimal(data, "discount"), decimal(data, "distance"), decimal(data, "duration"), null, null);
+        }
+        JsonNode why = data != null && data.isObject() ? data : entry;
+        return ServiceEstimate.refused(code, firstNonNull(text(why, "code"), text(why, "error")),
+                firstNonNull(text(why, "title"), text(why, "message"), text(why, "description"),
+                        "Ahamove gave no price for this service"));
+    }
+
+    private static BigDecimal decimal(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        return value != null && value.isNumber() ? value.decimalValue() : null;
+    }
+
+    /** One point of a route, written the same way for an order and for an estimate. */
+    private static void putPoint(ArrayNode path, Stop stop) {
+        ObjectNode point = path.addObject();
+        point.put("address", stop.address());
+        putIfPresent(point, "name", stop.name());
+        putIfPresent(point, "mobile", stop.phone());
+        putIfPresent(point, "tracking_number", stop.trackingNumber());
+    }
+
+    private static JdkClientHttpRequestFactory estimateRequests() {
+        JdkClientHttpRequestFactory requests = new JdkClientHttpRequestFactory(
+                HttpClient.newBuilder().connectTimeout(ESTIMATE_CONNECT_TIMEOUT).build());
+        requests.setReadTimeout(ESTIMATE_READ_TIMEOUT);
+        return requests;
     }
 
     @Override
@@ -217,7 +310,9 @@ class AhamoveGateway implements CarrierBookingGateway {
     }
 
     private Answer call(Caller caller, String operation, HttpMethod method, String path, String body, String token) {
-        RestClient client = caller.environment() == CarrierApiEnvironment.PRODUCTION ? production : staging;
+        boolean live = caller.environment() == CarrierApiEnvironment.PRODUCTION;
+        RestClient client = "ESTIMATE".equals(operation) ? (live ? estimateProduction : estimateStaging)
+                : (live ? production : staging);
         long started = System.nanoTime();
         try {
             RestClient.RequestBodySpec request = client.method(method).uri(path)
