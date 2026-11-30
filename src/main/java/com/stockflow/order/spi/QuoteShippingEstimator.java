@@ -44,7 +44,10 @@ public interface QuoteShippingEstimator {
     }
 
     /**
-     * One option per vehicle type tried - the first few active types by payload - in that order.
+     * One option per vehicle type tried - the few active types likely to cost least for these cartons - the cheapest
+     * first: complete options (every carton placed, the search not cut short) before the others, then by vehicles x
+     * rental price, a type with no price after the priced ones. The first option, when complete and priced, is the
+     * suggestion: the business hires its own vehicles, so the estimate leads with what costs it least.
      *
      * @throws com.stockflow.common.error.BusinessException {@code QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE} when no
      *         vehicle type is active

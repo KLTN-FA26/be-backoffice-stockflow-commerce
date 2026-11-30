@@ -26,9 +26,9 @@ import java.util.UUID;
 /**
  * The Sales shipping estimate of a quote (HOP-DONG-API-2 SE; QUYET-DINH C4): Sales price the shipping of an offer from
  * how many cartons, m³ and kg its lines make (SE1, at every change of a line) and how many vehicles of each of the
- * first active types they would fill (SE2, on request), and read what was kept for a quote (SE3). An estimate: the
- * warehouse loads the real trucks and may combine orders. Staff only - a customer is refused even holding the
- * permission - and never part of the customer's quote.
+ * active types likely to cost least they would fill (SE2, on request), and read what was kept for a quote (SE3). An
+ * estimate: the warehouse loads the real trucks and may combine orders. Staff only - a customer is refused even holding
+ * the permission - and never part of the customer's quote.
  *
  * <p>{@code sales-quote-shipping-estimates} is declared once, by {@code QuoteShippingEstimateResourceDeclaration}
  * ({@code PermissionCatalog} refuses a code declared twice), so this controller guards its handlers with it and declares
@@ -58,11 +58,13 @@ class QuoteShippingEstimateController {
     }
 
     @PostMapping("/api/v1/quote-shipping-estimates/vehicles")
-    @Operation(summary = "SE2: how many vehicles of each of the first active vehicle types (lightest payload first, "
-            + "at most quote-estimate-max-vehicle-types) the measurable lines fill, every type planned at once within "
-            + "a short budget - an estimate. With plannedDeliveryBatches > 1 also one even batch (each line's cartons "
-            + "over the batches, rounded up). With quoteId the answer is stored as the quote's on-demand estimate of "
-            + "its current revision; without, nothing is stored. Staff only; 404 NOT_FOUND (quoteId), 409 "
+    @Operation(summary = "SE2: how many vehicles of each of the active vehicle types likely to cost least (at most "
+            + "quote-estimate-max-vehicle-types, ranked by a lower bound of vehicles x rental price) the measurable "
+            + "lines fill, cheapest first (complete options first; the first complete, priced one is the suggestion), "
+            + "every type planned at once within a short budget - an estimate. With plannedDeliveryBatches > 1 also "
+            + "one even batch (each line's cartons over the batches, rounded up). With quoteId the answer is stored as "
+            + "the quote's on-demand estimate of its current revision; without, nothing is stored. Staff only; 404 "
+            + "NOT_FOUND (quoteId), 409 "
             + "QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE, 422 QUOTE_SHIPPING_ESTIMATE_NOTHING_ESTIMABLE / "
             + "QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS (above 3000), 429 past 20 calls a minute")
     @RequiresPermission(resource = OrderResources.QUOTE_SHIPPING_ESTIMATES, action = Action.CREATE)

@@ -46,8 +46,9 @@ import java.util.concurrent.Executors;
 
 /**
  * The Sales shipping estimate of a quote (HOP-DONG-API-2 SE; QUYET-DINH C4): how many cartons, m³ and kg a quote's lines
- * make, and how many vehicles of each of the first active vehicle types they would fill - a figure Sales price the
- * shipping of an offer with, never a plan and never shown to the customer.
+ * make, and how many vehicles of each of the active vehicle types likely to cost least they would fill, the cheapest
+ * first (QUYET-DINH B9) - a figure Sales price the shipping of an offer with, never a plan and never shown to the
+ * customer.
  *
  * <p><b>Cartons from the catalogue, never from the client.</b> Each line's carton is its SKU's one carton unit
  * ({@link UomConversion#cartonOf}) as {@link UomConversionService#conversionsOf} answers it - which works for a customer's
