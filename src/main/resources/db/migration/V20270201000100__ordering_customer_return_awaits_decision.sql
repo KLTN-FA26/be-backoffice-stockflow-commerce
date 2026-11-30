@@ -301,13 +301,15 @@ BEGIN
     END IF;
     -- A closure of the rest waives either to end, after a carrier return, an order with nothing delivered (Q-19 edge,
     -- owner 2026-11-23) - all that is left of the fee - or (redelivery spec A1) for goods it closes that came back and
-    -- were owed again: a shipment of the order brought back, its units owed again (no value settled), whose case Sales
-    -- decided with a cause. Which causes waive is the application's (DeliveryFailureService.waivesShippingFeeOnTermination).
+    -- were owed again AT ITS OWN RECEIPT: a shipment of the order brought back, its units owed again (no value settled)
+    -- since the receipt its case was opened on (units_closed_at = opened_at; a row backfilled before RTM-RETURNED is
+    -- not one, D58), the case decided by Sales with a cause. Which causes waive is the application's
+    -- (DeliveryFailureService.waivesShippingFeeOnTermination).
     IF NEW.kind = 'REMAINDER_CLOSED'
         AND NOT EXISTS (SELECT 1 FROM ordering.delivery_failure_case c
                           JOIN ordering.order_shipment sh ON sh.id = c.shipment_id
                          WHERE c.order_id = NEW.order_id AND c.status = 'CANCELLED' AND c.decided_cause IS NOT NULL
-                           AND sh.units_closed_at IS NOT NULL AND sh.closed_goods_value IS NULL)
+                           AND sh.units_closed_at = c.opened_at AND sh.closed_goods_value IS NULL)
         AND (waived + NEW.shipping_fee_waived_amount <> fee
             OR NOT EXISTS (SELECT 1 FROM payment.order_settlement s
                             WHERE s.order_id = NEW.order_id AND s.kind = 'SHIPMENT_RETURNED')

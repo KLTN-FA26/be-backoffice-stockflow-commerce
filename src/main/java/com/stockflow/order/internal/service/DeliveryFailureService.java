@@ -106,6 +106,17 @@ public class DeliveryFailureService {
     }
 
     /**
+     * Whether the case's own return receipt left its shipment's units owed again (redelivery spec R1): both are dated
+     * by the same receipt ({@code Order.awaitDecisionOnReturn} and {@link DeliveryFailureCase#open}). A row the
+     * backfill of V20261217000400 marked owed again carries the carrier's report time instead, earlier than its case:
+     * its termination keeps the money rules it had (D58), so A1's waiver is not applied to it.
+     */
+    static boolean owedAgainAtItsReceipt(Order order, DeliveryFailureCase failure) {
+        return order.shipments().stream().filter(s -> s.id().equals(failure.shipmentId())).findFirst()
+                .map(s -> s.owedAgain() && failure.openedAt().equals(s.unitsClosedAt())).orElse(false);
+    }
+
+    /**
      * A case as Sales and the warehouse read it.
      *
      * @param heldUnits        the units of each line held for it again at the warehouse - what a redelivery is released
@@ -459,11 +470,13 @@ public class DeliveryFailureService {
         }
         // A1 (waivesShippingFeeOnTermination): the shipments whose units are owed again and close with the rest now,
         // decided here with a cause that is not the customer's, waive their shipping fee share as the carrier's would.
-        // Read before the cases close and the rest is closed: owesUnitsOf looks at the lines still open.
+        // Read before the cases close and the rest is closed: owesUnitsOf looks at the lines still open. Only a case
+        // whose own receipt left the units owed again (R1): a row backfilled before RTM-RETURNED was never waived on
+        // termination, and old rows behave as before (D58).
         java.util.Set<UUID> waived = new java.util.LinkedHashSet<>();
         for (DeliveryFailureCase each : undecided) {
             if (each.status() == DeliveryFailureCase.Status.OPEN && restToClose && order.owesUnitsOf(each.shipmentId())
-                    && waivesShippingFeeOnTermination(command.cause())) {
+                    && owedAgainAtItsReceipt(order, each) && waivesShippingFeeOnTermination(command.cause())) {
                 waived.add(each.shipmentId());
             }
         }
