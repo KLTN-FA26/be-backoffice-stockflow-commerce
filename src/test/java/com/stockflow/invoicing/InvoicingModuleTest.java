@@ -59,6 +59,12 @@ class InvoicingModuleTest {
     @MockitoBean com.stockflow.payment.api.PaymentService paymentServiceMock;
     // The contract liquidation reads payment's books for the order's papers (business documents).
     @MockitoBean com.stockflow.payment.api.ContractLedger contractLedgerMock;
+    // Role screens wave 2: order's delivery schedule asks payment which installments hold a batch back (BS1), and
+    // order's quote estimate asks fulfillment for vehicles through its own SPI (SE2); neither module is booted here.
+    @MockitoBean com.stockflow.payment.api.HandoverBlocks handoverBlocksMock;
+    // ... and an address change after signing opens its surcharge's fee item in payment (AC3).
+    @MockitoBean com.stockflow.payment.api.AddressChangeFees addressChangeFeesMock;
+    @MockitoBean com.stockflow.order.spi.QuoteShippingEstimator quoteShippingEstimatorMock;
     @MockitoBean com.stockflow.catalog.api.CatalogService catalogServiceMock;
     @MockitoBean com.stockflow.identity.api.IdentityService identityServiceMock;
     @MockitoBean com.stockflow.identity.api.PortalAccountService portalAccountServiceMock;
