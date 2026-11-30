@@ -335,7 +335,8 @@ public class DeliveryBatchService {
             int units = unitsOf(batch, lines);
             int handedOver = shippedUnits(order, batch.id(), false);
             int delivered = shippedUnits(order, batch.id(), true);
-            BatchState state = stateOf(order, units, handedOver, delivered, covered != null && covered.fullyHeld());
+            BatchState state = stateOf(order, units, handedOver, delivered, covered != null && covered.fullyHeld(),
+                    closedWithTheRest(order, contract, batch, handedOver, delivered));
             boolean late = end != null && today.isAfter(end) && handedOver < units
                     && state != BatchState.CLOSED;
             DeliveryBatchRecords.Release release = releases.get(batch.id());
@@ -351,19 +352,47 @@ public class DeliveryBatchService {
         return new Schedule(order.id().value(), order.orderNumber().value(), contract.contractNumber(), batches);
     }
 
-    private static BatchState stateOf(Order order, int units, int handedOver, int delivered, boolean fullyHeld) {
+    /**
+     * @param closedWithTheRest {@link #closedWithTheRest}: the batch was closed by a closure of the rest of the order,
+     *                          which leaves the order PARTIALLY_FULFILLED or DELIVERED, not closed
+     */
+    private static BatchState stateOf(Order order, int units, int handedOver, int delivered, boolean fullyHeld,
+                                      boolean closedWithTheRest) {
         if (units > 0 && delivered >= units) {
             return BatchState.DELIVERED;
         }
-        boolean closed = order.status() == OrderStatus.CANCELLED || order.status() == OrderStatus.CLOSED
-                || order.status() == OrderStatus.COMPLETED;
-        if (closed) {
+        if (orderClosed(order) || closedWithTheRest) {
             return BatchState.CLOSED;
         }
         if (handedOver > 0) {
             return BatchState.IN_DELIVERY;
         }
         return fullyHeld ? BatchState.READY : BatchState.AWAITING_STOCK;
+    }
+
+    /** The order cancelled, closed or completed: none of its batches still to deliver will be. */
+    private static boolean orderClosed(Order order) {
+        return order.status() == OrderStatus.CANCELLED || order.status() == OrderStatus.CLOSED
+                || order.status() == OrderStatus.COMPLETED;
+    }
+
+    /**
+     * Whether a batch not delivered in full was closed by a closure of the rest of the order (17 §4.8 step 33, 4B-9;
+     * HOP-DONG-API-2 §C6 round 1: "its rest closed"). The closure leaves the order PARTIALLY_FULFILLED or DELIVERED, so
+     * the order's status does not say it (the run-through of wave 2, 4.5: such a batch read "Chờ hàng" for ever, and
+     * an installment tied to it "chưa giao"). After the closure nothing more of the order is handed over except what
+     * it kept - the units in labelled cartons waiting at dispatch ({@link Order#outstandingUnits}), which go with the
+     * earliest batch not handed over in full ({@link #nextToHandOver}) - and what is on its way is still delivered. So
+     * a batch is closed with the rest when the rest was closed, nothing of it is on its way, and it is not the batch
+     * the kept units go with.
+     */
+    private static boolean closedWithTheRest(Order order, SalesContract contract, DeliveryBatch batch, int handedOver,
+                                             int delivered) {
+        if (order.remainderClosedAt() == null || handedOver > delivered) {
+            return false;
+        }
+        return order.outstandingUnits() == 0 || nextToHandOver(order, contract)
+                .filter(next -> next.id().equals(batch.id())).isEmpty();
     }
 
     // ---- what the release and the handover ask -----------------------------------------------------------------------
@@ -437,8 +466,8 @@ public class DeliveryBatchService {
 
     /**
      * The batches of the orders' signed contracts delivered in full ({@link #deliveredBatches}) or CLOSED as the
-     * schedule shows them ({@link #stateOf}: the order cancelled, closed or completed before the batch was delivered in
-     * full), each with how - for the installments tied to them (HOP-DONG-API-2 §C6 BS3; BE-2 review, business m3: a
+     * schedule shows them ({@link #stateOf}: the order cancelled, closed or completed, or its rest closed
+     * ({@link #closedWithTheRest}), before the batch was delivered in full), each with how - for the installments tied to them (HOP-DONG-API-2 §C6 BS3; BE-2 review, business m3: a
      * batch closed with nothing delivered must not read "chưa giao"), for a page of installments: the orders and their
      * contracts each read once for all ({@link #schedules}' way), every order then worked out by the same rule. An order
      * without a signed contract has no batch delivered or closed.
@@ -461,8 +490,10 @@ public class DeliveryBatchService {
             Map<UUID, Instant> delivered = deliveredBatches(order, contract);
             Map<UUID, OrderLine> lines = linesById(order);
             for (DeliveryBatch batch : contract.schedule()) {
-                boolean closed = stateOf(order, unitsOf(batch, lines), 0, shippedUnits(order, batch.id(), true), false)
-                        == BatchState.CLOSED;
+                int handedOver = shippedUnits(order, batch.id(), false);
+                int deliveredUnits = shippedUnits(order, batch.id(), true);
+                boolean closed = stateOf(order, unitsOf(batch, lines), handedOver, deliveredUnits, false,
+                        closedWithTheRest(order, contract, batch, handedOver, deliveredUnits)) == BatchState.CLOSED;
                 Instant at = delivered.get(batch.id());
                 if (at != null || closed) {
                     found.put(batch.id(), new com.stockflow.payment.api.BatchDeliveries.BatchDelivery(at, closed));
@@ -604,7 +635,7 @@ public class DeliveryBatchService {
      * kept first, then the change is recorded under the order's lock.
      *
      * @throws BusinessException {@code DELIVERY_BATCH_NOT_FOUND}, {@code DELIVERY_BATCH_WINDOW_LOCKED},
-     *         {@code VALIDATION_FAILED}
+     *         {@code VALIDATION_FAILED}; {@code CONFLICT} for a closed order or a batch closed with its rest
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     @Auditable(action = AuditAction.UPDATE, resourceType = "delivery-batch", resourceId = "#batchId",
@@ -670,12 +701,19 @@ public class DeliveryBatchService {
 
     /** The rules of BR-28 against the order as it stands; the database checks them again. */
     private DeliveryBatch check(Order order, UUID batchId, WindowChange change) {
-        if (order.status() == OrderStatus.CANCELLED || order.status() == OrderStatus.CLOSED
-                || order.status() == OrderStatus.COMPLETED) {
+        if (orderClosed(order)) {
             throw new BusinessException(ErrorCode.CONFLICT, "Order %s is %s: its schedule no longer moves"
                     .formatted(order.orderNumber(), order.status()));
         }
         DeliveryBatch batch = batchOf(order, batchId);
+        // Run-through of wave 2, O1: a batch closed with the rest of the order no longer moves either, though the
+        // order is not closed - the same refusal as for a closed order.
+        SalesContract contract = signedContract(order).orElse(null);
+        if (contract != null && closedWithTheRest(order, contract, batch, shippedUnits(order, batch.id(), false),
+                shippedUnits(order, batch.id(), true))) {
+            throw new BusinessException(ErrorCode.CONFLICT, ("Delivery batch %d of order %s was closed with the rest of "
+                    + "the order: its window no longer moves").formatted(batch.seq(), order.orderNumber()));
+        }
         if (order.shipments().stream().anyMatch(s -> batch.id().equals(s.deliveryBatchId()))) {
             throw new BusinessException(ErrorCode.DELIVERY_BATCH_WINDOW_LOCKED, ("Delivery batch %d of order %s has goods "
                     + "handed over; its window no longer moves").formatted(batch.seq(), order.orderNumber()));
