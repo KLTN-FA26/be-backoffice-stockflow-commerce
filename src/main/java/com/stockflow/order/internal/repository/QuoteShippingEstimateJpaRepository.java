@@ -20,16 +20,25 @@ public interface QuoteShippingEstimateJpaRepository extends JpaRepository<QuoteS
     Optional<QuoteShippingEstimateJpaEntity> findFirstByQuoteIdAndKindOrderByComputedAtDescIdDesc(UUID quoteId,
                                                                                                 String kind);
 
-    /** The newest estimate of this kind of one revision of the quote, made for exactly these lines. */
-    Optional<QuoteShippingEstimateJpaEntity>
-            findFirstByQuoteIdAndRevisionAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(
-            UUID quoteId, int revision, String kind, String linesFingerprint);
+    /**
+     * The quote's newest estimate of this kind made for exactly these lines and planned batches, whatever its revision:
+     * the fingerprint alone says the figures are of these cartons.
+     */
+    Optional<QuoteShippingEstimateJpaEntity> findFirstByQuoteIdAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(
+            UUID quoteId, String kind, String linesFingerprint);
 
     /** Every estimate of this kind of the quote, newest first. */
     List<QuoteShippingEstimateJpaEntity> findAllByQuoteIdAndKindOrderByComputedAtDescIdDesc(UUID quoteId,
                                                                                            String kind);
 
-    /** The quote's current revision, without loading the quote; empty for no such quote. */
-    @Query("select q.revision from QuoteJpaEntity q where q.id = :quoteId")
-    Optional<Integer> revisionOf(@Param("quoteId") UUID quoteId);
+    /** What an estimate needs of its quote: the current revision, and the customer whose Sales may act on it. */
+    interface QuoteHead {
+        int getRevision();
+
+        UUID getCustomerId();
+    }
+
+    /** The quote's current revision and customer, without loading the quote; empty for no such quote. */
+    @Query("select q.revision as revision, q.customerId as customerId from QuoteJpaEntity q where q.id = :quoteId")
+    Optional<QuoteHead> headOf(@Param("quoteId") UUID quoteId);
 }

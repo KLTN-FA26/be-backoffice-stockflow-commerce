@@ -44,7 +44,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * The Sales shipping estimate of a quote over HTTP (HOP-DONG-API-2 SE1-SE3), through the real filter chain, permission
  * aspect, catalogue, planner and database: Sales get the instant figures and the vehicles of the first active types and
  * read what was kept for a quote; the customer and the warehouse - who hold no {@code sales-quote-shipping-estimates}
- * code - are refused, and an unknown quote is 404.
+ * code - are refused, an unknown quote is 404, and a quote of a customer another salesperson looks after is 409 on SE2
+ * and SE3 (14 BR-25).
  */
 @SecuredIntegrationTest
 class QuoteShippingEstimateHttpTest {
@@ -60,24 +61,32 @@ class QuoteShippingEstimateHttpTest {
     @Autowired ObjectMapper json;
     @Autowired jakarta.persistence.EntityManagerFactory entityManagerFactory;
     @Autowired QuoteShippingEstimateService snapshots;
+    @Autowired com.stockflow.customer.api.SalesOwnership ownership;
     @Autowired @Qualifier("requestMappingHandlerMapping") RequestMappingHandlerMapping mappings;
 
     private SecuredMvc http;
     private UUID sales;
+    private UUID customer;
     private String sku;
     private UUID quote;
 
     @BeforeEach
-    void aSkuWithItsCarton() {
+    void aSkuWithItsCarton() throws Exception {
         http = new SecuredMvc(mvc, decoder);
         sales = tx.execute(s -> ReferenceRows.user(entityManager));
-        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        // A customer nobody looks after yet: every salesperson may act for it (14 BR-25).
+        customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         CustomerSkuRows.Issued issued = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50);
         sku = issued.sku();
         // 50 x 40 x 30 cm, 6.5 kg: 0.06 m³ a carton.
         tx.executeWithoutResult(s -> jdbc.update("UPDATE inventory.uom_conversions SET length_cm = 50, width_cm = 40, "
                 + "height_cm = 30, weight_kg = 6.5 WHERE id = ?", issued.uomConversionId()));
-        quote = jdbc.queryForObject("SELECT id FROM ordering.quote ORDER BY created_at, id LIMIT 1", UUID.class);
+        quote = UUID.fromString(data(as(Role.SALES_STAFF, sales, posted("/api/v1/quotes", json.writeValueAsString(
+                Map.of("requestId", UUID.randomUUID(), "customerId", customer,
+                        "validUntil", java.time.Instant.now().plus(java.time.Duration.ofDays(7)).toString(),
+                        "lines", List.of(Map.of("sku", sku, "cartons", 6,
+                                "tiers", List.of(Map.of("minQuantity", 2, "unitPrice", 3000)))))))))
+                .path("id").asText());
     }
 
     private ResultActions as(Role role, UUID user, MockHttpServletRequestBuilder request) throws Exception {
@@ -162,15 +171,29 @@ class QuoteShippingEstimateHttpTest {
     }
 
     @Test
-    @DisplayName("SE2 refusals: nothing measurable 422, more than 3000 cartons 422, a batch count outside 1..20 400")
+    @DisplayName("SE2 refusals: nothing measurable 422, more than 3000 cartons in all 422, a line above 3000 cartons "
+            + "400 - two lines of 1,500,000,000 included, whose int sum would wrap under the cap - and a batch count "
+            + "outside 1..20 400")
     void vehiclesRefusals() throws Exception {
         as(Role.SALES_STAFF, sales, posted(VEHICLES,
                 "{\"lines\":[{\"sku\":\"NO-SUCH-SKU-%d\",\"cartons\":1}]}".formatted(System.nanoTime())))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.errorCode").value("QUOTE_SHIPPING_ESTIMATE_NOTHING_ESTIMABLE"));
-        as(Role.SALES_STAFF, sales, posted(VEHICLES, "{\"lines\":[{\"sku\":\"%s\",\"cartons\":3001}]}".formatted(sku)))
+        as(Role.SALES_STAFF, sales, posted(VEHICLES,
+                "{\"lines\":[{\"sku\":\"%s\",\"cartons\":1600},{\"sku\":\"%s\",\"cartons\":1401}]}"
+                        .formatted(sku, sku)))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.errorCode").value("QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS"));
+        as(Role.SALES_STAFF, sales, posted(VEHICLES, "{\"lines\":[{\"sku\":\"%s\",\"cartons\":3001}]}".formatted(sku)))
+                .andExpect(status().isBadRequest());
+        as(Role.SALES_STAFF, sales, posted(VEHICLES,
+                "{\"lines\":[{\"sku\":\"%s\",\"cartons\":1500000000},{\"sku\":\"%s\",\"cartons\":1500000000}]}"
+                        .formatted(sku, sku)))
+                .andExpect(status().isBadRequest());
+        as(Role.SALES_STAFF, sales, posted(TOTALS,
+                "{\"lines\":[{\"sku\":\"%s\",\"cartons\":1500000000},{\"sku\":\"%s\",\"cartons\":1500000000}]}"
+                        .formatted(sku, sku)))
+                .andExpect(status().isBadRequest());
         as(Role.SALES_STAFF, sales, posted(VEHICLES,
                 "{\"plannedDeliveryBatches\":21,\"lines\":[{\"sku\":\"%s\",\"cartons\":1}]}".formatted(sku)))
                 .andExpect(status().isBadRequest());
@@ -179,21 +202,24 @@ class QuoteShippingEstimateHttpTest {
     @Test
     @DisplayName("SE3 reads a quote's estimates in a fixed number of statements, however many snapshots it holds and "
             + "whoever sent them (jpa-orm-review: count the queries)")
-    void theEstimatesReadInAFixedNumberOfStatements() {
+    void theEstimatesReadInAFixedNumberOfStatements() throws InterruptedException {
         var stats = entityManagerFactory.unwrap(org.hibernate.SessionFactory.class).getStatistics();
         boolean enabled = stats.isStatisticsEnabled();
         stats.setStatisticsEnabled(true);
         try {
             snapshots.recordAtSend(quote, 1, 1, List.of(new QuoteShippingSnapshots.SentLine(sku, 2)), sales,
                     java.time.Instant.now());
-            long withOne = quietestRead(stats);
+            com.stockflow.common.security.CurrentUser reader = new com.stockflow.common.security.CurrentUser(sales,
+                    "sales", java.util.Set.of(Role.SALES_STAFF), java.util.Set.of(),
+                    com.stockflow.common.security.DataScope.ALL, java.util.Set.of(), java.util.Set.of());
+            long withOne = quietestRead(stats, reader);
             for (int i = 0; i < 4; i++) {
                 UUID sender = tx.execute(s -> ReferenceRows.user(entityManager));
                 snapshots.recordAtSend(quote, 1, 1, List.of(new QuoteShippingSnapshots.SentLine(sku, 3 + i)), sender,
                         java.time.Instant.now());
             }
-            assertThat(snapshots.estimates(quote).sent().size()).isGreaterThanOrEqualTo(5);
-            assertThat(quietestRead(stats)).as("flat: no statement per snapshot or sender").isEqualTo(withOne);
+            assertThat(snapshots.estimates(reader, quote).sent().size()).isGreaterThanOrEqualTo(5);
+            assertThat(quietestRead(stats, reader)).as("flat: no statement per snapshot or sender").isEqualTo(withOne);
         } finally {
             stats.setStatisticsEnabled(enabled);
         }
@@ -203,16 +229,47 @@ class QuoteShippingEstimateHttpTest {
      * Hibernate's statistics are global to the session factory, so a statement another thread runs meanwhile (an event
      * publication retried, an after-commit listener of an earlier test class in the same context) is counted too: one
      * read could come out higher or lower than the other depending on which test ran before. Background noise only
-     * ever adds statements, so the fewest over a few reads is the read's own count.
+     * ever adds statements, so the fewest over a few reads is the read's own count. The reads are spread over a second
+     * or so: the quote this class drafts over HTTP before each test sets off after-commit listeners of its own, whose
+     * statements land in the first reads.
      */
-    private long quietestRead(org.hibernate.stat.Statistics stats) {
+    private long quietestRead(org.hibernate.stat.Statistics stats, com.stockflow.common.security.CurrentUser reader)
+            throws InterruptedException {
         long fewest = Long.MAX_VALUE;
-        for (int attempt = 0; attempt < 3; attempt++) {
+        for (int attempt = 0; attempt < 8; attempt++) {
+            if (attempt > 0) {
+                Thread.sleep(150);
+            }
             stats.clear();
-            snapshots.estimates(quote);
+            snapshots.estimates(reader, quote);
             fewest = Math.min(fewest, stats.getPrepareStatementCount());
         }
         return fewest;
+    }
+
+    @Test
+    @DisplayName("SE2 on a quote and SE3 of a customer another active salesperson looks after: 409 "
+            + "CUSTOMER_OWNED_BY_OTHER_SALES, nothing stored; the owner is answered (14 BR-25, BE-2 review S2-3)")
+    void anotherSalespersonsQuoteIsRefused() throws Exception {
+        com.stockflow.support.StaffFixtures staff = new com.stockflow.support.StaffFixtures(jdbc, tx, entityManager);
+        UUID owner = staff.staff("SALES_STAFF");
+        UUID other = staff.staff("SALES_STAFF");
+        tx.executeWithoutResult(s -> ownership.assign(new com.stockflow.customer.api.AssignSalesOwnerCommand(customer,
+                owner, com.stockflow.contracts.SalesOwnerChangeReason.OTHER, "test owner", false,
+                ownership.ownerOf(customer).orElseThrow().version(), null)));
+        String body = "{\"quoteId\":\"%s\",\"lines\":[{\"sku\":\"%s\",\"cartons\":2}]}".formatted(quote, sku);
+        String read = "/api/v1/quotes/" + quote + "/shipping-estimates";
+
+        as(Role.SALES_STAFF, other, posted(VEHICLES, body)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CUSTOMER_OWNED_BY_OTHER_SALES"));
+        as(Role.SALES_STAFF, other, get(read)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CUSTOMER_OWNED_BY_OTHER_SALES"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote_shipping_estimate WHERE quote_id = ?",
+                Long.class, quote)).as("nothing stored for the refused caller").isZero();
+
+        as(Role.SALES_STAFF, owner, posted(VEHICLES, body)).andExpect(status().isOk());
+        as(Role.SALES_STAFF, owner, get(read)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.latestOnDemand.estimateId").isNotEmpty());
     }
 
     /** Copied from {@code PermissionMatrixTest#theDeliveryBatchEndpointsNeedTheirPermissions}, for these endpoints. */

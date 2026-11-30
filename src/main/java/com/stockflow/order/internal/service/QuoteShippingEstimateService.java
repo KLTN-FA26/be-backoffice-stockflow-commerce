@@ -63,6 +63,11 @@ import java.util.concurrent.Executors;
  *
  * <p><b>Snapshots</b> ({@link #recordAtSend}): what was sent is kept with the vehicles Sales asked for on exactly those
  * lines and batches - matched by {@link #fingerprint} - or none, and it never refuses a send.</p>
+ *
+ * <p><b>Whose quote.</b> Storing an estimate on a quote (SE2 with a quote) and reading a quote's estimates (SE3) ask the
+ * same question as every other quote step (14 BR-25, {@link CustomerOwnership#requireMayActFor}): the record of "the
+ * estimate this price was based on" must not name someone who could not act for the customer. SE2 without a quote
+ * stores nothing and asks nothing.</p>
  */
 @Service
 public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
@@ -91,8 +96,11 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
     public record Missing(String sku, MissingReason reason) {
     }
 
-    /** The figures of the lines that can be measured: m³ to three decimals, kg to one. */
-    public record Totals(int cartons, BigDecimal volumeM3, BigDecimal weightKg, List<LineTotal> lines,
+    /**
+     * The figures of the lines that can be measured: m³ to three decimals, kg to one. The cartons are counted in
+     * {@code long}: the cap is checked on a sum that cannot wrap round (BE-2 review S2-1).
+     */
+    public record Totals(long cartons, BigDecimal volumeM3, BigDecimal weightKg, List<LineTotal> lines,
                          List<Missing> missing) {
     }
 
@@ -103,12 +111,14 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
     /**
      * The vehicles of an estimate.
      *
-     * @param estimateId null when nothing was stored (no quote yet)
+     * @param estimateId null when nothing was stored (no quote yet, or {@code cutOff})
      * @param perBatch   one even batch's options, only with more than one planned batch
+     * @param cutOff     every option of the whole quote, or of the even batch, timed out: the answer is returned for
+     *                   what it is but not stored - it carries no figure to price with, and a send must not keep it
      */
     public record Vehicles(UUID estimateId, UUID quoteId, int plannedDeliveryBatches, Totals totals,
                            List<VehicleOption> whole, List<VehicleOption> perBatch, BatchTotals perBatchTotals,
-                           Instant computedAt, String computedByName) {
+                           Instant computedAt, String computedByName, boolean cutOff) {
     }
 
     /** What was kept when a revision was sent; {@code whole} and {@code perBatch} null when no estimate matched. */
@@ -136,6 +146,7 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
     private final CustomerSkus customerSkus;
     private final QuoteShippingEstimator estimator;
     private final IdentityService identities;
+    private final CustomerOwnership ownership;
     private final ObjectMapper json;
     private final Clock clock;
     private final TransactionTemplate reads;
@@ -145,13 +156,14 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
 
     QuoteShippingEstimateService(QuoteShippingEstimateJpaRepository estimates, UomConversionService units,
                                  CustomerSkus customerSkus, QuoteShippingEstimator estimator,
-                                 IdentityService identities, ObjectMapper json, Clock clock,
-                                 PlatformTransactionManager transactionManager) {
+                                 IdentityService identities, CustomerOwnership ownership, ObjectMapper json,
+                                 Clock clock, PlatformTransactionManager transactionManager) {
         this.estimates = estimates;
         this.units = units;
         this.customerSkus = customerSkus;
         this.estimator = estimator;
         this.identities = identities;
+        this.ownership = ownership;
         this.json = json;
         this.clock = clock;
         this.reads = new TransactionTemplate(transactionManager);
@@ -171,18 +183,20 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
 
     /**
      * SE2: the vehicles of the lines, the whole quote and - with more than one planned batch - one even batch. With a
-     * quote the answer is stored as its ON_DEMAND estimate of the quote's current revision; without one (a quote being
-     * drawn up) nothing is stored.
+     * quote the answer is stored as its ON_DEMAND estimate of the quote's current revision, for a caller who may act
+     * for its customer; without one (a quote being drawn up) nothing is stored. An answer {@link Vehicles#cutOff cut
+     * off} in every option of a set is returned but not stored (BE-2 review m1): it would become the quote's latest
+     * estimate, and the send's snapshot, with no figure in it.
      *
      * @param plannedDeliveryBatches null: one
-     * @throws BusinessException {@code NOT_FOUND} (no such quote), {@code QUOTE_SHIPPING_ESTIMATE_NOTHING_ESTIMABLE},
+     * @throws BusinessException {@code NOT_FOUND} (no such quote), {@code CUSTOMER_OWNED_BY_OTHER_SALES} (the quote's
+     *         customer is another salesperson's), {@code QUOTE_SHIPPING_ESTIMATE_NOTHING_ESTIMABLE},
      *         {@code QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS}, {@code QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE}
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Vehicles vehicles(CurrentUser user, UUID quoteId, Integer plannedDeliveryBatches, List<Line> lines) {
         int batches = plannedDeliveryBatches == null ? 1 : plannedDeliveryBatches;
-        Integer revision = quoteId == null ? null : reads.execute(s -> estimates.revisionOf(quoteId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No quote " + quoteId)));
+        Integer revision = quoteId == null ? null : reads.execute(s -> mayActOn(user, quoteId).getRevision());
         List<Measured> measured = reads.execute(s -> measure(lines));
         Totals totals = totalsOf(measured);
         List<Measured> estimable = measured.stream().filter(m -> m.missing() == null).toList();
@@ -208,17 +222,36 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
         }
         BatchTotals perBatchTotals = batch == null ? null : batchTotals(batch);
         Instant now = clock.instant();
+        boolean cutOff = allTimedOut(whole) || perBatch != null && allTimedOut(perBatch);
         UUID estimateId = null;
-        if (quoteId != null) {
+        if (quoteId != null && !cutOff) {
             QuoteShippingEstimateJpaEntity row = new QuoteShippingEstimateJpaEntity(Identifiers.newId(), quoteId,
                     revision, QuoteShippingEstimateJpaEntity.ON_DEMAND, fingerprint(batches, linesOf(measured)),
-                    batches, totals.cartons(), totals.volumeM3(), totals.weightKg(), json.valueToTree(totals.missing()),
+                    batches, Math.toIntExact(totals.cartons()), totals.volumeM3(), totals.weightKg(),
+                    json.valueToTree(totals.missing()),
                     json.valueToTree(whole), perBatch == null ? null
                             : json.valueToTree(new PerBatch(perBatchTotals, perBatch)), user.userId(), now);
             estimateId = writes.execute(s -> estimates.saveAndFlush(row).getId());
         }
         return new Vehicles(estimateId, quoteId, batches, totals, whole, perBatch, perBatchTotals, now,
-                identities.displayNames(List.of(user.userId())).get(user.userId()));
+                identities.displayNames(List.of(user.userId())).get(user.userId()), cutOff);
+    }
+
+    /** Whether no option of the set was planned in time: nothing in it to price with. */
+    private static boolean allTimedOut(List<VehicleOption> options) {
+        return !options.isEmpty() && options.stream().allMatch(VehicleOption::timedOut);
+    }
+
+    /**
+     * The quote's head, once the caller is allowed on it (14 BR-25), in the caller's read-only transaction.
+     *
+     * @throws BusinessException {@code NOT_FOUND}; {@code CUSTOMER_OWNED_BY_OTHER_SALES}
+     */
+    private QuoteShippingEstimateJpaRepository.QuoteHead mayActOn(CurrentUser user, UUID quoteId) {
+        QuoteShippingEstimateJpaRepository.QuoteHead head = estimates.headOf(quoteId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No quote " + quoteId));
+        ownership.requireMayActFor(user, head.getCustomerId());
+        return head;
     }
 
     private static List<VehicleOption> join(CompletableFuture<List<VehicleOption>> future) {
@@ -251,16 +284,14 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
 
     /**
      * SE3: the quote's latest on-demand estimate and what was kept at each send, newest first, in a fixed number of
-     * statements whatever their number. A stored estimate keeps the totals and what was missing, not each line's
-     * figures: its {@code totals.lines} is empty.
+     * statements whatever their number - to a caller who may act for the quote's customer (14 BR-25). A stored
+     * estimate keeps the totals and what was missing, not each line's figures: its {@code totals.lines} is empty.
      *
-     * @throws BusinessException {@code NOT_FOUND} for no such quote
+     * @throws BusinessException {@code NOT_FOUND} for no such quote; {@code CUSTOMER_OWNED_BY_OTHER_SALES}
      */
     @Transactional(readOnly = true)
-    public Estimates estimates(UUID quoteId) {
-        if (estimates.revisionOf(quoteId).isEmpty()) {
-            throw new BusinessException(ErrorCode.NOT_FOUND, "No quote " + quoteId);
-        }
+    public Estimates estimates(CurrentUser user, UUID quoteId) {
+        mayActOn(user, quoteId);
         QuoteShippingEstimateJpaEntity onDemand = estimates.findFirstByQuoteIdAndKindOrderByComputedAtDescIdDesc(
                 quoteId, QuoteShippingEstimateJpaEntity.ON_DEMAND).orElse(null);
         List<QuoteShippingEstimateJpaEntity> sent = estimates.findAllByQuoteIdAndKindOrderByComputedAtDescIdDesc(
@@ -280,7 +311,7 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
         PerBatch perBatch = perBatch(row);
         return new Vehicles(row.getId(), row.getQuoteId(), row.getPlannedDeliveryBatches(), storedTotals(row),
                 options(row.getWholeVehicles()), perBatch == null ? null : perBatch.options(),
-                perBatch == null ? null : perBatch.totals(), row.getComputedAt(), computedByName);
+                perBatch == null ? null : perBatch.totals(), row.getComputedAt(), computedByName, false);
     }
 
     private Snapshot snapshot(QuoteShippingEstimateJpaEntity row, String sentByName) {
@@ -311,10 +342,12 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
      * {@inheritDoc}
      *
      * <p>The totals are worked out from the lines sent, whatever can be measured, the rest named as missing. The
-     * vehicles are copied from the latest on-demand estimate of the same revision made for exactly these lines and
-     * planned batches; none matching - Sales never asked, or changed a line or the batches since - leaves them null
-     * rather than show vehicles of other cartons. A planned batch count outside 1..20 is kept as one: the snapshot
-     * must not refuse the send A10's validation already let through.</p>
+     * vehicles are copied from the latest on-demand estimate of the quote made for exactly these lines and planned
+     * batches, whatever its revision (BE-2 review m6): the fingerprint alone says the figures are of these cartons, so a
+     * revision re-sent with its lines unchanged - a new validity or price - keeps the vehicles Sales asked for on an
+     * earlier one. None matching - Sales never asked, or changed a line or the batches since - leaves them null rather
+     * than show vehicles of other cartons. A planned batch count outside 1..20 is kept as one: the snapshot must not
+     * refuse the send A10's validation already let through.</p>
      */
     @Override
     @Transactional
@@ -327,11 +360,12 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
         Totals totals = totalsOf(measured);
         String fingerprint = fingerprint(batches, linesOf(measured));
         QuoteShippingEstimateJpaEntity asked = estimates
-                .findFirstByQuoteIdAndRevisionAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId, revision,
+                .findFirstByQuoteIdAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
                         QuoteShippingEstimateJpaEntity.ON_DEMAND, fingerprint)
                 .orElse(null);
         estimates.saveAndFlush(new QuoteShippingEstimateJpaEntity(Identifiers.newId(), quoteId, revision,
-                QuoteShippingEstimateJpaEntity.SENT, fingerprint, batches, totals.cartons(), totals.volumeM3(),
+                QuoteShippingEstimateJpaEntity.SENT, fingerprint, batches, Math.toIntExact(totals.cartons()),
+                totals.volumeM3(),
                 totals.weightKg(), json.valueToTree(totals.missing()),
                 asked == null ? null : asked.getWholeVehicles(),
                 asked == null ? null : asked.getPerBatchVehicles(), sentBy, sentAt));
@@ -413,7 +447,7 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
     }
 
     private static Totals totalsOf(List<Measured> measured) {
-        int cartons = 0;
+        long cartons = 0;
         BigDecimal volume = BigDecimal.ZERO;
         BigDecimal weight = BigDecimal.ZERO;
         List<LineTotal> lines = new ArrayList<>();
@@ -438,7 +472,7 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
 
     private static BatchTotals batchTotals(List<Measured> batch) {
         Totals t = totalsOf(batch);
-        return new BatchTotals(t.cartons(), t.volumeM3(), t.weightKg());
+        return new BatchTotals(Math.toIntExact(t.cartons()), t.volumeM3(), t.weightKg());
     }
 
     /** A line's m³: its carton's cm³ over a million, times its cartons, unrounded. */

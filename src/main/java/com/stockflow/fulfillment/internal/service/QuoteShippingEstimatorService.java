@@ -30,6 +30,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -39,6 +41,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 /**
@@ -59,7 +62,13 @@ import java.util.function.Function;
  * with its own small work budget and real time cap, all planned at once on a bounded pool of this service's own - so
  * the answer takes about the time of one type, and a burst of requests queues on the pool instead of taking every
  * core. A caller that asks for two sets of cartons at once (the whole quote and one even batch) shares the same pool;
- * each set ranks its own candidates from its own totals.</p>
+ * each set ranks its own candidates from its own totals. A type's time is counted from when its plan starts running,
+ * not from when it was queued (BE-2 review m1): under a burst, a plan that waited for a thread still gets its whole
+ * cap, rather than being answered cut off for time it spent queued.</p>
+ *
+ * <p>At most {@link EstimateCartons#MAX_BOXES} cartons: the SPI is a public entry point, and one package is built per
+ * carton before any budget applies, so a count past the cap is refused before anything is allocated (BE-2 review
+ * S2-1).</p>
  *
  * <p>No transaction is open while it plans ({@link Propagation#NOT_SUPPORTED}): the vehicle types are read in a short
  * read-only transaction first, and the seconds of search hold no connection.</p>
@@ -78,18 +87,29 @@ class QuoteShippingEstimatorService implements QuoteShippingEstimator, Disposabl
      */
     static final Duration GRACE = Duration.ofSeconds(5);
 
+    /**
+     * How long a plan may wait in the pool's queue before it is given up unstarted (and answered cut off). Its own cap
+     * starts only when it runs, so without this a plan behind a long queue - or in a pool shut down under it - would
+     * keep its caller waiting without bound.
+     */
+    static final Duration QUEUE_PATIENCE = Duration.ofSeconds(30);
+
+    /** A plan not yet running: its own deadline is not set until it starts. */
+    private static final long NOT_STARTED = Long.MIN_VALUE;
+
     private final VehicleTypeJpaRepository vehicleTypes;
     private final QuoteEstimateProperties properties;
     private final TransactionTemplate reads;
     private final Function<LoadPlanRequest, LoadPlanResult> planner;
     private final ExecutorService pool;
     private final Duration grace;
+    private final Duration queuePatience;
 
     @Autowired
     QuoteShippingEstimatorService(VehicleTypeJpaRepository vehicleTypes, QuoteEstimateProperties properties,
                                   PlatformTransactionManager transactionManager) {
         this(vehicleTypes, properties, transactionManager, new LoadPlanner()::plan,
-                boundedPool(2 * properties.quoteEstimateMaxVehicleTypes()), GRACE);
+                boundedPool(2 * properties.quoteEstimateMaxVehicleTypes()), GRACE, QUEUE_PATIENCE);
     }
 
     /** For the tests: a planner of their own (its clock, its pace), the pool to run it on and the grace it gets. */
@@ -97,6 +117,14 @@ class QuoteShippingEstimatorService implements QuoteShippingEstimator, Disposabl
                                   PlatformTransactionManager transactionManager,
                                   Function<LoadPlanRequest, LoadPlanResult> planner, ExecutorService pool,
                                   Duration grace) {
+        this(vehicleTypes, properties, transactionManager, planner, pool, grace, QUEUE_PATIENCE);
+    }
+
+    /** For the tests: as above, with how long a plan may wait unstarted in the queue. */
+    QuoteShippingEstimatorService(VehicleTypeJpaRepository vehicleTypes, QuoteEstimateProperties properties,
+                                  PlatformTransactionManager transactionManager,
+                                  Function<LoadPlanRequest, LoadPlanResult> planner, ExecutorService pool,
+                                  Duration grace, Duration queuePatience) {
         this.vehicleTypes = vehicleTypes;
         this.properties = properties;
         this.reads = new TransactionTemplate(transactionManager);
@@ -104,6 +132,7 @@ class QuoteShippingEstimatorService implements QuoteShippingEstimator, Disposabl
         this.planner = planner;
         this.pool = pool;
         this.grace = grace;
+        this.queuePatience = queuePatience;
     }
 
     /**
@@ -129,22 +158,55 @@ class QuoteShippingEstimatorService implements QuoteShippingEstimator, Disposabl
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<VehicleOption> estimate(List<Carton> cartons) {
+        requireWithinCap(cartons);
         List<VehicleTypeJpaEntity> types = candidates(reads.execute(s -> activeTypes()), cartons,
                 properties.quoteEstimateMaxVehicleTypes());
         List<CargoPackage> packages = packages(cartons);
-        List<Future<LoadPlanResult>> plans = new ArrayList<>();
+        List<Running> plans = new ArrayList<>();
         for (VehicleTypeJpaEntity type : types) {
             LoadPlanRequest request = new LoadPlanRequest(packages, List.of(spec(type)), SelectionMode.SINGLE_TYPE,
                     List.of(), KitDistribution.AUTO, false, null, SEED, properties.quoteEstimateBudget(),
                     properties.quoteEstimateWallLimit());
-            plans.add(pool.submit(() -> planner.apply(request)));
+            AtomicLong startedAt = new AtomicLong(NOT_STARTED);
+            Future<LoadPlanResult> plan = pool.submit(() -> {
+                startedAt.compareAndSet(NOT_STARTED, System.nanoTime());
+                return planner.apply(request);
+            });
+            plans.add(new Running(type, plan, startedAt));
         }
-        long deadline = System.nanoTime() + properties.quoteEstimateWallLimit().plus(grace).toNanos();
-        List<VehicleOption> options = new ArrayList<>();
-        for (int i = 0; i < types.size(); i++) {
-            options.add(option(types.get(i), await(plans.get(i), deadline, types.get(i)), packages.size()));
+        long submitted = System.nanoTime();
+        long cap = properties.quoteEstimateWallLimit().plus(grace).toNanos();
+        List<Answered> answered = new ArrayList<>();
+        for (Running running : plans) {
+            answered.add(new Answered(running.type(), option(running.type(), await(running, submitted, cap),
+                    packages.size())));
         }
-        return cheapestFirst(options);
+        return cheapestFirst(answered);
+    }
+
+    /** A type's plan submitted to the pool, and when it started running ({@link #NOT_STARTED} until it does). */
+    private record Running(VehicleTypeJpaEntity type, Future<LoadPlanResult> plan, AtomicLong startedAt) {
+    }
+
+    /** A type's option beside the type, for the tie-breaks the option itself does not carry (payload, id). */
+    record Answered(VehicleTypeJpaEntity type, VehicleOption option) {
+    }
+
+    /**
+     * Refuses more cartons than an estimate places, before a single package is built: the sum is taken in
+     * {@code long}, so counts whose {@code int} sum would wrap round cannot slip under the cap.
+     *
+     * @throws BusinessException {@code QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS} above {@link EstimateCartons#MAX_BOXES}
+     */
+    static void requireWithinCap(List<Carton> cartons) {
+        long total = 0;
+        for (Carton c : cartons) {
+            total += Math.max(0, c.count());
+        }
+        if (total > EstimateCartons.MAX_BOXES) {
+            throw new BusinessException(ErrorCode.QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS, "The lines make " + total
+                    + " cartons; an estimate places at most " + EstimateCartons.MAX_BOXES);
+        }
     }
 
     /** The active types. Read whole and filtered here: the catalogue is a handful of rows. */
@@ -249,18 +311,27 @@ class QuoteShippingEstimatorService implements QuoteShippingEstimator, Disposabl
 
     /**
      * The options by what they would really cost, so the first complete and priced one is the suggestion: a complete
-     * option (every carton placed, the search not cut short) before an incomplete one, and among incomplete ones fewer
-     * cartons left out first; then a priced option before one with no price, the total ({@code vehicles x
-     * rentalPrice}) ascending, then fewer vehicles. Options alike in all of these keep the candidates' order.
+     * option - every carton placed - before an incomplete one, and among incomplete ones fewer cartons left out first;
+     * then a priced option before one with no price, the total ({@code vehicles x rentalPrice}) ascending; then fewer
+     * vehicles, the lighter payload, the code and the id. The order is total: the same cartons on the same catalogue
+     * answer their options in the same order, whatever order the plans came back in.
+     *
+     * <p>A plan whose search ran out of its budget but placed every carton is complete (BE-2 review, business Q1 /
+     * technical Q1): it holds every carton and is a real figure, at worst a vehicle above the tightest - and the large
+     * quote B9 is for is exactly the one whose search is likely to run out. Only cartons left out make an option
+     * incomplete; a type not planned in time leaves them all out.</p>
      */
-    static List<VehicleOption> cheapestFirst(List<VehicleOption> options) {
-        List<VehicleOption> sorted = new ArrayList<>(options);
-        sorted.sort(Comparator.comparing((VehicleOption o) -> o.unplacedCartons() > 0 || o.budgetExhausted())
-                .thenComparingInt(VehicleOption::unplacedCartons)
-                .thenComparing(QuoteShippingEstimatorService::totalCost,
+    static List<VehicleOption> cheapestFirst(List<Answered> options) {
+        List<Answered> sorted = new ArrayList<>(options);
+        sorted.sort(Comparator.comparing((Answered a) -> a.option().unplacedCartons() > 0)
+                .thenComparingInt(a -> a.option().unplacedCartons())
+                .thenComparing(a -> totalCost(a.option()), Comparator.nullsLast(Comparator.<BigDecimal>naturalOrder()))
+                .thenComparingInt(a -> a.option().vehicles())
+                .thenComparing(a -> a.type().getMaxPayloadKg(),
                         Comparator.nullsLast(Comparator.<BigDecimal>naturalOrder()))
-                .thenComparingInt(VehicleOption::vehicles));
-        return List.copyOf(sorted);
+                .thenComparing(a -> a.type().getCode(), Comparator.nullsLast(Comparator.<String>naturalOrder()))
+                .thenComparing(a -> a.type().getId(), Comparator.nullsLast(Comparator.<UUID>naturalOrder())));
+        return sorted.stream().map(Answered::option).toList();
     }
 
     /** What the option's vehicles would cost: {@code vehicles x rentalPrice}, or null without a price. */
@@ -269,7 +340,10 @@ class QuoteShippingEstimatorService implements QuoteShippingEstimator, Disposabl
                 : option.rentalPrice().multiply(BigDecimal.valueOf(option.vehicles()));
     }
 
-    /** One package per carton; a line's cartons share their line as source. Every carton may turn (SE rule). */
+    /**
+     * One package per carton; a line's cartons share their line as source. Every carton may turn (SE rule). Called only
+     * after {@link #requireWithinCap}: it builds what it is asked for.
+     */
     static List<CargoPackage> packages(List<Carton> cartons) {
         List<CargoPackage> out = new ArrayList<>();
         for (int i = 0; i < cartons.size(); i++) {
@@ -289,16 +363,41 @@ class QuoteShippingEstimatorService implements QuoteShippingEstimator, Disposabl
                 t.getGussetMm(), t.getDoorWidthMm(), t.getDoorHeightMm());
     }
 
-    /** The type's plan, or null when it did not come back in time or failed: that type is answered as not planned. */
-    private static LoadPlanResult await(Future<LoadPlanResult> plan, long deadline, VehicleTypeJpaEntity type) {
+    /**
+     * The type's plan, or null when it did not come back in time or failed: that type is answered as not planned. Its
+     * time runs from when it started running ({@code cap}: the real time cap and the grace); while it waits in the
+     * queue only {@link #queuePatience} from {@code submitted} bounds it, and a plan given up unstarted is cancelled
+     * before it runs.
+     */
+    private LoadPlanResult await(Running running, long submitted, long cap) {
+        Future<LoadPlanResult> plan = running.plan();
+        long patience = queuePatience.toNanos();
+        long poll = Math.min(cap, TimeUnit.MILLISECONDS.toNanos(50));
         try {
-            return plan.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
-        } catch (TimeoutException late) {
-            plan.cancel(true);
-            log.warn("Quote shipping estimate on {} did not come back in time", type.getCode());
-            return null;
+            while (true) {
+                long now = System.nanoTime();
+                long started = running.startedAt().get();
+                // Unstarted: look again shortly, to set its own deadline once it runs.
+                long deadline = started == NOT_STARTED ? Math.min(submitted + patience, now + poll) : started + cap;
+                try {
+                    return plan.get(Math.max(0, deadline - now), TimeUnit.NANOSECONDS);
+                } catch (TimeoutException late) {
+                    long after = System.nanoTime();
+                    long startedNow = running.startedAt().get();
+                    boolean outOfTime = startedNow == NOT_STARTED ? after - submitted >= patience
+                            : after - startedNow >= cap;
+                    if (outOfTime) {
+                        plan.cancel(true);
+                        log.warn("Quote shipping estimate on {} did not come back in time{}",
+                                running.type().getCode(), startedNow == NOT_STARTED ? " (it never started)" : "");
+                        return null;
+                    }
+                }
+            }
         } catch (ExecutionException failed) {
-            log.warn("Quote shipping estimate on {} failed", type.getCode(), failed.getCause());
+            log.warn("Quote shipping estimate on {} failed", running.type().getCode(), failed.getCause());
+            return null;
+        } catch (CancellationException cancelled) {
             return null;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -307,19 +406,19 @@ class QuoteShippingEstimatorService implements QuoteShippingEstimator, Disposabl
         }
     }
 
-    /** A type not planned in time places nothing: every carton unplaced, flagged as cut off. */
+    /** A type not planned in time places nothing: every carton unplaced, flagged as cut off and not planned. */
     static VehicleOption option(VehicleTypeJpaEntity type, LoadPlanResult result, int cartons) {
         BigDecimal price = type.getRentalPrice() == null ? null
                 : type.getRentalPrice().setScale(0, RoundingMode.HALF_UP);
         String currency = price == null ? null : "VND";
         if (result == null) {
             return new VehicleOption(type.getId(), type.getCode(), type.getName(), 0, 0, cartons, price, currency,
-                    true);
+                    true, true);
         }
         List<PlannedVehicle> vehicles = result.vehicles();
         int lastFill = vehicles.isEmpty() ? 0 : fillPercent(vehicles.getLast());
         return new VehicleOption(type.getId(), type.getCode(), type.getName(), vehicles.size(), lastFill,
-                result.unplaced().size(), price, currency, result.meta().budgetExhausted());
+                result.unplaced().size(), price, currency, result.meta().budgetExhausted(), false);
     }
 
     /** The larger of the vehicle's volume and weight fill, whole percent, 0..100. */

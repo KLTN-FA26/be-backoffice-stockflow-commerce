@@ -38,6 +38,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * real {@code POST /quotes/{id}/sending}, the send writes exactly one SENT snapshot of the revision, carrying the vehicles
  * Sales asked for on exactly the lines and batches sent - not those of a later run on other cartons - and nothing of the
  * estimate reaches the customer: neither the quote the portal reads nor the offer JSON kept for the customer.
+ *
+ * <p>The vehicle catalogue is shared with every other test class (they add types of their own), so which types answer,
+ * and how they compare, is not this test's to know: the runs are told apart by what is the test's own - the cartons of
+ * the even batch each run stored - and options are compared as sets, by vehicle type, never by position.</p>
  */
 @SecuredIntegrationTest
 class QuoteSendSnapshotIntegrationTest {
@@ -99,9 +103,11 @@ class QuoteSendSnapshotIntegrationTest {
         UUID quote = UUID.fromString(draft.path("id").asText());
 
         JsonNode matching = vehicles(quote, 6);
-        // A later run on other cartons: the latest on-demand estimate, but not of what is sent.
+        // A later run on other cartons: the latest on-demand estimate, but not of what is sent. Its even batch is
+        // ceil(7 / 2) = 4 cartons against the matching run's ceil(6 / 2) = 3, whatever vehicle types answer.
         JsonNode other = vehicles(quote, 7);
-        assertThat(other.path("whole")).isNotEqualTo(matching.path("whole"));
+        assertThat(matching.path("perBatchTotals").path("cartons").asInt()).isEqualTo(3);
+        assertThat(other.path("perBatchTotals").path("cartons").asInt()).isEqualTo(4);
 
         JsonNode sent = data(asSales(post(QUOTES + "/" + quote + "/sending"),
                 Map.of("version", draft.path("version").asLong())).andExpect(status().isOk()));
@@ -120,17 +126,19 @@ class QuoteSendSnapshotIntegrationTest {
         assertThat(snapshot.get("lines_fingerprint")).isEqualTo(jdbc.queryForObject(
                 "SELECT lines_fingerprint FROM ordering.quote_shipping_estimate WHERE id = ?::uuid", String.class,
                 matching.path("estimateId").asText()));
-        assertThat(json.readTree((String) snapshot.get("whole"))).as("the matching run's vehicles")
-                .isEqualTo(json.readTree(jdbc.queryForObject("SELECT whole_vehicles::text FROM "
+        assertThat(byType(json.readTree((String) snapshot.get("whole")))).as("the matching run's vehicles")
+                .isEqualTo(byType(json.readTree(jdbc.queryForObject("SELECT whole_vehicles::text FROM "
                         + "ordering.quote_shipping_estimate WHERE id = ?::uuid", String.class,
-                        matching.path("estimateId").asText())));
+                        matching.path("estimateId").asText()))));
         assertThat(snapshot.get("per_batch")).isNotNull();
+        assertThat(json.readTree((String) snapshot.get("per_batch")).path("totals").path("cartons").asInt())
+                .as("the even batch of the run on the cartons sent, not of the later run").isEqualTo(3);
 
         // Staff read it back: the sent snapshot carries the vehicles answered to the matching run.
         JsonNode estimates = data(http.asRole(Role.SALES_STAFF, sales,
                 get(QUOTES + "/" + quote + "/shipping-estimates")).andExpect(status().isOk()));
         assertThat(estimates.path("sent")).hasSize(1);
-        assertThat(estimates.path("sent").get(0).path("whole")).isEqualTo(matching.path("whole"));
+        assertThat(byType(estimates.path("sent").get(0).path("whole"))).isEqualTo(byType(matching.path("whole")));
         assertThat(estimates.path("latestOnDemand").path("estimateId").asText())
                 .isEqualTo(other.path("estimateId").asText());
 
@@ -147,5 +155,13 @@ class QuoteSendSnapshotIntegrationTest {
             assertThat(offer).as("the offer sent names no %s", leak).doesNotContain(leak);
         }
         http.asCustomer(portal, get(QUOTES + "/" + quote + "/shipping-estimates")).andExpect(status().isForbidden());
+    }
+
+    /** The options by vehicle type: the same set of answers whatever order equal-cost types are listed in. */
+    private static Map<String, JsonNode> byType(JsonNode options) {
+        Map<String, JsonNode> out = new java.util.TreeMap<>();
+        options.forEach(o -> out.put(o.path("vehicleTypeId").asText(), o));
+        assertThat(out).as("one option per type").hasSize(options.size());
+        return out;
     }
 }

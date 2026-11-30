@@ -38,19 +38,26 @@ public interface QuoteShippingEstimator {
      * @param rentalPrice            the type's reference rental price for one vehicle, whole VND, or null
      * @param currency               {@code VND} with a price, else null
      * @param budgetExhausted        the search ran out of its time before it was done: the count may be above the best
+     *                               (with no carton left out, still a complete option)
+     * @param timedOut               the type's plan did not come back in time (or failed): nothing was planned, every
+     *                               carton is left out and the option says nothing about the type
      */
     record VehicleOption(UUID vehicleTypeId, String code, String name, int vehicles, int lastVehicleFillPercent,
-                         int unplacedCartons, BigDecimal rentalPrice, String currency, boolean budgetExhausted) {
+                         int unplacedCartons, BigDecimal rentalPrice, String currency, boolean budgetExhausted,
+                         boolean timedOut) {
     }
 
     /**
      * One option per vehicle type tried - the few active types likely to cost least for these cartons - the cheapest
-     * first: complete options (every carton placed, the search not cut short) before the others, then by vehicles x
-     * rental price, a type with no price after the priced ones. The first option, when complete and priced, is the
-     * suggestion: the business hires its own vehicles, so the estimate leads with what costs it least.
+     * first: complete options (every carton placed, even when the search ran out of its budget) before the others,
+     * then by vehicles x rental price, a type with no price after the priced ones, then fewer vehicles, the lighter
+     * payload, the code and the id - a total order, so the same cartons answer in the same order. The first option,
+     * when complete and priced, is the suggestion: the business hires its own vehicles, so the estimate leads with
+     * what costs it least.
      *
      * @throws com.stockflow.common.error.BusinessException {@code QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE} when no
-     *         vehicle type is active
+     *         vehicle type is active; {@code QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS} above 3000 cartons in all,
+     *         before anything is planned
      */
     List<VehicleOption> estimate(List<Carton> cartons);
 }

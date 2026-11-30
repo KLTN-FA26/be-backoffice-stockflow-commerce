@@ -241,6 +241,93 @@ class QuoteShippingEstimatorServiceTest {
         assertThat(options.get(1).vehicles()).isZero();
         assertThat(options.get(1).unplacedCartons()).isEqualTo(5);
         assertThat(options.get(1).budgetExhausted()).isTrue();
+        assertThat(options.get(1).timedOut()).isTrue();
+        assertThat(options.get(0).timedOut()).isFalse();
+    }
+
+    @Test
+    @DisplayName("a type's time runs from when its plan starts, not from when it was queued: on a pool of one thread, "
+            + "a plan that waited behind another still gets its whole cap (BE-2 review m1)")
+    void aQueuedPlanGetsItsWholeCap() {
+        type("FIRST", "1000", "ACTIVE", "100");
+        type("SECOND", "2000", "ACTIVE", "200");
+        ExecutorService one = Executors.newSingleThreadExecutor();
+        try {
+            // Each plan takes 300 ms; the cap and grace are 400 ms. SECOND starts ~300 ms after it was queued and ends
+            // ~600 ms after: past a deadline taken at submission, within one taken when it starts.
+            var service = new QuoteShippingEstimatorService(vehicleTypes, new QuoteEstimateProperties(
+                    Duration.ofSeconds(2), Duration.ofMillis(300), 4), transactions, request -> {
+                        try {
+                            Thread.sleep(300);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return plan(request, 1, "50", 0, false);
+                    }, one, Duration.ofMillis(100));
+
+            List<QuoteShippingEstimator.VehicleOption> options = service.estimate(cartons());
+
+            assertThat(options).extracting(QuoteShippingEstimator.VehicleOption::code)
+                    .containsExactly("FIRST", "SECOND");
+            assertThat(options).allSatisfy(o -> {
+                assertThat(o.timedOut()).as(o.code()).isFalse();
+                assertThat(o.vehicles()).as(o.code()).isEqualTo(1);
+            });
+        } finally {
+            one.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("a plan that never gets a thread is given up after the queue's patience, unstarted, and answered "
+            + "timed out - the caller is not kept waiting without bound")
+    void aPlanThatNeverStartsIsGivenUp() throws Exception {
+        type("STUCK", "1000", "ACTIVE", "100");
+        ExecutorService one = Executors.newSingleThreadExecutor();
+        CountDownLatch busy = new CountDownLatch(1);
+        one.submit(() -> {
+            busy.await(10, TimeUnit.SECONDS);
+            return null;
+        });
+        try {
+            var service = new QuoteShippingEstimatorService(vehicleTypes, new QuoteEstimateProperties(
+                    Duration.ofSeconds(2), Duration.ofMillis(100), 4), transactions, request -> {
+                        throw new AssertionError("never runs");
+                    }, one, Duration.ofMillis(50), Duration.ofMillis(300));
+
+            long start = System.nanoTime();
+            List<QuoteShippingEstimator.VehicleOption> options = service.estimate(cartons());
+
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(3));
+            assertThat(options).singleElement().satisfies(o -> {
+                assertThat(o.timedOut()).isTrue();
+                assertThat(o.unplacedCartons()).isEqualTo(5);
+            });
+        } finally {
+            busy.countDown();
+            one.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("more than 3000 cartons in all are refused before a package is built or a type is read - two lines "
+            + "of 1,500,000,000, whose int sum wraps to a negative, included (BE-2 review S2-1)")
+    void tooManyCartonsAreRefusedBeforeAnything() {
+        type("ANY", "1000", "ACTIVE", "100");
+        var service = service(Duration.ofSeconds(2), Duration.ofSeconds(3), 4, request -> {
+            throw new AssertionError("nothing to plan");
+        }, Duration.ofSeconds(1));
+
+        for (List<QuoteShippingEstimator.Carton> load : List.of(
+                List.of(new QuoteShippingEstimator.Carton("A", 500, 400, 300, BigDecimal.ONE, 1_500_000_000),
+                        new QuoteShippingEstimator.Carton("B", 500, 400, 300, BigDecimal.ONE, 1_500_000_000)),
+                cups(3001))) {
+            BusinessException refusal = catchThrowableOfType(BusinessException.class, () -> service.estimate(load));
+            assertThat(refusal.errorCode()).isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS);
+        }
+        assertThat(asked).isEmpty();
+        org.mockito.Mockito.verify(vehicleTypes, org.mockito.Mockito.never()).findAll();
+        assertThat(service.estimate(cups(3000))).as("3000 is within the cap").hasSize(1);
     }
 
     @Test
@@ -335,9 +422,9 @@ class QuoteShippingEstimatorServiceTest {
     }
 
     @Test
-    @DisplayName("the answer by real cost: complete options first, by vehicles x rental price, a type with no price "
-            + "after the priced ones and then fewer vehicles; an option with cartons left out or cut short by its time "
-            + "after every complete one, fewer cartons left out first")
+    @DisplayName("the answer by real cost: complete options first - every carton placed, even when the search ran out "
+            + "of its budget (B9) - by vehicles x rental price, a type with no price after the priced ones and then "
+            + "fewer vehicles; an option with cartons left out after every complete one, fewer cartons left out first")
     void theAnswerIsSortedByCostIncompleteLast() {
         type("CHEAP-EACH", "TRUCK", 6000, 2400, 2400, "5000", "1000000");
         type("CHEAPEST-TOTAL", "TRUCK", 6000, 2400, 2400, "5000", "2500000");
@@ -360,8 +447,52 @@ class QuoteShippingEstimatorServiceTest {
 
         List<QuoteShippingEstimator.VehicleOption> options = service.estimate(cups(20));
 
-        assertThat(options).extracting(QuoteShippingEstimator.VehicleOption::code).containsExactly(
-                "CHEAPEST-TOTAL", "CHEAP-EACH", "NO-PRICE-2", "NO-PRICE-3", "CUT-SHORT", "LEAVES-ONE", "LEAVES-TWO");
+        assertThat(options).extracting(QuoteShippingEstimator.VehicleOption::code).as("CUT-SHORT placed every carton: "
+                + "complete, and the cheapest").containsExactly(
+                "CUT-SHORT", "CHEAPEST-TOTAL", "CHEAP-EACH", "NO-PRICE-2", "NO-PRICE-3", "LEAVES-ONE", "LEAVES-TWO");
+    }
+
+    @Test
+    @DisplayName("the order is total: options of equal cost are by fewer vehicles, then the lighter payload, then the "
+            + "code, then the id - the same answer whatever order the plans come back in")
+    void tiesAreBrokenTotally() {
+        // Equal cost 2 M each: two 1 M vehicles, or one 2 M vehicle on payloads 9000 and 5000, two of them alike but
+        // for the code, two alike but for the id.
+        type("TWO-SMALL", "TRUCK", 6000, 2400, 2400, "3000", "1000000");
+        type("ONE-HEAVY", "TRUCK", 6000, 2400, 2400, "9000", "2000000");
+        type("ONE-LIGHT-B", "TRUCK", 6000, 2400, 2400, "5000", "2000000");
+        type("ONE-LIGHT-A", "TRUCK", 6000, 2400, 2400, "5000", "2000000");
+        VehicleTypeJpaEntity twinLow = new VehicleTypeJpaEntity(new UUID(0, 1), "TWIN");
+        VehicleTypeJpaEntity twinHigh = new VehicleTypeJpaEntity(new UUID(0, 2), "TWIN");
+        for (VehicleTypeJpaEntity twin : List.of(twinHigh, twinLow)) {
+            twin.apply("Twin", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("7000"), 10,
+                    new BigDecimal("2000000"), "ACTIVE");
+            catalogue.add(twin);
+        }
+        // The plans come back in an order of their own: the later in the catalogue, the sooner.
+        Map<String, Integer> delayMs = Map.of("TWO-SMALL", 120, "ONE-HEAVY", 100, "ONE-LIGHT-B", 80,
+                "ONE-LIGHT-A", 60, "TWIN", 10);
+        var service = service(Duration.ofSeconds(2), Duration.ofSeconds(3), 6, request -> {
+            String code = request.vehicleTypes().getFirst().code();
+            try {
+                Thread.sleep(delayMs.get(code));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return plan(request, "TWO-SMALL".equals(code) ? 2 : 1, "50", 0, false);
+        }, Duration.ofSeconds(10));
+
+        List<QuoteShippingEstimator.VehicleOption> first = service.estimate(cups(10));
+        java.util.Collections.reverse(catalogue);
+        List<QuoteShippingEstimator.VehicleOption> again = service.estimate(cups(10));
+
+        assertThat(first).extracting(QuoteShippingEstimator.VehicleOption::code).containsExactly(
+                "ONE-LIGHT-A", "ONE-LIGHT-B", "TWIN", "TWIN", "ONE-HEAVY", "TWO-SMALL");
+        assertThat(first.get(2).vehicleTypeId()).as("the lower id first").isEqualTo(twinLow.getId());
+        assertThat(again).as("the catalogue read in another order answers the same")
+                .extracting(QuoteShippingEstimator.VehicleOption::vehicleTypeId)
+                .containsExactlyElementsOf(first.stream().map(QuoteShippingEstimator.VehicleOption::vehicleTypeId)
+                        .toList());
     }
 
     @Test

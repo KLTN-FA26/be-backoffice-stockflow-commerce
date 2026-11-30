@@ -63,10 +63,12 @@ class QuoteShippingEstimateController {
             + "lines fill, cheapest first (complete options first; the first complete, priced one is the suggestion), "
             + "every type planned at once within a short budget - an estimate. With plannedDeliveryBatches > 1 also "
             + "one even batch (each line's cartons over the batches, rounded up). With quoteId the answer is stored as "
-            + "the quote's on-demand estimate of its current revision; without, nothing is stored. Staff only; 404 "
-            + "NOT_FOUND (quoteId), 409 "
-            + "QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE, 422 QUOTE_SHIPPING_ESTIMATE_NOTHING_ESTIMABLE / "
-            + "QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS (above 3000), 429 past 20 calls a minute")
+            + "the quote's on-demand estimate of its current revision (unless cutOff: every option of a set timed out); "
+            + "without, nothing is stored. Staff only, and with quoteId only who may act for its customer (14 BR-25); "
+            + "400 VALIDATION_FAILED (a line above 3000 cartons), 404 NOT_FOUND (quoteId), 409 "
+            + "CUSTOMER_OWNED_BY_OTHER_SALES / QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE, 422 "
+            + "QUOTE_SHIPPING_ESTIMATE_NOTHING_ESTIMABLE / QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS (above 3000 in all), "
+            + "429 past 20 calls a minute")
     @RequiresPermission(resource = OrderResources.QUOTE_SHIPPING_ESTIMATES, action = Action.CREATE)
     @RateLimit(limit = 20, perSeconds = 60, key = RateLimit.Key.USER, bucket = "quote-shipping-vehicles")
     public ApiResponse<QuoteShippingEstimateResponses.QuoteShippingVehicles> vehicles(
@@ -78,12 +80,13 @@ class QuoteShippingEstimateController {
 
     @GetMapping("/api/v1/quotes/{quoteId}/shipping-estimates")
     @Operation(summary = "SE3: the quote's latest on-demand shipping estimate (or null) and the snapshot kept at each "
-            + "send, newest first. Staff only; 404 NOT_FOUND")
+            + "send, newest first. Staff who may act for the quote's customer (14 BR-25); 404 NOT_FOUND, 409 "
+            + "CUSTOMER_OWNED_BY_OTHER_SALES")
     @RequiresPermission(resource = OrderResources.QUOTE_SHIPPING_ESTIMATES, action = Action.READ)
     public ApiResponse<QuoteShippingEstimateResponses.QuoteShippingEstimates> estimates(
             @PathVariable UUID quoteId, @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        QuoteShippingEstimateService.Estimates found = estimates.estimates(quoteId);
+        QuoteShippingEstimateService.Estimates found = estimates.estimates(user, quoteId);
         return ApiResponse.ok(new QuoteShippingEstimateResponses.QuoteShippingEstimates(
                 found.latestOnDemand() == null ? null : vehicles(found.latestOnDemand()),
                 found.sent().stream().map(QuoteShippingEstimateController::snapshot).toList()));
@@ -109,7 +112,7 @@ class QuoteShippingEstimateController {
         return new QuoteShippingEstimateResponses.QuoteShippingVehicles(v.estimateId(), v.quoteId(),
                 v.plannedDeliveryBatches(), totals(v.totals()), options(v.whole()), options(v.perBatch()),
                 b == null ? null : new QuoteShippingEstimateResponses.BatchTotals(b.cartons(), b.volumeM3(),
-                        b.weightKg()), v.computedAt(), v.computedByName());
+                        b.weightKg()), v.computedAt(), v.computedByName(), v.cutOff());
     }
 
     private static QuoteShippingEstimateResponses.QuoteShippingSnapshot snapshot(
@@ -122,6 +125,6 @@ class QuoteShippingEstimateController {
             List<QuoteShippingEstimator.VehicleOption> options) {
         return options == null ? null : options.stream().map(o -> new QuoteShippingEstimateResponses.VehicleOption(
                 o.vehicleTypeId(), o.code(), o.name(), o.vehicles(), o.lastVehicleFillPercent(), o.unplacedCartons(),
-                o.rentalPrice(), o.currency(), o.budgetExhausted())).toList();
+                o.rentalPrice(), o.currency(), o.budgetExhausted(), o.timedOut())).toList();
     }
 }

@@ -37,7 +37,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -61,9 +60,11 @@ class QuoteShippingEstimateServiceTest {
     private final QuoteShippingEstimator estimator = mock(QuoteShippingEstimator.class);
     private final IdentityService identities = mock(IdentityService.class);
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
+    private final CustomerOwnership ownership = mock(CustomerOwnership.class);
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final QuoteShippingEstimateService service = new QuoteShippingEstimateService(repository, units,
-            customerSkus, estimator, identities, json, Clock.fixed(NOW, ZoneOffset.UTC), transactions);
+            customerSkus, estimator, identities, ownership, json, Clock.fixed(NOW, ZoneOffset.UTC), transactions);
+    private final UUID customerId = UUID.randomUUID();
 
     private final UUID salesId = UUID.randomUUID();
     private final CurrentUser sales = new CurrentUser(salesId, "sales", Set.of(Role.SALES_STAFF), Set.of(),
@@ -100,7 +101,7 @@ class QuoteShippingEstimateServiceTest {
             return out;
         });
         when(identities.displayNames(any())).thenReturn(Map.of(salesId, "Lan Sales"));
-        when(repository.revisionOf(quoteId)).thenReturn(Optional.of(3));
+        when(repository.headOf(quoteId)).thenReturn(Optional.of(head(3, customerId)));
         when(repository.saveAndFlush(any())).thenAnswer(call -> {
             QuoteShippingEstimateJpaEntity row = call.getArgument(0);
             saved.add(row);
@@ -119,7 +120,27 @@ class QuoteShippingEstimateServiceTest {
     /** One option whose vehicle count is the cartons it was asked about, so a test sees which set it answers. */
     private static QuoteShippingEstimator.VehicleOption option(String code, int cartons) {
         return new QuoteShippingEstimator.VehicleOption(UUID.randomUUID(), code, code, cartons, 50, 0, null, null,
-                false);
+                false, false);
+    }
+
+    /** An option of a type not planned in time: nothing placed. */
+    private static QuoteShippingEstimator.VehicleOption timedOut(String code, int cartons) {
+        return new QuoteShippingEstimator.VehicleOption(UUID.randomUUID(), code, code, 0, 0, cartons, null, null,
+                true, true);
+    }
+
+    private static QuoteShippingEstimateJpaRepository.QuoteHead head(int revision, UUID customer) {
+        return new QuoteShippingEstimateJpaRepository.QuoteHead() {
+            @Override
+            public int getRevision() {
+                return revision;
+            }
+
+            @Override
+            public UUID getCustomerId() {
+                return customer;
+            }
+        };
     }
 
     private static BusinessException refusal(Runnable call) {
@@ -241,7 +262,7 @@ class QuoteShippingEstimateServiceTest {
             + "planning")
     void vehiclesRefusals() {
         UUID unknown = UUID.randomUUID();
-        when(repository.revisionOf(unknown)).thenReturn(Optional.empty());
+        when(repository.headOf(unknown)).thenReturn(Optional.empty());
         assertThat(refusal(() -> service.vehicles(sales, unknown, 1,
                 List.of(new QuoteShippingEstimateService.Line("CUP-A", 1)))).errorCode())
                 .isEqualTo(ErrorCode.NOT_FOUND);
@@ -256,6 +277,73 @@ class QuoteShippingEstimateServiceTest {
     }
 
     @Test
+    @DisplayName("SE2: two lines of 1,500,000,000 cartons - an int sum wraps to a negative under the cap - are refused "
+            + "422 TOO_MANY_CARTONS on their long sum, before any planning (BE-2 review S2-1)")
+    void cartonsThatWouldWrapAnIntAreRefused() {
+        BusinessException refused = refusal(() -> service.vehicles(sales, null, 1,
+                List.of(new QuoteShippingEstimateService.Line("CUP-A", 1_500_000_000),
+                        new QuoteShippingEstimateService.Line("CUP-A", 1_500_000_000))));
+
+        assertThat(refused.errorCode()).isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS);
+        assertThat(service.totals(List.of(new QuoteShippingEstimateService.Line("CUP-A", 1_500_000_000),
+                new QuoteShippingEstimateService.Line("CUP-A", 1_500_000_000))).cartons())
+                .as("SE1 counts them without wrapping").isEqualTo(3_000_000_000L);
+        verify(estimator, never()).estimate(any());
+    }
+
+    @Test
+    @DisplayName("SE2 and SE3 on a quote ask whether the caller may act for its customer (14 BR-25): another "
+            + "salesperson's customer is refused 409 before anything is planned, stored or read")
+    void aQuoteOfAnotherSalespersonsCustomerIsRefused() {
+        org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.CUSTOMER_OWNED_BY_OTHER_SALES))
+                .when(ownership).requireMayActFor(sales, customerId);
+
+        assertThat(refusal(() -> service.vehicles(sales, quoteId, 1,
+                List.of(new QuoteShippingEstimateService.Line("CUP-A", 1)))).errorCode())
+                .isEqualTo(ErrorCode.CUSTOMER_OWNED_BY_OTHER_SALES);
+        assertThat(refusal(() -> service.estimates(sales, quoteId)).errorCode())
+                .isEqualTo(ErrorCode.CUSTOMER_OWNED_BY_OTHER_SALES);
+        verify(estimator, never()).estimate(any());
+        verify(repository, never()).saveAndFlush(any());
+        verify(repository, never()).findFirstByQuoteIdAndKindOrderByComputedAtDescIdDesc(any(), any());
+    }
+
+    @Test
+    @DisplayName("SE2 without a quote stores nothing and asks no owner")
+    void aDraftAsksNoOwner() {
+        service.vehicles(sales, null, 1, List.of(new QuoteShippingEstimateService.Line("CUP-A", 1)));
+        verify(ownership, never()).requireMayActFor(any(), any());
+    }
+
+    @Test
+    @DisplayName("SE2: an answer whose every option of a set timed out is returned marked cutOff and is not stored as "
+            + "the quote's estimate; one usable option in each set is stored as before (BE-2 review m1)")
+    void aCutOffAnswerIsNotStored() {
+        org.mockito.Mockito.doReturn(List.of(timedOut("TRUCK-5T", 10), timedOut("TRUCK-8T", 10))).when(estimator)
+                .estimate(any());
+        var cut = service.vehicles(sales, quoteId, 1, List.of(new QuoteShippingEstimateService.Line("CUP-A", 10)));
+        assertThat(cut.cutOff()).isTrue();
+        assertThat(cut.estimateId()).isNull();
+        assertThat(cut.whole()).hasSize(2);
+        verify(repository, never()).saveAndFlush(any());
+
+        // Two batches: the whole quote planned, the even batch cut off in every option - still nothing to keep.
+        org.mockito.Mockito.doAnswer(call -> call.<List<QuoteShippingEstimator.Carton>>getArgument(0)
+                .getFirst().count() == 10 ? List.of(option("TRUCK-5T", 10)) : List.of(timedOut("TRUCK-5T", 5)))
+                .when(estimator).estimate(any());
+        var halfCut = service.vehicles(sales, quoteId, 2,
+                List.of(new QuoteShippingEstimateService.Line("CUP-A", 10)));
+        assertThat(halfCut.cutOff()).isTrue();
+        verify(repository, never()).saveAndFlush(any());
+
+        org.mockito.Mockito.doReturn(List.of(option("TRUCK-5T", 10), timedOut("TRUCK-8T", 10))).when(estimator)
+                .estimate(any());
+        var kept = service.vehicles(sales, quoteId, 1, List.of(new QuoteShippingEstimateService.Line("CUP-A", 10)));
+        assertThat(kept.cutOff()).isFalse();
+        assertThat(kept.estimateId()).isEqualTo(saved.getFirst().getId());
+    }
+
+    @Test
     @DisplayName("SE2: no vehicle type in use is fulfillment's 409, passed on as it is")
     void noVehicleType() {
         org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE))
@@ -266,22 +354,25 @@ class QuoteShippingEstimateServiceTest {
     }
 
     @Test
-    @DisplayName("at send: the snapshot copies the vehicles of the latest ON_DEMAND estimate of the same revision made "
-            + "for exactly the lines and batches sent")
+    @DisplayName("at send: the snapshot copies the vehicles of the latest ON_DEMAND estimate of the quote made for "
+            + "exactly the lines and batches sent, whatever its revision - a revision re-sent with its lines unchanged "
+            + "keeps the vehicles asked for on an earlier one (BE-2 review m6)")
     void snapshotCopiesAMatchingRun() {
         var lines = List.of(new QuoteShippingEstimateService.Line("CUP-A", 10));
         service.vehicles(sales, quoteId, 2, lines);
         QuoteShippingEstimateJpaEntity asked = saved.getFirst();
-        when(repository.findFirstByQuoteIdAndRevisionAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId, 3,
+        assertThat(asked.getRevision()).isEqualTo(3);
+        when(repository.findFirstByQuoteIdAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
                 "ON_DEMAND", asked.getLinesFingerprint())).thenReturn(Optional.of(asked));
 
         UUID sender = UUID.randomUUID();
         Instant sentAt = NOW.plusSeconds(60);
-        service.recordAtSend(quoteId, 3, 2, List.of(new QuoteShippingSnapshots.SentLine("CUP-A", 10)), sender, sentAt);
+        // Revision 4: reopened for a new validity, lines and batches as they were.
+        service.recordAtSend(quoteId, 4, 2, List.of(new QuoteShippingSnapshots.SentLine("CUP-A", 10)), sender, sentAt);
 
         QuoteShippingEstimateJpaEntity sent = saved.getLast();
         assertThat(sent.getKind()).isEqualTo("SENT");
-        assertThat(sent.getRevision()).isEqualTo(3);
+        assertThat(sent.getRevision()).isEqualTo(4);
         assertThat(sent.getCartons()).isEqualTo(10);
         assertThat(sent.getLinesFingerprint()).isEqualTo(asked.getLinesFingerprint());
         assertThat(sent.getWholeVehicles()).isEqualTo(asked.getWholeVehicles());
@@ -294,16 +385,16 @@ class QuoteShippingEstimateServiceTest {
     @DisplayName("at send: lines changed since the estimate (or never estimated) keep no vehicles; missing carton data "
             + "is recorded, never refused")
     void snapshotWithoutAMatchingRun() {
-        when(repository.findFirstByQuoteIdAndRevisionAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(any(),
-                anyInt(), anyString(), anyString())).thenReturn(Optional.empty());
+        when(repository.findFirstByQuoteIdAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(any(),
+                anyString(), anyString())).thenReturn(Optional.empty());
 
         service.recordAtSend(quoteId, 3, null, List.of(new QuoteShippingSnapshots.SentLine("CUP-A", 11),
                 new QuoteShippingSnapshots.SentLine("LID-B", 4), new QuoteShippingSnapshots.SentLine("GHOST-E", 1)),
                 salesId, NOW);
 
         ArgumentCaptor<String> fingerprint = ArgumentCaptor.forClass(String.class);
-        verify(repository).findFirstByQuoteIdAndRevisionAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(
-                eq(quoteId), eq(3), eq("ON_DEMAND"), fingerprint.capture());
+        verify(repository).findFirstByQuoteIdAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(
+                eq(quoteId), eq("ON_DEMAND"), fingerprint.capture());
         assertThat(fingerprint.getValue()).isEqualTo(QuoteShippingEstimateService.fingerprint(1, List.of(
                 new QuoteShippingEstimateService.Line("CUP-A", 11), new QuoteShippingEstimateService.Line("LID-B", 4),
                 new QuoteShippingEstimateService.Line("GHOST-E", 1))));
@@ -329,7 +420,7 @@ class QuoteShippingEstimateServiceTest {
                 .thenReturn(Optional.of(asked));
         when(repository.findAllByQuoteIdAndKindOrderByComputedAtDescIdDesc(quoteId, "SENT")).thenReturn(List.of(sent));
 
-        var found = service.estimates(quoteId);
+        var found = service.estimates(sales, quoteId);
 
         assertThat(found.latestOnDemand().estimateId()).isEqualTo(asked.getId());
         assertThat(found.latestOnDemand().whole()).hasSize(1);
@@ -343,7 +434,8 @@ class QuoteShippingEstimateServiceTest {
         });
 
         UUID unknown = UUID.randomUUID();
-        when(repository.revisionOf(unknown)).thenReturn(Optional.empty());
-        assertThat(refusal(() -> service.estimates(unknown)).errorCode()).isEqualTo(ErrorCode.NOT_FOUND);
+        when(repository.headOf(unknown)).thenReturn(Optional.empty());
+        assertThat(refusal(() -> service.estimates(sales, unknown)).errorCode()).isEqualTo(ErrorCode.NOT_FOUND);
+        verify(ownership, times(2)).requireMayActFor(sales, customerId);
     }
 }
