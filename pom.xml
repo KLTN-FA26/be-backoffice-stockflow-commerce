@@ -70,7 +70,7 @@
     <!-- Contract e-signing (CMS / PAdES): the JDK has no CMS writer. Not in Spring Boot's BOM, so pinned here. -->
     <bouncycastle.version>1.81</bouncycastle.version>
     <!-- The back-office assistant's model provider (ADR-0011): Anthropic's official Java SDK. -->
-    <anthropic-java.version>2.34.0</anthropic-java.version>
+    <anthropic-java.version>3.14.0</anthropic-java.version>
     <!--
       Report exports (2026-11-14 plan, BE2): Apache POI writes XLSX, streamed with SXSSF. 5.4.0 carries the fix of
       CVE-2025-31672 (duplicate zip entries in OOXML), which every earlier 5.x lacks. Its commons-io, commons-compress
