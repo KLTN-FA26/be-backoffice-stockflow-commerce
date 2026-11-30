@@ -1486,7 +1486,18 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             resourceType = "order", resourceId = "#orderId")
     public OrderSummary closeRemainder(UUID orderId, CancellationReasonCode reasonCode, String note,
                                        com.stockflow.order.api.CancellationFee fee, UUID by) {
-        return closeRest(lockOrder(orderId), reasonCode, note, fee, null, false, by, clock.instant());
+        Order order = lockOrder(orderId);
+        // Redelivery spec PR 2: goods decided to be delivered again are closed by terminating their case, which
+        // withdraws the redelivery (its release, its task) and records why. Closed here, the case would stay
+        // REDELIVERY for units no longer owed. The case's own termination cancels it before it closes the rest.
+        deliveryFailures.ofOrder(orderId).stream()
+                .filter(c -> c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.REDELIVERY)
+                .findFirst().ifPresent(c -> {
+                    throw new BusinessException(ErrorCode.ORDER_DELIVERY_FAILURE_USE_DECISION, ("Order %s delivers "
+                            + "again the goods of return receipt %s; terminate that delivery failure case to close "
+                            + "the rest").formatted(order.orderNumber(), c.receiptNumber()));
+                });
+        return closeRest(order, reasonCode, note, fee, null, false, by, clock.instant());
     }
 
     /**
