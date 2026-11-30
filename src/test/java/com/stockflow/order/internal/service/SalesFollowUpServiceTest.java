@@ -85,7 +85,7 @@ class SalesFollowUpServiceTest {
     private SalesFollowUpService service(Duration unsigned, Duration unpaid) {
         return new SalesFollowUpService(followUps, inbox, new SalesRecipients(responsible,
                 Clock.fixed(NOW, ZoneOffset.UTC)), identity, payments, Clock.fixed(NOW, ZoneOffset.UTC), unsigned,
-                unpaid, creditReviews, Duration.ofHours(24));
+                unpaid, creditReviews, Duration.ofHours(24), new ContractProperties(2, 5, 6, 8));
     }
 
     @Test
@@ -104,7 +104,7 @@ class SalesFollowUpServiceTest {
 
         SalesFollowUpService.Reminded reminded = service(Duration.ofDays(3), Duration.ofDays(2)).remind();
 
-        assertThat(reminded).isEqualTo(new SalesFollowUpService.Reminded(1, 1, 0, 0, 0, 0, 0, 2));
+        assertThat(reminded).isEqualTo(new SalesFollowUpService.Reminded(1, 1, 0, 0, 0, 0, 0, 0, 0, 2));
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Collection<UUID>> to = ArgumentCaptor.forClass(Collection.class);
         ArgumentCaptor<InboxMessage> told = ArgumentCaptor.forClass(InboxMessage.class);
@@ -210,7 +210,7 @@ class SalesFollowUpServiceTest {
 
         SalesFollowUpService.Reminded reminded = service(Duration.ofDays(3), Duration.ofDays(3)).remind();
 
-        assertThat(reminded).isEqualTo(new SalesFollowUpService.Reminded(0, 0, 1, 1, 2, 1, 0, 5));
+        assertThat(reminded).isEqualTo(new SalesFollowUpService.Reminded(0, 0, 1, 1, 2, 1, 0, 0, 0, 5));
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Collection<UUID>> to = ArgumentCaptor.forClass(Collection.class);
         ArgumentCaptor<InboxMessage> told = ArgumentCaptor.forClass(InboxMessage.class);
@@ -360,5 +360,33 @@ class SalesFollowUpServiceTest {
     private static InstallmentStanding standing(UUID orderId, boolean onSigningPaid) {
         return new InstallmentStanding(orderId, true, onSigningPaid, BigDecimal.ZERO, BigDecimal.ZERO,
                 BigDecimal.TEN, onSigningPaid ? BigDecimal.TEN : BigDecimal.ZERO, null);
+    }
+
+    @Test
+    @DisplayName("redelivery spec R3: a return waiting for Sales is told once as soon as it is seen, and once more when "
+            + "its answer period - the contract's days, the default 7 asked for - is over; nothing is decided")
+    void returnedGoodsWaitingForADecision() {
+        UUID fresh = UUID.randomUUID();
+        UUID late = UUID.randomUUID();
+        UUID order = UUID.randomUUID();
+        // Opened 12/11 (VN), 7 days: not over on 13/11. Opened 01/11 with the contract's 3 days: over since 05/11.
+        when(followUps.deliveryFailuresAwaitingDecision(eq(7), anyInt())).thenReturn(List.of(
+                new SalesFollowUps.AwaitingDecision(fresh, order, "SO-1", customer, "RR-1",
+                        Instant.parse("2026-11-12T03:00:00Z"), 7),
+                new SalesFollowUps.AwaitingDecision(late, order, "SO-1", customer, "RR-2",
+                        Instant.parse("2026-11-01T03:00:00Z"), 3)));
+
+        SalesFollowUpService.Reminded reminded = service(Duration.ofDays(3), Duration.ofDays(3)).remind();
+
+        assertThat(reminded.deliveryFailuresOpen()).isEqualTo(2);
+        assertThat(reminded.deliveryFailuresOverdue()).isEqualTo(1);
+        ArgumentCaptor<InboxMessage> told = ArgumentCaptor.forClass(InboxMessage.class);
+        verify(inbox, times(3)).post(any(), told.capture());
+        assertThat(told.getAllValues()).extracting(InboxMessage::dedupeKey).containsExactly(
+                "delivery-failure-open:" + fresh, "delivery-failure-open:" + late, "delivery-failure-overdue:" + late);
+        assertThat(told.getAllValues()).extracting(InboxMessage::link).containsOnly("/admin/orders/" + order);
+        assertThat(told.getAllValues().get(1).body()).contains("RR-2", "01/11/2026", "04/11/2026");
+        assertThat(told.getAllValues().get(2).severity()).isEqualTo(InboxSeverity.WARN);
+        assertThat(told.getAllValues().get(2).body()).contains("3", "04/11/2026");
     }
 }

@@ -27,6 +27,7 @@ import java.util.UUID;
 import static com.stockflow.order.internal.service.OrderFixtures.NOW;
 import static com.stockflow.order.internal.service.OrderFixtures.STAFF;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
@@ -37,9 +38,11 @@ import static org.mockito.Mockito.when;
 
 /**
  * WF-05 Q-7 (BE-14, BE-32, L-I8), BE-13, BE-16, BE-20 on {@link DeliveryFailureService#goodsReceived}: the return
- * receipt of a shipment the carrier brought back closes its units and has payment settle them once, dated by the
- * transaction clock; a later receipt of the same shipment adds its cartons and closes nothing; an order from before
- * RTM-RETURNED still owing the units gets an OPEN case and nothing is closed; cartons carry the units counted.
+ * receipt of a shipment the carrier brought back for LOST or DAMAGED closes its units and has payment settle them once,
+ * dated by the transaction clock; a later receipt of the same shipment adds its cartons and closes nothing; an order
+ * from before RTM-RETURNED still owing the units gets an OPEN case and nothing is closed; cartons carry the units
+ * counted. Redelivery spec R1 (r2): any other reason, or none, waits for Sales - units owed again, nothing settled,
+ * the order held, the case OPEN - and Sales' termination records the cause they found (A1 decides the shipping fee).
  */
 class DeliveryFailureGoodsReceivedTest {
 
@@ -54,6 +57,7 @@ class DeliveryFailureGoodsReceivedTest {
     private final DeliveryFailureService service = new DeliveryFailureService(orders, cases, orderService,
             mock(ShippingWarehouseService.class), payments, mock(OrderEventPublisher.class),
             mock(org.springframework.context.ApplicationEventPublisher.class), mock(SettlementCandidates.class),
+            new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
             Clock.fixed(CLOCK, ZoneOffset.UTC));
 
     {
@@ -68,8 +72,13 @@ class DeliveryFailureGoodsReceivedTest {
         return NOW.plus(Duration.ofDays(days));
     }
 
-    /** S1 (cups) delivered, S2 (lids) failed and reported back by the carrier. */
+    /** S1 (cups) delivered, S2 (lids) failed for DAMAGED - the carrier's - and reported back by the carrier. */
     private Order partlyReturned() {
+        return partlyReturned(DeliveryFailureReason.DAMAGED);
+    }
+
+    /** S1 (cups) delivered, S2 (lids) failed for {@code reason} (none: reported back straight) and reported back. */
+    private Order partlyReturned(DeliveryFailureReason reason) {
         Order order = OrderFixtures.released();
         order.decidePartialShipment(true);
         order.startPicking(STAFF, NOW);
@@ -79,10 +88,20 @@ class DeliveryFailureGoodsReceivedTest {
         order.recordHandover(new ShipmentHandover(S2, List.of(new ShipmentHandover.Line(order.lines().get(1).id(), 5)),
                 NOW, STAFF));
         order.recordShipmentDelivered(S1, day(1), STAFF);
-        order.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.REFUSED, null, day(1), STAFF);
-        order.recordShipmentReturned(S2, day(2), STAFF);
+        if (reason != null) {
+            order.recordShipmentDeliveryFailed(S2, reason, reason == DeliveryFailureReason.OTHER ? "xe tải báo hoàn"
+                    : null, day(1), STAFF);
+            order.recordShipmentReturned(S2, day(2), STAFF);
+        } else {
+            // A shipment recorded back before failure reasons existed: RETURNED with none (historical rows only).
+            order.restoreShipments(order.shipments().stream().map(s -> !s.id().equals(S2) ? s
+                    : new OrderShipment(s.id(), s.quantities(), s.amount(), s.handedOverAt(), s.handedOverBy(),
+                            com.stockflow.order.api.OrderShipmentStatus.RETURNED, day(2), STAFF, null, null,
+                            s.carriage())).toList());
+        }
         order.pullDomainEvents();
         when(orders.findByIdForUpdate(order.id())).thenReturn(Optional.of(order));
+        when(orders.findById(order.id())).thenReturn(Optional.of(order));
         return order;
     }
 
@@ -132,7 +151,7 @@ class DeliveryFailureGoodsReceivedTest {
         order.startPicking(STAFF, NOW);
         order.recordHandover(new ShipmentHandover(S2, List.of(new ShipmentHandover.Line(order.lines().get(0).id(), 6)),
                 NOW, STAFF));
-        order.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.REFUSED, null, day(1), STAFF);
+        order.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.DAMAGED, null, day(1), STAFF);
         order.recordShipmentReturned(S2, day(2), STAFF);
         when(orders.findByIdForUpdate(order.id())).thenReturn(Optional.of(order));
         assertThat(order.unshippedUnits(order.lines().get(0).id())).as("4 cups still to ship").isEqualTo(4);
@@ -169,7 +188,7 @@ class DeliveryFailureGoodsReceivedTest {
     @DisplayName("BE-16: an order from before RTM-RETURNED that still owes the units gets an OPEN case; nothing is "
             + "closed or settled for Sales")
     void legacyOwedUnitsOpenTheCase() {
-        Order order = partlyReturned();
+        Order order = partlyReturned(DeliveryFailureReason.REFUSED);
         // Before RTM-RETURNED the units of a returned shipment were owed again: the backfill marks them off the
         // shipment (units_closed_at) while the line still owes them.
         order.restoreShipments(order.shipments().stream().map(s -> s.id().equals(S2)
@@ -251,7 +270,7 @@ class DeliveryFailureGoodsReceivedTest {
         int cancelledBefore = order.lines().get(0).cancelledQuantity();
 
         service.cancelUndelivered(order.id().value(), stray.id(), new DeliveryFailureService.Cancel(
-                "Hàng thất lạc đã được hãng tìm thấy, không còn nợ khách", null), STAFF);
+                "Hàng thất lạc đã được hãng tìm thấy, không còn nợ khách", null, DeliveryFailureReason.LOST), STAFF);
 
         assertThat(stray.status()).isEqualTo(DeliveryFailureCase.Status.CANCELLED);
         assertThat(order.lines().get(0).cancelledQuantity()).as("batch 2 is not closed with it")
@@ -269,10 +288,11 @@ class DeliveryFailureGoodsReceivedTest {
         DeliveryFailureService guarded = new DeliveryFailureService(orders, cases, orderService,
                 mock(ShippingWarehouseService.class), payments, mock(OrderEventPublisher.class),
                 mock(org.springframework.context.ApplicationEventPublisher.class), held,
+                new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
                 Clock.fixed(CLOCK, ZoneOffset.UTC));
         Order order = partlyReturned();
         order.closeReturnedShipment(S2, day(3), day(3), STAFF);
-        order.correctShipmentToFailed(S1, DeliveryFailureReason.CUSTOMER_ABSENT, null, day(3), STAFF);
+        order.correctShipmentToFailed(S1, DeliveryFailureReason.DAMAGED, null, day(3), STAFF);
         order.recordShipmentReturned(S1, day(4), STAFF);
         order.pullDomainEvents();
         order.pullTransitions();
@@ -296,6 +316,177 @@ class DeliveryFailureGoodsReceivedTest {
         assertThat(order.status()).isEqualTo(com.stockflow.order.api.OrderStatus.RETURNED);
         assertThat(order.pullTransitions()).isEmpty();
         verify(orders, never()).save(any());
+    }
+
+    // ------------------------------------------------------------------ redelivery spec R1: waiting for Sales
+
+    private DeliveryFailureCase receivedWhileWaiting(Order order) {
+        service.goodsReceived(receipt(order, UUID.randomUUID(),
+                new ReturnedGoodsReceived.Carton("LPN-1", "LID-90", "L1", 5, null)));
+        ArgumentCaptor<DeliveryFailureCase> saved = ArgumentCaptor.forClass(DeliveryFailureCase.class);
+        verify(cases).save(saved.capture());
+        DeliveryFailureCase failure = saved.getValue();
+        when(cases.find(failure.id())).thenReturn(Optional.of(failure));
+        when(cases.ofOrder(order.id().value())).thenReturn(List.of(failure));
+        return failure;
+    }
+
+    @Test
+    @DisplayName("R1: a customer-caused return waits for Sales - no settlement, units owed again, the order held and "
+            + "its hold trail written, the case OPEN")
+    void customerCausedReturnWaitsForSales() {
+        Order order = partlyReturned(DeliveryFailureReason.CUSTOMER_ABSENT);
+
+        DeliveryFailureCase failure = receivedWhileWaiting(order);
+
+        verify(orderService, never()).settleShipmentClosure(any(), any(), any(), any(), any(), any());
+        verify(orderService, never()).saveClosed(any());
+        verify(orderService).recordDeliveryFailureHold(order, new Order.HoldForDecision(true, false,
+                "CUSTOMER_ABSENT"), STAFF, day(4));
+        assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.OPEN);
+        assertThat(order.heldForDeliveryFailure()).isTrue();
+        assertThat(order.owesUnitsOf(S2)).isTrue();
+        assertThat(order.lines().get(1).cancelledQuantity()).isZero();
+    }
+
+    @Test
+    @DisplayName("r2: a load-level OTHER waits for Sales too")
+    void anOtherReasonWaitsForSales() {
+        Order order = partlyReturned(DeliveryFailureReason.OTHER);
+
+        DeliveryFailureCase failure = receivedWhileWaiting(order);
+
+        verify(orderService, never()).settleShipmentClosure(any(), any(), any(), any(), any(), any());
+        assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.OPEN);
+        assertThat(failure.failureReason()).isEqualTo(DeliveryFailureReason.OTHER);
+    }
+
+    @Test
+    @DisplayName("r2: a shipment reported back with no reason waits too; its case says OTHER")
+    void aShipmentWithoutReasonWaitsForSales() {
+        Order order = partlyReturned(null);
+
+        DeliveryFailureCase failure = receivedWhileWaiting(order);
+
+        verify(orderService, never()).settleShipmentClosure(any(), any(), any(), any(), any(), any());
+        assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.OPEN);
+        assertThat(order.heldForDeliveryFailure()).isTrue();
+    }
+
+    @Test
+    @DisplayName("A2: a customer-caused return on an order a customer's claim holds settles at the receipt, as today")
+    void customerCausedReturnOnARmaOrderSettlesAsToday() {
+        Order order = OrderFixtures.released();
+        order.startPicking(STAFF, NOW);
+        order.markPacked(NOW, STAFF);
+        order.recordHandover(new ShipmentHandover(S2, List.of(
+                new ShipmentHandover.Line(order.lines().get(0).id(), 10),
+                new ShipmentHandover.Line(order.lines().get(1).id(), 5)), NOW, STAFF));
+        order.recordShipmentDelivered(S2, day(1), STAFF);
+        order.requestReturn(STAFF, day(2), "khách khiếu nại");
+        order.correctShipmentToFailed(S2, DeliveryFailureReason.CUSTOMER_ABSENT, null, day(2), STAFF);
+        order.recordShipmentReturned(S2, day(3), STAFF);
+        order.pullDomainEvents();
+        when(orders.findByIdForUpdate(order.id())).thenReturn(Optional.of(order));
+
+        service.goodsReceived(receipt(order, UUID.randomUUID(),
+                new ReturnedGoodsReceived.Carton("LPN-1", "CUP-12OZ", "L1", 10, null)));
+
+        verify(orderService).settleShipmentClosure(eq(order), any(),
+                eq(SettleShipmentReturnCommand.Cause.CARRIER_RETURN), any(), eq(STAFF), eq(CLOCK));
+        verify(orderService, never()).recordDeliveryFailureHold(any(), any(), any(), any());
+        assertThat(order.status()).isEqualTo(com.stockflow.order.api.OrderStatus.RETURN_REQUESTED);
+    }
+
+    @Test
+    @DisplayName("BE-13 on the new path: a second receipt of a waiting shipment only adds its cartons")
+    void aSecondReceiptOfAWaitingShipmentOnlyAddsCartons() {
+        Order order = partlyReturned(DeliveryFailureReason.REFUSED);
+        DeliveryFailureCase failure = receivedWhileWaiting(order);
+        when(cases.findByShipment(S2)).thenReturn(Optional.of(failure));
+        when(cases.appendCartons(eq(failure.id()), anyList())).thenReturn(1);
+
+        service.goodsReceived(receipt(order, UUID.randomUUID(),
+                new ReturnedGoodsReceived.Carton("LPN-2", "LID-90", "L1", 5, null)));
+
+        verify(cases).appendCartons(eq(failure.id()), anyList());
+        verify(orderService, org.mockito.Mockito.times(1)).recordDeliveryFailureHold(any(), any(), any(), any());
+        verify(orderService, never()).settleShipmentClosure(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("r2: terminating an OPEN case without the cause Sales found is refused, field cause")
+    void aCancellationWithoutCauseIsRefused() {
+        Order order = partlyReturned(DeliveryFailureReason.REFUSED);
+        DeliveryFailureCase failure = receivedWhileWaiting(order);
+
+        assertThatThrownBy(() -> service.cancelUndelivered(order.id().value(), failure.id(),
+                new DeliveryFailureService.Cancel("Khách huỷ", null), STAFF))
+                .isInstanceOfSatisfying(com.stockflow.common.error.BusinessException.class, e -> {
+                    assertThat(e.errorCode()).isEqualTo(com.stockflow.common.error.ErrorCode.VALIDATION_FAILED);
+                    assertThat(e.fieldErrors()).extracting(com.stockflow.common.api.FieldError::field)
+                            .containsExactly("cause");
+                });
+        verify(orderService, never()).closeUndelivered(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("A1 default: a customer's cause keeps the shipping fee owed - nothing waived; the cause is recorded, "
+            + "the carrier's reason untouched")
+    void aCustomerCauseWaivesNothing() {
+        Order order = partlyReturned(DeliveryFailureReason.OTHER);
+        DeliveryFailureCase failure = receivedWhileWaiting(order);
+
+        service.cancelUndelivered(order.id().value(), failure.id(), new DeliveryFailureService.Cancel(
+                "Khách từ chối, huỷ phần chưa giao", null, DeliveryFailureReason.REFUSED), STAFF);
+
+        verify(orderService).closeUndelivered(eq(order.id().value()), any(), any(), eq(java.util.Set.of()),
+                eq(STAFF), any());
+        assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.CANCELLED);
+        assertThat(failure.decidedCause()).isEqualTo(DeliveryFailureReason.REFUSED);
+        assertThat(failure.failureReason()).isEqualTo(DeliveryFailureReason.OTHER);
+    }
+
+    @Test
+    @DisplayName("A1: a cause Sales found not to be the customer's keeps today's Q-19 waiver for the returned shipment")
+    void aNonCustomerCauseKeepsTheQ19Waiver() {
+        Order order = partlyReturned(DeliveryFailureReason.CUSTOMER_ABSENT);
+        DeliveryFailureCase failure = receivedWhileWaiting(order);
+
+        service.cancelUndelivered(order.id().value(), failure.id(), new DeliveryFailureService.Cancel(
+                "Hãng giao sai giờ hẹn, không do khách", null, DeliveryFailureReason.OTHER), STAFF);
+
+        verify(orderService).closeUndelivered(eq(order.id().value()), any(), any(), eq(java.util.Set.of(S2)),
+                eq(STAFF), any());
+        assertThat(failure.decidedCause()).isEqualTo(DeliveryFailureReason.OTHER);
+    }
+
+    @Test
+    @DisplayName("the A1 switch: the customer's three waive nothing, every other cause waives, no cause waives nothing")
+    void theA1Switch() {
+        for (DeliveryFailureReason cause : DeliveryFailureReason.values()) {
+            assertThat(DeliveryFailureService.waivesShippingFeeOnTermination(cause)).as(cause.name())
+                    .isEqualTo(!cause.customerAttributable());
+        }
+        assertThat(DeliveryFailureService.waivesShippingFeeOnTermination(null)).isFalse();
+    }
+
+    @Test
+    @DisplayName("R3: a waiting case reads its answer period - the configured default for a contract without the clause "
+            + "- and is overdue once it ends")
+    void aWaitingCaseHasItsDueDay() {
+        Order order = partlyReturned(DeliveryFailureReason.REFUSED);
+        DeliveryFailureCase failure = receivedWhileWaiting(order);
+
+        DeliveryFailureService.CaseView view = service.ofOrder(order.id().value()).getFirst();
+
+        assertThat(view.awaitingDecision()).isTrue();
+        assertThat(view.replyDays()).isEqualTo(7);
+        assertThat(view.contractHasFailedDeliveryClause()).isFalse();
+        // Opened day(4) = 2026-10-31 (VN); seven days answer through 07/11, so it ends at the start of 08/11.
+        assertThat(view.decisionDueAt()).isEqualTo(Instant.parse("2026-11-07T17:00:00Z"));
+        assertThat(view.overdue()).as("CLOCK is day 5").isFalse();
+        assertThat(failure.openedAt()).isEqualTo(day(4));
     }
 
     private static OrderShipment copy(OrderShipment s) {
