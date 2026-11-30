@@ -85,11 +85,15 @@ class ReturnRequestController {
     private final LineNames lineNames;
     private final com.stockflow.identity.api.IdentityService identities;
     private final com.stockflow.warehouse.api.WarehouseService warehouses;
+    /** Role screens Q-8: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
+    private final com.stockflow.customer.api.SalesReach reach;
 
     ReturnRequestController(ReturnRequestService returns, ReturnRequestQueries queries, CustomerService customers,
                             ReturnCustodyNotes custodyNotes, LineNames lineNames,
                             com.stockflow.identity.api.IdentityService identities,
-                            com.stockflow.warehouse.api.WarehouseService warehouses) {
+                            com.stockflow.warehouse.api.WarehouseService warehouses,
+                            com.stockflow.customer.api.SalesReach reach) {
+        this.reach = reach;
         this.lineNames = lineNames;
         this.identities = identities;
         this.warehouses = warehouses;
@@ -410,8 +414,10 @@ class ReturnRequestController {
     // ---- the back office -----------------------------------------------------------------------------------------------
 
     @GetMapping("/returns")
-    @Operation(summary = "Every customer's returns: status (repeat), customer, order, RMA or order number, "
-            + "vatAdjustment=true for resolved returns needing an adjustment invoice")
+    @Operation(summary = "Every customer's returns: status (repeated, or comma-separated in one value), customer, "
+            + "order, RMA or order number, vatAdjustment=true for resolved returns needing an adjustment invoice, "
+            + "responsibleToMe=true for the customers the caller owns or covers today (none for a caller who owns or "
+            + "covers none)")
     @RequiresPermission(resource = OrderResources.RMAS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<ReturnRequestRowResponse>> list(
             @AuthenticatedUser CurrentUser user,
@@ -420,13 +426,16 @@ class ReturnRequestController {
             @RequestParam(required = false) UUID orderId,
             @RequestParam(required = false) String search,
             @RequestParam(required = false) Boolean vatAdjustment,
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size,
             @RequestParam(required = false) String sort) {
         // A customer holds sales-rmas:READ for their own returns; this list is everyone's.
         ScopeGuards.requireBackOffice(user);
-        var found = queries.list(statuses, customerId, orderId, search, vatAdjustment, page,
-                size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
+        // QUYET-DINH B4: "mine" is whom the caller answers for today, not who handled the return.
+        var found = queries.list(statuses, customerId,
+                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null, orderId, search,
+                vatAdjustment, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
         // One lookup for the customers of the whole page - not one per row.
         var labels = customers.labels(found.items().stream().map(ReturnRequestQueries.Item::customerId)
                 .filter(java.util.Objects::nonNull).distinct().toList());

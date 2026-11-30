@@ -22,6 +22,7 @@ import jakarta.validation.constraints.Min;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -47,10 +48,14 @@ class DesignQuoteRequestController {
 
     private final DesignQuoteRequestService requests;
     private final RequestOutcomes outcomes;
+    /** Role screens Q-3: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
+    private final com.stockflow.customer.api.SalesReach reach;
 
-    DesignQuoteRequestController(DesignQuoteRequestService requests, RequestOutcomes outcomes) {
+    DesignQuoteRequestController(DesignQuoteRequestService requests, RequestOutcomes outcomes,
+                                 com.stockflow.customer.api.SalesReach reach) {
         this.requests = requests;
         this.outcomes = outcomes;
+        this.reach = reach;
     }
 
     /** What a customer asks: the cartons they would like and, if any, the delivery date they would like. */
@@ -93,13 +98,20 @@ class DesignQuoteRequestController {
     }
 
     @GetMapping("/design-quote-requests")
-    @Operation(summary = "Customers' quote requests on their designs, the newest first")
+    @Operation(summary = "Customers' quote requests on their designs, the newest first. ready=true: the design is "
+            + "APPROVED (Sales can quote it), false: it is not yet; responsibleToMe=true: the customers the caller owns "
+            + "or covers today (none for a caller who owns or covers no customer)")
     @RequiresPermission(resource = DesignResources.QUOTE_REQUESTS, action = Action.READ)
     public ApiResponse<PageResponse<DesignQuoteRequestResponse>> list(
             @RequestParam(required = false) UUID customerId, @RequestParam(required = false) QuoteRequestStatus status,
             @RequestParam(defaultValue = "0") int page, @RequestParam(required = false) Integer size,
+            @RequestParam(required = false) Boolean ready,
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
             @AuthenticatedUser CurrentUser user) {
-        var found = requests.list(customerId, status, Pages.of(page, size == null ? Pages.DEFAULT_PAGE_SIZE : size));
+        Pageable pageable = Pages.of(page, size == null ? Pages.DEFAULT_PAGE_SIZE : size);
+        // Role screens Q-3, QUYET-DINH B4: "mine" is whom the caller answers for today, worked out per request.
+        var found = requests.list(customerId, status,
+                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null, ready, pageable);
         var answered = outcomes(found.getContent(), user);
         return ApiResponse.ok(Pages.toResponse(found.map(view -> toResponse(view,
                 answered.getOrDefault(view.id(), RequestOutcomes.Outcome.NONE)))));

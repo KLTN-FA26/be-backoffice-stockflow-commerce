@@ -43,6 +43,7 @@ import com.stockflow.invoicing.internal.service.EInvoiceErrorNotices;
 import com.stockflow.invoicing.internal.service.EInvoiceIssuance;
 import com.stockflow.invoicing.internal.service.EInvoiceMails;
 import com.stockflow.invoicing.internal.service.EInvoiceQueryService;
+import com.stockflow.invoicing.internal.service.EInvoiceReadScope;
 import com.stockflow.invoicing.internal.service.EInvoiceSignatures;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -75,9 +76,16 @@ import java.util.UUID;
 
 /**
  * E-invoices (WF-05 E2; plan §1.4; kltn-docs 21): the accountant reads the drafts drawn up on delivery, corrects the
- * buyer, issues them through the provider and follows the result; the Sales Manager reads. Back office only: every
- * handler refuses a portal account, which holds {@code einvoices:READ} for its own invoices and reads them through
- * {@link CustomerEInvoiceController}.
+ * buyer, issues them through the provider and follows the result; the Sales Manager reads; Sales read the invoices of
+ * the customers they act for (role screens C-I). Back office only: every handler refuses a portal account, which holds
+ * {@code einvoices:READ} for its own invoices and reads them through {@link CustomerEInvoiceController}.
+ *
+ * <p><b>Whose invoices.</b> {@code einvoices:READ} says that a reader reads invoices, not whose: every read of one
+ * invoice asks {@link EInvoiceReadScope} first, and the list is held to the customers it names. Without
+ * {@code einvoices-all-customers:READ} those are the customers the reader acts for (BR-S12: owned, covered today, or
+ * with no working owner); another customer's invoice answers 404 {@code EINVOICE_NOT_FOUND}, as no invoice does. The
+ * register lists every customer's, so it wants {@code einvoices-all-customers:READ} itself, and the calls to the
+ * provider want {@code einvoice-provider-calls:READ}: their error texts are the accountant's to act on.</p>
  *
  * <p><b>There is no endpoint that cancels or changes an issued invoice</b>, on purpose: the law has no cancellation
  * (TT 91/2026/TT-BTC Điều 10). A draft is voided. An issued invoice that was wrong is corrected in one of the ways the
@@ -88,8 +96,13 @@ import java.util.UUID;
  * correction up is CREATE, attaching its agreement UPDATE, and issuing it or notifying the tax authority APPROVE: the
  * permission set has no action of its own for corrections.</p>
  *
- * <p>One handler is not the accountant's: {@code /email} sends an issued invoice to its buyer again, for whoever records
- * the customer's invoice e-mail ({@code customer-legal-profiles:UPDATE}, Sales included; audit r2 M-1).</p>
+ * <p>One handler is not the accountant's: {@code /email} sends an issued invoice to its buyer again, under a resource of
+ * its own ({@code einvoice-mails:UPDATE}, QUYET-DINH F1: Sales, the Sales Manager, the accountant; audit r2 M-1).
+ * Recording the buyer's e-mail and sending the invoice again were one permission while the same people did both; the
+ * accountant no longer corrects legal profiles but still resends. It asks the invoice's read scope first, as every
+ * read of one invoice does (review MINOR-3): a Sale resends for the customers they act for (the HĐ-8 case) and gets
+ * 404 for another's invoice, which would otherwise be mailed on its buyer's behalf and its existence, state and buyer
+ * e-mail confirmed to someone who may not open it.</p>
  *
  * <p>Handlers are public so the permission proxy advises them.</p>
  */
@@ -111,12 +124,14 @@ class EInvoiceController {
     private final Clock clock;
     private final com.stockflow.order.api.ReturnRequestLookup returns;
     private final com.stockflow.identity.api.IdentityService identities;
+    private final EInvoiceReadScope readScope;
 
     EInvoiceController(EInvoiceDrafts drafts, EInvoiceIssuance issuance, EInvoiceQueryService queries,
                        EInvoiceCorrections corrections, EInvoiceErrorNotices errorNotices,
                        EInvoiceSignatures signatures, EInvoiceMails mails, Clock clock,
                        com.stockflow.order.api.ReturnRequestLookup returns,
-                       com.stockflow.identity.api.IdentityService identities) {
+                       com.stockflow.identity.api.IdentityService identities, EInvoiceReadScope readScope) {
+        this.readScope = readScope;
         this.returns = returns;
         this.identities = identities;
         this.signatures = signatures;
@@ -132,7 +147,10 @@ class EInvoiceController {
     @GetMapping
     @Operation(summary = "E-invoices: those still to issue first, nearest deadline first; filter by status, type, "
             + "order, customer, invoice date and deadline (dueBefore: not yet issued and due before that instant), and "
-            + "warning (invoices carrying that warning, e.g. ISSUED_LATE: issued after the day of their delivery)")
+            + "warning (invoices carrying that warning, e.g. ISSUED_LATE: issued after the day of their delivery). "
+            + "Without einvoices-all-customers:READ only the invoices of the customers the caller acts for (owned, "
+            + "covered today, or with no working owner); responsibleToMe: only those of the customers the caller owns "
+            + "or covers today, for every caller (none for a caller who owns or covers none)")
     @RequiresPermission(resource = InvoicingResources.EINVOICES, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<EInvoiceListItemResponse>> list(
             @RequestParam(required = false) EInvoiceStatus status,
@@ -143,13 +161,21 @@ class EInvoiceController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate issuedTo,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant dueBefore,
             @RequestParam(required = false) com.stockflow.invoicing.internal.domain.EInvoice.Warning warning,
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size,
             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         Instant now = clock.instant();
+        int pageSize = size == null ? Pages.DEFAULT_PAGE_SIZE : size;
+        EInvoiceReadScope.Customers customers = readScope.listable(user, responsibleToMe);
+        if (customers.none()) {
+            // No customer to list for: an empty page without a query (a set that names nobody is never "anyone").
+            Pages.of(page, pageSize);
+            return ApiResponse.ok(PageResponse.of(List.of(), page, pageSize, 0));
+        }
         return ApiResponse.ok(queries.list(new EInvoiceQueries.Filter(status, type, orderId, customerId, issuedFrom,
-                        issuedTo, dueBefore, warning), page, size == null ? Pages.DEFAULT_PAGE_SIZE : size)
+                        issuedTo, dueBefore, warning, customers.restriction()), page, pageSize)
                 .map(row -> InvoicingWebMapper.toResponse(row, now)));
     }
 
@@ -161,17 +187,22 @@ class EInvoiceController {
     @RequiresPermission(resource = InvoicingResources.EINVOICES, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<EInvoiceResponse> get(@PathVariable UUID id, @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
+        readScope.requireReadable(user, id);
         com.stockflow.invoicing.internal.domain.EInvoice.Snapshot invoice = queries.get(id);
         return ApiResponse.ok(response(invoice, clock.instant(),
                 queries.earlierPending(invoice).orElse(null)));
     }
 
     @GetMapping("/{id}/provider-calls")
-    @Operation(summary = "The calls made to the provider for this e-invoice, oldest first")
-    @RequiresPermission(resource = InvoicingResources.EINVOICES, action = Action.READ, scope = DataScope.ALL)
+    @Operation(summary = "The calls made to the provider for this e-invoice, oldest first "
+            + "(einvoice-provider-calls:READ; 404 EINVOICE_NOT_FOUND for an invoice of a customer the caller does not "
+            + "act for, without einvoices-all-customers:READ)")
+    @RequiresPermission(resource = InvoicingResources.EINVOICE_PROVIDER_CALLS, action = Action.READ,
+            scope = DataScope.ALL)
     public ApiResponse<List<ProviderCallResponse>> providerCalls(@PathVariable UUID id,
                                                                  @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
+        readScope.requireReadable(user, id);
         return ApiResponse.ok(queries.calls(id).stream().map(InvoicingWebMapper::toResponse).toList());
     }
 
@@ -183,6 +214,7 @@ class EInvoiceController {
                                                       @PathVariable EInvoiceQueryService.FileKind kind,
                                                       @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
+        readScope.requireReadable(user, id);
         DownloadLink link = queries.fileLink(id, kind);
         return ApiResponse.ok(new EInvoiceFileLinkResponse(link.url(), link.expiresAt()));
     }
@@ -195,6 +227,7 @@ class EInvoiceController {
     public ApiResponse<EInvoiceSignatureResponse> signature(@PathVariable UUID id,
                                                             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
+        readScope.requireReadable(user, id);
         return ApiResponse.ok(InvoicingWebMapper.toResponse(signatures.ofInvoice(id)));
     }
 
@@ -423,16 +456,19 @@ class EInvoiceController {
     @Operation(summary = "E-mail an issued e-invoice to its buyer again, with its PDF and XML, to the customer's invoice "
             + "e-mail as it is now (WF-05 audit r2 M-1; HĐ-8: an invoice issued while the customer had no e-mail, once "
             + "Sales has recorded one; or after a mail went to an address since corrected). Accepted at once, sent a "
-            + "moment later and retried like the first mail; asked twice within a second, one mail. For whoever records "
-            + "the customer's legal profile (customer-legal-profiles:UPDATE: Sales, Sales Manager, accountant). 409 "
+            + "moment later and retried like the first mail; asked twice within a second, one mail. For whoever may "
+            + "resend it (einvoice-mails:UPDATE: Sales, Sales Manager, accountant), on an invoice they may read: 404 "
+            + "EINVOICE_NOT_FOUND for one of a customer the caller does not act for, without "
+            + "einvoices-all-customers:READ. 409 "
             + "EINVOICE_NOT_ISSUED before it is issued; 409 EINVOICE_INVALID_TRANSITION (details.reason "
             + "SIGNATURE_INVALID) for an invoice whose signature does not hold; 409 EINVOICE_BUYER_PROFILE_INCOMPLETE "
             + "(details.missing [EMAIL]) while the customer has no invoice e-mail")
-    @RequiresPermission(resource = InvoicingResources.LEGAL_PROFILES, action = Action.UPDATE,
+    @RequiresPermission(resource = InvoicingResources.EINVOICE_MAILS, action = Action.UPDATE,
             scope = DataScope.ALL)
     public ApiResponse<EInvoiceMailResendResponse> resendEmail(@PathVariable UUID id,
                                                                @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
+        readScope.requireReadable(user, id);
         EInvoiceMails.Resend resend = mails.resend(id, user.userId());
         return ApiResponse.ok(new EInvoiceMailResendResponse(resend.einvoiceId(), resend.recipient(),
                 resend.requestedAt()));
@@ -501,6 +537,7 @@ class EInvoiceController {
     public ApiResponse<List<EInvoiceListItemResponse>> corrections(@PathVariable UUID id,
                                                                    @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
+        readScope.requireReadable(user, id);
         Instant now = clock.instant();
         return ApiResponse.ok(queries.corrections(id).stream().map(row -> InvoicingWebMapper.toResponse(row, now))
                 .toList());
@@ -564,6 +601,7 @@ class EInvoiceController {
     public ApiResponse<EInvoiceFileLinkResponse> agreement(@PathVariable UUID id,
                                                            @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
+        readScope.requireReadable(user, id);
         DownloadLink link = queries.agreementLink(id);
         return ApiResponse.ok(new EInvoiceFileLinkResponse(link.url(), link.expiresAt()));
     }
@@ -575,6 +613,7 @@ class EInvoiceController {
     public ApiResponse<List<EInvoiceErrorNoticeResponse>> errorNotices(@PathVariable UUID id,
                                                                        @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
+        readScope.requireReadable(user, id);
         queries.get(id);
         var notices = errorNotices.of(id);
         var names = recorders(notices);
@@ -619,8 +658,10 @@ class EInvoiceController {
     }
 
     @GetMapping("/register")
-    @Operation(summary = "The register of a period: every e-invoice issued with a date from..to, by symbol and number")
-    @RequiresPermission(resource = InvoicingResources.EINVOICES, action = Action.READ, scope = DataScope.ALL)
+    @Operation(summary = "The register of a period: every e-invoice issued with a date from..to, by symbol and number. "
+            + "Every customer's, so einvoices-all-customers:READ")
+    @RequiresPermission(resource = InvoicingResources.EINVOICES_ALL_CUSTOMERS, action = Action.READ,
+            scope = DataScope.ALL)
     public ApiResponse<List<EInvoiceRegisterEntryResponse>> register(
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,

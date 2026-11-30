@@ -50,6 +50,7 @@ public class CannedResponses {
     }
 
     private final ChatCallers callers;
+    private final ChatAccess access;
     private final CannedResponseRepository responses;
     private final ConversationRepository conversations;
     private final ContextResolver contexts;
@@ -57,10 +58,11 @@ public class CannedResponses {
     private final CustomerService customers;
     private final Clock clock;
 
-    public CannedResponses(ChatCallers callers, CannedResponseRepository responses,
+    public CannedResponses(ChatCallers callers, ChatAccess access, CannedResponseRepository responses,
                            ConversationRepository conversations, ContextResolver contexts, AgentDirectory agents,
                            CustomerService customers, Clock clock) {
         this.callers = callers;
+        this.access = access;
         this.responses = responses;
         this.conversations = conversations;
         this.contexts = contexts;
@@ -106,12 +108,15 @@ public class CannedResponses {
         responses.save(found.archive(clock.instant()));
     }
 
-    /** What the saved reply would say in that conversation, for the agent to read before sending. */
+    /**
+     * What the saved reply would say in that conversation, for the agent to read before sending: the customer's name
+     * and documents filled in, so only for a conversation the caller reads ({@link ChatAccess}; 404 otherwise, as for
+     * none).
+     */
     @Transactional(readOnly = true)
     public Rendered preview(CurrentUser user, UUID id, UUID conversationId) {
         Actor staff = callers.staff(user);
-        Conversation c = conversations.findById(conversationId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.CHAT_CONVERSATION_NOT_FOUND));
+        Conversation c = access.requireReadable(user, conversationId);
         return new Rendered(id, c.id(), render(staff, id, c));
     }
 

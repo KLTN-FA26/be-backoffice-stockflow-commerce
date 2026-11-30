@@ -28,6 +28,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.ToLongFunction;
 
 /**
@@ -38,7 +39,9 @@ import java.util.function.ToLongFunction;
  *
  * <p>Who may send is checked <b>before</b> the file is read: a file for another customer's conversation is refused
  * with the same 404 as one for no conversation, and never scanned or stored. A file is downloaded through a short-lived
- * signed link, asked for per file, and only by someone who may see its message.</p>
+ * signed link, asked for per file, and only by someone who may see its message: on the staff side, someone who reads
+ * the conversation ({@link ChatAccess}), and only for a file of that conversation - a readable conversation's id does
+ * not open another conversation's file, nor a file's id another conversation's (both 404).</p>
  */
 @Service
 public class ChatAttachmentService {
@@ -46,6 +49,7 @@ public class ChatAttachmentService {
     private static final Duration LINK_VALID_FOR = Duration.ofMinutes(10);
 
     private final ChatCallers callers;
+    private final ChatAccess access;
     private final ConversationRepository conversations;
     private final ChatMessageRepository messages;
     private final ConversationWriter writer;
@@ -55,10 +59,11 @@ public class ChatAttachmentService {
     private final TransactionTemplate tx;
     private final Clock clock;
 
-    public ChatAttachmentService(ChatCallers callers, ConversationRepository conversations,
+    public ChatAttachmentService(ChatCallers callers, ChatAccess access, ConversationRepository conversations,
                                  ChatMessageRepository messages, ConversationWriter writer, ChatViews views,
                                  FileTransfers files, FileStorage storage, TransactionTemplate tx, Clock clock) {
         this.callers = callers;
+        this.access = access;
         this.conversations = conversations;
         this.messages = messages;
         this.writer = writer;
@@ -83,18 +88,21 @@ public class ChatAttachmentService {
             }
         });
         return send(conversationId, caller.customerId(), caller.actor(), upload, caption, clientMessageId,
-                c -> c.acceptCustomerMessage(caller.actor(), clock.instant(), writer.due(clock.instant())));
+                c -> { }, c -> c.acceptCustomerMessage(caller.actor(), clock.instant(), writer.due(clock.instant())));
     }
 
-    /** A file from the agent in charge (or a supervisor) to the customer. */
+    /**
+     * A file from the agent in charge (or a supervisor) to the customer. A conversation the caller may not read is
+     * {@code CHAT_CONVERSATION_NOT_FOUND} before anything else is said of it - whether it ended, whose it is - both
+     * before the file is scanned and again under the lock, when it is stored (role screens §C-C, A2).
+     */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public ChatMessageView sendAsStaff(CurrentUser user, UUID conversationId, FileUpload upload, String caption,
                                        String clientMessageId) {
         Actor staff = callers.staff(user);
         user.require(ChatCallers.CONVERSATIONS, Action.UPDATE);
         tx.executeWithoutResult(s -> {
-            Conversation c = conversations.findById(conversationId)
-                    .orElseThrow(() -> new BusinessException(ErrorCode.CHAT_CONVERSATION_NOT_FOUND));
+            Conversation c = access.requireReadable(user, conversationId);
             if (c.status().isEnded()) {
                 throw new BusinessException(ErrorCode.CHAT_CONVERSATION_ENDED);
             }
@@ -103,7 +111,7 @@ public class ChatAttachmentService {
             }
         });
         return send(conversationId, null, staff, upload, caption, clientMessageId,
-                c -> c.acceptAgentMessage(staff, clock.instant()));
+                c -> access.requireReadable(user, c), c -> c.acceptAgentMessage(staff, clock.instant()));
     }
 
     @Transactional(readOnly = true)
@@ -117,15 +125,22 @@ public class ChatAttachmentService {
     @Transactional(readOnly = true)
     public DownloadLink linkForStaff(CurrentUser user, UUID conversationId, UUID attachmentId) {
         callers.staff(user);
+        access.requireReadable(user, conversationId);
         return link(conversationId, attachmentId, Audience.STAFF);
     }
 
+    /**
+     * @param mayWrite the sender's right to the conversation, judged again under its lock before anything else (the
+     *                 read, for the staff: access may have narrowed while the file was scanned)
+     */
     private ChatMessageView send(UUID conversationId, UUID customerId, Actor sender, FileUpload upload,
-                                 String caption, String clientMessageId, ToLongFunction<Conversation> accept) {
+                                 String caption, String clientMessageId, Consumer<Conversation> mayWrite,
+                                 ToLongFunction<Conversation> accept) {
         try (PreparedFiles prepared = files.prepare(FileCategory.CHAT_ATTACHMENT, upload)) {
             return tx.execute(status -> {
                 Conversation c = customerId == null ? writer.lock(conversationId)
                         : writer.lockOwn(conversationId, customerId);
+                mayWrite.accept(c);
                 PreparedFiles.PreparedFile file = prepared.single();
                 ChatMessage.Attachment attachment = new ChatMessage.Attachment(Identifiers.newId(),
                         file.file().key(), file.file().originalName(), file.file().contentType(),

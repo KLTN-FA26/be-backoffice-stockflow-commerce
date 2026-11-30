@@ -27,8 +27,11 @@ import java.util.UUID;
 
 /**
  * How a production order went to its producer (4A-3, kltn-docs 17 §4.3 step 7): the slip it was sent with, and every
- * message the producer was sent - read by those who read production orders, a warehouse manager those coming to their
- * warehouses. The resource is {@link ProductionOrderController}'s.
+ * message the producer was sent, with the producer's address - read under {@code production-dispatch:READ}
+ * (V20270130000100): the Production Coordinator, the Sales Manager, the warehouse manager, who expects the goods by the
+ * slip (QUYET-DINH F4), those coming to their warehouses. Not Sales, who read production orders: which producer prints
+ * a customer's goods is not theirs to know (B6). Sending the message again stays the coordinator's
+ * {@code production-orders:UPDATE}.
  *
  * <p>Handler methods are public, as on {@link ProductionOrderController}: the permission aspect needs a proxied public
  * method.</p>
@@ -73,7 +76,7 @@ class ProductionOrderDispatchController {
     @GetMapping("/slip")
     @Operation(summary = "A link of minutes to the slip (PDF) the production order was sent with, after checking the "
             + "stored file is still the one sent. 404 PRODUCTION_ORDER_SLIP_NOT_FOUND, 409 PRODUCTION_ORDER_SLIP_MISMATCH")
-    @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.READ, scope = DataScope.ALL)
+    @RequiresPermission(resource = OrderResources.PRODUCTION_DISPATCH, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<DownloadLink> slip(@PathVariable UUID id, @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(dispatch.slipLink(id));
@@ -82,7 +85,7 @@ class ProductionOrderDispatchController {
     @GetMapping("/dispatch")
     @Operation(summary = "How the production order went to its producer: the channel, the slip and every message the "
             + "producer was sent (sent, sample approved, stopped), newest first")
-    @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.READ, scope = DataScope.ALL)
+    @RequiresPermission(resource = OrderResources.PRODUCTION_DISPATCH, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<DispatchResponse> dispatch(@PathVariable UUID id,
                                                   @RequestParam(defaultValue = "0") int page,
                                                   @RequestParam(required = false) Integer size,

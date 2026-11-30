@@ -835,9 +835,15 @@ class SalesContractService implements SalesContracts {
     public com.stockflow.common.api.PageResponse<ContractRow> list(ContractQuery query) {
         var pageable = com.stockflow.common.persistence.Pages.of(query.page(), query.size(),
                 org.springframework.data.domain.Sort.unsorted());
-        SalesContractList.Page found = contractList.page(new SalesContractList.Query(statuses(query.statuses()),
-                query.salesOwnerId(), query.signByBefore(), termsReview(query.termsReview()), query.search(), today(),
-                pageable.getPageNumber(), pageable.getPageSize()));
+        Set<SalesContractStatus> statuses = statuses(query.statuses());
+        TermsReview review = termsReview(query.termsReview());
+        if (query.customerIds() != null && query.customerIds().isEmpty()) {
+            // Role screens Q-2: asked for their customers, the caller answers for none - never every contract.
+            return com.stockflow.common.api.PageResponse.empty(pageable.getPageNumber(), pageable.getPageSize());
+        }
+        SalesContractList.Page found = contractList.page(new SalesContractList.Query(statuses,
+                query.salesOwnerId(), query.signByBefore(), review, query.search(), today(),
+                pageable.getPageNumber(), pageable.getPageSize(), query.customerIds()));
         Map<UUID, String> owners = found.rows().isEmpty() ? Map.of() : identity.displayNames(found.rows().stream()
                 .map(SalesContractList.Row::salesOwnerId).filter(Objects::nonNull).distinct().toList());
         List<ContractRow> rows = found.rows().stream().map(r -> new ContractRow(r.orderId(), r.contractId(),

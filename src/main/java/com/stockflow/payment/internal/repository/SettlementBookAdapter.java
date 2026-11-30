@@ -258,7 +258,12 @@ class SettlementBookAdapter implements SettlementBook, RefundSearch {
     }
 
     @Override
-    public Page<OrderRefund> orderRefunds(UUID customerId, Boolean outstanding, Pageable pageable) {
+    public Page<OrderRefund> orderRefunds(UUID customerId, java.util.Collection<UUID> customerIds, Boolean outstanding,
+                                          Pageable pageable) {
+        if (customerIds != null && customerIds.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "No customer to list: a caller who answers for none is answered without a read");
+        }
         String from = """
                   FROM (SELECT s.order_id, MAX(s.order_number) AS order_number, MAX(CAST(s.customer_id AS VARCHAR))
                                AS customer_id, MAX(s.currency) AS currency, SUM(s.refundable_amount) AS refundable,
@@ -271,11 +276,15 @@ class SettlementBookAdapter implements SettlementBook, RefundSearch {
                                             AND i.milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE')
                                             AND i.status NOT IN ('PAID', 'CANCELLED')), 0) AS fee_owed
                           FROM payment.order_settlement s
-                         WHERE CAST(:customer AS UUID) IS NULL OR s.customer_id = :customer
+                         WHERE (CAST(:customer AS UUID) IS NULL OR s.customer_id = :customer)%s
                          GROUP BY s.order_id
                         HAVING SUM(s.refundable_amount) > 0) o
-                 WHERE CAST(:outstanding AS BOOLEAN) IS NULL OR (o.refunded < o.refundable) = :outstanding""";
+                 WHERE CAST(:outstanding AS BOOLEAN) IS NULL OR (o.refunded < o.refundable) = :outstanding"""
+                // Role screens Q-10: the caller's own customers, matched in this schema (no other schema is joined).
+                .formatted(customerIds == null ? "" : " AND s.customer_id = ANY(CAST(:customers AS uuid[]))");
         MapSqlParameterSource params = new MapSqlParameterSource("customer", customerId)
+                .addValue("customers", customerIds == null ? null
+                        : customerIds.stream().map(UUID::toString).toArray(String[]::new))
                 .addValue("outstanding", outstanding)
                 .addValue("limit", pageable.getPageSize()).addValue("offset", pageable.getOffset());
         long total = count("SELECT count(*)" + from, params);

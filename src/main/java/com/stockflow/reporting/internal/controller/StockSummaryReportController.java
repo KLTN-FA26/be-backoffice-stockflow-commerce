@@ -1,13 +1,14 @@
 package com.stockflow.reporting.internal.controller;
 
 import com.stockflow.common.api.ApiResponse;
+import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.export.ExportResponses;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.security.Action;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
+import com.stockflow.reporting.internal.controller.dto.StockSummaryLine;
 import com.stockflow.reporting.internal.controller.dto.StockSummaryResponse;
-import com.stockflow.reporting.internal.domain.StockSummaryLine;
 import com.stockflow.reporting.internal.service.StockSummaryReportService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -28,7 +29,11 @@ import java.util.UUID;
  * the accountant; the Excel file is {@code :EXPORT}. The warehouse manager is limited to their warehouses (scope
  * WAREHOUSE): naming another is a 403, and without a warehouse the rows are theirs only.
  *
- * <p>A row drills down to its ledger lines with {@code GET /api/v1/inventory/movements?sku=&warehouseId=&from=&to=}.</p>
+ * <p>A row drills down to its ledger lines with {@code GET /api/v1/reports/stock-summary/lines?warehouseId=&sku=&from=&to=}
+ * (role screens R-1): the same permission and warehouse rule as the summary, the lines classified as the summary counts
+ * them. The stock history ({@code /inventory/movements}) is not the drill-down: it needs
+ * {@code inventory-stock-movements:READ}, which the Sales Manager and the accountant do not hold, and lists moves
+ * inside the warehouse the summary leaves out.</p>
  */
 @RestController
 @RequestMapping("/api/v1/reports/stock-summary")
@@ -83,6 +88,31 @@ class StockSummaryReportController {
                 summary.rows().map(StockSummaryReportController::toRow)));
     }
 
+    @GetMapping("/lines")
+    @Operation(summary = "The ledger lines behind one row of the stock summary - one SKU in one warehouse - oldest "
+            + "first, each with the summary column it counts into",
+            description = "Needs reporting-stock-summary:READ; the warehouse manager only for their warehouses (403 "
+                    + "OUT_OF_DATA_SCOPE otherwise). Same days as the summary (default the last 30, at most 366: 400 "
+                    + "VALIDATION_FAILED). column is RECEIVED, RETURNED, PUT_BACK, PICKED, ADJUSTED_IN, ADJUSTED_OUT, "
+                    + "OTHER_IN or OTHER_OUT; units is positive in every column, so the lines of a row sum to its "
+                    + "columns. Moves inside the warehouse are not listed. size at most 100. 404 WAREHOUSE_NOT_FOUND.")
+    @RequiresPermission(resource = ReportingResources.STOCK_SUMMARY, action = Action.READ)
+    public ApiResponse<PageResponse<StockSummaryLine>> lines(
+            @Parameter(description = "The row's warehouse") @RequestParam UUID warehouseId,
+            @Parameter(description = "The row's SKU") @RequestParam String sku,
+            @Parameter(description = FROM) @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @Parameter(description = TO) @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(required = false) Integer size) {
+        return ApiResponse.ok(reports.lines(warehouseId, sku, from, to, page,
+                size == null ? Pages.DEFAULT_PAGE_SIZE : size).map(line -> new StockSummaryLine(line.movementId(),
+                line.occurredAt(), line.column().name(), line.movementType(), line.lpn(), line.units(),
+                line.fromLocation(), line.toLocation(), line.referenceType(), line.referenceId(), line.orderId(),
+                line.orderNumber())));
+    }
+
     @GetMapping("/export")
     @Operation(summary = "The stock summary as XLSX: every row of the filter, each column in cartons and pieces",
             description = "Needs reporting-stock-summary:EXPORT. Same filters and sort as the summary. 422 "
@@ -102,7 +132,7 @@ class StockSummaryReportController {
                 customerId, sku, includeZero), sort));
     }
 
-    private static StockSummaryResponse.Row toRow(StockSummaryLine line) {
+    private static StockSummaryResponse.Row toRow(com.stockflow.reporting.internal.domain.StockSummaryLine line) {
         return new StockSummaryResponse.Row(line.warehouseId(), line.warehousePrefix(), line.warehouseName(),
                 line.sku(), line.ownerId(), line.ownerCode(), line.ownerName(), line.unitsPerCarton(),
                 quantity(line, line.openingUnits()), quantity(line, line.receivedUnits()),
@@ -113,7 +143,8 @@ class StockSummaryReportController {
                 line.cartonNote().name());
     }
 
-    private static StockSummaryResponse.Quantity quantity(StockSummaryLine line, long units) {
+    private static StockSummaryResponse.Quantity quantity(com.stockflow.reporting.internal.domain.StockSummaryLine line,
+                                                          long units) {
         return new StockSummaryResponse.Quantity(units, line.cartons(units));
     }
 }

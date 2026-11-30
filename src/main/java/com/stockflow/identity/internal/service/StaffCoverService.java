@@ -11,6 +11,8 @@ import com.stockflow.identity.api.StaffCovers;
 import com.stockflow.identity.internal.domain.StaffCover;
 import com.stockflow.identity.internal.domain.StaffCoverRepository;
 import com.stockflow.identity.internal.repository.UserJpaRepository;
+import com.stockflow.contracts.StaffCoverCancelled;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,6 +25,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -43,12 +46,15 @@ public class StaffCoverService implements StaffCovers {
     private final StaffCoverRepository covers;
     private final SalesStaff salesStaff;
     private final UserJpaRepository users;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
 
-    StaffCoverService(StaffCoverRepository covers, SalesStaff salesStaff, UserJpaRepository users, Clock clock) {
+    StaffCoverService(StaffCoverRepository covers, SalesStaff salesStaff, UserJpaRepository users,
+                      ApplicationEventPublisher events, Clock clock) {
         this.covers = covers;
         this.salesStaff = salesStaff;
         this.users = users;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -116,7 +122,8 @@ public class StaffCoverService implements StaffCovers {
     }
 
     /**
-     * Cancels a cover. Cancelling one already cancelled answers it as it is.
+     * Cancels a cover, and announces it ({@link StaffCoverCancelled}): the stand-in loses the customers at once.
+     * Cancelling one already cancelled answers it as it is, and announces nothing.
      *
      * @throws BusinessException {@code STAFF_COVER_NOT_FOUND}; {@code FORBIDDEN} for another person's cover without
      *         {@code actsForAnyone}
@@ -131,6 +138,10 @@ public class StaffCoverService implements StaffCovers {
         }
         if (cover.cancel(actorUserId, clock.instant(), StaffCover.CancelReason.MANUAL)) {
             cover = covers.save(cover);
+            // The stand-in stops acting for the absent person's customers now, not on the cover's last day: whoever
+            // follows those customers' conversations on a socket is judged again (StaffCoverCancelled).
+            events.publishEvent(new StaffCoverCancelled(cover.id(), cover.userId(), cover.coverUserId(),
+                    clock.instant()));
         }
         return view(cover);
     }
@@ -195,6 +206,15 @@ public class StaffCoverService implements StaffCovers {
                     cover.to()));
         }
         return found;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> coveredOwners(UUID coverUserId, LocalDate day) {
+        if (coverUserId == null || day == null) {
+            return Set.of();
+        }
+        return Set.copyOf(covers.coveredOn(coverUserId, day));
     }
 
     /** {@link CoverView}s as rows: the people named in one query, the phase from today's date. */

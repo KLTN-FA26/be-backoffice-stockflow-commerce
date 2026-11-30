@@ -46,10 +46,14 @@ SELECT pg_temp.expect_true('RR5 the warehouse manager releases, assigns pick tas
     AND NOT pg_temp.grants('SALES_STAFF', 'sales-order-releases:UPDATE')
     AND NOT pg_temp.grants('SALES_STAFF', 'fulfillment-task-assignment:CREATE')
     AND NOT pg_temp.grants('SALES_STAFF', 'fulfillment-delivery-outcomes:APPROVE'));
-SELECT pg_temp.expect_true('RR6 Sales holds an order and asks the load estimate of a delivery; not the warehouse manager',
+-- Load estimates moved to the warehouse manager with V20270130000100 (role screens §B2): the warehouse estimates its
+-- trucks; Sales keep holding orders.
+SELECT pg_temp.expect_true('RR6 Sales holds an order, not the warehouse manager; the warehouse manager asks the load estimate, not Sales',
     pg_temp.grants('SALES_STAFF', 'sales-order-holds:UPDATE')
-    AND pg_temp.grants('SALES_STAFF', 'fulfillment-load-estimates:READ')
-    AND pg_temp.grants('SALES_STAFF', 'fulfillment-load-estimates:CREATE')
+    AND NOT pg_temp.grants('SALES_STAFF', 'fulfillment-load-estimates:READ')
+    AND NOT pg_temp.grants('SALES_STAFF', 'fulfillment-load-estimates:CREATE')
+    AND pg_temp.grants('WAREHOUSE_MANAGER', 'fulfillment-load-estimates:READ')
+    AND pg_temp.grants('WAREHOUSE_MANAGER', 'fulfillment-load-estimates:CREATE')
     AND NOT pg_temp.grants('WAREHOUSE_MANAGER', 'sales-order-holds:UPDATE'));
 SELECT pg_temp.expect_true('RR7 the planner''s two exports guarded no endpoint and went with the role: nobody but the System Admin holds them',
     NOT EXISTS (SELECT 1 FROM identity.role_permission rp

@@ -344,12 +344,34 @@ public interface Quotes {
         }
     }
 
-    /** @param priceReviewPendingOnly 14 BR-10: only drafts waiting for their prices to be approved - the Sales Manager's queue */
+    /**
+     * @param priceReviewPendingOnly 14 BR-10: only drafts waiting for their prices to be approved - the Sales Manager's queue
+     * @param responsibleCustomers   only the quotes of these customers (role screens Q-1, {@code responsibleToMe}: the
+     *                               customers the caller owns or covers today, QUYET-DINH B4); null is any customer,
+     *                               empty is none - nothing is read
+     * @param validUntilTo           only the quotes valid until that business day or earlier (the "expiring" tile:
+     *                               {@code validUntil <= validUntilTo}); null is no bound
+     */
     record Criteria(UUID customerId, List<QuoteStatus> statuses, String search, int page, int size, String sort,
-                    boolean priceReviewPendingOnly) {
+                    boolean priceReviewPendingOnly, java.util.Set<UUID> responsibleCustomers,
+                    java.time.LocalDate validUntilTo) {
+
+        public Criteria {
+            responsibleCustomers = responsibleCustomers == null ? null : java.util.Set.copyOf(responsibleCustomers);
+        }
+
+        public Criteria(UUID customerId, List<QuoteStatus> statuses, String search, int page, int size, String sort,
+                        boolean priceReviewPendingOnly) {
+            this(customerId, statuses, search, page, size, sort, priceReviewPendingOnly, null, null);
+        }
 
         public Criteria(UUID customerId, List<QuoteStatus> statuses, String search, int page, int size, String sort) {
             this(customerId, statuses, search, page, size, sort, false);
+        }
+
+        /** Whether the caller asked for their customers and answers for none: the list is empty without a read. */
+        boolean reachesNoCustomer() {
+            return responsibleCustomers != null && responsibleCustomers.isEmpty();
         }
     }
 

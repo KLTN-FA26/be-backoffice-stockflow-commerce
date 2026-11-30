@@ -63,6 +63,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SecuredProductionReceiptTest
 class AssistantOperationsIntegrationTest {
 
+    /** {@link ProductionReceivables}' producer, as it registers it. */
+    private static final String PRODUCER = "Receiving test workshop";
+
     private static final String BASE = "/api/v1/assistant";
     private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
 
@@ -142,6 +145,32 @@ class AssistantOperationsIntegrationTest {
         assertThat(late.path("count").asLong()).isPositive();
         assertThat(late.path("href").asText(null)).as("no screen lists this set").isNull();
         assertThat(late.path("items").get(0).path("href").asText()).startsWith("/admin/production-orders/");
+        List<String> producers = producersOf(late);
+        assertThat(producers).isNotEmpty();
+        assertThat(late.toString()).as("the coordinator sees who prints").contains(producers);
+
+        // G-2, QUYET-DINH B6: Sales read production orders but chase none (production-orders:UPDATE), so the section
+        // is not theirs, and with it nothing of who prints; the section names a producer only to
+        // production-dispatch:READ, for a role given UPDATE without it.
+        UUID salesStaff = fixtures.staff("SALES_STAFF");
+        String sales = http.asRole(Role.SALES_STAFF, salesStaff, get(BASE + "/work-queue"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(keys(data(sales))).doesNotContain("productionOrdersLate");
+        for (String producer : producers) {
+            assertThat(sales).doesNotContain(producer);
+        }
+    }
+
+    /** The registered names of the producers of a section's production orders, read from their links. */
+    private List<String> producersOf(JsonNode section) {
+        List<String> names = new ArrayList<>();
+        for (JsonNode item : section.path("items")) {
+            String id = item.path("href").asText().substring("/admin/production-orders/".length());
+            names.add(jdbc.queryForObject("""
+                    SELECT p.name FROM ordering.production_order o JOIN ordering.producer p ON p.id = o.producer_id
+                     WHERE o.id = ?::uuid""", String.class, id));
+        }
+        return names;
     }
 
     @Test
@@ -267,6 +296,29 @@ class AssistantOperationsIntegrationTest {
         assertThat(item.path("priority").asText()).isEqualTo("MEDIUM");
         assertThat(item.path("affects").get(0).path("batchSeq").asInt()).isEqualTo(1);
         assertThat(item.path("href").asText()).isEqualTo("/admin/production-orders/" + hcm.productionOrderId());
+        assertThat(item.path("producer").asText()).as("who prints, for production-dispatch:READ").isEqualTo(PRODUCER);
+    }
+
+    @Test
+    @DisplayName("follow-ups: Sales, who read production orders, get the same list without who prints it (G-2, "
+            + "QUYET-DINH B6)")
+    void followUpsHideTheProducerFromSales() throws Exception {
+        ProductionReceivables.Receivable hcm = atRiskAtHcm();
+        UUID sales = fixtures.staff("SALES_STAFF");
+
+        String body = http.asRole(Role.SALES_STAFF, sales, get(BASE + "/production-follow-ups"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+
+        JsonNode item = null;
+        for (JsonNode candidate : data(body).path("items")) {
+            if (candidate.path("productionOrderId").asText().equals(hcm.productionOrderId().toString())) {
+                item = candidate;
+            }
+        }
+        assertThat(item).as("the AT_RISK production order is listed").isNotNull();
+        assertThat(item.has("producer")).as("the field is sent, null").isTrue();
+        assertThat(item.path("producer").isNull()).isTrue();
+        assertThat(body).doesNotContain(PRODUCER);
     }
 
     @Test

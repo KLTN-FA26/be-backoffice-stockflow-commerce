@@ -374,10 +374,9 @@ class PermissionMatrixTest {
                     Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-load-plans:CREATE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-load-plans:UPDATE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
-            Map.entry("fulfillment-load-estimates:CREATE", Set.of(Role.SALES_STAFF, Role.WAREHOUSE_MANAGER,
-                    Role.SYSTEM_ADMIN)),
-            Map.entry("fulfillment-load-estimates:READ", Set.of(Role.SALES_STAFF, Role.WAREHOUSE_MANAGER,
-                    Role.SYSTEM_ADMIN)),
+            // V20270130000100 (role screens §B2): the warehouse estimates its trucks; Sales no longer do.
+            Map.entry("fulfillment-load-estimates:CREATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("fulfillment-load-estimates:READ", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-dispatch:UPDATE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // SCRUM-474 UNLOAD-DESIGN point 6: only the warehouse manager (and the admin) calls off after loading started.
             Map.entry("fulfillment-controlled-cancellations:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
@@ -410,11 +409,11 @@ class PermissionMatrixTest {
             Map.entry("fulfillment-delivery-documents:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.SYSTEM_ADMIN)),
             // 4B-1, kltn-docs 18 BR-03: Sales sets the default payment schedule; an instalment after delivery is
-            // accounting's.
+            // accounting's. The Sales Manager reads it and no longer sets it (V20270130000100, KE-HOACH §0 Q4).
             Map.entry("customer-payment-schedules:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
                     Role.SYSTEM_ADMIN)),
-            Map.entry("customer-payment-schedules:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
-                    Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("customer-payment-schedules:UPDATE", Set.of(Role.SALES_STAFF, Role.ACCOUNTANT,
+                    Role.SYSTEM_ADMIN)),
             Map.entry("customer-payment-schedules:APPROVE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             // 4B-4, kltn-docs 14 §4.3: Sales draws up, sends and records the contract signed; accounting and the Sales
             // Manager read it.
@@ -446,15 +445,14 @@ class PermissionMatrixTest {
             // the accountant's, as recording and voiding them are.
             Map.entry("payment-receipts:EXPORT", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             // QĐ-A (V20270102000100): the customer (OWN) and Sales ask for credit; Sales give their opinion; only the
-            // accountant decides; the back office opens the screens.
+            // accountant decides; the back office opens the screens. The Sales Manager follows them and no longer asks
+            // or gives the opinion (V20270130000100).
             Map.entry("customer-credit-requests:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             Map.entry("customer-credit-requests:READ", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
-            Map.entry("customer-credit-requests:CREATE", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.SALES_MANAGER,
-                    Role.SYSTEM_ADMIN)),
-            Map.entry("customer-credit-requests:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
-                    Role.SYSTEM_ADMIN)),
+            Map.entry("customer-credit-requests:CREATE", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
+            Map.entry("customer-credit-requests:UPDATE", Set.of(Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
             Map.entry("customer-credit-requests:APPROVE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             // BE2-B (15 §2, §4.3): receivables are read by the accountant, Sales and the Sales Manager; exported - every
             // customer's debt at once - by the accountant and the Sales Manager.
@@ -489,11 +487,20 @@ class PermissionMatrixTest {
                     Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
             Map.entry("design-designs:VIEW_PAGE", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            // V20270130000100 (KE-HOACH §3.5): the customer and Sales work the designs and Sales close the quote
+            // requests; the Sales Manager reads both and writes neither.
+            Map.entry("design-designs:CREATE", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
+            Map.entry("design-designs:UPDATE", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
+            Map.entry("design-quote-requests:UPDATE", Set.of(Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
             // 4A-4, kltn-docs 13 BR-13: the customer sees and answers their own print samples on the storefront.
             Map.entry("production-samples:READ", Set.of(Role.CUSTOMER, Role.SYSTEM_ADMIN)),
             Map.entry("production-samples:APPROVE", Set.of(Role.CUSTOMER, Role.SYSTEM_ADMIN)),
             Map.entry("production-orders:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER,
                     Role.SALES_STAFF, Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
+            // V20270130000100 (B6, QUYET-DINH F4): a production order's slip, dispatch log and producer - every reader
+            // of production orders but Sales.
+            Map.entry("production-dispatch:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER,
+                    Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // 4A-7, kltn-docs 17 §4.12, BR-30: the schedule is read by those who follow production and the warehouse
             // manager (their warehouses); the order's delay flags by those who deliver, not the coordinator.
             Map.entry("production-schedule:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER,
@@ -505,10 +512,11 @@ class PermissionMatrixTest {
             // V20261209000400 (17 §3, BR-30): DELIVERY_LATE is listed to, and told to, those who follow delivery.
             Map.entry("delivery-delay-alerts:READ", Set.of(Role.SALES_MANAGER, Role.SALES_STAFF,
                     Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
-            // 4A-1, kltn-docs 17 §4.3 and 00 §2.1 (2026-11-07): the Production Coordinator keeps the producers.
+            // 4A-1, kltn-docs 17 §4.3 and 00 §2.1 (2026-11-07): the Production Coordinator keeps the producers. Sales
+            // no longer read the directory (V20270130000100): it would tell them what production-dispatch hides.
             Map.entry("sales-producers:CREATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
             Map.entry("sales-producers:UPDATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
-            Map.entry("sales-producers:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER, Role.SALES_STAFF,
+            Map.entry("sales-producers:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER,
                     Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-delivery-outcomes:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-delivery-outcomes:APPROVE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
@@ -587,19 +595,38 @@ class PermissionMatrixTest {
             Map.entry("warehouse-warehouses:READ", Set.of(Role.WAREHOUSE_MANAGER, Role.WAREHOUSE_STAFF,
                     Role.SALES_STAFF,
                     Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
-            // BE1 (V20261125000100, kltn-docs 06 §2): the capacity board - the warehouse manager, Sales choosing a
-            // shipping warehouse, the coordinator drawing up and the Sales Manager approving a production order.
-            Map.entry("warehouse-capacity:VIEW_PAGE", Set.of(Role.WAREHOUSE_MANAGER, Role.SALES_STAFF,
-                    Role.SALES_MANAGER, Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
-            Map.entry("warehouse-capacity:READ", Set.of(Role.WAREHOUSE_MANAGER, Role.SALES_STAFF,
-                    Role.SALES_MANAGER, Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            // BE1 (V20261125000100, kltn-docs 06 §2): the capacity board - the warehouse manager, the coordinator drawing
+            // up and the Sales Manager approving a production order. Sales choosing a shipping warehouse see only the
+            // chooser's one warning, not the board (V20270130000100, role screens B3).
+            Map.entry("warehouse-capacity:VIEW_PAGE", Set.of(Role.WAREHOUSE_MANAGER, Role.SALES_MANAGER,
+                    Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("warehouse-capacity:READ", Set.of(Role.WAREHOUSE_MANAGER, Role.SALES_MANAGER,
+                    Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
             // BE3-B (V20261127000100, kltn-docs 00 §2.5): the audit trail names people - the System Admin alone reads it.
             Map.entry("platform-audit-logs:READ", Set.of(Role.SYSTEM_ADMIN)),
             Map.entry("platform-audit-logs:VIEW_PAGE", Set.of(Role.SYSTEM_ADMIN)),
             // AQ-16, contract §5 (V20270120001300): other people's questions are the System Admin's alone; the usage
             // counts, which name nobody, the Sales Manager's too.
             Map.entry("assistant-feedback:READ", Set.of(Role.SYSTEM_ADMIN)),
-            Map.entry("assistant-usage:READ", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)));
+            Map.entry("assistant-usage:READ", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            // V20270130000100 (role screens §B2): new codes copied from the holders of the code each splits, never to
+            // Sales or the customer (QUYET-DINH F3).
+            Map.entry("product-taxonomy:CREATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("product-taxonomy:UPDATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("catalog-listings:UPDATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("einvoices-all-customers:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("einvoice-provider-calls:READ", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            // F1: resending an invoice e-mail stays with everyone who resent it; the accountant stops correcting the
+            // legal profile (kltn-docs 18 §2, 21) and keeps resending.
+            Map.entry("einvoice-mails:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("customer-legal-profiles:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.SYSTEM_ADMIN)),
+            // F5: Sales read their customers' e-invoices (the read scope of §C-I narrows them to those customers).
+            Map.entry("einvoices:READ", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("einvoices:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
+                    Role.SYSTEM_ADMIN)));
 
     /** A valid body for the customer-reachable write handlers, so validation (400) cannot hide a missing owner check. */
     private Map<String, String> attackBodies() {
@@ -1113,7 +1140,8 @@ class PermissionMatrixTest {
     /**
      * BE1 (kltn-docs 06 §2, §4.6): both capacity-board reads need {@code warehouse-capacity:READ} with scope ALL - so the
      * warehouse manager, whose own scope is WAREHOUSE, is narrowed to their warehouses in the service - and warehouse
-     * staff, the accountant and the customer hold no part of it. Editing the utilization factor is the warehouse's own
+     * staff, Sales (since V20270130000100: the shipping-warehouse chooser gives them its one warning instead), the
+     * accountant and the customer hold no part of it. Editing the utilization factor is the warehouse's own
      * {@code PUT /warehouses/{id}}, {@code warehouse-warehouses:UPDATE}.
      */
     @Test
@@ -1131,7 +1159,7 @@ class PermissionMatrixTest {
             assertThat(PermissionCode.of(rp.resource(), rp.action())).as(key).isEqualTo(PermissionCode.parse(code));
             assertThat(rp.scope()).as(key).isEqualTo(DataScope.ALL);
         });
-        for (Role role : List.of(Role.WAREHOUSE_STAFF, Role.ACCOUNTANT, Role.CUSTOMER)) {
+        for (Role role : List.of(Role.WAREHOUSE_STAFF, Role.SALES_STAFF, Role.ACCOUNTANT, Role.CUSTOMER)) {
             assertThat(roles.resolve(List.of(role.authority())).permissions()).as(role.name())
                     .doesNotContain(PermissionCode.parse("warehouse-capacity:READ"),
                             PermissionCode.parse("warehouse-capacity:VIEW_PAGE"));

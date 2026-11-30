@@ -491,12 +491,15 @@ SELECT pg_temp.expect_true('J3 only the administrator changes the settings; the 
        JOIN identity.app_role r ON r.id = rp.role_id JOIN identity.permission p ON p.id = rp.permission_id
       WHERE p.code = 'einvoice-settings:UPDATE'));
 -- E5 (V20261120000600): the customer reads their own issued invoices on the portal - READ, and nothing else.
-SELECT pg_temp.expect_true('J4 nobody else holds an e-invoice permission - Sales staff, the warehouse; the customer only reads',
+-- V20270130000100 (role screens F5): Sales read and open the invoices of the customers they act for - READ and
+-- VIEW_PAGE, nothing else, and nothing of the settings.
+SELECT pg_temp.expect_true('J4 nobody else holds an e-invoice permission - the warehouse; the customer only reads; Sales only read',
     (SELECT count(*) = 0 FROM identity.role_permission rp
        JOIN identity.app_role r ON r.id = rp.role_id JOIN identity.permission p ON p.id = rp.permission_id
       WHERE p.resource IN ('einvoices', 'einvoice-settings')
         AND r.code NOT IN ('ACCOUNTANT', 'SALES_MANAGER', 'SYSTEM_ADMIN')
-        AND NOT (r.code = 'CUSTOMER' AND p.resource = 'einvoices' AND p.action = 'READ')));
+        AND NOT (r.code = 'CUSTOMER' AND p.resource = 'einvoices' AND p.action = 'READ')
+        AND NOT (r.code = 'SALES_STAFF' AND p.resource = 'einvoices' AND p.action IN ('READ', 'VIEW_PAGE'))));
 SELECT pg_temp.expect_true('J5 the administrator still holds every permission',
     (SELECT count(*) FROM identity.permission)
         = (SELECT count(*) FROM identity.role_permission rp JOIN identity.app_role r ON r.id = rp.role_id

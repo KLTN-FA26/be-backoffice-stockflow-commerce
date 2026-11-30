@@ -23,6 +23,13 @@ public final class ProductResources {
      * (V20261224000350), apart from editing a draft ({@link #PRODUCTS}).
      */
     public static final String TAX_CLASS = "product-tax-class";
+    /**
+     * Brands and categories, declared on ProductTaxonomyController (V20270130000100): CREATE and UPDATE for the Sales
+     * Manager and the administrator. Reading them stays {@link #PRODUCTS} READ, since every product form shows them;
+     * writing them does not follow {@link #PRODUCTS}, because Sales keep CREATE/UPDATE on their customers' own products
+     * while the reference data every product is filed under is the manager's (role screens, KE-HOACH §2.5).
+     */
+    public static final String TAXONOMY = "product-taxonomy";
 
     private ProductResources() {
     }

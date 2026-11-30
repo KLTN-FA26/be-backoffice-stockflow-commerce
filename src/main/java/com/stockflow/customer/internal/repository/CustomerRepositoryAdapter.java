@@ -81,8 +81,29 @@ class CustomerRepositoryAdapter implements CustomerRepository, CustomerSearchRep
         if (ids.isEmpty()) {
             return java.util.Map.of();
         }
+        return salesOwnersOf(customers.findSalesOwners(ids));
+    }
+
+    @Override
+    public java.util.Set<UUID> assignedOwnerIds() {
+        return java.util.Set.copyOf(customers.findAssignedOwnerIds());
+    }
+
+    @Override
+    public java.util.Map<UUID, com.stockflow.customer.internal.domain.SalesOwner> salesOwnersUnassignedOrOf(
+            java.util.Collection<UUID> ownerIds) {
+        java.util.Set<UUID> ids = ownerIds == null ? java.util.Set.of() : ownerIds.stream()
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        // An empty IN list is not portable JPQL: with no owner named, only the customers anyone may act for.
+        return salesOwnersOf(ids.isEmpty() ? customers.findSalesOwnersUnassigned()
+                : customers.findSalesOwnersUnassignedOrOf(ids));
+    }
+
+    /** {@code [id, salesOwnerId, salesOwnerState, salesOwnerSince]} rows as each customer's stored owner. */
+    private static java.util.Map<UUID, com.stockflow.customer.internal.domain.SalesOwner> salesOwnersOf(
+            java.util.List<Object[]> rows) {
         java.util.Map<UUID, com.stockflow.customer.internal.domain.SalesOwner> owners = new HashMap<>();
-        for (Object[] row : customers.findSalesOwners(ids)) {
+        for (Object[] row : rows) {
             owners.put((UUID) row[0], new com.stockflow.customer.internal.domain.SalesOwner((UUID) row[1],
                     (com.stockflow.customer.api.SalesOwnerState) row[2], (java.time.Instant) row[3]));
         }
@@ -197,6 +218,13 @@ class CustomerRepositoryAdapter implements CustomerRepository, CustomerSearchRep
     public Page<CustomerSummary> search(String search, String status, UUID segmentId, UUID salesOwnerId,
                                         com.stockflow.customer.api.SalesOwnerState salesOwnerState,
                                         boolean taxCodeMissing, Pageable pageable) {
+        return search(search, status, segmentId, salesOwnerId, salesOwnerState, taxCodeMissing, null, pageable);
+    }
+
+    @Override
+    public Page<CustomerSummary> search(String search, String status, UUID segmentId, UUID salesOwnerId,
+                                        com.stockflow.customer.api.SalesOwnerState salesOwnerState,
+                                        boolean taxCodeMissing, java.util.Set<UUID> customerIds, Pageable pageable) {
         Specification<CustomerJpaEntity> specification = Specification
                 .<CustomerJpaEntity>where(Specs.contains("fullName", search))
                 .or(Specs.contains("email", search))
@@ -204,6 +232,10 @@ class CustomerRepositoryAdapter implements CustomerRepository, CustomerSearchRep
                 // A tax code or personal id is matched whole, never by a part of it (review of #109, item 9): a
                 // search box must not let anyone walk the codes digit by digit.
                 .or(taxCodeIs(search));
+        if (customerIds != null) {
+            // Specs.in: an empty set matches nothing - a scope, never "no filter".
+            specification = specification.and(Specs.in("id", customerIds));
+        }
         if (segmentId != null) {
             specification = specification.and(Specs.eq("segmentId", segmentId));
         }

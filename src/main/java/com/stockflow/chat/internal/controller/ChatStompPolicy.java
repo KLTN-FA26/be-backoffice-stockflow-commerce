@@ -7,9 +7,10 @@ import com.stockflow.common.websocket.StompDestinationPolicy;
 import org.springframework.stereotype.Component;
 
 /**
- * Who may listen to and send to the chat's STOMP destinations ({@link ChatTopics}). A conversation's topic: its
- * customer or the staff; its staff topic and the queue: the staff only; presence: anyone signed in. Anything else under
- * the chat's prefixes is refused.
+ * Who may listen to and send to the chat's STOMP destinations ({@link ChatTopics}). A conversation's topic and its
+ * typing destination: its customer, or a staff member who may read it ({@code ChatAccess}, role screens §C-C); its
+ * staff topic: only such a staff member; the queue, which carries no content: the staff; presence: anyone signed in.
+ * Anything else under the chat's prefixes is refused. Asked on every SUBSCRIBE and SEND.
  */
 @Component
 class ChatStompPolicy implements StompDestinationPolicy {

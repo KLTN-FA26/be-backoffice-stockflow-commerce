@@ -83,8 +83,22 @@ public class ReturnRequestQueries {
     /** Every customer's returns, for the back office; every filter null means any. */
     public PageResponse<Item> list(List<ReturnStatus> statuses, UUID customerId, UUID orderId, String text,
                                    Boolean vatAdjustment, int page, int size, String sort) {
+        return list(statuses, customerId, null, orderId, text, vatAdjustment, page, size, sort);
+    }
+
+    /**
+     * The same, of the customers {@code customerIds} only when it is not null (role screens Q-8: the customers the
+     * caller owns or covers today). Empty answers an empty page without a read: a caller who answers for no customer is
+     * never shown every return.
+     */
+    public PageResponse<Item> list(List<ReturnStatus> statuses, UUID customerId, java.util.Set<UUID> customerIds,
+                                   UUID orderId, String text, Boolean vatAdjustment, int page, int size, String sort) {
+        var pageable = Pages.of(page, size, SORT.parse(sort));
+        if (customerIds != null && customerIds.isEmpty()) {
+            return PageResponse.empty(page, size);
+        }
         return Pages.toResponse(search.search(new ReturnRequestSearch.Criteria(statuses, customerId, orderId, text,
-                vatAdjustment), Pages.of(page, size, SORT.parse(sort))).map(ReturnRequestQueries::toItem));
+                vatAdjustment, customerIds), pageable).map(ReturnRequestQueries::toItem));
     }
 
     /** One customer's own returns, newest first: the customer is the caller's profile, never a parameter. */

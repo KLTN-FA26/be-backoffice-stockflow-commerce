@@ -8,6 +8,7 @@ import com.stockflow.common.security.AuthenticatedUser;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
+import com.stockflow.customer.api.SalesReach;
 import com.stockflow.order.internal.controller.dto.QuoteRequests;
 import com.stockflow.order.internal.controller.dto.QuoteResponse;
 import com.stockflow.order.internal.controller.dto.QuoteRowResponse;
@@ -19,6 +20,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -34,9 +36,11 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -61,12 +65,20 @@ import java.util.UUID;
         actions = {Action.VIEW_PAGE, Action.READ, Action.CREATE, Action.UPDATE, Action.APPROVE})
 class QuoteController {
 
+    private static final String RESPONSIBLE_TO_ME = "true: only the quotes of the customers the caller owns or covers "
+            + "today (role screens Q-1; empty for a caller who owns or covers none)";
+    private static final String VALID_UNTIL_TO = "ISO date: only the quotes valid until that day or earlier "
+            + "(validUntil <= validUntilTo, a business day in Vietnam)";
+
     private final Quotes quotes;
     private final QuoteDocumentService documents;
+    /** Role screens Q-1: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
+    private final SalesReach reach;
 
-    QuoteController(Quotes quotes, QuoteDocumentService documents) {
+    QuoteController(Quotes quotes, QuoteDocumentService documents, SalesReach reach) {
         this.quotes = quotes;
         this.documents = documents;
+        this.reach = reach;
     }
 
     @PostMapping
@@ -93,9 +105,14 @@ class QuoteController {
             @Parameter(description = "PENDING: only drafts waiting for the Sales Manager to approve their prices "
                     + "(14 BR-10); ignored for a portal customer")
             @RequestParam(name = "priceReview", required = false) String priceReview,
+            @Parameter(description = RESPONSIBLE_TO_ME)
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
+            @Parameter(description = VALID_UNTIL_TO)
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate validUntilTo,
             @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(quotes.list(user, new Quotes.Criteria(customerId, statuses, search, page,
-                size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort, "PENDING".equalsIgnoreCase(priceReview)))
+                size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort, "PENDING".equalsIgnoreCase(priceReview),
+                responsibleCustomers(user, responsibleToMe), validUntilTo))
                 .map(QuoteWebMapper::toResponse));
     }
 
@@ -117,9 +134,22 @@ class QuoteController {
             @Parameter(description = "PENDING: count only drafts waiting for the Sales Manager to approve their prices, "
                     + "as the list; ignored for a portal customer")
             @RequestParam(name = "priceReview", required = false) String priceReview,
+            @Parameter(description = RESPONSIBLE_TO_ME + "; as the list")
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
+            @Parameter(description = VALID_UNTIL_TO + "; as the list")
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate validUntilTo,
             @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.statusCounts(user, new Quotes.Criteria(customerId,
-                statuses, search, 0, Pages.DEFAULT_PAGE_SIZE, null, "PENDING".equalsIgnoreCase(priceReview)))));
+                statuses, search, 0, Pages.DEFAULT_PAGE_SIZE, null, "PENDING".equalsIgnoreCase(priceReview),
+                responsibleCustomers(user, responsibleToMe), validUntilTo))));
+    }
+
+    /**
+     * QUYET-DINH B4: the customers the caller owns or covers today - not whoever owned one when a quote was drawn up -
+     * when {@code responsibleToMe}; null (no filter) otherwise. A caller who owns or covers none: empty.
+     */
+    private Set<UUID> responsibleCustomers(CurrentUser user, boolean responsibleToMe) {
+        return responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null;
     }
 
     @GetMapping("/{quoteId}")

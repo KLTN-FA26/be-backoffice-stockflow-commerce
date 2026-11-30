@@ -8,6 +8,7 @@ import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderNumber;
 import com.stockflow.order.internal.domain.OrderRepository;
 import com.stockflow.common.id.Identifiers;
+import com.stockflow.common.persistence.IdLists;
 import com.stockflow.common.persistence.Specs;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderStatusChange;
@@ -73,6 +74,40 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
     @Override
     public Optional<Order> findById(OrderId id) {
         return jpa.findByIdWithLines(id.value()).map(this::toDomain);
+    }
+
+    /**
+     * Four statements per {@value IdLists#CHUNK} orders, not per order (review T-2): the lines with their holds first,
+     * so the line's EAGER set of reservation ids is filled by that statement and not by one more per line when the
+     * orders' lines are read; then the orders with those lines, their fee lines (a second bag, so a second fetch), and
+     * their shipments with their quantities. Each order is then mapped exactly as {@link #findById} maps it. Chunked,
+     * as JPQL binds one parameter per id and the driver takes 65,535 at most (review N-4).
+     */
+    @Override
+    public List<Order> findAllForReading(Collection<UUID> ids) {
+        List<Order> found = new java.util.ArrayList<>();
+        for (List<UUID> chunk : IdLists.chunks(new java.util.LinkedHashSet<>(ids))) {
+            found.addAll(readAll(chunk));
+        }
+        return found;
+    }
+
+    private List<Order> readAll(List<UUID> asked) {
+        entityManager.createQuery("""
+                        select distinct l from OrderLineJpaEntity l left join fetch l.reservationIds
+                         where l.order.id in :ids""", com.stockflow.order.internal.entity.OrderLineJpaEntity.class)
+                .setParameter("ids", asked).getResultList();
+        List<OrderJpaEntity> entities = jpa.findAllByIdWithLines(asked);
+        jpa.fetchFees(asked);
+        Map<UUID, List<OrderShipmentJpaEntity>> shipmentsOf = new HashMap<>();
+        shipments.findWithQuantitiesByOrderIdIn(asked).forEach(s ->
+                shipmentsOf.computeIfAbsent(s.getOrderId(), k -> new java.util.ArrayList<>()).add(s));
+        java.util.Comparator<OrderShipmentJpaEntity> asFindById = java.util.Comparator
+                .comparing(OrderShipmentJpaEntity::getHandedOverAt,
+                        java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+                .thenComparing(OrderShipmentJpaEntity::getId);
+        return entities.stream().map(entity -> OrderPersistenceMapper.toDomain(entity,
+                shipmentsOf.getOrDefault(entity.getId(), List.of()).stream().sorted(asFindById).toList())).toList();
     }
 
     /** The order with its shipments (G3-2): a second, small query; most orders have none or one. */

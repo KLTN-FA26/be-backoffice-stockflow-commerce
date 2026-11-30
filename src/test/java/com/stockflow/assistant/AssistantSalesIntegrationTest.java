@@ -152,7 +152,7 @@ class AssistantSalesIntegrationTest {
             + "note nor the customer's name; the draft names the customer and flags a code nobody gave")
     void replyDraft() throws Exception {
         ConfirmedOrders.Signed signed = signedOrder();
-        UUID sales = staff("SALES_STAFF");
+        UUID sales = demoOwner();
         UUID conversation = conversation(signed, sales);
         String name = jdbc.queryForObject("SELECT full_name FROM customer.customer WHERE id = ?", String.class,
                 DemoData.CUSTOMER_ID);
@@ -177,10 +177,11 @@ class AssistantSalesIntegrationTest {
 
     @Test
     @DisplayName("reply draft: a role without the staff chat is 403, a portal customer is 403, an unknown "
-            + "conversation is 404, and a model switched off is 503 ASSISTANT_UNAVAILABLE")
+            + "conversation is 404, another salesperson's customer's conversation is 404 (role screens C-8), and a "
+            + "model switched off is 503 ASSISTANT_UNAVAILABLE")
     void replyDraftRefusals() throws Exception {
         ConfirmedOrders.Signed signed = signedOrder();
-        UUID conversation = conversation(signed, staff("SALES_STAFF"));
+        UUID conversation = conversation(signed, demoOwner());
         String path = BASE + "/chat/conversations/" + conversation + "/reply-draft";
 
         http.asRole(Role.WAREHOUSE_STAFF, staff("WAREHOUSE_STAFF"), post(path)).andExpect(status().isForbidden());
@@ -188,9 +189,13 @@ class AssistantSalesIntegrationTest {
                 .andExpect(status().isForbidden());
         http.asRole(Role.SALES_STAFF, staff("SALES_STAFF"), post(BASE + "/chat/conversations/" + UUID.randomUUID()
                 + "/reply-draft")).andExpect(status().isNotFound());
+        http.asRole(Role.SALES_STAFF, staff("SALES_STAFF"), post(path)).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_CONVERSATION_NOT_FOUND"));
+        http.asRole(Role.SALES_STAFF, staff("SALES_STAFF"), post(BASE + "/chat/conversations/" + conversation
+                + "/summary")).andExpect(status().isNotFound());
 
         when(model.available()).thenReturn(false);
-        http.asRole(Role.SALES_STAFF, staff("SALES_STAFF"), post(path))
+        http.asRole(Role.SALES_STAFF, demoOwner(), post(path))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.errorCode").value("ASSISTANT_UNAVAILABLE"));
         verify(model, never()).next(any());
@@ -203,7 +208,7 @@ class AssistantSalesIntegrationTest {
             + "promised and what is open")
     void summary() throws Exception {
         ConfirmedOrders.Signed signed = signedOrder();
-        UUID sales = staff("SALES_STAFF");
+        UUID sales = demoOwner();
         UUID conversation = conversation(signed, sales);
         script("{\"summary\":\"KH#1 hỏi đơn " + signed.orderNumber() + ".\",\"customerAsks\":[\"Khi nào giao\"],"
                 + "\"promisesMade\":[],\"openQuestions\":[\"Ngày giao\"]}");
@@ -303,6 +308,15 @@ class AssistantSalesIntegrationTest {
                     conversation);
         });
         return conversation;
+    }
+
+    /**
+     * The demo customer's Sales owner: since role screens §C-C a salesperson reads only the conversations of the
+     * customers they act for (and the open ones assigned to them), and the demo customer has an owner.
+     */
+    private UUID demoOwner() {
+        return jdbc.queryForObject("SELECT sales_owner_id FROM customer.customer WHERE id = ?", UUID.class,
+                DemoData.CUSTOMER_ID);
     }
 
     private UUID staff(String role) {

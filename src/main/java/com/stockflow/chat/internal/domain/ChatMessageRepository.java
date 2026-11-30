@@ -43,9 +43,11 @@ public interface ChatMessageRepository {
 
     /**
      * The badge of a reader: in how many conversations, and how many messages, they have not read. For a customer
-     * ({@code customerId} set), their conversations; for the staff ({@code assignedTo} set), those in their charge.
+     * ({@code customerId} set), their conversations; for the staff ({@code assignedTo} set), those in their charge that
+     * they may still read ({@code scope}): an ended conversation of a customer who moved to another salesperson stays
+     * assigned to the old one, who no longer reads it and must not be told it has news.
      */
-    UnreadTotal unreadTotal(UUID readerId, Audience audience, UUID customerId, UUID assignedTo);
+    UnreadTotal unreadTotal(UUID readerId, Audience audience, UUID customerId, UUID assignedTo, ReadScope scope);
 
     /** A badge: conversations with something unread, and the messages unread in them. */
     record UnreadTotal(long conversations, long messages) {
@@ -66,7 +68,8 @@ public interface ChatMessageRepository {
      *
      * @param customerId     only this customer's conversations; null for every customer
      * @param conversationId only this conversation; null for any
+     * @param scope          only the conversations the reader may read (role screens §C-C)
      */
-    Slice<ChatMessage> search(String query, Audience audience, UUID customerId, UUID conversationId, int page,
-                              int size);
+    Slice<ChatMessage> search(String query, Audience audience, UUID customerId, UUID conversationId, ReadScope scope,
+                              int page, int size);
 }

@@ -89,6 +89,20 @@ class EInvoiceQueriesAdapter implements EInvoiceQueries {
         return count == null ? 0 : count;
     }
 
+    /**
+     * A set of ids as one Postgres array literal, bound as a single parameter and cast in the statement: a reach may
+     * name every unowned customer, more ids than one placeholder each would allow. Only UUIDs are written into it.
+     */
+    static String uuidArray(java.util.Collection<UUID> ids) {
+        return ids.stream().map(UUID::toString).collect(java.util.stream.Collectors.joining(",", "{", "}"));
+    }
+
+    @Override
+    public java.util.Optional<UUID> customerOf(UUID invoiceId) {
+        return jdbc.queryForList("SELECT customer_id FROM invoicing.einvoice WHERE id = ?", UUID.class, invoiceId)
+                .stream().findFirst();
+    }
+
     @Override
     public List<Listing> correctionsOf(UUID invoiceId) {
         return jdbc.query("SELECT " + LIST_COLUMNS + " FROM invoicing.einvoice" + " " + """
@@ -127,6 +141,12 @@ class EInvoiceQueriesAdapter implements EInvoiceQueries {
         if (filter.dueBefore() != null) {
             predicates.add("status IN ('DRAFT', 'REJECTED', 'SUBMITTING') AND issue_due_at < ?");
             arguments.add(Timestamp.from(filter.dueBefore()));
+        }
+        if (filter.customerIn() != null) {
+            // The reader's reach (role screens C-I). An empty one matches nothing - never "no restriction" - though the
+            // service answers it with an empty page before asking.
+            predicates.add("customer_id = ANY (CAST(? AS uuid[]))");
+            arguments.add(uuidArray(filter.customerIn()));
         }
         if (filter.warning() != null) {
             // The column holds the codes comma-joined: matched as a whole code, never as part of another. WF-05 Q-10:

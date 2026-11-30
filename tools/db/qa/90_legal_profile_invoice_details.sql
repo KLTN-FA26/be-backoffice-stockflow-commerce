@@ -86,12 +86,16 @@ SELECT pg_temp.expect_fail('a field nobody keeps history of is refused',
       VALUES (gen_random_uuid(), md5('qa90:customer')::uuid, 'PHONE', NULL, '0900000000', NOW())$$);
 
 -- Grants -----------------------------------------------------------------------------------------------------------
-SELECT pg_temp.expect_true('Sales, the Sales Manager, the accountant and the administrator read and change legal profiles',
-    (SELECT count(*) = 8 FROM identity.role_permission rp
+-- The accountant only reads them since V20270130000100 (kltn-docs 18 §2, 21: accounting asks Sales to complete the
+-- buyer's details) and resends an invoice e-mail with einvoice-mails:UPDATE instead.
+SELECT pg_temp.expect_true('Sales, the Sales Manager and the administrator read and change legal profiles; the accountant reads them',
+    (SELECT array_agg(r.code::text || ':' || p.action::text ORDER BY r.code, p.action) FROM identity.role_permission rp
        JOIN identity.app_role r ON r.id = rp.role_id
        JOIN identity.permission p ON p.id = rp.permission_id
       WHERE p.resource = 'customer-legal-profiles'
-        AND r.code IN ('SALES_STAFF', 'SALES_MANAGER', 'ACCOUNTANT', 'SYSTEM_ADMIN')));
+        AND r.code IN ('SALES_STAFF', 'SALES_MANAGER', 'ACCOUNTANT', 'SYSTEM_ADMIN'))
+    = ARRAY['ACCOUNTANT:READ', 'SALES_MANAGER:READ', 'SALES_MANAGER:UPDATE', 'SALES_STAFF:READ', 'SALES_STAFF:UPDATE',
+            'SYSTEM_ADMIN:READ', 'SYSTEM_ADMIN:UPDATE']);
 SELECT pg_temp.expect_true('nobody else holds a legal-profile permission - a portal customer least of all',
     (SELECT count(*) = 0 FROM identity.role_permission rp
        JOIN identity.app_role r ON r.id = rp.role_id

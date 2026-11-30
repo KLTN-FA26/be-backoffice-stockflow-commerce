@@ -16,6 +16,10 @@ interface OrderShipmentJpaRepository extends JpaRepository<OrderShipmentJpaEntit
 
     List<OrderShipmentJpaEntity> findByOrderIdIn(Collection<UUID> orderIds);
 
+    /** The orders' shipments with their quantities in one statement, not one more per shipment. */
+    @Query("select distinct s from OrderShipmentJpaEntity s left join fetch s.quantities where s.orderId in :ids")
+    List<OrderShipmentJpaEntity> findWithQuantitiesByOrderIdIn(@Param("ids") Collection<UUID> orderIds);
+
     /** The ids of these orders that have a shipment (WF4-PF-STATUS: a list row tells a partial order by it). */
     @Query("select distinct s.orderId from OrderShipmentJpaEntity s where s.orderId in :orderIds")
     List<UUID> findOrderIdsWithShipments(@Param("orderIds") Collection<UUID> orderIds);

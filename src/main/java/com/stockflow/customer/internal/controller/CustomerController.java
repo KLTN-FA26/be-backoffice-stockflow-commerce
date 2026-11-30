@@ -16,6 +16,7 @@ import com.stockflow.customer.api.CustomerService;
 import com.stockflow.customer.api.CustomerStatusEntry;
 import com.stockflow.customer.api.CustomerSummary;
 import com.stockflow.customer.api.ListCustomersQuery;
+import com.stockflow.customer.api.SalesReach;
 import com.stockflow.customer.api.UpdateCustomerCommand;
 import com.stockflow.customer.internal.controller.dto.ChangeCustomerStatusRequest;
 import com.stockflow.customer.internal.controller.dto.CustomerResponse;
@@ -38,19 +39,21 @@ import java.util.UUID;
 @RequestMapping("/api/v1/customers")
 @PermissionResource(code = CustomerResources.CUSTOMERS, group = "Customer", label = "Customers",
         route = "/admin/customers", apiPath = "/api/v1/customers",
-        actions = {Action.VIEW_PAGE, Action.READ, Action.CREATE, Action.UPDATE, Action.APPROVE})
+        actions = {Action.VIEW_PAGE, Action.READ, Action.CREATE, Action.UPDATE})
 class CustomerController {
 
     private final CustomerService customers;
     private final com.stockflow.customer.internal.service.CustomerLegalProfileService legalProfiles;
     private final com.stockflow.customer.internal.service.SalesOwnerViews owners;
+    private final SalesReach reach;
 
     CustomerController(CustomerService customers,
                        com.stockflow.customer.internal.service.CustomerLegalProfileService legalProfiles,
-                       com.stockflow.customer.internal.service.SalesOwnerViews owners) {
+                       com.stockflow.customer.internal.service.SalesOwnerViews owners, SalesReach reach) {
         this.customers = customers;
         this.legalProfiles = legalProfiles;
         this.owners = owners;
+        this.reach = reach;
     }
 
     @GetMapping("/me")
@@ -112,6 +115,15 @@ class CustomerController {
                 request.version()))));
     }
 
+    /**
+     * The customer list. Three "mine" filters, each its own question: {@code mine} - the customers whose stored owner is
+     * the caller (sales-owner plan BR-S11, unchanged); {@code responsibleToMe} - those the caller answers for today,
+     * owned or covered (QUYET-DINH B4, {@link SalesReach.Reach#responsible()}); {@code coveredByMe} - only those the caller
+     * stands in for, which wins when both are set (role screens K-1). The reach is worked out per request, never cached:
+     * a reassignment shows on the next call. A manager who owns or covers no customer answers for nobody in
+     * particular, so {@code responsibleToMe} gives them an empty page, as does any empty set - without a query; one who
+     * also works as a salesperson gets their own customers (review BN-3).
+     */
     @GetMapping
     @RequiresPermission(resource = CustomerResources.CUSTOMERS, action = Action.READ)
     public ApiResponse<PageResponse<CustomerResponse>> list(
@@ -125,12 +137,19 @@ class CustomerController {
             @RequestParam(required = false) UUID salesOwnerId,
             @RequestParam(required = false) Boolean mine,
             @RequestParam(required = false) String salesOwnerState,
-            @RequestParam(required = false) Boolean taxCodeMissing) {
+            @RequestParam(required = false) Boolean taxCodeMissing,
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
+            @RequestParam(defaultValue = "false") boolean coveredByMe) {
         requireStaff(user);
+        java.util.Set<UUID> only = null;
+        if (coveredByMe || responsibleToMe) {
+            SalesReach.Reach callers = reach.reachOf(user.userId(), null);
+            only = coveredByMe ? callers.covered() : callers.responsible();
+        }
         // Sales-owner plan BR-S11: "my customers" is the caller's own; the contract's other filters as given.
         var query = new ListCustomersQuery(page, size == null ? Pages.DEFAULT_PAGE_SIZE : size,
                 search, status, sort, segmentId, Boolean.TRUE.equals(mine) ? user.userId() : salesOwnerId,
-                ownerState(salesOwnerState), taxCodeMissing);
+                ownerState(salesOwnerState), taxCodeMissing, only);
         var found = customers.list(query);
         var columns = owners.columns(found.items().stream()
                 .map(com.stockflow.customer.api.CustomerSummary::customerId).toList());

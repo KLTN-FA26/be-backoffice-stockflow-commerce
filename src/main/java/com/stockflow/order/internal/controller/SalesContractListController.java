@@ -8,6 +8,7 @@ import com.stockflow.common.security.AuthenticatedUser;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.ScopeGuards;
+import com.stockflow.customer.api.SalesReach;
 import com.stockflow.order.internal.service.SalesContracts;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -26,8 +27,10 @@ import java.util.UUID;
 /**
  * The back office's contract page (contract e-signing plan, 2026-11-28): every order's contract in one list with its
  * filters, and the tiles over it. Read with {@code sales-contracts:READ}, as the contract of one order is; the Sales
- * owner shown is the one recorded when the contract was drawn up (14 BR-26), and "mine" is that owner. Handlers are public
- * so the permission proxy advises them.
+ * owner shown is the one recorded when the contract was drawn up (14 BR-26), and "mine" is that owner. A work queue asks
+ * {@code responsibleToMe} instead (role screens Q-2, QUYET-DINH B4): the contracts of the customers the caller owns or
+ * covers today, so a customer handed over brings its open contracts to the new owner's queue. Handlers are public so the
+ * permission proxy advises them.
  */
 @RestController
 @RequestMapping("/api/v1/sales-contracts")
@@ -35,16 +38,20 @@ import java.util.UUID;
 class SalesContractListController {
 
     private final SalesContracts contracts;
+    /** Whose customers "responsibleToMe" keeps, worked out per request (never cached). */
+    private final SalesReach reach;
 
-    SalesContractListController(SalesContracts contracts) {
+    SalesContractListController(SalesContracts contracts, SalesReach reach) {
         this.contracts = contracts;
+        this.reach = reach;
     }
 
     @GetMapping
     @Operation(summary = "The contracts of every order, newest first. Filters: status (repeatable), salesOwnerId or "
             + "mine=true (the Sales owner recorded on the contract), signByBefore (contracts waiting for the customer "
             + "whose signing deadline is before the day), termsReview (NONE, PENDING, APPROVED, REJECTED), q (a part of "
-            + "the contract's or the order's number, or of the buyer's name)")
+            + "the contract's or the order's number, or of the buyer's name), responsibleToMe=true (the customers the "
+            + "caller owns or covers today; empty for a caller who owns or covers none)")
     @RequiresPermission(resource = OrderResources.SALES_CONTRACTS, action = Action.READ)
     public ApiResponse<PageResponse<SalesContracts.ContractRow>> list(
             @AuthenticatedUser CurrentUser user,
@@ -55,11 +62,13 @@ class SalesContractListController {
             @RequestParam(required = false) String termsReview,
             @RequestParam(name = "q", required = false) String search,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(required = false) Integer size) {
+            @RequestParam(required = false) Integer size,
+            @RequestParam(defaultValue = "false") boolean responsibleToMe) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(contracts.list(new SalesContracts.ContractQuery(
                 status == null ? Set.of() : new LinkedHashSet<>(status), Boolean.TRUE.equals(mine) ? user.userId()
-                : salesOwnerId, signByBefore, termsReview, search, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size)));
+                : salesOwnerId, signByBefore, termsReview, search, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size,
+                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null)));
     }
 
     @GetMapping("/summary")

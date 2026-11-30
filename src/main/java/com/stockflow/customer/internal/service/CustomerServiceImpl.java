@@ -179,8 +179,12 @@ class CustomerServiceImpl implements CustomerService {
     @Transactional(readOnly = true)
     public PageResponse<CustomerSummary> list(ListCustomersQuery query) {
         var pageable = Pages.of(query.page(), query.size(), SORT.parse(query.sort()));
+        if (query.customerIds() != null && query.customerIds().isEmpty()) {
+            // A scope naming nobody (a manager's "responsible to me", a salesperson covering no one): nothing to ask.
+            return PageResponse.empty(query.page(), query.size());
+        }
         return Pages.toResponse(search.search(query.search(), query.status(), query.segmentId(), query.salesOwnerId(),
-                query.salesOwnerState(), Boolean.TRUE.equals(query.taxCodeMissing()), pageable));
+                query.salesOwnerState(), Boolean.TRUE.equals(query.taxCodeMissing()), query.customerIds(), pageable));
     }
 
     @Override

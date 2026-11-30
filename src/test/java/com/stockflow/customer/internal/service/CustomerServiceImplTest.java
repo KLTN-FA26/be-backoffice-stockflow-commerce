@@ -80,4 +80,23 @@ class CustomerServiceImplTest {
                         assertThat(ex.errorCode()).isEqualTo(com.stockflow.common.error.ErrorCode.VALIDATION_FAILED));
         assertThat(service.resolveCheckout(customer.id(), null, null).shippingAddress().line1()).isEqualTo("ship");
     }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("K-1: a customer-set scope naming nobody (a manager's responsibleToMe, a "
+            + "salesperson covering no one) is an empty page without a query - never every customer")
+    void anEmptyCustomerSetIsAnEmptyPageWithoutAQuery() {
+        CustomerSearchRepository search = mock(CustomerSearchRepository.class);
+        var service = new CustomerServiceImpl(mock(CustomerRepository.class), search, mock(PortalAccountService.class),
+                mock(com.stockflow.customer.internal.domain.CreditProfileRepository.class),
+                mock(com.stockflow.customer.internal.domain.CustomerStatusHistory.class), java.time.Clock.systemUTC(),
+                mock(com.stockflow.customer.internal.domain.CustomerChangeLog.class),
+                mock(com.stockflow.customer.internal.domain.PaymentScheduleRepository.class));
+
+        var page = service.list(new com.stockflow.customer.api.ListCustomersQuery(0, 20, null, null, null, null, null,
+                null, null, java.util.Set.of()));
+
+        assertThat(page.items()).isEmpty();
+        assertThat(page.totalElements()).isZero();
+        verifyNoInteractions(search);
+    }
 }

@@ -57,6 +57,9 @@ class FindProductionOrdersToolTest {
     /** Reads production orders, not sales orders: the warehouse manager as seeded. */
     private static final CurrentUser WAREHOUSE = staff(Role.WAREHOUSE_MANAGER, "production-orders:READ");
     private static final CurrentUser SALES = staff(Role.SALES_STAFF, "production-orders:READ", "sales-orders:READ");
+    /** May see who prints (G-2): the Production Coordinator as seeded. */
+    private static final CurrentUser DISPATCHER = staff(Role.PRODUCTION_COORDINATOR, "production-orders:READ",
+            "sales-orders:READ", "production-dispatch:READ");
 
     private final ProductionOrderQueries queries = mock(ProductionOrderQueries.class);
     private final CurrentUserProvider currentUsers = mock(CurrentUserProvider.class);
@@ -118,7 +121,7 @@ class FindProductionOrdersToolTest {
     @DisplayName("a row: the producer, cartons received of those ordered, the latest sample round, and overdue and "
             + "atRisk worked out from its own dates in Vietnam")
     void rows() {
-        as(SALES);
+        as(DISPATCHER);
         listed(3,
                 row("PRD-20261102-0001", "IN_PRODUCTION", LocalDate.parse("2026-11-15"),
                         LocalDate.parse("2026-11-20"), null),
@@ -172,6 +175,26 @@ class FindProductionOrdersToolTest {
     }
 
     @Test
+    @DisplayName("who prints - the producer's name and its standard lead time - goes only to a caller with "
+            + "production-dispatch:READ, as the production order screens send it (G-2, QUYET-DINH B6); Sales get "
+            + "neither")
+    void producerOnlyForWhoSeesTheDispatch() throws Exception {
+        listed(1, row("PRD-20261102-0001", "IN_PRODUCTION", LocalDate.parse("2026-11-20"), null, null));
+
+        as(SALES);
+        FindProductionOrdersTool.Row forSales = tool.run(arguments("ANY", "", "", 5)).productionOrders().getFirst();
+        assertThat(forSales.producerName()).isNull();
+        assertThat(forSales.producerLeadDays()).isNull();
+        assertThat(JSON.writeValueAsString(tool.run(arguments("ANY", "", "", 5)))).doesNotContain("Xưởng in Việt");
+
+        as(DISPATCHER);
+        FindProductionOrdersTool.Row forTheCoordinator = tool.run(arguments("ANY", "", "", 5)).productionOrders()
+                .getFirst();
+        assertThat(forTheCoordinator.producerName()).isEqualTo("Xưởng in Việt");
+        assertThat(forTheCoordinator.producerLeadDays()).isEqualTo(14);
+    }
+
+    @Test
     @DisplayName("more production orders than returned is said: total counts them all")
     void truncated() {
         as(SALES);
@@ -200,7 +223,8 @@ class FindProductionOrdersToolTest {
     @DisplayName("the most production orders one call returns, of long producer names and many SKUs, stay well "
             + "under the result limit; more than that is refused before a lookup")
     void fiftyRowsFit() {
-        as(SALES);
+        // The longest rows: a caller who is sent the producer's name.
+        as(DISPATCHER);
         String longName = "Công ty TNHH Sản xuất Thương mại và Dịch vụ Bao bì Giấy Kraft Miền Nam ".repeat(3);
         List<ProductionOrderQueries.Line> lines = IntStream.range(0, 12)
                 .mapToObj(i -> new ProductionOrderQueries.Line("CUSTOM-PRINTED-CUP-%02d".formatted(i), 100, 50, 20))

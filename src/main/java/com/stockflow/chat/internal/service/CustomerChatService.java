@@ -10,6 +10,7 @@ import com.stockflow.chat.internal.domain.ContextRef;
 import com.stockflow.chat.internal.domain.Conversation;
 import com.stockflow.chat.internal.domain.ConversationContext;
 import com.stockflow.chat.internal.domain.ConversationRepository;
+import com.stockflow.chat.internal.domain.ReadScope;
 import com.stockflow.chat.internal.domain.Slice;
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.error.BusinessException;
@@ -94,7 +95,8 @@ public class CustomerChatService {
     public PageResponse<ChatConversationView> mine(CurrentUser user, ContextRef about, int page, Integer size) {
         ChatCallers.CustomerCaller caller = callers.customer(user);
         int pageSize = properties.pageSize(size, 20);
-        Slice<Conversation> slice = conversations.ofCustomer(caller.customerId(), about, Math.max(0, page), pageSize);
+        Slice<Conversation> slice = conversations.ofCustomer(caller.customerId(), about, ReadScope.all(),
+                Math.max(0, page), pageSize);
         return PageResponse.of(views.rows(slice.items(), user.userId(), null), Math.max(0, page), pageSize,
                 slice.total());
     }
@@ -181,7 +183,8 @@ public class CustomerChatService {
     @Transactional(readOnly = true)
     public ChatMessageRepository.UnreadTotal unread(CurrentUser user) {
         ChatCallers.CustomerCaller caller = callers.customer(user);
-        return messages.unreadTotal(user.userId(), Audience.CUSTOMER, caller.customerId(), null);
+        return messages.unreadTotal(user.userId(), Audience.CUSTOMER, caller.customerId(), null,
+                ReadScope.all());
     }
 
     private ConversationWriter.Posted postText(Conversation c, ChatCallers.CustomerCaller caller, String text,

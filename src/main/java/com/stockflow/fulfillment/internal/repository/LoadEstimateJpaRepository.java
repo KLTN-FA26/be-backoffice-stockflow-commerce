@@ -5,6 +5,7 @@ import com.stockflow.fulfillment.internal.entity.LoadEstimateJpaEntity;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -17,6 +18,17 @@ public interface LoadEstimateJpaRepository extends BaseJpaRepository<LoadEstimat
 
     List<LoadEstimateJpaEntity> findAllBySourceTypeAndSourceIdAndStatus(String sourceType, UUID sourceId,
                                                                         String status);
+
+    /** The rows of these sources in this status, in one statement: a load plan compares all its orders at once. */
+    List<LoadEstimateJpaEntity> findAllBySourceTypeAndSourceIdInAndStatus(String sourceType,
+                                                                          Collection<UUID> sourceIds, String status);
+
+    /**
+     * The source's newest estimate, whatever its status: the one a warehouse change left behind is named by it (role
+     * screens W-5). The id breaks a tie of two rows stored in the same instant (ids are time-ordered).
+     */
+    Optional<LoadEstimateJpaEntity> findFirstBySourceTypeAndSourceIdOrderByCreatedAtDescIdDesc(String sourceType,
+                                                                                            UUID sourceId);
 
     /**
      * Serialises the transactions that store an estimate of this source until they end, so two people

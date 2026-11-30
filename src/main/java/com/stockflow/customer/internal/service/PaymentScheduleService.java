@@ -5,13 +5,20 @@ import com.stockflow.common.audit.AuditAction;
 import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.api.PageResponse;
+import com.stockflow.common.domain.BusinessCalendar;
+import com.stockflow.customer.api.CustomerLabel;
 import com.stockflow.customer.api.DefaultPaymentSchedule;
 import com.stockflow.customer.api.PaymentMilestone;
+import com.stockflow.customer.api.ResponsibleKind;
+import com.stockflow.customer.api.ResponsibleSales;
+import com.stockflow.customer.api.SalesOwnership;
 import com.stockflow.customer.internal.domain.CreditProfile;
 import com.stockflow.customer.internal.domain.CreditProfileRepository;
 import com.stockflow.customer.internal.domain.CustomerRepository;
 import com.stockflow.customer.internal.domain.PaymentSchedule;
 import com.stockflow.customer.internal.domain.PaymentScheduleRepository;
+import com.stockflow.customer.internal.repository.CustomerSearchRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -20,10 +27,13 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.ResourceBundle;
+import java.util.Set;
 import java.util.UUID;
 
 /** See {@link PaymentSchedules}. */
@@ -40,13 +50,20 @@ class PaymentScheduleService implements PaymentSchedules {
     private final CustomerRepository customers;
     private final CreditProfileRepository creditProfiles;
     private final PaymentScheduleRepository schedules;
+    private final SalesOwnership ownership;
+    private final ResponsibleSales responsible;
+    private final CustomerSearchRepository labels;
     private final Clock clock;
 
     PaymentScheduleService(CustomerRepository customers, CreditProfileRepository creditProfiles,
-                           PaymentScheduleRepository schedules, Clock clock) {
+                           PaymentScheduleRepository schedules, SalesOwnership ownership, ResponsibleSales responsible,
+                           CustomerSearchRepository labels, Clock clock) {
         this.customers = customers;
         this.creditProfiles = creditProfiles;
         this.schedules = schedules;
+        this.ownership = ownership;
+        this.responsible = responsible;
+        this.labels = labels;
         this.clock = clock;
     }
 
@@ -65,6 +82,11 @@ class PaymentScheduleService implements PaymentSchedules {
             resourceId = "#command.customerId()")
     public DefaultPaymentSchedule save(Save command) {
         lockCustomer(command.customerId());
+        if (!command.approver()) {
+            // Sales propose (KE-HOACH §0 Q4), and only for a customer they act for (BR-S12 strict mode): checked under
+            // the row lock, so an owner change committing meanwhile is seen. Accounting sets any customer's.
+            ownership.requireMayActFor(command.by(), command.customerId(), BusinessCalendar.date(clock.instant()));
+        }
         Optional<PaymentSchedule> existing = schedules.findByCustomerId(command.customerId());
         long current = existing.map(PaymentSchedule::version).orElse(-1L);
         if (existing.isPresent() && command.expectedVersion() == null) {
@@ -126,6 +148,38 @@ class PaymentScheduleService implements PaymentSchedules {
         PaymentSchedule saved = schedules.save(schedule);
         log.info("Customer {}: default payment schedule approved by {}", customerId, by);
         return view(saved);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PageResponse<QueueEntry> queue(boolean awaitingApproval, Set<UUID> customerIds, int page, int size) {
+        PageResponse<PaymentSchedule> found = schedules.queue(awaitingApproval, customerIds, page, size);
+        if (found.items().isEmpty()) {
+            return PageResponse.of(List.of(), found.page(), found.size(), found.totalElements());
+        }
+        List<UUID> ids = found.items().stream().map(PaymentSchedule::customerId).toList();
+        Map<UUID, CustomerLabel> names = labels.labels(ids);
+        Map<UUID, UUID> owners = workingOwners(ids);
+        return found.map(s -> {
+            CustomerLabel label = names.get(s.customerId());
+            return new QueueEntry(s.customerId(), label == null ? null : label.code(),
+                    label == null ? null : label.name(), owners.get(s.customerId()), view(s));
+        });
+    }
+
+    /**
+     * The working owner of each customer that has one today, as the order progress read names it (review BN-4): the
+     * owner whether or not a cover acts, and none for a customer waiting for an owner or whose owner left or is no
+     * longer a salesperson - the stored id would name someone who no longer answers for it.
+     */
+    private Map<UUID, UUID> workingOwners(List<UUID> customerIds) {
+        Map<UUID, UUID> owners = new HashMap<>();
+        responsible.responsibleFor(customerIds, BusinessCalendar.date(clock.instant())).forEach((customerId, who) -> {
+            if (who.kind() != ResponsibleKind.MANAGERS && who.ownerId() != null) {
+                owners.put(customerId, who.ownerId());
+            }
+        });
+        return owners;
     }
 
     /** The customer row lock the credit terms take too: one of the two writers waits for the other (18 BR-03). */

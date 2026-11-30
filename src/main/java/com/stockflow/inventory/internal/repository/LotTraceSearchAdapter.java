@@ -201,7 +201,27 @@ class LotTraceSearchAdapter implements LotTraceSearch {
         } else if (!filter.warehouses().isEmpty()) {
             conditions.add(wasIn(filter.warehouses(), params));
         }
+        if (filter.orderId() != null) {
+            conditions.add(servedOrder(filter.warehouses(), params));
+            params.addValue("orderId", filter.orderId());
+        }
         return String.join(" AND ", conditions);
+    }
+
+    /**
+     * The lot was held for the order - an allocation of the order on one of its cartons, live or closed, the trace's
+     * own "holds" - or moved for it - a ledger line naming the order, a pick or a put-back, the trace's "orders" - inside
+     * {@code warehouses}. Both are this module's rows ({@code stock_reservation.order_id},
+     * {@code stock_movement.order_id}, each indexed), so the lot list filters by order without asking the order module
+     * (role screens L-1). A hold on the SKU with no carton yet names no lot and lists none.
+     */
+    private static String servedOrder(Set<String> warehouses, MapSqlParameterSource params) {
+        return "l.id IN (SELECT si.lot_id FROM inventory.stock_reservation r"
+                + " JOIN inventory.stock_package si ON si.id = r.stock_package_id"
+                + " WHERE r.order_id = :orderId AND si.lot_id IS NOT NULL"
+                + inWarehouses("si.location_code", warehouses, params)
+                + " UNION SELECT m.lot_id FROM inventory.stock_movement m"
+                + " WHERE m.order_id = :orderId AND m.lot_id IS NOT NULL" + movementIn(warehouses, params) + ")";
     }
 
     /** The lot has a carton, or a ledger line naming a location, in one of {@code warehouses}. */

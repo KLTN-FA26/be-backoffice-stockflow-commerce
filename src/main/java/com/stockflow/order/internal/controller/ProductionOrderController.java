@@ -10,6 +10,7 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.ScopeGuards;
+import com.stockflow.common.security.ScopeViolationException;
 import com.stockflow.order.internal.domain.DeliveryBatchRecords;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderKind;
@@ -56,6 +57,14 @@ import java.util.UUID;
  * records the producer's acceptance with its expected completion day, and the start of mass printing when no print
  * sample is to be approved (4A-4, 17 §4.3 steps 8 and 10); the print sample rounds are
  * {@link ProductionSampleRoundController}'s.
+ *
+ * <p><b>What a reader is sent</b> (role screens G-2; QUYET-DINH B3, B6, F4). Who the producer is and what was agreed
+ * with it ({@code producerId}, {@code producerName}, {@code acceptanceNote}) go only to a holder of
+ * {@code production-dispatch:READ}; the receiving warehouse's capacity board ({@code capacity}) only to a holder of
+ * {@code warehouse-capacity:READ}, and {@code capacityComputed} is false without it. Sales follow their customers'
+ * production without either, and asking for the production orders of one producer is refused them (403
+ * {@code OUT_OF_DATA_SCOPE}): the filter would name the producer the answer leaves out. The fields are left out here,
+ * by the server, for every answer - writes included - not hidden by the screen.</p>
  *
  * <p>Handler methods are public, as on {@link OrderController}: the permission aspect needs a proxied public method.</p>
  */
@@ -185,6 +194,20 @@ class ProductionOrderController {
      * ({@code salesOrderNumber}, {@code customerName}, {@code producerName}, {@code receivingWarehouseName},
      * {@code xxxByName}), read once for the whole answer by {@link ProductionOrderLabels}.
      */
+    /**
+     * What of a production order the caller may be sent beyond its progress (G-2).
+     *
+     * @param producer who the producer is and its acceptance note: {@code production-dispatch:READ}
+     * @param capacity the receiving warehouse's board: {@code warehouse-capacity:READ}
+     */
+    record Shown(boolean producer, boolean capacity) {
+
+        static Shown to(CurrentUser user) {
+            return new Shown(user.can(OrderResources.PRODUCTION_DISPATCH, Action.READ),
+                    user.can(OrderResources.WAREHOUSE_CAPACITY, Action.READ));
+        }
+    }
+
     @Schema(name = "ProductionOrder")
     record ProductionOrderResponse(UUID id, String code, UUID salesOrderId, UUID deliveryBatchId, UUID customerId,
                                    UUID producerId, UUID receivingWarehouseId, LocalDate needByDate,
@@ -199,7 +222,8 @@ class ProductionOrderController {
                                    @Schema(description = "4A-4: the producer's expected completion day, from ACCEPTED on")
                                    LocalDate expectedCompletionDate,
                                    @Schema(description = "What the coordinator kept with the producer's acceptance "
-                                           + "(who accepted, how to reach them); null when none")
+                                           + "(who accepted, how to reach them); null when none, and for a caller "
+                                           + "without production-dispatch:READ")
                                    String acceptanceNote, Instant cancelledAt, String cancellationReason,
                                    Instant closedAt, String closingReason,
                                    @Schema(description = "STANDARD, or REPLACEMENT of damaged cartons (17 §4.13)")
@@ -211,12 +235,14 @@ class ProductionOrderController {
                                            + "empty otherwise")
                                    List<UUID> writeOffAdjustmentIds,
                                    @Schema(description = "BR-25: true since BE1 - capacity carries the receiving "
-                                           + "warehouse's board")
+                                           + "warehouse's board; false for a caller without warehouse-capacity:READ, "
+                                           + "who is not sent it")
                                    boolean capacityComputed,
                                    @Schema(description = "BR-25 (17 §4.3 steps 6-7; 06 §4.6): the receiving "
                                            + "warehouse's capacity board as it is now, and whether what this production "
                                            + "order still brings fits it - judged without its own cartons. A warning, "
-                                           + "never a refusal; null when its warehouse is gone")
+                                           + "never a refusal; null when its warehouse is gone, and for a caller "
+                                           + "without warehouse-capacity:READ")
                                    WarehouseCapacityService.ProductionOrderCapacity capacity,
                                    List<LineResponse> lines, List<HistoryResponse> history, long version,
                                    @Schema(example = "SO-20261108-000007", description = "The sales order's number")
@@ -226,7 +252,8 @@ class ProductionOrderController {
                                    String customerName,
                                    @Schema(description = "The code the customer is known by; set where customerName is")
                                    String customerCode,
-                                   @Schema(description = "The producer's name")
+                                   @Schema(description = "The producer's name; null, with producerId, for a caller "
+                                           + "without production-dispatch:READ")
                                    String producerName,
                                    @Schema(example = "HCM", description = "The code (prefix) of the receiving "
                                            + "warehouse")
@@ -249,31 +276,31 @@ class ProductionOrderController {
                                            + "its own (AT_RISK, PRODUCTION_LATE) and its batch's DELIVERY_LATE")
                                    List<ProductionScheduleController.FlagResponse> alerts) {
 
-        static ProductionOrderResponse of(ProductionOrder p, List<ProductionOrderRepository.HistoryEntry> history,
-                                          WarehouseCapacityService.ProductionOrderCapacity capacity) {
-            return of(p, history, capacity, ProductionOrderLabels.Labels.NONE);
-        }
-
+        /**
+         * @param shown what of the producer and of the board goes to this caller; left out entirely otherwise (G-2)
+         */
         static ProductionOrderResponse of(ProductionOrder p, List<ProductionOrderRepository.HistoryEntry> history,
                                           WarehouseCapacityService.ProductionOrderCapacity capacity,
-                                          ProductionOrderLabels.Labels labels) {
+                                          ProductionOrderLabels.Labels labels, Shown shown) {
             com.stockflow.customer.api.CustomerLabel customer = labels.customer(p.customerId());
             com.stockflow.warehouse.api.WarehouseView warehouse = labels.warehouse(p.receivingWarehouseId());
             DeliveryBatchRecords.BatchWindow batch = labels.batch(p.deliveryBatchId());
             return new ProductionOrderResponse(p.id(), p.code(), p.salesOrderId(), p.deliveryBatchId(),
-                    p.customerId(), p.producerId(), p.receivingWarehouseId(), p.needByDate(), p.status(),
+                    p.customerId(), shown.producer() ? p.producerId() : null, p.receivingWarehouseId(), p.needByDate(),
+                    p.status(),
                     p.sampleApprovalRequired(), p.sampleRequiredByDefault(), p.sampleWaiverReason(),
                     p.note(), p.drawnUpBy(), p.submittedAt(), p.approvedBy(), p.approvedAt(),
                     p.returnedReason(), p.sentAt(), p.sentBy(), p.productionStartedAt(), p.expectedCompletionDate(),
-                    p.acceptanceNote(), p.cancelledAt(), p.cancellationReason(), p.closedAt(), p.closingReason(),
+                    shown.producer() ? p.acceptanceNote() : null, p.cancelledAt(), p.cancellationReason(),
+                    p.closedAt(), p.closingReason(),
                     p.kind(), p.replacement().map(ProductionOrder.Replacement::replacesId).orElse(null),
                     p.replacement().map(r -> r.writeOffs().stream().map(ProductionOrder.WriteOff::adjustmentId)
-                            .toList()).orElse(List.of()), true, capacity,
+                            .toList()).orElse(List.of()), shown.capacity(), shown.capacity() ? capacity : null,
                     p.lines().stream().map(l -> LineResponse.of(l, labels)).toList(),
                     history == null ? null : history.stream().map(h -> new HistoryResponse(h.from(), h.to(),
                             h.reason(), h.by(), h.at(), labels.person(h.by()))).toList(),
                     p.version(), labels.orderNumber(p.salesOrderId()), customer == null ? null : customer.name(),
-                    customer == null ? null : customer.code(), labels.producer(p.producerId()),
+                    customer == null ? null : customer.code(), shown.producer() ? labels.producer(p.producerId()) : null,
                     warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),
                     labels.person(p.drawnUpBy()), labels.person(p.approvedBy()), labels.person(p.sentBy()),
                     batch == null ? null : batch.seq(), batch == null ? null : batch.windowStart(),
@@ -294,17 +321,22 @@ class ProductionOrderController {
     }
 
     /**
-     * A production order as answered, with its warehouse's capacity read after the change committed (BR-25), and the
-     * labels of what it refers to.
+     * A production order as answered to {@code user}, with its warehouse's capacity read after the change committed
+     * (BR-25) when the caller may see it, and the labels of what it refers to.
      */
-    private ProductionOrderResponse respond(ProductionOrder p, List<ProductionOrderRepository.HistoryEntry> history) {
-        return ProductionOrderResponse.of(p, history, capacity.ofProductionOrder(p), labels.of(List.of(p), history));
+    private ProductionOrderResponse respond(ProductionOrder p, List<ProductionOrderRepository.HistoryEntry> history,
+                                            CurrentUser user) {
+        Shown shown = Shown.to(user);
+        return ProductionOrderResponse.of(p, history, shown.capacity() ? capacity.ofProductionOrder(p) : null,
+                labels.of(List.of(p), history), shown);
     }
 
     @GetMapping
     @Operation(summary = "Production orders, latest first; filter by receiving warehouse, status, producer, sales "
             + "order and only those with an open delay flag. A warehouse-bound caller sees those received at their "
-            + "warehouses")
+            + "warehouses. producerId wants production-dispatch:READ (403 OUT_OF_DATA_SCOPE); without it producerId, "
+            + "producerName and acceptanceNote are absent from the answer, and without warehouse-capacity:READ "
+            + "capacity is")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<ProductionOrderResponse>> list(
             @RequestParam(required = false) UUID warehouseId,
@@ -319,14 +351,20 @@ class ProductionOrderController {
             @RequestParam(required = false) String sort,
             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
+        Shown shown = Shown.to(user);
+        if (producerId != null && !shown.producer()) {
+            // G-2: the rows would say which producer prints them, which the answer otherwise leaves out.
+            throw new ScopeViolationException("Filtering production orders by producer needs production-dispatch:READ");
+        }
         PageResponse<ProductionOrder> found = productionOrders.list(warehouseId, status, producerId, salesOrderId,
                 alertsOnly, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
-        // One board per warehouse on the page, not one per production order.
-        Map<UUID, WarehouseCapacityService.ProductionOrderCapacity> capacities = capacity.ofProductionOrders(
-                found.items());
+        // One board per warehouse on the page, not one per production order - and none for a caller not sent it.
+        Map<UUID, WarehouseCapacityService.ProductionOrderCapacity> capacities = shown.capacity()
+                ? capacity.ofProductionOrders(found.items()) : Map.of();
         // And one read per kind of label for the page.
         ProductionOrderLabels.Labels names = labels.of(found.items(), null);
-        return ApiResponse.ok(found.map(p -> ProductionOrderResponse.of(p, null, capacities.get(p.id()), names)));
+        return ApiResponse.ok(found.map(p -> ProductionOrderResponse.of(p, null, capacities.get(p.id()), names,
+                shown)));
     }
 
     @GetMapping("/{id}")
@@ -335,7 +373,7 @@ class ProductionOrderController {
     public ApiResponse<ProductionOrderResponse> one(@PathVariable UUID id, @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         var detail = productionOrders.detail(id);
-        return ApiResponse.ok(respond(detail.order(), detail.history()));
+        return ApiResponse.ok(respond(detail.order(), detail.history(), user));
     }
 
     @PostMapping
@@ -347,7 +385,7 @@ class ProductionOrderController {
                                                        @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(respond(productionOrders.drawUp(request.salesOrderId(),
-                request.deliveryBatchSeq(), request.producerId(), user.userId()), null));
+                request.deliveryBatchSeq(), request.producerId(), user.userId()), null, user));
     }
 
     @PostMapping("/{id}/replacements")
@@ -363,7 +401,7 @@ class ProductionOrderController {
                                                                   @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(respond(productionOrders.drawUpReplacement(id, request.adjustmentIds(),
-                request.producerId(), user.userId()), null));
+                request.producerId(), user.userId()), null, user));
     }
 
     @GetMapping("/{id}/write-offs")
@@ -391,7 +429,7 @@ class ProductionOrderController {
         }
         return ApiResponse.ok(respond(productionOrders.edit(id, request.version(),
                 new ProductionOrder.Draft(request.producerId(), request.needByDate(),
-                        request.note(), request.sampleApprovalRequired(), request.sampleWaiverReason(), lines)), null));
+                        request.note(), request.sampleApprovalRequired(), request.sampleWaiverReason(), lines)), null, user));
     }
 
     @PostMapping("/{id}/sending")
@@ -401,7 +439,7 @@ class ProductionOrderController {
     public ApiResponse<ProductionOrderResponse> send(@PathVariable UUID id, @Valid @RequestBody VersionRequest request,
                                                      @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(respond(productionOrders.send(id, request.version(), user.userId()), null));
+        return ApiResponse.ok(respond(productionOrders.send(id, request.version(), user.userId()), null, user));
     }
 
     @PostMapping("/{id}/acceptance")
@@ -412,7 +450,7 @@ class ProductionOrderController {
                                                        @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(respond(productionOrders.accept(id, request.version(),
-                request.expectedCompletionDate(), request.note(), user.userId()), null));
+                request.expectedCompletionDate(), request.note(), user.userId()), null, user));
     }
 
     @PutMapping("/{id}/expected-completion-date")
@@ -423,7 +461,7 @@ class ProductionOrderController {
                                                                  @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(respond(productionOrders.expectCompletion(id, request.version(),
-                request.expectedCompletionDate()), null));
+                request.expectedCompletionDate()), null, user));
     }
 
     @PostMapping("/{id}/production-start")
@@ -435,7 +473,7 @@ class ProductionOrderController {
                                                                 @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(respond(productionOrders.startProduction(id, request.version(),
-                request.expectedCompletionDate(), user.userId()), null));
+                request.expectedCompletionDate(), user.userId()), null, user));
     }
 
     @PostMapping("/{id}/cancellation")
@@ -445,7 +483,7 @@ class ProductionOrderController {
                                                        @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(respond(productionOrders.cancel(id, request.version(),
-                request.reason(), user.userId()), null));
+                request.reason(), user.userId()), null, user));
     }
 
     @PostMapping("/{id}/closing")
@@ -456,6 +494,6 @@ class ProductionOrderController {
                                                       @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(respond(productionOrders.close(id, request.version(),
-                request.reason(), user.userId()), null));
+                request.reason(), user.userId()), null, user));
     }
 }

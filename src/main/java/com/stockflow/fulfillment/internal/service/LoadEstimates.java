@@ -6,6 +6,7 @@ import com.stockflow.fulfillment.internal.domain.loadplanning.SelectionMode;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -22,6 +23,14 @@ import java.util.UUID;
  * 422 {@code LOAD_ESTIMATE_PACKAGING_MISSING}.
  * The planner runs synchronously within {@code stockflow.fulfillment.load-planning.solver-budget} (LP2-10) and its
  * answer is mapped to the 3D viewer's {@link Layout}. A new estimate of a source supersedes the current one.</p>
+ *
+ * <p>An estimate belongs to the warehouse it was made for: its trucks and its stock. When Sales change the order's
+ * shipping warehouse, the estimate of the old one no longer answers for the order (role screens W-3..W-6, decisions B1
+ * and B2): it is superseded ({@link #supersedeAwayFrom}, on {@code OrderShippingWarehouseChanged}), no new status is
+ * needed for it. Because that happens after the change committed, every read also checks the warehouse itself: the
+ * current estimate is the CURRENT row <em>at the order's shipping warehouse</em> ({@link #current}), a row at another is
+ * named only as stale ({@link #orderState}), an estimate planned while the warehouse changed is not stored
+ * ({@link #create}), and a load plan compares only with an estimate of its own warehouse.</p>
  */
 public interface LoadEstimates {
 
@@ -111,7 +120,7 @@ public interface LoadEstimates {
      *         {@code NOT_FOUND} (no such order or warehouse), {@code VALIDATION_FAILED} (a CONFIRMED order without a
      *         warehouse, or a released one with another), {@code LOAD_ESTIMATE_SOURCE_NOT_ELIGIBLE} (DRAFT,
      *         PENDING_PAYMENT, ON_HOLD, shipped or later, nothing left to ship - also when the order changed so while it
-     *         was planned),
+     *         was planned, its shipping warehouse included: an estimate of the old warehouse is never stored current),
      *         {@code OUT_OF_DATA_SCOPE}, {@code VEHICLE_TYPE_NOT_FOUND}, {@code VEHICLE_TYPE_INACTIVE},
      *         {@code LOAD_ESTIMATE_PACKAGING_MISSING} (no line resolves), {@code LOAD_ESTIMATE_TOO_MANY_CARTONS}
      */
@@ -160,10 +169,61 @@ public interface LoadEstimates {
     LoadEstimateView get(UUID id);
 
     /**
-     * The current estimate of a source.
+     * The current estimate of a source: its CURRENT row, only while that row is of the order's shipping warehouse. The
+     * scope is checked against the order's shipping warehouse, not the row's, so the manager of the warehouse the
+     * order moved to is answered "none" rather than refused because of the old warehouse's estimate (W-4).
      *
-     * @throws com.stockflow.common.error.BusinessException {@code LOAD_ESTIMATE_NOT_FOUND} when it has none,
-     *         {@code OUT_OF_DATA_SCOPE}
+     * @throws com.stockflow.common.error.BusinessException {@code LOAD_ESTIMATE_NOT_FOUND} when it has none - also an
+     *         unknown order, one with no shipping warehouse, and a CURRENT row of another warehouse that the warehouse
+     *         change has not superseded yet; {@code OUT_OF_DATA_SCOPE} for an order shipping from a warehouse the
+     *         caller is not assigned to
      */
     LoadEstimateView current(SourceType sourceType, UUID sourceId);
+
+    /**
+     * An estimate of another warehouse, left behind by a change of the order's shipping warehouse: labels only, so the
+     * new warehouse's manager learns that an estimate existed and must be made again, never its figures (W-5).
+     *
+     * @param warehouseCode the warehouse's prefix, the short code its locations and documents start with
+     */
+    record StaleEstimate(UUID estimateId, UUID warehouseId, String warehouseCode, String warehouseName,
+                         Instant createdAt, String createdBy) { }
+
+    /**
+     * Where an order stands for estimating at its shipping warehouse.
+     *
+     * @param current the CURRENT estimate at the shipping warehouse, or null
+     * @param stale   when {@code current} is null and the order's newest estimate (any status) is of another
+     *                warehouse: that estimate; else null
+     */
+    record OrderEstimateState(UUID orderId, UUID shippingWarehouseId, LoadEstimateView current,
+                              StaleEstimate stale) { }
+
+    /**
+     * The order's estimate state at its shipping warehouse (W-5): what the order page shows, including "the estimate
+     * of warehouse X is stale, estimate again".
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code NOT_FOUND} for an unknown order,
+     *         {@code LOAD_ESTIMATE_WAREHOUSE_NOT_CHOSEN}, {@code OUT_OF_DATA_SCOPE} for an order shipping from a
+     *         warehouse the caller is not assigned to
+     */
+    OrderEstimateState orderState(UUID orderId);
+
+    /**
+     * The CURRENT estimates of these orders, by order id, <b>without any scope check</b>: for a caller whose own read
+     * is already limited to one warehouse and that keeps only the estimates of it (a load plan's reconciliation). An
+     * order with none is absent. One statement.
+     */
+    Map<UUID, LoadEstimateView> currentOfOrders(Collection<UUID> orderIds);
+
+    /**
+     * The order now ships from {@code warehouseId}: every CURRENT estimate of it made for another warehouse is
+     * superseded, under the same advisory lock on the source that storing an estimate takes, so neither can miss the
+     * other. An estimate of {@code warehouseId} - made after the change - is never touched, nor one of the warehouse the
+     * order ships from when this runs (a later change back, whose own event follows). Idempotent: a repeated call finds
+     * nothing left to supersede.
+     *
+     * @return how many estimates were superseded
+     */
+    int supersedeAwayFrom(UUID orderId, UUID warehouseId);
 }

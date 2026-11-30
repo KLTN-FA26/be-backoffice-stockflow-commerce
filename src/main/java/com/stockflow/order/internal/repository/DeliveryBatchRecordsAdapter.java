@@ -1,5 +1,6 @@
 package com.stockflow.order.internal.repository;
 
+import com.stockflow.common.persistence.IdLists;
 import com.stockflow.order.internal.domain.DeliveryBatchRecords;
 import com.stockflow.order.internal.domain.WindowChangeReason;
 import jakarta.persistence.EntityManager;
@@ -10,8 +11,11 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -37,6 +41,30 @@ class DeliveryBatchRecordsAdapter implements DeliveryBatchRecords {
                          WHERE order_id = :order""")
                 .setParameter("order", orderId).getResultList();
         return rows.stream().map(r -> new Hold((UUID) r[0], (UUID) r[1], (UUID) r[2])).toList();
+    }
+
+    /**
+     * The three reads of many orders bind the order ids as one {@code uuid[]} parameter, never one parameter per id:
+     * the driver takes 65,535 at most (review N-4). They join the unnested array rather than ask
+     * {@code = ANY(array)}, which would compare each row with every id - with tens of thousands of ids that ran past
+     * the statement timeout - where a join is hashed: linear in rows and ids.
+     */
+    @Override
+    public Map<UUID, List<Hold>> holdsOfOrders(Collection<UUID> orderIds) {
+        Map<UUID, List<Hold>> byOrder = new HashMap<>();
+        if (orderIds.isEmpty()) {
+            return byOrder;
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT h.order_id, h.reservation_id, h.delivery_batch_id, h.order_line_id
+                          FROM ordering.delivery_batch_hold h
+                          JOIN (SELECT DISTINCT unnest(CAST(:orders AS uuid[])) AS id) asked
+                            ON asked.id = h.order_id""")
+                .setParameter("orders", IdLists.uuidArray(orderIds)).getResultList();
+        rows.forEach(r -> byOrder.computeIfAbsent((UUID) r[0], k -> new ArrayList<>())
+                .add(new Hold((UUID) r[1], (UUID) r[2], (UUID) r[3])));
+        return byOrder;
     }
 
     @Override
@@ -84,6 +112,25 @@ class DeliveryBatchRecordsAdapter implements DeliveryBatchRecords {
     }
 
     @Override
+    public Map<UUID, List<Release>> releasesOfOrders(Collection<UUID> orderIds) {
+        Map<UUID, List<Release>> byOrder = new HashMap<>();
+        if (orderIds.isEmpty()) {
+            return byOrder;
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT r.order_id, r.delivery_batch_id, r.seq, r.warehouse_id, r.released_at, r.released_by
+                          FROM ordering.delivery_batch_release r
+                          JOIN (SELECT DISTINCT unnest(CAST(:orders AS uuid[])) AS id) asked
+                            ON asked.id = r.order_id
+                         ORDER BY r.order_id, r.seq""")
+                .setParameter("orders", IdLists.uuidArray(orderIds)).getResultList();
+        rows.forEach(r -> byOrder.computeIfAbsent((UUID) r[0], k -> new ArrayList<>())
+                .add(new Release((UUID) r[1], ((Number) r[2]).intValue(), (UUID) r[3], instant(r[4]), (UUID) r[5])));
+        return byOrder;
+    }
+
+    @Override
     public List<com.stockflow.order.api.ReleasedBatchOfOrder> lastReleasePerPartiallyFulfilled(UUID warehouseId) {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
@@ -124,6 +171,29 @@ class DeliveryBatchRecordsAdapter implements DeliveryBatchRecords {
         return rows.stream().map(r -> new WindowChange((UUID) r[0], (UUID) r[1], date(r[2]), date(r[3]), date(r[4]),
                 date(r[5]), WindowChangeReason.valueOf((String) r[6]), (String) r[7], (String) r[8], (String) r[9],
                 (UUID) r[10], (UUID) r[11], instant(r[12]))).toList();
+    }
+
+    @Override
+    public Map<UUID, List<WindowChange>> windowChangesOfOrders(Collection<UUID> orderIds) {
+        Map<UUID, List<WindowChange>> byOrder = new HashMap<>();
+        if (orderIds.isEmpty()) {
+            return byOrder;
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT c.order_id, c.id, c.delivery_batch_id, c.old_window_start, c.old_window_end,
+                               c.new_window_start, c.new_window_end, c.reason_code, c.note, c.evidence_file_key,
+                               c.evidence_file_name, c.evidence_message_id, c.changed_by, c.changed_at
+                          FROM ordering.delivery_batch_window_change c
+                          JOIN (SELECT DISTINCT unnest(CAST(:orders AS uuid[])) AS id) asked
+                            ON asked.id = c.order_id
+                         ORDER BY c.order_id, c.changed_at, c.id""")
+                .setParameter("orders", IdLists.uuidArray(orderIds)).getResultList();
+        rows.forEach(r -> byOrder.computeIfAbsent((UUID) r[0], k -> new ArrayList<>())
+                .add(new WindowChange((UUID) r[1], (UUID) r[2], date(r[3]), date(r[4]), date(r[5]), date(r[6]),
+                        WindowChangeReason.valueOf((String) r[7]), (String) r[8], (String) r[9], (String) r[10],
+                        (UUID) r[11], (UUID) r[12], instant(r[13]))));
+        return byOrder;
     }
 
     @Override

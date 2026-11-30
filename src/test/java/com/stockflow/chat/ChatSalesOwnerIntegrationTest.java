@@ -211,18 +211,19 @@ class ChatSalesOwnerIntegrationTest {
     }
 
     @Test
-    @DisplayName("Case 18: another salesperson's claim of an owned customer's conversation is refused, naming the owner; "
-            + "the owner and the cover in force may take it")
+    @DisplayName("Case 18 / Q1: another salesperson's claim of an owned customer's conversation is 404, as for one "
+            + "that does not exist - no owner named; the owner and the cover in force may take it")
     void claimOfAnOwnedCustomer() throws Exception {
         Portal alice = portal();
         own(alice, owner);
         UUID queued = queuedRow(alice);
         String ownerName = identity.displayNames(List.of(owner)).get(owner);
 
-        staff(Role.SALES_STAFF, otherSales, post(STAFF + "/" + queued + "/claim")).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CUSTOMER_UNASSIGNED_CLAIM_ONLY"))
-                .andExpect(jsonPath("$.details.salesOwnerName").value(ownerName))
-                .andExpect(jsonPath("$.details.salesOwnerId").value(owner.toString()));
+        // They may not read it (role screens §C-C): the 409 naming the owner would say it exists and whose it is.
+        staff(Role.SALES_STAFF, otherSales, post(STAFF + "/" + queued + "/claim")).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_CONVERSATION_NOT_FOUND"))
+                .andExpect(jsonPath("$.details.salesOwnerName").doesNotExist());
+        assertThat(ownerName).isNotBlank();
         assertThat(statusOf(queued)).as("the refused claim took nothing").isEqualTo("QUEUED");
         assertThat(salesOwner(alice)).isEqualTo(owner);
 
@@ -304,9 +305,10 @@ class ChatSalesOwnerIntegrationTest {
         String seen = body(http.asCustomer(alice.account(), get(MINE + "/" + newestOpen(alice) + "/messages")));
         assertThat(seen).contains("Từ nay anh/chị được").doesNotContain("Chuyển từ");
 
-        // Only the assignee answers (16 BR-12): the new owner now, not the old one.
-        reply(owner, active, "Em van o day").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CHAT_NOT_ASSIGNEE"));
+        // Only the assignee answers (16 BR-12): the new owner now, not the old one - who no longer reads it, so is
+        // answered as for a conversation that does not exist (role screens §C-C, A2).
+        reply(owner, active, "Em van o day").andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_CONVERSATION_NOT_FOUND"));
         reply(otherSales, active, "Em tiep nhan a").andExpect(status().isCreated());
 
         // Delivered again: the change is applied once.
@@ -439,8 +441,8 @@ class ChatSalesOwnerIntegrationTest {
                     + " type = 'TRANSFERRED' AND actor_type = 'SYSTEM' AND target_user_id = ? AND detail ->> 'reason'"
                     + " = 'REOPENED'", Long.class, reopened, otherSales)).isEqualTo(1L);
         }
-        reply(owner, second, "Em day").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CHAT_NOT_ASSIGNEE"));
+        reply(owner, second, "Em day").andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_CONVERSATION_NOT_FOUND"));
         reply(otherSales, second, "Em tiep nhan a").andExpect(status().isCreated());
     }
 

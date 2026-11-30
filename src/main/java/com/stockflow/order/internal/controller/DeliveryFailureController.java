@@ -11,10 +11,12 @@ import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.ScopeGuards;
 import com.stockflow.order.internal.controller.dto.DeliveryFailureCaseRequests;
 import com.stockflow.order.internal.controller.dto.DeliveryFailureCaseResponse;
+import com.stockflow.order.internal.controller.dto.DeliveryFailureCountResponse;
 import com.stockflow.order.internal.domain.DeliveryFailureCase;
 import com.stockflow.order.internal.service.DeliveryFailureService;
 import com.stockflow.order.internal.service.OrderWarehouseVisibility;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -37,7 +39,7 @@ import java.util.UUID;
  * <p>No resource of its own. Reading is reading orders ({@code sales-orders:READ}, back office only - the portal
  * customer holds it for their own orders), limited for a warehouse manager as the order endpoints are
  * ({@link OrderWarehouseVisibility}), by one rule for both reads (WF-05 review N5): the cases whose goods came back to
- * their warehouses, in the list and on one order. An order with none of those is not found unless the order itself is
+ * their warehouses, in the list, its count and on one order. An order with none of those is not found unless the order itself is
  * of their warehouses (then its list is empty), so the endpoint does not confirm another warehouse's order. Delivering again lifts the order's hold, so it answers to
  * {@code sales-order-holds:UPDATE}, Sales' (QD-12); cancelling what was not delivered is the closure of the rest with
  * its fee, so it answers to {@code sales-order-cancellations:UPDATE}, as {@code POST /orders/{id}/remainder-closure}
@@ -57,13 +59,20 @@ class DeliveryFailureController {
     private final com.stockflow.warehouse.api.WarehouseService warehouses;
     /** 17 BR-32: Sales' decisions on a case, recorded as done on the owner's behalf when someone else makes them. */
     private final com.stockflow.order.internal.service.OrderOperations operations;
+    /** Role screens Q-6, Q-7: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
+    private final com.stockflow.customer.api.SalesReach reach;
+
+    private static final String RESPONSIBLE_TO_ME = "true: only the cases of orders of the customers the caller owns "
+            + "or covers today (role screens Q-6, Q-7; none for a caller who owns or covers none)";
 
     DeliveryFailureController(DeliveryFailureService failures, OrderWarehouseVisibility warehouseVisibility,
                               com.stockflow.identity.api.IdentityService identities,
                               com.stockflow.customer.api.CustomerService customers,
                               com.stockflow.warehouse.api.WarehouseService warehouses,
-                              com.stockflow.order.internal.service.OrderOperations operations) {
+                              com.stockflow.order.internal.service.OrderOperations operations,
+                              com.stockflow.customer.api.SalesReach reach) {
         this.operations = operations;
+        this.reach = reach;
         this.failures = failures;
         this.warehouseVisibility = warehouseVisibility;
         this.identities = identities;
@@ -79,10 +88,36 @@ class DeliveryFailureController {
     public ApiResponse<List<DeliveryFailureCaseResponse>> list(
             @RequestParam(required = false) DeliveryFailureCase.Status status,
             @RequestParam(defaultValue = "50") int limit,
+            @Parameter(description = RESPONSIBLE_TO_ME)
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         // A warehouse manager reads the cases of goods that came back to their warehouses only (5-7 review M1).
-        return ApiResponse.ok(toResponses(failures.list(status, OrderWarehouseVisibility.limitOf(user), limit)));
+        return ApiResponse.ok(toResponses(failures.list(status, OrderWarehouseVisibility.limitOf(user),
+                responsibleCustomers(user, responsibleToMe), limit)));
+    }
+
+    @GetMapping("/delivery-failures/count")
+    @Operation(summary = "How many delivery failure cases the list would hold under the same filters, without its cap "
+            + "(role screens Q-7: a work-queue tile; status=OPEN&responsibleToMe=true is what waits for the caller)")
+    @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.ALL)
+    public ApiResponse<DeliveryFailureCountResponse> count(
+            @RequestParam(required = false) DeliveryFailureCase.Status status,
+            @Parameter(description = RESPONSIBLE_TO_ME)
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
+            @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        // The list's rules exactly: a warehouse manager counts the cases of goods back at their warehouses only.
+        return ApiResponse.ok(new DeliveryFailureCountResponse(failures.count(status,
+                OrderWarehouseVisibility.limitOf(user), responsibleCustomers(user, responsibleToMe))));
+    }
+
+    /**
+     * QUYET-DINH B4: the customers the caller owns or covers today, worked out per request, when
+     * {@code responsibleToMe}; null (no filter) otherwise. A manager who owns or covers no customer: empty.
+     */
+    private java.util.Set<UUID> responsibleCustomers(CurrentUser user, boolean responsibleToMe) {
+        return responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null;
     }
 
     @GetMapping("/{orderId}/delivery-failures")

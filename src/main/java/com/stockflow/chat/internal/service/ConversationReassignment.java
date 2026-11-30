@@ -38,7 +38,10 @@ import java.util.UUID;
  * A sang B: lý do" and a TRANSFERRED line in its log; the customer reads "Từ nay anh/chị được B hỗ trợ" in their
  * newest open conversation when the change says so ({@code notifyCustomer}, D3), on the bell when none is open. A
  * change is applied once ({@code chat.sales_owner_change_applied}), and not at all once it is stale - the customer has
- * another owner since: that later change carries the truth.</p>
+ * another owner since: that later change carries the truth. The agents the conversations were taken from no longer
+ * read them (role screens §C-C): each moved conversation's live subscriptions are judged again once the move commits
+ * ({@link ConversationWriter#changed}, {@link SocketRevocations}), so a subscription made while they still had them
+ * does not outlive it.</p>
  *
  * <p><b>An agent's account was locked or disabled</b>: their open conversations go back to the queue, flagged first
  * ({@link Conversation#requeueFrom}), and the supervisors hear how many. A redelivered event finds none left; one that

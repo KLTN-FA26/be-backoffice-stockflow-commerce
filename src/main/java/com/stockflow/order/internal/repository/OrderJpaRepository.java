@@ -50,6 +50,17 @@ interface OrderJpaRepository extends ScopedJpaRepository<OrderJpaEntity> {
             """)
     Optional<OrderJpaEntity> findByIdWithLines(@Param("id") UUID id);
 
+    @Query("""
+            select distinct o from OrderJpaEntity o
+            left join fetch o.lines
+            where o.id in :ids
+            """)
+    List<OrderJpaEntity> findAllByIdWithLines(@Param("ids") Collection<UUID> ids);
+
+    /** Fills the fee lines of the orders already read: a second fetch, as lines and fees are two bags. */
+    @Query("select distinct o from OrderJpaEntity o left join fetch o.fees where o.id in :ids")
+    List<OrderJpaEntity> fetchFees(@Param("ids") Collection<UUID> ids);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "3000"))
     @Query("select o from OrderJpaEntity o where o.id = :id")

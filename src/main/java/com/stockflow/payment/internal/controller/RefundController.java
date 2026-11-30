@@ -49,9 +49,13 @@ class RefundController {
     private final RefundService refunds;
     private final CustomerService customers;
     private final com.stockflow.identity.api.IdentityService identities;
+    /** Role screens Q-10: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
+    private final com.stockflow.customer.api.SalesReach reach;
 
     RefundController(RefundService refunds, CustomerService customers,
-                     com.stockflow.identity.api.IdentityService identities) {
+                     com.stockflow.identity.api.IdentityService identities,
+                     com.stockflow.customer.api.SalesReach reach) {
+        this.reach = reach;
         this.refunds = refunds;
         this.customers = customers;
         this.identities = identities;
@@ -71,18 +75,22 @@ class RefundController {
      */
     @GetMapping
     @Operation(summary = "Orders with money to refund, oldest debt first",
-            description = "outstanding=true: only orders not refunded in full. Sorted by the first settlement that "
-                    + "made something refundable, oldest first; remaining = refundable - refunded (never below "
-                    + "zero) is what is still owed.")
+            description = "outstanding=true: only orders not refunded in full. responsibleToMe=true: only the orders "
+                    + "of the customers the caller owns or covers today (none for a caller who owns or covers "
+                    + "none). Sorted by the first settlement that made something refundable, "
+                    + "oldest first; remaining = refundable - refunded (never below zero) is what is still owed.")
     @RequiresPermission(resource = PaymentResources.REFUNDS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<OrderRefundResponse>> list(
             @RequestParam(required = false) UUID customerId,
             @RequestParam(required = false) Boolean outstanding,
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size,
             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(refunds.orderRefunds(customerId, outstanding, page,
+        // Role screens Q-10, QUYET-DINH B4: "mine" is whom the caller answers for today, worked out per request.
+        return ApiResponse.ok(refunds.orderRefunds(customerId,
+                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null, outstanding, page,
                 size == null ? Pages.DEFAULT_PAGE_SIZE : size).map(PaymentWebMapper::toResponse));
     }
 

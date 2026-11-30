@@ -201,6 +201,12 @@ class QuoteService implements Quotes {
     @Transactional(readOnly = true)
     public PageResponse<Row> list(CurrentUser user, Criteria criteria) {
         Optional<UUID> own = portalCustomer(user);
+        if (criteria.reachesNoCustomer()) {
+            // Role screens Q-1: asked for their customers, the caller answers for none - never every quote. The page and
+            // the sort are still checked, so a request out of range is the same 400 either way.
+            Pages.of(criteria.page(), criteria.size(), SORT.parse(criteria.sort()));
+            return PageResponse.empty(criteria.page(), criteria.size());
+        }
         Instant now = clock.instant();
         var page = search.search(searchCriteria(own, criteria, now), Pages.of(criteria.page(), criteria.size(),
                 SORT.parse(criteria.sort())));
@@ -249,7 +255,10 @@ class QuoteService implements Quotes {
             byStatus.put(status, 0L);
         }
         long pending = 0;
-        for (QuoteSearch.StatusCount count : search.statusCounts(searchCriteria(own, criteria, clock.instant()))) {
+        // Role screens Q-1: a caller who answers for no customer counts none, without a read - as the list lists none.
+        List<QuoteSearch.StatusCount> counts = criteria.reachesNoCustomer() ? List.of()
+                : search.statusCounts(searchCriteria(own, criteria, clock.instant()));
+        for (QuoteSearch.StatusCount count : counts) {
             // Each stored status read as list() reads its rows: a SENT quote past its validity is EXPIRED, and to the
             // customer a revision Sales are writing after sending it is the quote they asked to change.
             switch (count.status()) {
@@ -285,7 +294,17 @@ class QuoteService implements Quotes {
             statuses.add(QuoteStatus.DRAFT);
         }
         return new QuoteSearch.Criteria(own.orElse(criteria.customerId()), statuses, criteria.search(), own.isPresent(),
-                now, own.isEmpty() && criteria.priceReviewPendingOnly());
+                now, own.isEmpty() && criteria.priceReviewPendingOnly(), criteria.responsibleCustomers(),
+                validUntilBefore(criteria.validUntilTo()));
+    }
+
+    /**
+     * {@code validUntil <= validUntilTo} for a day: a quote valid until any moment of that business day or earlier, so
+     * the bound is the start of the next day in Vietnam, exclusive. Null for no bound.
+     */
+    private static Instant validUntilBefore(LocalDate validUntilTo) {
+        return validUntilTo == null ? null
+                : validUntilTo.plusDays(1).atStartOfDay(com.stockflow.common.domain.BusinessCalendar.ZONE).toInstant();
     }
 
     /** What a list row shows of its offer (R5-2). */

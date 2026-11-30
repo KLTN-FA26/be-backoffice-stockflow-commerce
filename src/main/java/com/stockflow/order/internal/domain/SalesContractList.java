@@ -23,9 +23,19 @@ public interface SalesContractList {
      * @param termsReview   only those in this state; null = any
      * @param search        a part of the contract's or the order's number, or of the buyer's name
      * @param today         the business day "overdue to sign" is judged on
+     * @param customerIds   only the contracts of these customers' orders - ids of {@code customer :: api}'s, matched on
+     *                      the order in this schema; null = any customer. Never empty: a caller who answers for no
+     *                      customer is answered without a read
      */
     record Query(Set<SalesContractStatus> statuses, UUID salesOwnerId, LocalDate signByBefore, TermsReview termsReview,
-                 String search, LocalDate today, int page, int size) {
+                 String search, LocalDate today, int page, int size, Set<UUID> customerIds) {
+
+        public Query {
+            if (customerIds != null && customerIds.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "No customer to list: a caller who answers for none is answered without a read");
+            }
+        }
     }
 
     record Row(UUID orderId, UUID contractId, String contractNumber, String orderNumber, UUID customerId,

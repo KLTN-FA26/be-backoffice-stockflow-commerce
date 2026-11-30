@@ -169,17 +169,62 @@ public class DeliveryBatchService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order " + orderId)), false);
     }
 
+    /**
+     * The schedules of several orders - the batches' windows in force, states and holds, as {@link #schedule} works
+     * them out - in a fixed number of statements whatever their number (role screens G-1, review T-2): the orders,
+     * their contracts, holds, releases and window moves are each read once for all, and every schedule is then worked
+     * out by the same code as one order's, so a list and the order page never disagree on a batch. Window moves carry
+     * the customer's view (no names, no consent), which a list does not show. An order that does not exist is absent;
+     * one without a signed contract has no batch.
+     */
+    @Transactional(readOnly = true)
+    public Map<UUID, Schedule> schedules(java.util.Collection<UUID> orderIds) {
+        if (orderIds.isEmpty()) {
+            return Map.of();
+        }
+        List<Order> found = orders.findAllForReading(orderIds);
+        Map<UUID, SalesContract> signed = new HashMap<>();
+        contracts.findLiveByOrderIds(orderIds).forEach((orderId, contract) -> {
+            if (contract.signedAt() != null) {
+                signed.put(orderId, contract);
+            }
+        });
+        List<Order> scheduled = found.stream().filter(o -> signed.containsKey(o.id().value())).toList();
+        Map<UUID, ShippingWarehouseService.Coverage> coverages = shippingWarehouses.coverages(scheduled, signed);
+        Map<UUID, List<DeliveryBatchRecords.Release>> releases = records.releasesOfOrders(signed.keySet());
+        Map<UUID, List<DeliveryBatchRecords.WindowChange>> changes = records.windowChangesOfOrders(signed.keySet());
+        Map<UUID, Schedule> schedules = new HashMap<>();
+        for (Order order : found) {
+            UUID orderId = order.id().value();
+            SalesContract contract = signed.get(orderId);
+            schedules.put(orderId, contract == null
+                    ? new Schedule(orderId, order.orderNumber().value(), null, List.of())
+                    : scheduleOf(order, contract, coverages.get(orderId), releases.getOrDefault(orderId, List.of()),
+                            changes.getOrDefault(orderId, List.of()), false));
+        }
+        return schedules;
+    }
+
     /** @param staffNames name who moved each window (the back office's view); the customer's carries no name */
     private Schedule scheduleOf(Order order, boolean staffNames) {
         SalesContract contract = signedContract(order).orElse(null);
         if (contract == null) {
             return new Schedule(order.id().value(), order.orderNumber().value(), null, List.of());
         }
+        UUID orderId = order.id().value();
+        return scheduleOf(order, contract, shippingWarehouses.coverage(orderId), records.releasesOf(orderId),
+                records.windowChangesOf(orderId), staffNames);
+    }
+
+    /** The schedule worked out from what was read of the order; reads only the names a staff view shows. */
+    private Schedule scheduleOf(Order order, SalesContract contract, ShippingWarehouseService.Coverage coverage,
+                                List<DeliveryBatchRecords.Release> releasesOfOrder,
+                                List<DeliveryBatchRecords.WindowChange> changesOfOrder, boolean staffNames) {
         Map<Integer, ShippingWarehouseService.BatchCoverage> cover = new HashMap<>();
-        shippingWarehouses.coverage(order.id().value()).batches().forEach(b -> cover.put(b.seq(), b));
+        coverage.batches().forEach(b -> cover.put(b.seq(), b));
         Map<UUID, DeliveryBatchRecords.Release> releases = new HashMap<>();
-        records.releasesOf(order.id().value()).forEach(r -> releases.put(r.batchId(), r));
-        Map<UUID, List<DeliveryBatchRecords.WindowChange>> changes = changesByBatch(order);
+        releasesOfOrder.forEach(r -> releases.put(r.batchId(), r));
+        Map<UUID, List<DeliveryBatchRecords.WindowChange>> changes = byBatch(changesOfOrder);
         Map<UUID, OrderLine> lines = linesById(order);
         Map<UUID, String> movers = staffNames ? identities.displayNames(changes.values().stream()
                 .flatMap(List::stream).map(DeliveryBatchRecords.WindowChange::changedBy)
@@ -547,9 +592,13 @@ public class DeliveryBatchService {
     }
 
     private Map<UUID, List<DeliveryBatchRecords.WindowChange>> changesByBatch(Order order) {
+        return byBatch(records.windowChangesOf(order.id().value()));
+    }
+
+    private static Map<UUID, List<DeliveryBatchRecords.WindowChange>> byBatch(
+            List<DeliveryBatchRecords.WindowChange> changesOfOrder) {
         Map<UUID, List<DeliveryBatchRecords.WindowChange>> byBatch = new HashMap<>();
-        records.windowChangesOf(order.id().value())
-                .forEach(c -> byBatch.computeIfAbsent(c.batchId(), k -> new ArrayList<>()).add(c));
+        changesOfOrder.forEach(c -> byBatch.computeIfAbsent(c.batchId(), k -> new ArrayList<>()).add(c));
         return byBatch;
     }
 

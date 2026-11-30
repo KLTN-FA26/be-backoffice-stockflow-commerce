@@ -24,15 +24,34 @@ public interface EInvoiceQueries {
     /**
      * What to list; every field is optional.
      *
-     * @param dueBefore invoices not yet issued whose deadline is before this instant: what is late or about to be
+     * @param dueBefore  invoices not yet issued whose deadline is before this instant: what is late or about to be
+     * @param customerIn only the invoices of these customers - the reader's reach (role screens C-I: Sales read the
+     *                   invoices of the customers they act for); null for every customer. An empty set lists nothing:
+     *                   a reach that names no customer is never read as "no restriction"
      */
     record Filter(EInvoiceStatus status, EInvoiceType type, UUID orderId, UUID customerId, LocalDate issuedFrom,
-                  LocalDate issuedTo, Instant dueBefore, EInvoice.Warning warning) {
+                  LocalDate issuedTo, Instant dueBefore, EInvoice.Warning warning,
+                  java.util.Collection<UUID> customerIn) {
+
+        public Filter {
+            customerIn = customerIn == null ? null : java.util.Set.copyOf(customerIn);
+        }
+
+        /** Every filter but the reader's reach: every customer's invoices. */
+        public Filter(EInvoiceStatus status, EInvoiceType type, UUID orderId, UUID customerId, LocalDate issuedFrom,
+                      LocalDate issuedTo, Instant dueBefore, EInvoice.Warning warning) {
+            this(status, type, orderId, customerId, issuedFrom, issuedTo, dueBefore, warning, null);
+        }
 
         /** Every filter but the warning (WF-05 Q-10: "issued late" is the warning ISSUED_LATE). */
         public Filter(EInvoiceStatus status, EInvoiceType type, UUID orderId, UUID customerId, LocalDate issuedFrom,
                       LocalDate issuedTo, Instant dueBefore) {
-            this(status, type, orderId, customerId, issuedFrom, issuedTo, dueBefore, null);
+            this(status, type, orderId, customerId, issuedFrom, issuedTo, dueBefore, null, null);
+        }
+
+        /** The same filter, held to {@code customers} (null: every customer). */
+        public Filter within(java.util.Collection<UUID> customers) {
+            return new Filter(status, type, orderId, customerId, issuedFrom, issuedTo, dueBefore, warning, customers);
         }
     }
 
@@ -40,6 +59,12 @@ public interface EInvoiceQueries {
     List<Listing> list(Filter filter, int offset, int limit);
 
     long count(Filter filter);
+
+    /**
+     * The customer an invoice is issued to, read alone - what decides whether a reader may see it before anything else
+     * of it is read (role screens C-I); empty for no such invoice.
+     */
+    java.util.Optional<UUID> customerOf(UUID invoiceId);
 
     /**
      * The adjustments and the replacement of an invoice, voided ones too, oldest first: those that name it, and the

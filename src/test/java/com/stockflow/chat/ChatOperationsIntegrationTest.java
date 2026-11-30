@@ -247,7 +247,8 @@ class ChatOperationsIntegrationTest {
     }
 
     @Test
-    @DisplayName("TC-F13-03: an internal note is in no customer answer - messages, badge - and is found by the staff's search")
+    @DisplayName("TC-F13-03: an internal note is in no customer answer - messages, badge - and is found by the search of "
+            + "the staff who read the conversation; C-3: another salesperson's search finds nothing of it")
     void notesStayWithTheStaff() throws Exception {
         UUID conversation = open("Hoi báo giá cốc giấy");
         staff(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/claim")).andExpect(status().isOk());
@@ -263,13 +264,23 @@ class ChatOperationsIntegrationTest {
         http.asCustomer(alice.account(), get("/api/v1/chat/search").param("q", "bao gia"))
                 .andExpect(status().isForbidden());
 
-        String found = body(staff(Role.SALES_STAFF, otherSales, get("/api/v1/chat/search").param("q", "bao gia")
+        String found = body(staff(Role.SALES_STAFF, sales, get("/api/v1/chat/search").param("q", "bao gia")
                 .param("customerId", alice.customer().toString())).andExpect(status().isOk()));
         JsonNode items = json.readTree(found).path("data").path("items");
         assertThat(items).as("accents ignored, the note included").hasSize(3);
-        staff(Role.SALES_STAFF, otherSales, get("/api/v1/chat/search").param("q", "chiet")
+        staff(Role.SALES_STAFF, sales, get("/api/v1/chat/search").param("q", "chiet")
                 .param("conversationId", conversation.toString()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.items[0].message.kind").value("INTERNAL_NOTE"));
+        staff(Role.SALES_MANAGER, manager, get("/api/v1/chat/search").param("q", "chiet")
+                .param("conversationId", conversation.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(1));
+        // The claim made sales her owner (16 BR-13): her conversations are no longer another salesperson's to search.
+        staff(Role.SALES_STAFF, otherSales, get("/api/v1/chat/search").param("q", "bao gia")
+                .param("customerId", alice.customer().toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(0));
+        staff(Role.SALES_STAFF, otherSales, get("/api/v1/chat/search").param("q", "chiet")
+                .param("conversationId", conversation.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(0));
     }
 
     @Test

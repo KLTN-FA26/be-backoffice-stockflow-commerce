@@ -8,6 +8,7 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.ScopeGuards;
+import com.stockflow.common.security.ScopeViolationException;
 import com.stockflow.order.internal.domain.DelayAlert;
 import com.stockflow.order.internal.domain.DelayAlertType;
 import com.stockflow.order.internal.domain.ProductionOrderKind;
@@ -32,6 +33,11 @@ import java.util.UUID;
  * The production schedule (4A-7, kltn-docs 17 §4.12 step 47): the open production orders by the day their goods are
  * needed, with their delay flags, and the delivery batches still short that no production order covers. Read by the
  * Production Coordinator, Sales and the Sales Manager; the warehouse manager sees their warehouses only.
+ *
+ * <p>Which producer makes each production order ({@code producerId}, {@code producerCode}, {@code producerName}) is
+ * sent only to a holder of {@code production-dispatch:READ}, and only such a holder may filter by producer (403
+ * {@code OUT_OF_DATA_SCOPE}): Sales follow their customers' production without learning who prints it (role screens
+ * G-2, QUYET-DINH B6). Sales follow it per customer on {@code GET /api/v1/production-progress}.</p>
  *
  * <p>Handler methods are public, as on {@link OrderController}: the permission aspect needs a proxied public method.</p>
  */
@@ -76,13 +82,15 @@ class ProductionScheduleController {
                          ProductionOrderKind kind,
                          List<FlagResponse> alerts) {
 
-        static EntryResponse of(ProductionScheduleService.Entry entry) {
+        /** @param producerShown the caller holds {@code production-dispatch:READ}; the producer is left out otherwise */
+        static EntryResponse of(ProductionScheduleService.Entry entry, boolean producerShown) {
             ScheduledProduction p = entry.production();
-            return new EntryResponse(p.productionOrderId(), p.code(), p.status(), p.producerId(), p.producerCode(),
-                    p.producerName(), p.salesOrderId(), p.orderNumber(), p.customerId(), entry.customerName(),
-                    entry.customerCode(), p.deliveryBatchId(), p.batchSeq(), p.windowStart(), p.windowEnd(),
-                    p.receivingWarehouseId(), entry.warehouseCode(), p.needByDate(), p.expectedCompletionDate(),
-                    p.cartons(), p.receivedCartons(), p.sampleApprovalRequired(), p.kind(),
+            return new EntryResponse(p.productionOrderId(), p.code(), p.status(),
+                    producerShown ? p.producerId() : null, producerShown ? p.producerCode() : null,
+                    producerShown ? p.producerName() : null, p.salesOrderId(), p.orderNumber(), p.customerId(),
+                    entry.customerName(), entry.customerCode(), p.deliveryBatchId(), p.batchSeq(), p.windowStart(),
+                    p.windowEnd(), p.receivingWarehouseId(), entry.warehouseCode(), p.needByDate(),
+                    p.expectedCompletionDate(), p.cartons(), p.receivedCartons(), p.sampleApprovalRequired(), p.kind(),
                     FlagResponse.of(entry.alerts()));
         }
     }
@@ -158,7 +166,8 @@ class ProductionScheduleController {
     @Operation(summary = "Open production orders by need-by day, and delivery batches still short with no production "
             + "order covering them; filters: producer, warehouse, a range of days (need-by day / window start), only "
             + "what carries an open delay alert; each list holds at most limit rows (default 100, at most 200), truncated "
-            + "says one was cut")
+            + "says one was cut. The producer of each production order, and the producer filter, want "
+            + "production-dispatch:READ (403 OUT_OF_DATA_SCOPE for the filter; the fields are absent without it)")
     @RequiresPermission(resource = OrderResources.PRODUCTION_SCHEDULE, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<ScheduleResponse> schedule(
             @RequestParam(required = false) UUID producerId,
@@ -169,9 +178,14 @@ class ProductionScheduleController {
             @RequestParam(required = false) Integer limit,
             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
+        boolean producerShown = user.can(OrderResources.PRODUCTION_DISPATCH, Action.READ);
+        if (producerId != null && !producerShown) {
+            throw new ScopeViolationException("Filtering the schedule by producer needs production-dispatch:READ");
+        }
         ProductionScheduleService.Schedule found = schedule.schedule(producerId, warehouseId, from, to, alertsOnly,
                 limit == null ? ProductionScheduleService.DEFAULT_LIMIT : limit);
-        return ApiResponse.ok(new ScheduleResponse(found.productionOrders().stream().map(EntryResponse::of).toList(),
+        return ApiResponse.ok(new ScheduleResponse(found.productionOrders().stream()
+                .map(entry -> EntryResponse.of(entry, producerShown)).toList(),
                 found.shortBatches().stream().map(ShortBatchResponse::of).toList(), found.truncated()));
     }
 }

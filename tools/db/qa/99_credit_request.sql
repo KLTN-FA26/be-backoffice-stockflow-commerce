@@ -145,7 +145,8 @@ DO $d$ BEGIN
     IF (SELECT array_agg(r.code ORDER BY r.code) FROM identity.role_permission rp
           JOIN identity.app_role r ON r.id = rp.role_id JOIN identity.permission p ON p.id = rp.permission_id
          WHERE p.code = 'customer-credit-requests:CREATE')
-       <> ARRAY['CUSTOMER', 'SALES_MANAGER', 'SALES_STAFF', 'SYSTEM_ADMIN']::varchar[] THEN
+       <> ARRAY['CUSTOMER', 'SALES_STAFF', 'SYSTEM_ADMIN']::varchar[] THEN
+        -- The Sales Manager follows them and no longer files them (V20270130000100, role screens §B2).
         RAISE EXCEPTION 'FAIL  credit requests are not filed by the customer and Sales alone';
     END IF;
     RAISE NOTICE 'ok    CR27 deciders and filers as seeded';

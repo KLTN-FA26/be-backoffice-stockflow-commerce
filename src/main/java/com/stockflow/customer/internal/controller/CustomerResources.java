@@ -8,15 +8,21 @@ public final class CustomerResources {
     /** Commercial terms: payment terms allowed, deposit share, credit limit and days (SCRUM-427). */
     public static final String CREDIT_PROFILES = "customer-credit-profiles";
 
-    /** 4B-1: the default payment schedule - READ, UPDATE (Sales), APPROVE (an installment after delivery: accounting). */
+    /**
+     * 4B-1: the default payment schedule - READ (the back office), UPDATE (Sales propose, for the customers they act
+     * for; accounting), APPROVE (an installment after delivery: accounting). The Sales Manager reads it and no longer
+     * sets it (KE-HOACH §0 Q4, V20270130000100).
+     */
     public static final String PAYMENT_SCHEDULES = "customer-payment-schedules";
     /** Customer groups and who is in them (P7): Sales Manager manages, Sales reads (V20261017000600). */
     public static final String SEGMENTS = "customer-segments";
 
     /**
      * WF-05 E1: a customer's legal profile - what a contract and an e-invoice name the buyer by. A resource of its own,
-     * not {@code customer-customers}: the accountant corrects an invoice e-mail without being able to edit customers,
-     * and a portal customer, who holds {@code customer-customers:UPDATE} for its own record, holds none of it.
+     * not {@code customer-customers}: a portal customer, who holds {@code customer-customers:UPDATE} for its own record,
+     * holds none of it. Everyone in the back office reads it; Sales, the Sales Manager and the administrator correct it.
+     * The accountant only reads it since V20270130000100 (kltn-docs 18 §2, 21: accounting asks Sales to complete the
+     * buyer's details) and resends an invoice e-mail with {@code einvoice-mails:UPDATE} instead.
      */
     public static final String LEGAL_PROFILES = "customer-legal-profiles";
 

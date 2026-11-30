@@ -24,6 +24,18 @@ public interface CustomerRepository extends AggregateRepository<Customer, UUID> 
      */
     java.util.Map<UUID, SalesOwner> salesOwners(java.util.Collection<UUID> customerIds);
 
+    /**
+     * Everyone some customer is ASSIGNED to, each once, in one query: the accounts whose standing decides which of
+     * their customers have a working owner ({@code SalesReach}). Bounded by the staff, not by the customers.
+     */
+    java.util.Set<UUID> assignedOwnerIds();
+
+    /**
+     * The stored owner of every customer that is not ASSIGNED, or is ASSIGNED to one of {@code ownerIds}, in one query
+     * ({@code SalesReach}): the customers anyone may act for, plus those of the owners named.
+     */
+    java.util.Map<UUID, SalesOwner> salesOwnersUnassignedOrOf(java.util.Collection<UUID> ownerIds);
+
     /** The ids of the customers whose stored owner is {@code userId} in {@code state}, in id order. */
     java.util.List<UUID> idsOwnedBy(UUID userId, com.stockflow.customer.api.SalesOwnerState state);
 

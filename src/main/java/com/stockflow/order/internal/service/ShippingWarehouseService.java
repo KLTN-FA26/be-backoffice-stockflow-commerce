@@ -5,6 +5,7 @@ import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.domain.Sku;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.contracts.OrderShippingWarehouseChanged;
 import com.stockflow.inventory.api.HoldStockCommand;
 import com.stockflow.inventory.api.HoldStockResult;
 import com.stockflow.inventory.api.HoldView;
@@ -21,6 +22,7 @@ import com.stockflow.order.internal.domain.SalesContractRepository;
 import com.stockflow.order.internal.domain.WarehouseDirectory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -103,6 +105,16 @@ public class ShippingWarehouseService {
                          int availableCartons, List<LineAvailability> lines, BigDecimal projectedFreeM3,
                          BigDecimal pendingM3, BigDecimal freeIfAllApprovedM3, BigDecimal neededM3,
                          boolean exceedsProjected, boolean exceedsIfAllApproved) {
+
+        /**
+         * The option without the board's figures (role screens W-1, QUYET-DINH B3): what a caller who may not read the
+         * warehouse capacity board is sent. The warnings stay - they are the one thing Sales need from the board
+         * (BR-25) - and the figures are left out of the answer rather than hidden by the screen.
+         */
+        public Option withoutRoom() {
+            return new Option(warehouseId, warehouseCode, warehouseName, holdsEveryLine, availableCartons, lines, null,
+                    null, null, null, exceedsProjected, exceedsIfAllApproved);
+        }
     }
 
     /** A line's SKU at one warehouse: its cartons, and how many are available to promise there. */
@@ -110,11 +122,31 @@ public class ShippingWarehouseService {
     }
 
     /**
+     * Why an order's shipping warehouse cannot be changed now (role screens W-1, QUYET-DINH B3), so Sales are told before
+     * they choose rather than by a refusal. The first that applies, in this order - the order of the refusals of
+     * {@link #choose}:
+     * <ul>
+     *   <li>{@link #ORDER_STATUS}: not an order of a signed contract that is CONFIRMED or AWAITING_STOCK - no warehouse
+     *       is chosen at all ({@code ORDER_SHIPPING_WAREHOUSE_NOT_ALLOWED});</li>
+     *   <li>{@link #STOCK_HELD}: stock is held for it at the warehouse chosen ({@code ORDER_SHIPPING_WAREHOUSE_LOCKED},
+     *       BR-22);</li>
+     *   <li>{@link #PRODUCTION_ORDER_SENT}: a production order of it was sent to a producer and is still open - it
+     *       delivers to the warehouse it names ({@code ORDER_SHIPPING_WAREHOUSE_LOCKED}, 17 §4.2 step 2);</li>
+     *   <li>{@link #NONE}: any warehouse may be chosen.</li>
+     * </ul>
+     * Choosing the warehouse already chosen is never refused, so a lock speaks of changing it only.
+     */
+    public enum ChangeLock { NONE, ORDER_STATUS, STOCK_HELD, PRODUCTION_ORDER_SENT }
+
+    /**
      * The warehouses an order may ship from, best first, and the one chosen, if any.
      *
-     * @param capacityComputed true since BE1: every option carries its warehouse's room
+     * @param capacityComputed true since BE1: every option carries its warehouse's room (the figures are left out for a
+     *                         caller who may not read the capacity board; the warnings never are)
+     * @param changeLock       why the warehouse cannot be changed now; {@link ChangeLock#NONE} when it can
      */
-    public record Options(UUID orderId, UUID chosenWarehouseId, boolean capacityComputed, List<Option> warehouses) {
+    public record Options(UUID orderId, UUID chosenWarehouseId, boolean capacityComputed, List<Option> warehouses,
+                          ChangeLock changeLock) {
     }
 
     /** How much of a line is held: in cartons, what it needs, what is held, what is short. */
@@ -179,13 +211,15 @@ public class ShippingWarehouseService {
     private final DeliveryBatchRecords batchRecords;
     private final com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures;
     private final WarehouseCapacityService capacity;
+    private final ApplicationEventPublisher events;
 
     ShippingWarehouseService(OrderRepository orders, InventoryService inventory, WarehouseDirectory warehouses,
                              SalesContractRepository contracts, Clock clock, PlatformTransactionManager transactions,
                              com.stockflow.order.internal.domain.ProductionOrderRepository productionOrders,
                              DeliveryBatchRecords batchRecords,
                              com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures,
-                             WarehouseCapacityService capacity) {
+                             WarehouseCapacityService capacity, ApplicationEventPublisher events) {
+        this.events = events;
         this.capacity = capacity;
         this.deliveryFailures = deliveryFailures;
         this.batchRecords = batchRecords;
@@ -247,7 +281,32 @@ public class ShippingWarehouseService {
                     cartonVolumes));
         }
         options.sort(RANKING);
-        return new Options(orderId, order.shippingWarehouseId(), true, options);
+        boolean holdsStock = own.values().stream().anyMatch(units -> units > 0);
+        return new Options(orderId, order.shippingWarehouseId(), true, options,
+                changeLock(order, holdsStock, production));
+    }
+
+    /**
+     * {@link ChangeLock} of an order: the conditions {@link #choose} and {@code Order.chooseShippingWarehouse} refuse a
+     * change of warehouse on, read the same way and in the same order, so the chooser says beforehand what the change
+     * would answer.
+     *
+     * @param holdsStock whether any of its lines holds units (HELD), as {@link #choose} reads it
+     */
+    static ChangeLock changeLock(Order order, boolean holdsStock,
+                                 List<com.stockflow.order.internal.domain.ProductionOrder> production) {
+        if (!order.paidByContract()
+                || order.status() != OrderStatus.CONFIRMED && order.status() != OrderStatus.AWAITING_STOCK) {
+            return ChangeLock.ORDER_STATUS;
+        }
+        if (order.shippingWarehouseId() == null) {
+            return ChangeLock.NONE;
+        }
+        if (holdsStock) {
+            return ChangeLock.STOCK_HELD;
+        }
+        return production.stream().anyMatch(com.stockflow.order.internal.domain.ProductionOrder::sentAndOpen)
+                ? ChangeLock.PRODUCTION_ORDER_SENT : ChangeLock.NONE;
     }
 
     private static String atpKey(OrderLine line) {
@@ -309,6 +368,12 @@ public class ShippingWarehouseService {
      * production order of the order was sent (it delivers to the warehouse it names); production orders not yet sent are
      * received at the new one.
      *
+     * <p>A change from one warehouse to another publishes {@link OrderShippingWarehouseChanged} in this transaction, so
+     * the event registry delivers it after the order's commit and never for a change rolled back (role screens W-2):
+     * fulfillment supersedes the load estimate made for the trucks of the warehouse left. The first choice and
+     * choosing the warehouse already chosen publish nothing - no estimate is made before a warehouse is chosen, and
+     * nothing changed.</p>
+     *
      * @throws BusinessException {@code NOT_FOUND}; {@code WAREHOUSE_NOT_FOUND} for no active warehouse of that id;
      *         {@code ORDER_SHIPPING_WAREHOUSE_NOT_ALLOWED}; {@code ORDER_SHIPPING_WAREHOUSE_LOCKED} (BR-22)
      */
@@ -327,12 +392,18 @@ public class ShippingWarehouseService {
             throw new BusinessException(ErrorCode.ORDER_SHIPPING_WAREHOUSE_LOCKED, ("Order %s has a production order "
                     + "sent to be delivered to its shipping warehouse").formatted(order.orderNumber()));
         }
-        boolean changed = order.chooseShippingWarehouse(warehouse.id(), holdsStock, by, clock.instant());
+        UUID previous = order.shippingWarehouseId();
+        java.time.Instant at = clock.instant();
+        boolean changed = order.chooseShippingWarehouse(warehouse.id(), holdsStock, by, at);
         if (changed) {
             log.info("Order {} ships from {}", order.orderNumber(), warehouse.code());
         }
         holdWhatIsAvailable(order, warehouse.code());
         orders.save(order);
+        if (changed && previous != null && !previous.equals(warehouse.id())) {
+            events.publishEvent(new OrderShippingWarehouseChanged(orderId, order.orderNumber().value(), previous,
+                    warehouse.id(), by, at));
+        }
         if (changed) {
             // Those not sent yet are received at the new warehouse (17 §4.2 step 2) - after the order's row says it,
             // which the production order's own check reads (check_production_order).
@@ -1015,8 +1086,77 @@ public class ShippingWarehouseService {
         return coverageOf(order, warehouse);
     }
 
+    /**
+     * What a coverage is worked out from besides the order: its live contract, the holds of its lines and of its
+     * batches as inventory has them now, whether a batch was released, and its window moves - read for one order
+     * ({@link #coverageOf(Order, WarehouseDirectory.Warehouse)}) or for many at once ({@link #coverages}), and then
+     * worked out by the one {@link #coverageOf(Order, WarehouseDirectory.Warehouse, CoverageFacts)}.
+     *
+     * @param holds every hold the order's lines or batches name, by reservation id
+     */
+    record CoverageFacts(SalesContract contract, Map<UUID, HoldView> holds, List<DeliveryBatchRecords.Hold> batchHolds,
+                         boolean released, List<DeliveryBatchRecords.WindowChange> windowChanges) {
+    }
+
     private Coverage coverageOf(Order order, WarehouseDirectory.Warehouse warehouse) {
-        Map<UUID, Integer> held = securedUnitsByLine(order);
+        UUID orderId = order.id().value();
+        SalesContract contract = contracts.findLiveByOrderId(orderId).orElse(null);
+        List<DeliveryBatchRecords.Hold> batchHolds = contract == null ? List.of() : batchRecords.holdsOf(orderId);
+        boolean released = contract != null && !batchRecords.releasesOf(orderId).isEmpty();
+        List<DeliveryBatchRecords.WindowChange> changes = contract == null ? List.of()
+                : batchRecords.windowChangesOf(orderId);
+        Set<UUID> named = reservationIdsOf(order);
+        batchHolds.forEach(h -> named.add(h.reservationId()));
+        return coverageOf(order, warehouse, new CoverageFacts(contract, holdsById(named), batchHolds, released,
+                changes));
+    }
+
+    /**
+     * {@link #coverage} of several orders, without their warehouse's name, in a fixed number of statements whatever
+     * their number (role screens G-1, review T-2): the holds, releases and window moves of all of them in one statement
+     * each, the holds' state in one call to inventory. Each is then worked out as one order's is.
+     *
+     * @param orders    the orders, read
+     * @param contracts their live contracts, by order; an order without one is worked out as one without a contract
+     */
+    @Transactional(readOnly = true)
+    public Map<UUID, Coverage> coverages(List<Order> orders, Map<UUID, SalesContract> contracts) {
+        List<UUID> contracted = orders.stream().map(o -> o.id().value()).filter(contracts::containsKey).toList();
+        Map<UUID, List<DeliveryBatchRecords.Hold>> batchHolds = batchRecords.holdsOfOrders(contracted);
+        Map<UUID, List<DeliveryBatchRecords.Release>> releases = batchRecords.releasesOfOrders(contracted);
+        Map<UUID, List<DeliveryBatchRecords.WindowChange>> changes = batchRecords.windowChangesOfOrders(contracted);
+        Set<UUID> named = new LinkedHashSet<>();
+        orders.forEach(order -> named.addAll(reservationIdsOf(order)));
+        batchHolds.values().forEach(list -> list.forEach(h -> named.add(h.reservationId())));
+        Map<UUID, HoldView> holds = holdsById(named);
+        Map<UUID, Coverage> coverages = new HashMap<>();
+        for (Order order : orders) {
+            UUID orderId = order.id().value();
+            requireContract(order);
+            coverages.put(orderId, coverageOf(order, null, new CoverageFacts(contracts.get(orderId), holds,
+                    batchHolds.getOrDefault(orderId, List.of()), !releases.getOrDefault(orderId, List.of()).isEmpty(),
+                    changes.getOrDefault(orderId, List.of()))));
+        }
+        return coverages;
+    }
+
+    private static Set<UUID> reservationIdsOf(Order order) {
+        Set<UUID> ids = new LinkedHashSet<>();
+        order.lines().forEach(line -> ids.addAll(line.reservationIds()));
+        return ids;
+    }
+
+    private Map<UUID, HoldView> holdsById(Set<UUID> reservationIds) {
+        Map<UUID, HoldView> byId = new HashMap<>();
+        if (!reservationIds.isEmpty()) {
+            inventory.holds(reservationIds).forEach(hold -> byId.put(hold.reservationId(), hold));
+        }
+        return byId;
+    }
+
+    /** The coverage worked out from {@code facts}: no read of its own. */
+    private static Coverage coverageOf(Order order, WarehouseDirectory.Warehouse warehouse, CoverageFacts facts) {
+        Map<UUID, Integer> held = securedUnitsByLine(order, facts.holds());
         List<OrderLine> lines = cartonLines(order);
         Map<UUID, Integer> heldCartons = new HashMap<>();
         List<LineCoverage> perLine = new ArrayList<>();
@@ -1029,13 +1169,12 @@ public class ShippingWarehouseService {
         Map<UUID, String> skuOf = new HashMap<>();
         lines.forEach(line -> skuOf.put(line.id(), line.sku().code()));
         List<BatchCoverage> batches = new ArrayList<>();
-        SalesContract contract = contracts.findLiveByOrderId(order.id().value()).orElse(null);
-        Map<UUID, Map<UUID, Integer>> byBatch = contract == null ? Map.of() : heldByBatch(order);
+        SalesContract contract = facts.contract();
+        Map<UUID, Map<UUID, Integer>> byBatch = contract == null ? Map.of() : heldByBatch(facts);
         // A released order's batches count what each holds, none included: the holds of cartons removed after the pick
         // (at the check station, or with a cancelled shipment - RTM-RTDCANCEL) left their batch and are short there,
         // though the line still lists them, picked (CONSUMED).
-        boolean perBatch = contract != null
-                && (!byBatch.isEmpty() || !batchRecords.releasesOf(order.id().value()).isEmpty());
+        boolean perBatch = contract != null && (!byBatch.isEmpty() || facts.released());
         if (perBatch) {
             // 4B-8: each batch counts the holds taken for it - picked ones too, so a batch on its way stays covered.
             Map<UUID, OrderLine> byId = linesById(order);
@@ -1047,7 +1186,7 @@ public class ShippingWarehouseService {
                     batchLines.add(new LineCoverage(line.orderLineId(), skuOf.get(line.orderLineId()), line.cartons(),
                             takes, line.cartons() - takes));
                 }
-                DeliveryBatchRecords.Window window = batchRecords.windowInForce(order.id().value(), batch);
+                DeliveryBatchRecords.Window window = DeliveryBatchRecords.windowInForce(facts.windowChanges(), batch);
                 batches.add(new BatchCoverage(batch.seq(), window.start(), window.end(),
                         batchLines.stream().allMatch(l -> l.shortCartons() == 0), batchLines));
             }
@@ -1063,7 +1202,7 @@ public class ShippingWarehouseService {
                     batchLines.add(new LineCoverage(line.orderLineId(), skuOf.get(line.orderLineId()), line.cartons(),
                             takes, line.cartons() - takes));
                 }
-                DeliveryBatchRecords.Window window = batchRecords.windowInForce(order.id().value(), batch);
+                DeliveryBatchRecords.Window window = DeliveryBatchRecords.windowInForce(facts.windowChanges(), batch);
                 batches.add(new BatchCoverage(batch.seq(), window.start(), window.end(),
                         batchLines.stream().allMatch(l -> l.shortCartons() == 0), batchLines));
             }
@@ -1105,22 +1244,27 @@ public class ShippingWarehouseService {
      * for batch 1 of an order released batch by batch are no longer held, but batch 1 does not lack them, and counting
      * them as short would ask for production of what is already on its way to the customer (4A-7 review).
      */
-    private Map<UUID, Integer> securedUnitsByLine(Order order) {
-        return unitsByLine(order, EnumSet.of(HoldView.Status.HELD, HoldView.Status.CONSUMED));
+    private static Map<UUID, Integer> securedUnitsByLine(Order order, Map<UUID, HoldView> holds) {
+        return unitsByLine(order, EnumSet.of(HoldView.Status.HELD, HoldView.Status.CONSUMED), holds);
     }
 
     private Map<UUID, Integer> unitsByLine(Order order, Set<HoldView.Status> counted) {
+        Set<UUID> ids = reservationIdsOf(order);
+        return ids.isEmpty() ? new HashMap<>() : unitsByLine(order, counted, holdsById(ids));
+    }
+
+    /** {@link #unitsByLine(Order, Set)} from the holds already read, by reservation id. */
+    private static Map<UUID, Integer> unitsByLine(Order order, Set<HoldView.Status> counted,
+                                                  Map<UUID, HoldView> holds) {
         Map<UUID, UUID> lineOf = new HashMap<>();
         order.lines().forEach(line -> line.reservationIds().forEach(id -> lineOf.put(id, line.id())));
         Map<UUID, Integer> units = new HashMap<>();
-        if (lineOf.isEmpty()) {
-            return units;
-        }
-        for (HoldView hold : inventory.holds(lineOf.keySet())) {
-            if (counted.contains(hold.status())) {
-                units.merge(lineOf.get(hold.reservationId()), hold.quantity(), Integer::sum);
+        lineOf.forEach((reservationId, lineId) -> {
+            HoldView hold = holds.get(reservationId);
+            if (hold != null && counted.contains(hold.status())) {
+                units.merge(lineId, hold.quantity(), Integer::sum);
             }
-        }
+        });
         return units;
     }
 
@@ -1130,15 +1274,25 @@ public class ShippingWarehouseService {
      */
     private Map<UUID, Map<UUID, Integer>> heldByBatch(Order order) {
         List<DeliveryBatchRecords.Hold> recorded = batchRecords.holdsOf(order.id().value());
-        Map<UUID, Map<UUID, Integer>> held = new HashMap<>();
         if (recorded.isEmpty()) {
-            return held;
+            return new HashMap<>();
         }
-        Map<UUID, DeliveryBatchRecords.Hold> byId = new HashMap<>();
-        recorded.forEach(h -> byId.put(h.reservationId(), h));
-        for (HoldView hold : inventory.holds(byId.keySet())) {
-            if (hold.status() == HoldView.Status.HELD || hold.status() == HoldView.Status.CONSUMED) {
-                DeliveryBatchRecords.Hold h = byId.get(hold.reservationId());
+        Set<UUID> ids = new LinkedHashSet<>();
+        recorded.forEach(h -> ids.add(h.reservationId()));
+        return heldByBatch(recorded, holdsById(ids));
+    }
+
+    /** {@link #heldByBatch(Order)} from the facts already read. */
+    private static Map<UUID, Map<UUID, Integer>> heldByBatch(CoverageFacts facts) {
+        return heldByBatch(facts.batchHolds(), facts.holds());
+    }
+
+    private static Map<UUID, Map<UUID, Integer>> heldByBatch(List<DeliveryBatchRecords.Hold> recorded,
+                                                            Map<UUID, HoldView> holds) {
+        Map<UUID, Map<UUID, Integer>> held = new HashMap<>();
+        for (DeliveryBatchRecords.Hold h : recorded) {
+            HoldView hold = holds.get(h.reservationId());
+            if (hold != null && (hold.status() == HoldView.Status.HELD || hold.status() == HoldView.Status.CONSUMED)) {
                 held.computeIfAbsent(h.batchId(), k -> new HashMap<>())
                         .merge(h.orderLineId(), hold.quantity(), Integer::sum);
             }

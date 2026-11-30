@@ -34,7 +34,8 @@ import java.util.UUID;
  * The staff's actions in a conversation beyond answering (kltn-docs 16 package 3): Sales' card actions (a quote drawn
  * up from a quote request card, BR-11), transfer details as the system's card (BR-06), editing their own message, the
  * search over what was said, the badge and a saved reply previewed in a conversation. Every one refuses a portal account
- * first ({@code ChatCallers.staff}).
+ * first ({@code ChatCallers.staff}). The search, the badge and the preview reach only the conversations the caller may
+ * read ({@code ChatAccess}, role screens §C-C); editing a message in one they may not read is 404, as for none.
  */
 @RestController
 @RequestMapping("/api/v1/chat")
@@ -101,8 +102,9 @@ class StaffChatActionsController {
     }
 
     @GetMapping("/search")
-    @Operation(summary = "Search what was said, internal notes included: full text, accents ignored ('bao gia' finds "
-            + "'báo giá'), and a word typed in part; of one customer or conversation when given; newest first")
+    @Operation(summary = "Search what was said in the conversations the caller may read, internal notes included: full "
+            + "text, accents ignored ('bao gia' finds 'báo giá'), and a word typed in part; of one customer or "
+            + "conversation when given; newest first")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     @RateLimit(limit = 30, perSeconds = 60, key = RateLimit.Key.USER, bucket = "chat-search")
     public ApiResponse<PageResponse<ChatSearch.Hit>> search(@AuthenticatedUser CurrentUser user,
@@ -113,7 +115,8 @@ class StaffChatActionsController {
     }
 
     @GetMapping("/unread-count")
-    @Operation(summary = "The agent's badge: unread in the conversations in their charge, and the queue waiting")
+    @Operation(summary = "The agent's badge: unread in the conversations in their charge that they still read (those "
+            + "GET /conversations?mine=true&unread=true lists), and the queue waiting that they may read")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ApiResponse<StaffChatService.StaffUnread> unread(@AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(chat.unread(user));

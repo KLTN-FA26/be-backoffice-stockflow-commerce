@@ -22,15 +22,16 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * {@link EInvoiceListing} over {@code invoicing.einvoice}, in one statement and its count, ordered as the accountant's
- * list orders it ({@code EInvoiceQueriesAdapter.list}): what still has to be issued first, the nearest deadline first,
- * then the newest. Kept apart from that port because its filters are another module's - an order number rather than an
- * id, several statuses at once - and the screen's {@code Filter} is the controller's to shape.
+ * The query behind {@link EInvoiceListing} over {@code invoicing.einvoice}, in one statement and its count, ordered as
+ * the accountant's list orders it ({@code EInvoiceQueriesAdapter.list}): what still has to be issued first, the nearest
+ * deadline first, then the newest. Kept apart from that port because its filters are another module's - an order number
+ * rather than an id, several statuses at once - and the screen's {@code Filter} is the controller's to shape. Whose
+ * invoices the caller may see is decided by {@code EInvoiceListingService}, which hands the customers in.
  *
  * <p>Every value a caller gives is bound, never concatenated; the only text built here is the fixed predicates.</p>
  */
 @Component
-class EInvoiceListingAdapter implements EInvoiceListing {
+public class EInvoiceListingAdapter {
 
     /** {@code EInvoiceStatus} not yet issued nor given up: what the deadline still applies to. */
     private static final String STILL_TO_ISSUE = "status IN ('DRAFT', 'REJECTED', 'SUBMITTING')";
@@ -39,11 +40,11 @@ class EInvoiceListingAdapter implements EInvoiceListing {
 
     EInvoiceListingAdapter(NamedParameterJdbcTemplate jdbc) {
         // The api's vocabulary is a copy of the domain's: a status added to one and not the other stops the start.
-        if (!Set.copyOf(STATUSES).equals(Arrays.stream(EInvoiceStatus.values()).map(Enum::name)
+        if (!Set.copyOf(EInvoiceListing.STATUSES).equals(Arrays.stream(EInvoiceStatus.values()).map(Enum::name)
                 .collect(Collectors.toSet()))) {
             throw new IllegalStateException("EInvoiceListing.STATUSES no longer matches EInvoiceStatus");
         }
-        if (!Set.copyOf(TO_ISSUE_STATUSES).equals(Arrays.stream(EInvoiceStatus.values())
+        if (!Set.copyOf(EInvoiceListing.TO_ISSUE_STATUSES).equals(Arrays.stream(EInvoiceStatus.values())
                 .filter(status -> !status.wasIssued() && status != EInvoiceStatus.VOIDED_DRAFT).map(Enum::name)
                 .collect(Collectors.toSet()))) {
             throw new IllegalStateException("EInvoiceListing.TO_ISSUE_STATUSES no longer matches EInvoiceStatus");
@@ -51,21 +52,19 @@ class EInvoiceListingAdapter implements EInvoiceListing {
         this.jdbc = jdbc;
     }
 
-    @Override
+    /**
+     * {@link EInvoiceListing#einvoices}, held to {@code customerIn}.
+     *
+     * @param customerIn only these customers' invoices; null for every customer. An empty set matches nothing - never
+     *                   read as "no restriction"
+     */
     @Transactional(readOnly = true)
-    public PageResponse<EInvoiceRow> einvoices(Filter filter, Instant now, int limit) {
-        if (limit < 1 || limit > MAX_INVOICES) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    "limit must be between 1 and " + MAX_INVOICES + ", not " + limit);
-        }
-        if (filter.issuedFrom() != null && filter.issuedTo() != null
-                && filter.issuedTo().isBefore(filter.issuedFrom())) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "issuedTo is before issuedFrom");
-        }
+    public PageResponse<EInvoiceListing.EInvoiceRow> einvoices(EInvoiceListing.Filter filter, Instant now, int limit,
+                                                               Set<UUID> customerIn) {
+        check(filter, limit);
         MapSqlParameterSource parameters = new MapSqlParameterSource();
         List<String> predicates = new ArrayList<>();
         if (!filter.statuses().isEmpty()) {
-            filter.statuses().forEach(EInvoiceListingAdapter::requireStatus);
             predicates.add("status IN (:statuses)");
             parameters.addValue("statuses", List.copyOf(filter.statuses()));
         }
@@ -76,6 +75,10 @@ class EInvoiceListingAdapter implements EInvoiceListing {
         if (filter.customerId() != null) {
             predicates.add("customer_id = :customer");
             parameters.addValue("customer", filter.customerId());
+        }
+        if (customerIn != null) {
+            predicates.add("customer_id = ANY (CAST(:customerIn AS uuid[]))");
+            parameters.addValue("customerIn", EInvoiceQueriesAdapter.uuidArray(customerIn));
         }
         if (filter.issuedFrom() != null) {
             predicates.add("issue_date >= :issuedFrom");
@@ -94,7 +97,7 @@ class EInvoiceListingAdapter implements EInvoiceListing {
         Long total = jdbc.queryForObject("SELECT count(*) FROM invoicing.einvoice" + where, parameters, Long.class);
         parameters.addValue("limit", limit);
         // The text block's common indentation is stripped, so the space before ORDER BY is spelled out.
-        List<EInvoiceRow> rows = jdbc.query("""
+        List<EInvoiceListing.EInvoiceRow> rows = jdbc.query("""
                 SELECT code, type, status, adjusted, order_number, shipment_code, contract_number, customer_id,
                        buyer_name, issue_date, issue_due_at, template_code, symbol, invoice_number, currency, subtotal,
                        tax_total, grand_total, rejection_code, issued_at
@@ -106,11 +109,12 @@ class EInvoiceListingAdapter implements EInvoiceListing {
             String status = rs.getString("status");
             Instant dueAt = rs.getTimestamp("issue_due_at").toInstant();
             Timestamp issuedAt = rs.getTimestamp("issued_at");
-            return new EInvoiceRow(rs.getString("code"), rs.getString("type"), status, rs.getBoolean("adjusted"),
+            return new EInvoiceListing.EInvoiceRow(rs.getString("code"), rs.getString("type"), status,
+                    rs.getBoolean("adjusted"),
                     rs.getString("order_number"), rs.getString("shipment_code"), rs.getString("contract_number"),
                     rs.getObject("customer_id", UUID.class), rs.getString("buyer_name"),
                     rs.getObject("issue_date", LocalDate.class), dueAt,
-                    TO_ISSUE_STATUSES.contains(status) && now != null && !now.isBefore(dueAt),
+                    EInvoiceListing.TO_ISSUE_STATUSES.contains(status) && now != null && !now.isBefore(dueAt),
                     rs.getString("template_code"), rs.getString("symbol"),
                     rs.getObject("invoice_number", Integer.class), rs.getString("currency"),
                     rs.getBigDecimal("subtotal"), rs.getBigDecimal("tax_total"), rs.getBigDecimal("grand_total"),
@@ -119,10 +123,28 @@ class EInvoiceListingAdapter implements EInvoiceListing {
         return PageResponse.of(rows, 0, limit, total == null ? 0 : total);
     }
 
-    private static void requireStatus(String name) {
-        if (name == null || !STATUSES.contains(name)) {
+    /**
+     * The refusals {@link EInvoiceListing#einvoices} documents, without reading anything: asked too by a caller that
+     * lists nothing for a reader with no customers, so a bad argument is refused alike for every reader.
+     *
+     * @throws BusinessException {@code VALIDATION_FAILED}
+     */
+    public static void check(EInvoiceListing.Filter filter, int limit) {
+        if (limit < 1 || limit > EInvoiceListing.MAX_INVOICES) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    "An e-invoice status is one of " + STATUSES + ", not " + name);
+                    "limit must be between 1 and " + EInvoiceListing.MAX_INVOICES + ", not " + limit);
+        }
+        if (filter.issuedFrom() != null && filter.issuedTo() != null
+                && filter.issuedTo().isBefore(filter.issuedFrom())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "issuedTo is before issuedFrom");
+        }
+        filter.statuses().forEach(EInvoiceListingAdapter::requireStatus);
+    }
+
+    private static void requireStatus(String name) {
+        if (name == null || !EInvoiceListing.STATUSES.contains(name)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "An e-invoice status is one of " + EInvoiceListing.STATUSES + ", not " + name);
         }
     }
 }

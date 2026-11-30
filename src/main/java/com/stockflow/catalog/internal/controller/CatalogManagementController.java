@@ -16,6 +16,10 @@ import java.util.UUID;
  * preserved. No price is set here: a variant's standard price is {@code /api/v1/catalog/standard-prices} (kltn-docs
  * 13 BR-04 as changed on 2026-11-26), a customer's own SKU is priced by the customer's internal price list
  * ({@code /api/v1/catalog/customer-prices}), and the storefront shows neither.
+ *
+ * <p>Reading the listing is {@code product-products:READ}; editing its slug and SEO is {@code catalog-listings:UPDATE}
+ * ({@link CatalogListingsResourceDeclaration}), the Sales Manager's, not every product editor's; publishing and
+ * unpublishing are {@code product-products:APPROVE}.</p>
  */
 @RestController
 @RequestMapping("/api/v1/products/{productId}")
@@ -35,7 +39,7 @@ class CatalogManagementController {
     }
 
     @PutMapping("/ecommerce")
-    @RequiresPermission(resource = "product-products", action = Action.UPDATE)
+    @RequiresPermission(resource = CatalogListingsResourceDeclaration.CODE, action = Action.UPDATE)
     public ApiResponse<ListingResponse> edit(
             @PathVariable UUID productId, @Valid @RequestBody EditListingRequest r) {
         return ApiResponse.ok(

@@ -44,7 +44,7 @@ class EInvoiceMailAgainTest {
     private final EInvoiceMails mails = new EInvoiceMails(invoices, drafts, events,
             Clock.fixed(EInvoiceFixtures.NOW, ZoneOffset.UTC));
     private final EInvoiceDirectoryAdapter directory = new EInvoiceDirectoryAdapter(invoices,
-            mock(ErrorNoticeRepository.class), mock(FileStorage.class), drafts);
+            mock(ErrorNoticeRepository.class), mock(FileStorage.class), drafts, mock(EInvoiceReadScope.class));
 
     private EInvoice issuedWithoutAnEmail() {
         EInvoice invoice = EInvoiceFixtures.issued(EInvoiceFixtures.draft(NO_EMAIL), 589);

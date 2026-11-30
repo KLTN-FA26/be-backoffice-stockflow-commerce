@@ -102,8 +102,8 @@ class AssistantProductionIntegrationTest {
     }
 
     @Test
-    @DisplayName("Sales get the production order of a customer order: its producer, dates, lateness worked out, cartons "
-            + "and print sample, and of the order only its number")
+    @DisplayName("Sales get the production order of a customer order: dates, lateness worked out, cartons and print "
+            + "sample, of the order only its number, and never who prints it (G-2, QUYET-DINH B6)")
     void readsTheProductionOfAnOrder() throws Exception {
         assertThat(granted("SALES_STAFF", "production-orders:READ")).as("the seeded grant this case relies on")
                 .isTrue();
@@ -123,8 +123,7 @@ class AssistantProductionIntegrationTest {
                 .containsEntry("status", "ACCEPTED")
                 .containsEntry("salesOrderNumber", hcmOrder)
                 .containsEntry("deliveryBatchSeq", 1)
-                .containsEntry("producerName", PRODUCER)
-                .containsEntry("producerLeadDays", 14)
+                .doesNotContainKeys("producerName", "producerLeadDays")
                 .containsEntry("warehouseCode", "HCM")
                 .containsEntry("needByDate", needBy(hcm).toString())
                 .containsEntry("expectedCompletionDate", expected.toString())
@@ -139,6 +138,8 @@ class AssistantProductionIntegrationTest {
                 .containsEntry("atRisk", true);
         assertThat(result).as("nothing of the customer, nor of another order").doesNotContain(CUSTOMER,
                 hcm.salesOrderId().toString(), away.productionCode(), awayOrder);
+        assertThat(granted("SALES_STAFF", "production-dispatch:READ")).as("Sales may not see who prints").isFalse();
+        assertThat(result).as("the producer is not Sales' business (B6)").doesNotContain(PRODUCER);
     }
 
     /**
@@ -167,6 +168,10 @@ class AssistantProductionIntegrationTest {
                 .containsExactly(hcm.productionCode());
         assertThat(JsonPath.<List<String>>read(byCode, "$.productionOrders[*].salesOrderNumber"))
                 .containsExactly(hcmOrder);
+        assertThat(granted("SALES_MANAGER", "production-dispatch:READ")).isTrue();
+        assertThat(JsonPath.<Map<String, Object>>read(byCode, "$.productionOrders[0]"))
+                .as("who prints, for a holder of production-dispatch:READ (G-2)")
+                .containsEntry("producerName", PRODUCER).containsEntry("producerLeadDays", 14);
         assertThat(byCode).doesNotContain(awayOrder);
         assertThat(JsonPath.<List<String>>read(result(conversation, "toolu_typed"),
                 "$.productionOrders[*].salesOrderNumber")).containsExactly(hcmOrder);

@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -34,6 +35,12 @@ public interface DeliveryBatchRecords {
 
     List<Hold> holdsOf(UUID orderId);
 
+    /**
+     * {@link #holdsOf} of several orders in one statement, by order; an order without a hold is absent. For a read of
+     * many orders' schedules (role screens G-1, review T-2), whose cost must not grow with the orders.
+     */
+    Map<UUID, List<Hold>> holdsOfOrders(Collection<UUID> orderIds);
+
     /** The holds were taken for {@code batchId}'s cartons of {@code orderLineId}. */
     void recordHolds(UUID orderId, UUID batchId, UUID orderLineId, Collection<UUID> reservationIds);
 
@@ -54,6 +61,9 @@ public interface DeliveryBatchRecords {
     /** In schedule order. */
     List<Release> releasesOf(UUID orderId);
 
+    /** {@link #releasesOf} of several orders in one statement, by order, each in schedule order. */
+    Map<UUID, List<Release>> releasesOfOrders(Collection<UUID> orderIds);
+
     void recordRelease(UUID orderId, Release release);
 
     /**
@@ -65,6 +75,9 @@ public interface DeliveryBatchRecords {
 
     /** Oldest first. */
     List<WindowChange> windowChangesOf(UUID orderId);
+
+    /** {@link #windowChangesOf} of several orders in one statement, by order, each oldest first. */
+    Map<UUID, List<WindowChange>> windowChangesOfOrders(Collection<UUID> orderIds);
 
     /** A delivery window: its first and last day. */
     record Window(LocalDate start, LocalDate end) {
@@ -80,8 +93,13 @@ public interface DeliveryBatchRecords {
      * (BR-26), the coverage shown to Sales.
      */
     default Window windowInForce(UUID orderId, DeliveryBatch batch) {
+        return windowInForce(windowChangesOf(orderId), batch);
+    }
+
+    /** {@link #windowInForce(UUID, DeliveryBatch)} from the order's window changes already read, oldest first. */
+    static Window windowInForce(List<WindowChange> changesOfOrder, DeliveryBatch batch) {
         WindowChange latest = null;
-        for (WindowChange change : windowChangesOf(orderId)) {
+        for (WindowChange change : changesOfOrder) {
             if (change.batchId().equals(batch.id())) {
                 latest = change;
             }

@@ -81,12 +81,15 @@ class DesignProjectController {
     private final DesignProjectTextService texts;
     private final DesignWorkflowWebMapper drafts;
     private final RequestOutcomes outcomes;
+    /** Role screens Q-4: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
+    private final com.stockflow.customer.api.SalesReach reach;
 
     DesignProjectController(DesignProjectService projects, DesignProjectAssetService library,
                             DesignBatchSubmissionService batches, DesignProjectQuoteRequestService quotes,
                             DesignProjectTextService texts, DesignWorkflowWebMapper drafts,
-                            RequestOutcomes outcomes) {
+                            RequestOutcomes outcomes, com.stockflow.customer.api.SalesReach reach) {
         this.outcomes = outcomes;
+        this.reach = reach;
         this.projects = projects;
         this.library = library;
         this.batches = batches;
@@ -418,13 +421,20 @@ class DesignProjectController {
     }
 
     @GetMapping("/design-project-quote-requests")
-    @Operation(summary = "Customers' project quote requests, the newest first")
+    @Operation(summary = "Customers' project quote requests, the newest first. ready=true: every design of the request "
+            + "is APPROVED (approvedCount == lineCount), false: one is not yet; responsibleToMe=true: the customers the "
+            + "caller owns or covers today (none for a caller who owns or covers no customer)")
     @RequiresPermission(resource = DesignResources.QUOTE_REQUESTS, action = Action.READ)
     public ApiResponse<PageResponse<DesignProjectQuoteRequestResponse>> salesList(
             @RequestParam(required = false) UUID customerId, @RequestParam(required = false) QuoteRequestStatus status,
             @RequestParam(defaultValue = "0") int page, @RequestParam(required = false) Integer size,
+            @RequestParam(required = false) Boolean ready,
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
             @AuthenticatedUser CurrentUser user) {
-        var found = quotes.list(customerId, status, pageOf(page, size));
+        var pageable = pageOf(page, size);
+        // Role screens Q-4, QUYET-DINH B4: "mine" is whom the caller answers for today, worked out per request.
+        var found = quotes.list(customerId, status,
+                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null, ready, pageable);
         var answered = requestOutcomes(found.getContent(), user);
         return ApiResponse.ok(Pages.toResponse(found.map(r -> toResponse(r,
                 answered.getOrDefault(r.id(), RequestOutcomes.Outcome.NONE)))));

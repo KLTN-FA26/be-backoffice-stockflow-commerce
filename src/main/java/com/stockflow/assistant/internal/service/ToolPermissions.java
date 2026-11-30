@@ -35,6 +35,12 @@ final class ToolPermissions {
      */
     static final String PRODUCTION_ORDERS = "production-orders";
     /**
+     * {@code OrderResources.PRODUCTION_DISPATCH}: read here only to decide whether a production order's producer (its
+     * name and standard lead time) may be said, as the production order screens decide it (role screens G-2,
+     * QUYET-DINH B6: who prints is the production side's business, not Sales').
+     */
+    static final String PRODUCTION_DISPATCH = "production-dispatch";
+    /**
      * {@code OrderResources.SHIPPING_WAREHOUSES}: read here only to decide whether findOrder may say how much of an
      * order is held at its shipping warehouse, as the order's stock coverage screen does.
      */

@@ -32,8 +32,10 @@ import java.util.UUID;
  *
  * <p><b>Who may read.</b> {@link ChatCallers#staff} first, which refuses a portal account before anything is read (the
  * CUSTOMER role holds {@code chat-conversations} for its own side), then the permission itself: this is not behind a
- * controller's guard, so the screen's {@code chat-conversations:READ} is asked here. Any staff member with it may read
- * any conversation, as on the screen, where the others read without answering ({@link StaffChatService}).</p>
+ * controller's guard, so the screen's {@code chat-conversations:READ} is asked here. Then the screen's own read rule,
+ * {@link ChatAccess} (role screens §C-C): a conversation the caller may not read on the screen is
+ * {@code CHAT_CONVERSATION_NOT_FOUND} here too - the assistant is no way round it, and its draft or summary of another
+ * salesperson's conversation would carry its notes.</p>
  *
  * <p><b>Which side.</b> The repository filters by {@link Audience} in the query, the one place internal notes are kept
  * from the customer (16 BR-07): asked for the customer's side, a note never leaves this class.</p>
@@ -43,11 +45,14 @@ import java.util.UUID;
 class ChatTranscriptReader implements ChatTranscripts {
 
     private final ChatCallers callers;
+    private final ChatAccess access;
     private final ConversationRepository conversations;
     private final ChatMessageRepository messages;
 
-    ChatTranscriptReader(ChatCallers callers, ConversationRepository conversations, ChatMessageRepository messages) {
+    ChatTranscriptReader(ChatCallers callers, ChatAccess access, ConversationRepository conversations,
+                         ChatMessageRepository messages) {
         this.callers = callers;
+        this.access = access;
         this.conversations = conversations;
         this.messages = messages;
     }
@@ -60,8 +65,7 @@ class ChatTranscriptReader implements ChatTranscripts {
             throw new BusinessException(ErrorCode.FORBIDDEN, "Reading a conversation needs "
                     + ChatCallers.CONVERSATIONS + ":READ");
         }
-        Conversation c = conversations.findById(conversationId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.CHAT_CONVERSATION_NOT_FOUND));
+        Conversation c = access.requireReadable(caller, conversationId);
         int size = Math.max(1, Math.min(limit, MAX_MESSAGES));
         List<ChatMessage> newestFirst = messages.before(c.id(),
                 withInternalNotes ? Audience.STAFF : Audience.CUSTOMER, null, size + 1);

@@ -11,14 +11,18 @@ import java.util.regex.Pattern;
  *
  * <ul>
  *   <li>{@code /topic/chat.conversations.{id}} - what both sides of a conversation see: messages to the customer,
- *       read markers, typing, the conversation's own changes. The customer of the conversation and the staff.</li>
+ *       read markers, typing, the conversation's own changes. The customer of the conversation and the staff who may
+ *       read it (role screens §C-C).</li>
  *   <li>{@code /topic/chat.conversations.{id}.staff} - what only the staff see: internal notes, staff-only system lines
- *       (16 BR-07). Never a customer. A staff client subscribes to both.</li>
- *   <li>{@code /topic/chat.inbox} - the queue moving: conversations opened, assigned, changing status. Staff.</li>
+ *       (16 BR-07). Never a customer; the staff who may read the conversation. A staff client subscribes to both.</li>
+ *   <li>{@code /topic/chat.inbox} - the queue moving: only {@code conversation.updated} with the conversation's id and
+ *       {@code data: null}, never its content - every staff member follows it, and not every one may read every
+ *       conversation. A client fetches what it may read.</li>
  *   <li>{@code /topic/chat.presence} - agents coming online and going away. Anyone signed in (the portal shows whether
  *       Sales is online, 16 §4.1 step 3).</li>
- *   <li>{@code /user/queue/chat} - one person's own: a conversation given to them, a note that mentions them, and for a
- *       customer every message of their conversations (a badge without subscribing to each).</li>
+ *   <li>{@code /user/queue/chat} - one person's own: the full rows of the conversations they read as theirs (as the
+ *       agent, the customer's working owner, the cover in force), a note that mentions them (only a reader may be
+ *       mentioned), and for a customer every message of their conversations (a badge without subscribing to each).</li>
  *   <li>{@code /app/chat.conversations.{id}.typing}, {@code /app/chat.presence.heartbeat} - what a client sends.</li>
  * </ul>
  */
@@ -64,6 +68,21 @@ public final class ChatTopics {
         } catch (IllegalArgumentException malformed) {
             return Optional.empty();
         }
+    }
+
+    /**
+     * The conversation a topic a client subscribes to belongs to - {@code /topic/chat.conversations.{id}} or its
+     * {@code .staff} topic; empty for any other destination. What the live subscriptions are judged again by when the
+     * access to a conversation narrows ({@link SocketRevocations}).
+     */
+    public static Optional<UUID> conversationOf(String destination) {
+        return parse(destination).filter(d -> !d.application() && !d.typing())
+                .map(ConversationDestination::conversationId);
+    }
+
+    /** Whether {@code destination} is the topic, or the staff topic, of a conversation ({@link #conversationOf}). */
+    public static boolean isConversationTopic(String destination) {
+        return conversationOf(destination).isPresent();
     }
 
     /**

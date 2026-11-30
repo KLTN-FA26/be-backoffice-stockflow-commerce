@@ -18,9 +18,28 @@ public interface QuoteSearch {
      * @param now                 the moment the statuses are read at: a SENT quote whose validity ended by then is
      *                            EXPIRED for the filter, as every read reports it, before the sweep writes it down
      * @param priceReviewPendingOnly 14 BR-10: only drafts waiting for the Sales Manager to approve their prices
+     * @param customerIds        only the quotes of these customers (role screens Q-1); null is any customer. Never
+     *                           empty: a caller who answers for no customer is answered without a read, and an empty
+     *                           set here is refused loudly rather than read. Ids of {@code customer :: api}'s, matched in
+     *                           this schema: no other schema is joined
+     * @param validUntilBefore   only the quotes whose validity ends before this moment; null is no bound
      */
     record Criteria(UUID customerId, List<QuoteStatus> statuses, String number, boolean seenByCustomerOnly,
-                    Instant now, boolean priceReviewPendingOnly) {
+                    Instant now, boolean priceReviewPendingOnly, java.util.Collection<UUID> customerIds,
+                    Instant validUntilBefore) {
+
+        public Criteria {
+            if (customerIds != null && customerIds.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "No customer to list: a caller who answers for none is answered without a read");
+            }
+            customerIds = customerIds == null ? null : List.copyOf(customerIds);
+        }
+
+        public Criteria(UUID customerId, List<QuoteStatus> statuses, String number, boolean seenByCustomerOnly,
+                        Instant now, boolean priceReviewPendingOnly) {
+            this(customerId, statuses, number, seenByCustomerOnly, now, priceReviewPendingOnly, null, null);
+        }
 
         public Criteria(UUID customerId, List<QuoteStatus> statuses, String number, boolean seenByCustomerOnly,
                         Instant now) {
