@@ -472,7 +472,15 @@ Sales terminate (POST /orders/{id}/delivery-failures/{caseId}/cancellation): cau
     only, it changes no fee limit). Goods still on their way are taken in (Order.releaseReturnsOnTheirWay), the hold
     lifted, the whole undelivered rest closed with the agreed fee (REMAINDER_CLOSED) - labelled cartons of later
     batches too: fulfillment cancels them as a cancelled order's (OrderRemainderClosedListener, reason
-    DELIVERY_FAILED). Delivering again is PR 2.
+    DELIVERY_FAILED).
+Sales deliver again (POST .../{caseId}/redelivery, PR 2): mode OWN_TRIP | WITH_NEXT_BATCH, cause, redeliveryFee (before
+    VAT, required, 0 allowed), only once the goods are received (DELIVERY_FAILURE_GOODS_NOT_RECEIVED before) →
+    case REDELIVERY; once no other case waits the DELIVERY_FAILED hold is lifted and the holds it suspended come
+    back one by one (resumeAfterDeliveryFailure); nothing charged yet.
+    release (warehouse manager): OWN_TRIP releases the returned cartons alone and the next batch waits for their
+    handover (A9, DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT); WITH_NEXT_BATCH releases them and the next batch in one step
+    → a second pick (pick.redelivery_case_id), carton check, vehicle → handover: case REDELIVERED, FAILED_TRIP_FEE item
+    opened for the fee + VAT when above 0 → delivered: the redelivery shipment's e-invoice carries one REDELIVERY_FEE line.
 lost parcel (DELIVERY_FAILED, reason LOST) → Sales: POST /orders/{id}/shipments/{shipmentId}/lost-closure with the
     carrier's confirmation (sales-lost-shipment-closures:APPROVE) → closed and settled the same way, at that moment.
 refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.followRefunds; nightly too) → CLOSED.
@@ -530,8 +538,26 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   return window ended (Q-16 = b). `GET /orders/{id}` shows all of it (`settlementReadiness`, from
   `SettlementReadiness`, the source the nightly run decides by).
 - Orders held for `DELIVERY_FAILED` before RTM-RETURNED take the same exit as a waiting return: a receipt of a
-  shipment whose units they still owe opens an OPEN case (BE-16), and Sales terminate it. Until PR 2 there is no
-  redelivery endpoint, and the old failed-trip fee is not charged (Q-19).
+  shipment whose units they still owe opens an OPEN case (BE-16), and Sales decide it like any other.
+- **Redelivery (PR 2; D58 (3)-(4)).** A redelivery is a new shipment of the same order and batch; the returned one stays
+  owed again. The fee: above 0 only for a decided cause of the customer's (G10) and a contract printing the clause
+  (A6, `DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT`); VAT = `CarriageTax` at the STANDARD rate of the decision day, fixed on
+  the case (`DeliveryFailureCase.Redelivery`, columns written once). `FAILED_TRIP_FEE` is revived as the redelivery fee
+  item: opened by `OrderServiceImpl.recordHandover` through `payment :: api RedeliveryFees` - never at the decision, so
+  a termination before the trip (the release withdrawn, `RedeliveryWithdrawn`) charges nothing; never lowered or
+  cancelled afterwards. WITH_NEXT_BATCH: one release, each part booked to its own batch, and while the redelivery is
+  released the batch in flight wants both sets of units (`inFlight`, `unitsDueTogether`), so a vehicle with one alone
+  is a partial shipment. Only the partner's release is an `OrderReleased`; `Installment.reach` never makes a
+  BEFORE_DELIVERY due twice. The fee is invoiced once **by case** (`FeeAllocation.redeliveriesToCarry`,
+  `tg_einvoice_redelivery_fee_once`), on the redelivery shipment's original only - a redelivery that fails again
+  leaves its fee item owed and uninvoiced (open point). The closure of the rest is refused while a case is REDELIVERY
+  (`ORDER_DELIVERY_FAILURE_USE_DECISION`): terminate the case. Rows decided before PR 2 keep the old
+  `ck_delivery_failure_case_fee` branch and are never invoiced.
+- **Fee suggestion** (`RedeliveryFeeSuggestionService`, r2 §3.9): vehicles x the cheapest complete priced vehicle
+  type's `rental_price` for the returned cartons (`CartonMeasures`, shared with the quote estimate); WITH_NEXT_BATCH the
+  difference to the next batch alone, floored at 0. Asked with no transaction open, stored append-only
+  (`delivery_failure_fee_suggestion`); the case keeps the suggestion it names and the fee entered. A live carrier
+  quote (Ahamove) is one more `RedeliveryFeeSource` ahead of `VehicleRentalFeeSource`; nothing calls Ahamove today.
 
 Lock order: order row → (installments) → SKU advisory locks. A case is written only under its order's lock.
 
