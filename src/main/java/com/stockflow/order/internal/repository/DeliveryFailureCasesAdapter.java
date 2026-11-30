@@ -3,6 +3,7 @@ package com.stockflow.order.internal.repository;
 import com.stockflow.order.api.DeliveryFailureReason;
 import com.stockflow.order.internal.domain.DeliveryFailureCase;
 import com.stockflow.order.internal.domain.DeliveryFailureCases;
+import com.stockflow.order.internal.domain.RedeliveryMode;
 import jakarta.persistence.EntityManager;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Repository;
@@ -37,7 +38,9 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             c.failure_reason, c.failure_note, c.opened_at, c.status, c.decided_by, c.decided_at, c.decision_note,
             c.failed_trip_fee, c.fee_installment_id, c.carrier_claim, c.released_at, c.released_by,
             c.redelivery_shipment_id, c.redelivered_at, c.closed_at, c.closed_by, c.version, c.decided_cause,
-            c.goods_back_at, c.termination_basis""";
+            c.goods_back_at, c.termination_basis, c.redelivery_mode, c.travels_with_batch_id,
+            c.redelivery_fee_net, c.redelivery_fee_tax_rate, c.redelivery_fee_tax, c.fee_suggestion_id,
+            c.redelivery_fee_suggested""";
 
     /**
      * Review lifecycle m3: the one SQL statement of "a case Sales must decide", as {@code DeliveryFailureService} reads
@@ -120,8 +123,22 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                goods_back_at = CAST(:goodsBackAt AS TIMESTAMPTZ),
                                failure_reason = :reason,
                                failure_note = CAST(:note AS VARCHAR),
+                               redelivery_mode = CAST(:mode AS VARCHAR),
+                               travels_with_batch_id = CAST(:travelsWith AS UUID),
+                               redelivery_fee_net = CAST(:feeNet AS NUMERIC),
+                               redelivery_fee_tax_rate = CAST(:feeRate AS NUMERIC),
+                               redelivery_fee_tax = CAST(:feeTax AS NUMERIC),
+                               fee_suggestion_id = CAST(:suggestion AS UUID),
+                               redelivery_fee_suggested = CAST(:suggested AS NUMERIC),
                                version = version + 1
                          WHERE id = :id AND version = :version""")
+                .setParameter("mode", c.redelivery() == null ? null : c.redelivery().mode().name())
+                .setParameter("travelsWith", c.redelivery() == null ? null : c.redelivery().travelsWithBatchId())
+                .setParameter("feeNet", c.redelivery() == null ? null : c.redelivery().feeNet())
+                .setParameter("feeRate", c.redelivery() == null ? null : c.redelivery().feeTaxRate())
+                .setParameter("feeTax", c.redelivery() == null ? null : c.redelivery().feeTax())
+                .setParameter("suggestion", c.redelivery() == null ? null : c.redelivery().feeSuggestionId())
+                .setParameter("suggested", c.redelivery() == null ? null : c.redelivery().feeSuggested())
                 .setParameter("status", c.status().name())
                 .setParameter("decidedBy", c.decidedBy()).setParameter("decidedAt", timestamp(c.decidedAt()))
                 .setParameter("decisionNote", c.decisionNote()).setParameter("fee", c.failedTripFee())
@@ -170,6 +187,11 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
     @Override
     public Optional<DeliveryFailureCase> findByShipment(UUID shipmentId) {
         return queryBy("WHERE c.shipment_id = :value ORDER BY c.opened_at, c.id", shipmentId, 0).stream().findFirst();
+    }
+
+    @Override
+    public List<DeliveryFailureCase> findByRedeliveryShipment(UUID shipmentId) {
+        return queryBy("WHERE c.redelivery_shipment_id = :value ORDER BY c.opened_at, c.id", shipmentId, 0);
     }
 
     @Override
@@ -386,9 +408,18 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                 instant(r[9]), DeliveryFailureCase.Status.valueOf((String) r[10]), (UUID) r[11], instant(r[12]),
                 (String) r[13], (BigDecimal) r[14], (UUID) r[15], Boolean.TRUE.equals(r[16]), instant(r[17]),
                 (UUID) r[18], (UUID) r[19], instant(r[20]), instant(r[21]), (UUID) r[22],
-                r[24] == null ? null : DeliveryFailureReason.valueOf((String) r[24]),
+                r[24] == null ? null : DeliveryFailureReason.valueOf((String) r[24]), redelivery(r),
                 ((Number) r[23]).longValue()).restoreReceiptAndBasis(instant(r[25]),
                 r[26] == null ? null : DeliveryFailureCase.TerminationBasis.valueOf((String) r[26]))).toList();
+    }
+
+    /** Columns 27-33: a redelivery decided since PR 2, or null (OPEN, terminated, or decided before). */
+    private static DeliveryFailureCase.Redelivery redelivery(Object[] r) {
+        if (r[27] == null) {
+            return null;
+        }
+        return new DeliveryFailureCase.Redelivery(RedeliveryMode.valueOf((String) r[27]), (UUID) r[28],
+                (BigDecimal) r[29], (BigDecimal) r[30], (BigDecimal) r[31], (UUID) r[32], (BigDecimal) r[33]);
     }
 
     private static Timestamp timestamp(Instant at) {

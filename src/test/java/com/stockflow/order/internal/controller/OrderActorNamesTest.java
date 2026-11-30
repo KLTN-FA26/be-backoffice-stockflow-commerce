@@ -86,7 +86,8 @@ class OrderActorNamesTest {
         List<DeliveryFailureCaseResponse> cases = new DeliveryFailureController(failures,
                 mock(OrderWarehouseVisibility.class), identities, customers, warehouses,
                 mock(com.stockflow.order.internal.service.OrderOperations.class),
-                mock(com.stockflow.customer.api.SalesReach.class)).list(null, 50, false, false, sales).data();
+                mock(com.stockflow.customer.api.SalesReach.class),
+                mock(com.stockflow.order.internal.service.RedeliveryFeeSuggestionService.class)).list(null, 50, false, false, sales).data();
 
         assertThat(cases).hasSize(2).allSatisfy(c -> {
             assertThat(c.customerName()).isEqualTo("Cong ty A");

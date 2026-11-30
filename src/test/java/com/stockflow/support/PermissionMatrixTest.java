@@ -1124,7 +1124,13 @@ class PermissionMatrixTest {
                 "POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/cancellation",
                 "sales-order-cancellations:UPDATE",
                 // WF-05 review F6.1: what came back with no case yet is cancelled under the same permission.
-                "POST /api/v1/orders/{orderId}/delivery-failures/cancellation", "sales-order-cancellations:UPDATE");
+                "POST /api/v1/orders/{orderId}/delivery-failures/cancellation", "sales-order-cancellations:UPDATE",
+                // Redelivery spec PR 2: delivering again, and the fee suggestion it may name (it writes a row).
+                "POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery", "sales-order-holds:UPDATE",
+                "POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-fee-suggestions",
+                "sales-order-holds:UPDATE",
+                "GET /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-fee-suggestions",
+                "sales-orders:READ");
         expected.forEach((key, code) -> {
             assertThat(byKey).as(key).containsKey(key);
             RequiresPermission rp = byKey.get(key).rp();

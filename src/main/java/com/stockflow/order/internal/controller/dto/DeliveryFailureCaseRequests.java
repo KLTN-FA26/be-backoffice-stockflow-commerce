@@ -11,6 +11,58 @@ public final class DeliveryFailureCaseRequests {
     private DeliveryFailureCaseRequests() {
     }
 
+    /** (a) Deliver the goods again (redelivery spec R2a / R2b, r2; 17 §4.15 step 64-64a). */
+    @Schema(name = "DeliveryFailureRedeliveryRequest", description = "Deliver again the goods of a shipment that came "
+            + "back, on a trip of their own or with the next batch, with the redelivery fee")
+    public record Redelivery(
+
+            @Schema(description = "OWN_TRIP: a trip of its own (the next batch waits for its handover); "
+                    + "WITH_NEXT_BATCH: released with the earliest later batch not released yet and loaded on the "
+                    + "same vehicle", allowableValues = {"OWN_TRIP", "WITH_NEXT_BATCH"})
+            @jakarta.validation.constraints.NotNull(message = "mode is required")
+            com.stockflow.order.internal.domain.RedeliveryMode mode,
+
+            @Schema(description = "WITH_NEXT_BATCH only: the case's nextBatch.id, sent back (409 DELIVERY_BATCH_NOT_NEXT "
+                    + "when the schedule moved meanwhile)", nullable = true)
+            java.util.UUID travelsWithBatchId,
+
+            @Schema(description = "The actual cause Sales found: CUSTOMER_ABSENT, REFUSED, WRONG_ADDRESS (the "
+                    + "customer's), DAMAGED, LOST, OTHER (not the customer's). A fee above 0 needs one of the first "
+                    + "three")
+            @jakarta.validation.constraints.NotNull(message = "cause is required")
+            com.stockflow.order.api.DeliveryFailureReason cause,
+
+            @Schema(description = "Required for both modes, no default: VND before VAT, whole, 0 or more (0 = free). "
+                    + "Above 0 only for a customer's cause and a contract with the failed-delivery clause",
+                    example = "500000")
+            @jakarta.validation.constraints.NotNull(message = "redeliveryFee is required; 0 when nothing is charged")
+            @jakarta.validation.constraints.DecimalMin(value = "0", message = "redeliveryFee is 0 or more")
+            @jakarta.validation.constraints.Digits(integer = 15, fraction = 0,
+                    message = "redeliveryFee is in whole dong")
+            java.math.BigDecimal redeliveryFee,
+
+            @Schema(description = "The fee suggestion Sales looked at (POST .../redelivery-fee-suggestions), of the same "
+                    + "mode and batch; null when none was asked", nullable = true)
+            java.util.UUID feeSuggestionId,
+
+            @Schema(example = "Khách hẹn nhận lại thứ Sáu")
+            @NotBlank(message = "note is required")
+            @Size(max = 1000, message = "note is at most 1000 characters")
+            String note
+    ) {
+    }
+
+    /** Ask what to charge for delivering again (redelivery spec §3.9). */
+    @Schema(name = "RedeliveryFeeSuggestionRequest", description = "Ask the system to suggest a redelivery fee")
+    public record FeeSuggestion(
+            @Schema(allowableValues = {"OWN_TRIP", "WITH_NEXT_BATCH"})
+            @jakarta.validation.constraints.NotNull(message = "mode is required")
+            com.stockflow.order.internal.domain.RedeliveryMode mode,
+            @Schema(description = "WITH_NEXT_BATCH only: the case's nextBatch.id", nullable = true)
+            java.util.UUID travelsWithBatchId
+    ) {
+    }
+
     /** (b) Cancel what was not delivered. */
     @Schema(name = "DeliveryFailureCancellationRequest", description = "Cancel what a failed delivery left "
             + "undelivered: the rest of the order is closed")

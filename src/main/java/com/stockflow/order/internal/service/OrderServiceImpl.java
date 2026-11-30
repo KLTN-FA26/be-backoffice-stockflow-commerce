@@ -134,6 +134,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      * service reaches this one through the delivery failures, and a constructor cycle would not start.
      */
     private org.springframework.beans.factory.ObjectProvider<ReturnRequestService> returnRequests;
+    private com.stockflow.payment.api.RedeliveryFees redeliveryFees;
 
     OrderServiceImpl(OrderRepository repository, OrderSearchRepository search,
                      InventoryService inventory, OrderEventPublisher events, Clock clock,
@@ -755,10 +756,23 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         OrderSummary summary = saved(order);
         // After the order's rows are written: the case names the new shipment (check_delivery_failure_case).
         redelivery.filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released).ifPresent(failure -> {
-            failure.redelivered(handover.shipmentId(), handover.handedOverBy(), handover.handedOverAt());
+            // Redelivery spec A7 (15 §4.10 step 30): the fee item is opened now that the trip is made - the fee with
+            // the VAT fixed at the decision, due at once, never blocking this handover. A fee of 0, or a case decided
+            // before PR 2, opens none. Order row locked above, then payment's installments.
+            var terms = failure.redelivery();
+            java.math.BigDecimal gross = null;
+            UUID feeItem = null;
+            if (terms != null && terms.charges()) {
+                gross = terms.feeGross();
+                feeItem = redeliveryFees.charge(new com.stockflow.payment.api.RedeliveryFees.ChargeRedelivery(orderId,
+                        failure.id(), terms.feeNet(), terms.feeTax(), handover.handedOverBy(),
+                        handover.handedOverAt()));
+            }
+            failure.redelivered(handover.shipmentId(), handover.handedOverBy(), handover.handedOverAt(), gross, feeItem);
             deliveryFailures.save(failure);
-            log.info("Order {}: the goods of receipt {} were handed over again on shipment {}", order.orderNumber(),
-                    failure.receiptNumber(), handover.shipmentId());
+            log.info("Order {}: the goods of receipt {} were handed over again on shipment {}{}", order.orderNumber(),
+                    failure.receiptNumber(), handover.shipmentId(),
+                    gross == null ? "" : "; redelivery fee " + gross.toPlainString() + " owed");
         });
         return summary;
     }
@@ -940,8 +954,15 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             com.stockflow.order.internal.domain.DeliveryFailureCase failure) {
         java.util.Set<UUID> holdIds = new java.util.LinkedHashSet<>();
         deliveryFailures.holdsOf(failure.id()).forEach(hold -> holdIds.add(hold.reservationId()));
+        UUID travelsWith = failure.redelivery() == null ? null : failure.redelivery().travelsWithBatchId();
+        Integer seq = null;
+        if (travelsWith != null) {
+            seq = repository.findById(new OrderId(failure.orderId()))
+                    .flatMap(order -> batches.batch(order, travelsWith))
+                    .map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null);
+        }
         return new com.stockflow.order.api.RedeliveryToPick(failure.id(), failure.deliveryBatchId(), holdIds,
-                failure.units());
+                failure.units(), travelsWith, seq);
     }
 
     private static java.time.LocalDate businessDay(Instant at) {
@@ -1206,6 +1227,15 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     /** Saves a locked order a closure changed, and publishes what it registered. */
     OrderSummary saveClosed(Order order) {
         return saved(order);
+    }
+
+    /**
+     * Redelivery spec PR 2: payment opens a redelivery's fee item when it is handed over ({@link #recordHandover}).
+     * Injected by setter, as {@link #returnRequests}: the constructor is the one every module test builds.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    void redeliveryFees(com.stockflow.payment.api.RedeliveryFees redeliveryFees) {
+        this.redeliveryFees = redeliveryFees;
     }
 
     @org.springframework.beans.factory.annotation.Autowired

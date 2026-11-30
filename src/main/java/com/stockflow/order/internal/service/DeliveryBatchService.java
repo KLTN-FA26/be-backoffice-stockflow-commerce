@@ -427,6 +427,28 @@ public class DeliveryBatchService {
                 .map(next -> java.util.OptionalInt.of(next.batch().seq())).orElse(java.util.OptionalInt.empty());
     }
 
+    /**
+     * WF-05 redelivery spec R2b (17 §4.15 step 64, D58 (3)): the batch goods of {@code batchId} that came back may ride
+     * with - the earliest batch of the order's signed schedule not released yet, after {@code batchId}. Batches are
+     * released in order, so it is simply the earliest not released, when it comes after. Empty for an order without a
+     * signed schedule, or whose later batches are all released: the goods then go on a trip of their own.
+     */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    public Optional<DeliveryBatch> nextUnreleasedAfter(Order order, UUID batchId) {
+        if (batchId == null) {
+            return Optional.empty();
+        }
+        Optional<DeliveryBatch> own = batch(order, batchId);
+        return own.flatMap(of -> firstUnreleased(order).map(NextUnreleased::batch).filter(b -> b.seq() > of.seq()));
+    }
+
+    /** A batch of the order's signed schedule, if it has that one. */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    public Optional<DeliveryBatch> batch(Order order, UUID batchId) {
+        return batchId == null ? Optional.empty() : signedContract(order).stream()
+                .flatMap(c -> c.schedule().stream()).filter(b -> b.id().equals(batchId)).findFirst();
+    }
+
     /** The earliest batch not released, and whether the one before it was handed over in full. */
     private record NextUnreleased(DeliveryBatch batch, int previousSeq, boolean previousHandedOver) {
     }

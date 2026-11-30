@@ -12,6 +12,9 @@ import com.stockflow.common.security.ScopeGuards;
 import com.stockflow.order.internal.controller.dto.DeliveryFailureCaseRequests;
 import com.stockflow.order.internal.controller.dto.DeliveryFailureCaseResponse;
 import com.stockflow.order.internal.controller.dto.DeliveryFailureCountResponse;
+import com.stockflow.order.internal.controller.dto.QuoteShippingEstimateResponses;
+import com.stockflow.order.internal.controller.dto.RedeliveryFeeSuggestionResponse;
+import com.stockflow.order.internal.service.RedeliveryFeeSuggestionService;
 import com.stockflow.order.internal.domain.DeliveryFailureCase;
 import com.stockflow.order.internal.service.DeliveryFailureService;
 import com.stockflow.order.internal.service.OrderWarehouseVisibility;
@@ -61,6 +64,8 @@ class DeliveryFailureController {
     private final com.stockflow.order.internal.service.OrderOperations operations;
     /** Role screens Q-6, Q-7: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
     private final com.stockflow.customer.api.SalesReach reach;
+    /** Redelivery spec §3.9: the fee suggestion Sales may ask for before deciding to deliver again. */
+    private final RedeliveryFeeSuggestionService feeSuggestions;
 
     private static final String RESPONSIBLE_TO_ME = "true: only the cases of orders of the customers the caller owns "
             + "or covers today (role screens Q-6, Q-7; none for a caller who owns or covers none)";
@@ -72,7 +77,9 @@ class DeliveryFailureController {
                               com.stockflow.customer.api.CustomerService customers,
                               com.stockflow.warehouse.api.WarehouseService warehouses,
                               com.stockflow.order.internal.service.OrderOperations operations,
-                              com.stockflow.customer.api.SalesReach reach) {
+                              com.stockflow.customer.api.SalesReach reach,
+                              RedeliveryFeeSuggestionService feeSuggestions) {
+        this.feeSuggestions = feeSuggestions;
         this.operations = operations;
         this.reach = reach;
         this.failures = failures;
@@ -144,6 +151,70 @@ class DeliveryFailureController {
         return ApiResponse.ok(toResponses(cases));
     }
 
+    @PostMapping("/{orderId}/delivery-failures/{caseId}/redelivery")
+    @Operation(summary = "Deliver again the goods of a shipment that came back (Sales; redelivery spec R2a / R2b): "
+            + "OWN_TRIP - a trip of its own, the next batch released only once it is handed over - or WITH_NEXT_BATCH "
+            + "- released with the case's nextBatch and loaded on the same vehicle. cause (the actual cause found) and "
+            + "redeliveryFee (VND before VAT, whole, 0 allowed, no default) are required; a fee above 0 needs a cause "
+            + "of the customer's (CUSTOMER_ABSENT, REFUSED, WRONG_ADDRESS) and a contract with the failed-delivery "
+            + "clause. VAT at the STANDARD rate of today, fixed on the case; the fee item is opened only when the "
+            + "goods are handed over again. The order leaves its hold once no other case waits. 409 "
+            + "DELIVERY_FAILURE_INVALID_TRANSITION (not OPEN, or nothing owed), DELIVERY_FAILURE_NO_NEXT_BATCH, "
+            + "DELIVERY_BATCH_NOT_NEXT, DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT; 400 VALIDATION_FAILED on cause, "
+            + "redeliveryFee, feeSuggestionId, note")
+    @RequiresPermission(resource = OrderResources.HOLDS, action = Action.UPDATE, scope = DataScope.ALL)
+    public ApiResponse<DeliveryFailureCaseResponse> redeliver(@PathVariable UUID orderId, @PathVariable UUID caseId,
+            @Valid @RequestBody DeliveryFailureCaseRequests.Redelivery request, @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(toResponses(List.of(operations.redeliver(orderId, caseId,
+                new DeliveryFailureService.Redeliver(request.mode(), request.travelsWithBatchId(), request.cause(),
+                        request.redeliveryFee(), request.feeSuggestionId(), request.note()),
+                user.userId()))).getFirst());
+    }
+
+    @PostMapping("/{orderId}/delivery-failures/{caseId}/redelivery-fee-suggestions")
+    @Operation(summary = "Suggest a redelivery fee for an OPEN case (Sales; redelivery spec §3.9): vehicles x the "
+            + "reference rental price of the cheapest complete priced vehicle type for the returned cartons - for "
+            + "WITH_NEXT_BATCH, what they add to the next batch's trip, never below 0. Stored, so the decision can name "
+            + "it (feeSuggestionId); never copied into the fee. Takes seconds. amount null with notPricedBecause when "
+            + "nothing could be priced. 409 DELIVERY_FAILURE_INVALID_TRANSITION, DELIVERY_FAILURE_NO_NEXT_BATCH, "
+            + "DELIVERY_BATCH_NOT_NEXT, QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE, "
+            + "QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS")
+    @RequiresPermission(resource = OrderResources.HOLDS, action = Action.UPDATE, scope = DataScope.ALL)
+    public ApiResponse<RedeliveryFeeSuggestionResponse> suggestFee(@PathVariable UUID orderId,
+            @PathVariable UUID caseId, @Valid @RequestBody DeliveryFailureCaseRequests.FeeSuggestion request,
+            @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(toResponse(feeSuggestions.suggest(user, orderId, caseId, request.mode(),
+                request.travelsWithBatchId())));
+    }
+
+    @GetMapping("/{orderId}/delivery-failures/{caseId}/redelivery-fee-suggestions")
+    @Operation(summary = "The redelivery fee suggestions of a case, newest first")
+    @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.ALL)
+    public ApiResponse<List<RedeliveryFeeSuggestionResponse>> feeSuggestions(@PathVariable UUID orderId,
+            @PathVariable UUID caseId, @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(feeSuggestions.ofCase(orderId, caseId).stream()
+                .map(DeliveryFailureController::toResponse).toList());
+    }
+
+    private static RedeliveryFeeSuggestionResponse toResponse(RedeliveryFeeSuggestionService.Suggestion s) {
+        return new RedeliveryFeeSuggestionResponse(s.suggestionId(), s.caseId(), s.mode().name(),
+                s.travelsWithBatchId(), s.travelsWithBatchSeq(), s.amount(), s.currency(), s.source(),
+                s.notPricedBecause(), toResponse(s.withReturnedGoods()), toResponse(s.nextBatchAlone()),
+                s.missing().stream().map(m -> new QuoteShippingEstimateResponses.Missing(m.sku(), m.reason().name()))
+                        .toList(), s.computedAt(), s.computedByName());
+    }
+
+    private static RedeliveryFeeSuggestionResponse.Estimate toResponse(RedeliveryFeeSuggestionService.Estimate e) {
+        return e == null ? null : new RedeliveryFeeSuggestionResponse.Estimate(e.cartons(), e.volumeM3(),
+                e.weightKg(), e.options() == null ? List.of() : e.options().stream()
+                .map(o -> new QuoteShippingEstimateResponses.VehicleOption(o.vehicleTypeId(), o.code(), o.name(),
+                        o.vehicles(), o.lastVehicleFillPercent(), o.unplacedCartons(), o.rentalPrice(), o.currency(),
+                        o.budgetExhausted(), o.timedOut())).toList());
+    }
+
     @PostMapping("/{orderId}/delivery-failures/{caseId}/cancellation")
     @Operation(summary = "Terminate what a failed delivery left undelivered (Sales), from the carrier's report on: "
             + "cause (the actual cause Sales found) is required for an OPEN case (field cause), every other open case "
@@ -207,6 +278,7 @@ class DeliveryFailureController {
             java.util.Map<UUID, com.stockflow.customer.api.CustomerLabel> labels,
             java.util.Map<UUID, com.stockflow.warehouse.api.WarehouseView> sites) {
         DeliveryFailureCase c = view.failure();
+        DeliveryFailureCase.Redelivery r = c.redelivery();
         // WF-05 F-4 (BE-42): a case the system closed carries its English note, which the back office showed as it is;
         // the machine-readable closure says it, and the note is not passed on.
         String closure = DeliveryFailureCaseResponse.closureOf(c.status().name(), c.decisionNote(),
@@ -234,6 +306,14 @@ class DeliveryFailureController {
                 c.decidedCause() != null && c.decidedCause().customerAttributable(),
                 view.awaitingDecision(), view.replyDays(), view.decisionDueAt(), view.overdue(),
                 view.contractHasFailedDeliveryClause(), c.awaitingReceipt(), c.goodsBackAt(),
-                c.terminationBasis() == null ? null : c.terminationBasis().name());
+                c.terminationBasis() == null ? null : c.terminationBasis().name(),
+                r == null ? null : r.mode().name(), r == null ? null : r.travelsWithBatchId(),
+                view.travelsWithBatchSeq(), r == null ? null : r.feeNet(), r == null ? null : r.feeTaxRate(),
+                r == null ? null : r.feeTax(), r == null ? null : r.feeGross(),
+                r == null ? null : r.feeSuggestionId(), r == null ? null : r.feeSuggested(),
+                view.feeSuggestionSource(),
+                view.nextBatch() == null ? null : new DeliveryFailureCaseResponse.NextBatch(view.nextBatch().id(),
+                        view.nextBatch().seq(), view.nextBatch().windowStart(), view.nextBatch().windowEnd()),
+                view.decisionOptions());
     }
 }

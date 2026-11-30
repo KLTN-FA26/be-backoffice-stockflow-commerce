@@ -24,6 +24,12 @@ public interface DeliveryFailureCases {
     Optional<DeliveryFailureCase> findByShipment(UUID shipmentId);
 
     /**
+     * The cases whose goods {@code shipmentId} carried again (redelivery spec PR 2): at most one, the column is unique,
+     * but a list reads as "none" without a special case.
+     */
+    List<DeliveryFailureCase> findByRedeliveryShipment(UUID shipmentId);
+
+    /**
      * WF-05 BE-13: cartons of a later return receipt of the case's shipment, added to the case - whatever its status,
      * the cartons being a record of what came back (append-only). A carton the case lists already (an event seen again)
      * is left as it is.

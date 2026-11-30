@@ -50,7 +50,9 @@ public record DeliveryFailureCaseResponse(
         @Schema(nullable = true) Instant decidedAt,
         @Schema(description = "What Sales wrote when they decided; null for a case the system closed (closure "
                 + "RECORDED_ON_RETURN) - show the closure's label instead", nullable = true) String decisionNote,
-        @Schema(description = "What the failed trip was charged at; null when nothing was", nullable = true)
+        @Schema(description = "The redelivery fee with VAT owed on the fee item, set when the goods are handed over "
+                + "again and the fee is above 0 (on cases decided before PR 2: the old failed-trip fee); null when "
+                + "nothing is charged", nullable = true)
         BigDecimal failedTripFee,
         @Schema(description = "The fee item (installment) owing it", nullable = true) UUID feeInstallmentId,
         @Schema(description = "Nothing charged: the cost is claimed from the carrier, outside the system")
@@ -103,7 +105,33 @@ public record DeliveryFailureCaseResponse(
                 + "from it; null while the goods are on their way back", nullable = true) Instant goodsBackAt,
         @Schema(description = "On what footing Sales terminated: AGREED (the customer agreed) or NOTICE (terminated by "
                 + "notice after the customer's silence); null unless a Sales termination recorded it",
-                allowableValues = {"AGREED", "NOTICE"}, nullable = true) String terminationBasis) {
+                allowableValues = {"AGREED", "NOTICE"}, nullable = true) String terminationBasis,
+        @Schema(description = "How Sales decided to deliver again; null before a redelivery was decided",
+                allowableValues = {"OWN_TRIP", "WITH_NEXT_BATCH"}, nullable = true) String redeliveryMode,
+        @Schema(description = "WITH_NEXT_BATCH: the batch the goods ride with", nullable = true)
+        UUID travelsWithBatchId,
+        @Schema(description = "WITH_NEXT_BATCH: that batch's seq", nullable = true) Integer travelsWithBatchSeq,
+        @Schema(description = "The redelivery fee Sales entered, VND before VAT, whole; 0 = free", nullable = true)
+        BigDecimal redeliveryFeeNet,
+        @Schema(description = "The STANDARD VAT rate of the decision day, fixed on the case (%)", nullable = true)
+        BigDecimal redeliveryFeeTaxRate,
+        @Schema(description = "Its VAT, whole VND", nullable = true) BigDecimal redeliveryFeeTax,
+        @Schema(description = "redeliveryFeeNet + redeliveryFeeTax: what the fee item owes once the goods are handed "
+                + "over again (failedTripFee then)", nullable = true) BigDecimal redeliveryFeeTotal,
+        @Schema(description = "The suggestion Sales looked at when deciding", nullable = true) UUID feeSuggestionId,
+        @Schema(description = "That suggestion's amount, VND before VAT; null when none was asked or it priced "
+                + "nothing", nullable = true) BigDecimal redeliveryFeeSuggested,
+        @Schema(description = "Where that suggestion came from (parse tolerantly: more sources later)",
+                example = "VEHICLE_RENTAL_ESTIMATE", nullable = true) String feeSuggestionSource,
+        @Schema(description = "awaitingDecision: the batch WITH_NEXT_BATCH would ride with now; null when there is "
+                + "none (only OWN_TRIP or TERMINATE then)", nullable = true) NextBatch nextBatch,
+        @Schema(description = "What may be decided now: OWN_TRIP, WITH_NEXT_BATCH, TERMINATE (terminating a "
+                + "REDELIVERY withdraws it while nothing is picked)") List<String> decisionOptions) {
+
+    /** A later delivery batch of the order. */
+    public record NextBatch(UUID id, int seq, @Schema(nullable = true) java.time.LocalDate windowStart,
+                            @Schema(nullable = true) java.time.LocalDate windowEnd) {
+    }
 
     /** The units of an order line that came back, and how many are held for the order again. */
     public record Line(UUID orderLineId, int units, int heldUnits) {

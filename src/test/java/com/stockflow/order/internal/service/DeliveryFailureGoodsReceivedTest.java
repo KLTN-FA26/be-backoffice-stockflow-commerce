@@ -58,6 +58,8 @@ class DeliveryFailureGoodsReceivedTest {
             mock(ShippingWarehouseService.class), payments, mock(OrderEventPublisher.class),
             mock(org.springframework.context.ApplicationEventPublisher.class), mock(SettlementCandidates.class),
             new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
+            mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.domain.TaxRates.class),
+            mock(com.stockflow.order.internal.repository.DeliveryFailureFeeSuggestionJpaRepository.class),
             Clock.fixed(CLOCK, ZoneOffset.UTC));
 
     {
@@ -290,6 +292,8 @@ class DeliveryFailureGoodsReceivedTest {
                 mock(ShippingWarehouseService.class), payments, mock(OrderEventPublisher.class),
                 mock(org.springframework.context.ApplicationEventPublisher.class), held,
                 new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
+                mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.domain.TaxRates.class),
+                mock(com.stockflow.order.internal.repository.DeliveryFailureFeeSuggestionJpaRepository.class),
                 Clock.fixed(CLOCK, ZoneOffset.UTC));
         Order order = partlyReturned();
         order.closeReturnedShipment(S2, day(3), day(3), STAFF);

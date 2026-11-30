@@ -691,6 +691,26 @@ public enum ErrorCode {
      */
     DELIVERY_FAILURE_DECISION_PENDING("Goods of this order are on their way back and wait for their receipt and "
             + "Sales' decision; the next batch is not released meanwhile", 409),
+    /**
+     * WF-05 redelivery spec R2b: delivering again with the next batch needs a batch of the order after the returned
+     * one that is not released yet; an order without a schedule, or whose last batch came back, has only a trip of
+     * its own (D58 (3)).
+     */
+    DELIVERY_FAILURE_NO_NEXT_BATCH("This order has no later delivery batch left to release; the returned goods are "
+            + "delivered again on a trip of their own", 409),
+    /**
+     * WF-05 redelivery spec A9: goods delivered again on a trip of their own are released and not handed over yet; the
+     * next batch waits for that handover, so the two are not loaded together and the fee for a separate trip stays true.
+     */
+    DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT("Goods of this order are being delivered again on a trip of their own; the "
+            + "next batch is released once they are handed over", 409),
+    /**
+     * WF-05 redelivery spec A6 (owner-confirmed 2026-12-01): a redelivery fee above 0 is charged only under the
+     * contract's failed-delivery clause; a contract sent before the clause existed takes a fee of 0 (anything more is
+     * an appendix signed outside the system).
+     */
+    DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT("This order's contract has no failed-delivery clause; its redelivery fee "
+            + "is 0", 409),
     /** G4-Q5: an order with shipments records its delivery outcome per shipment, not for the whole order. */
     ORDER_DELIVERY_VIA_SHIPMENT("This order's delivery is recorded per shipment", 409),
     /** G3-Q4: money due before the goods leave has not all arrived; the handover waits for it. */

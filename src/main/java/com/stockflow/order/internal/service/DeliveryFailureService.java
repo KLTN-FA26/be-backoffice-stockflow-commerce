@@ -16,6 +16,9 @@ import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderRepository;
 import com.stockflow.order.internal.domain.OrderShipment;
+import com.stockflow.order.internal.domain.RedeliveryMode;
+import com.stockflow.order.internal.domain.TaxRates;
+import com.stockflow.order.internal.repository.DeliveryFailureFeeSuggestionJpaRepository;
 import com.stockflow.payment.api.PaymentService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,7 +51,8 @@ import java.util.UUID;
  *                                                                                       ({@link #goodsReceived})
  *                 └─▶ terminate: the cause Sales found recorded, the rest closed with its fee,
  *                      what was collected above goods delivered + fee refundable          ({@link #cancelUndelivered})
- *                 └─▶ deliver again: redelivery spec PR 2
+ *                 └─▶ deliver again (own trip, or with the next batch), the cause and the fee entered; the hold
+ *                      lifted once nothing else waits; released, picked, handed over: the fee item opened ({@link #redeliver})
  *   refund recorded ─▶ REFUNDED / PARTIALLY_REFUNDED                                      ({@link #followRefunds})
  *   no receipt yet (goods lost, or not received) ─▶ cancel without a case                 ({@link #cancelWithoutCase})
  * </pre>
@@ -151,11 +155,30 @@ public class DeliveryFailureService {
      * @param decisionDueAt    when those days end - the start of the day after the last one; null with them
      * @param overdue          {@code awaitingDecision} and the days are over
      * @param contractHasFailedDeliveryClause the order's contract prints the failed-delivery clause (R4)
+     * @param nextBatch        what a redelivery {@link RedeliveryMode#WITH_NEXT_BATCH} would ride with now; null when
+     *                         not {@code awaitingDecision}, or no later batch is left to release
+     * @param travelsWithBatchSeq the seq of the batch a decided redelivery rides with; null otherwise
+     * @param decisionOptions  what Sales may decide now: {@code OWN_TRIP}, {@code WITH_NEXT_BATCH}, {@code TERMINATE}
+     * @param feeSuggestionSource where the suggestion the decision names came from; null without one
      */
     public record CaseView(DeliveryFailureCase failure, String orderNumber, UUID customerId, OrderStatus orderStatus,
                            Map<UUID, Integer> heldUnits, boolean readyForRelease, boolean awaitingDecision,
                            Integer replyDays, Instant decisionDueAt, boolean overdue,
-                           boolean contractHasFailedDeliveryClause) {
+                           boolean contractHasFailedDeliveryClause, NextBatch nextBatch, Integer travelsWithBatchSeq,
+                           List<String> decisionOptions, String feeSuggestionSource) {
+
+        public CaseView {
+            decisionOptions = decisionOptions == null ? List.of() : List.copyOf(decisionOptions);
+        }
+
+        /** Before PR 2: no redelivery to decide. */
+        public CaseView(DeliveryFailureCase failure, String orderNumber, UUID customerId, OrderStatus orderStatus,
+                        Map<UUID, Integer> heldUnits, boolean readyForRelease, boolean awaitingDecision,
+                        Integer replyDays, Instant decisionDueAt, boolean overdue,
+                        boolean contractHasFailedDeliveryClause) {
+            this(failure, orderNumber, customerId, orderStatus, heldUnits, readyForRelease, awaitingDecision,
+                    replyDays, decisionDueAt, overdue, contractHasFailedDeliveryClause, null, null, List.of(), null);
+        }
 
         /** Read before the answer period existed: nothing awaits a decision. */
         public CaseView(DeliveryFailureCase failure, String orderNumber, UUID customerId, OrderStatus orderStatus,
@@ -164,6 +187,23 @@ public class DeliveryFailureService {
                     false);
         }
     }
+
+    /** A delivery batch of the order as the decision dialog shows it: the one a redelivery would ride with. */
+    public record NextBatch(UUID id, int seq, java.time.LocalDate windowStart, java.time.LocalDate windowEnd) {
+    }
+
+    /**
+     * What Sales send to deliver again (redelivery spec R2a / R2b, r2): how, with which batch, the cause they found, the
+     * fee before VAT (required, 0 allowed), the suggestion they looked at (optional), and why.
+     */
+    public record Redeliver(RedeliveryMode mode, UUID travelsWithBatchId, DeliveryFailureReason cause,
+                            java.math.BigDecimal feeNet, UUID feeSuggestionId, String note) {
+    }
+
+    /** The decision options {@link CaseView#decisionOptions} names. */
+    static final String OWN_TRIP = RedeliveryMode.OWN_TRIP.name();
+    static final String WITH_NEXT_BATCH = RedeliveryMode.WITH_NEXT_BATCH.name();
+    static final String TERMINATE = "TERMINATE";
 
     private final OrderRepository orders;
     private final DeliveryFailureCases cases;
@@ -174,13 +214,20 @@ public class DeliveryFailureService {
     private final ApplicationEventPublisher publisher;
     private final com.stockflow.order.internal.domain.SettlementCandidates candidates;
     private final FailedDeliveryReplyDays replyDays;
+    private final DeliveryBatchService batches;
+    private final TaxRates taxRates;
+    private final DeliveryFailureFeeSuggestionJpaRepository suggestions;
     private final Clock clock;
 
     DeliveryFailureService(OrderRepository orders, DeliveryFailureCases cases, OrderServiceImpl orderService,
                            ShippingWarehouseService shippingWarehouses, PaymentService payments,
                            OrderEventPublisher events, ApplicationEventPublisher publisher,
                            com.stockflow.order.internal.domain.SettlementCandidates candidates,
-                           FailedDeliveryReplyDays replyDays, Clock clock) {
+                           FailedDeliveryReplyDays replyDays, DeliveryBatchService batches, TaxRates taxRates,
+                           DeliveryFailureFeeSuggestionJpaRepository suggestions, Clock clock) {
+        this.batches = batches;
+        this.taxRates = taxRates;
+        this.suggestions = suggestions;
         this.replyDays = replyDays;
         this.candidates = candidates;
         this.events = events;
@@ -362,6 +409,104 @@ public class DeliveryFailureService {
     }
 
     // ------------------------------------------------------------------ deciding
+
+    /**
+     * (a) Sales decide to deliver the goods again (redelivery spec R2a / R2b; 17 §4.15 step 64-65, D58 (3)-(4)): the
+     * case is REDELIVERY with the cause Sales found, the mode, and the fee they entered - before VAT, required, 0
+     * allowed - taxed at the STANDARD rate of today, fixed on the case. Nothing is charged now: the fee item is opened
+     * when the goods are handed over again (spec A7, {@code OrderServiceImpl.recordHandover}), so a decision withdrawn
+     * before the trip charges nothing.
+     *
+     * <p><b>A fee above 0</b> needs a cause of the customer's (G10, the domain refuses it otherwise) and a contract
+     * that prints the failed-delivery clause (A6, owner-confirmed): a contract sent before the clause takes 0, and
+     * anything more is an appendix signed outside the system.</p>
+     *
+     * <p><b>With the next batch</b> rides with the earliest batch of the order after the case's not released yet - the
+     * one the dialog showed ({@link CaseView#nextBatch}); another means the schedule moved meanwhile. The warehouse
+     * manager then releases both in one step ({@code OrderReleaseService}).</p>
+     *
+     * <p>The order leaves its DELIVERY_FAILED hold for PARTIALLY_FULFILLED once nothing else of it waits for a decision
+     * ({@link #decisionsWait}, A12), and what of the goods is stock already is held for the case at once - the rest as
+     * it is put away (the cases keep wanting it until released).</p>
+     *
+     * @throws BusinessException {@code DELIVERY_FAILURE_CASE_NOT_FOUND}; {@code DELIVERY_FAILURE_INVALID_TRANSITION}
+     *         (not OPEN, or the order owes nothing of its shipment); {@code DELIVERY_FAILURE_NO_NEXT_BATCH};
+     *         {@code DELIVERY_BATCH_NOT_NEXT}; {@code DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT}; {@code VALIDATION_FAILED}
+     *         on {@code cause}, {@code redeliveryFee}, {@code feeSuggestionId} or the note
+     */
+    @Auditable(action = AuditAction.TRANSITION, resourceType = "delivery-failure-case", resourceId = "#caseId",
+            details = "{to: 'REDELIVERY'}")
+    public CaseView redeliver(UUID orderId, UUID caseId, Redeliver command, UUID by) {
+        java.util.Objects.requireNonNull(command, "command");
+        Order order = lock(orderId);
+        DeliveryFailureCase failure = load(orderId, caseId);
+        if (failure.status() != DeliveryFailureCase.Status.OPEN || !order.owesUnitsOf(failure.shipmentId())) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case of "
+                    + "receipt %s is %s%s: only a case waiting for Sales is delivered again").formatted(
+                    failure.receiptNumber(), failure.status(), failure.status() == DeliveryFailureCase.Status.OPEN
+                            ? " and order " + order.orderNumber() + " owes nothing of its shipment" : ""));
+        }
+        if (command.mode() == null) {
+            throw fieldError("mode", "Say how the goods are delivered again: OWN_TRIP or WITH_NEXT_BATCH");
+        }
+        if (command.cause() == null) {
+            throw fieldError("cause", "Deciding a delivery failure case records the cause Sales found");
+        }
+        java.math.BigDecimal fee = command.feeNet();
+        if (fee == null || fee.signum() < 0 || fee.stripTrailingZeros().scale() > 0) {
+            throw fieldError("redeliveryFee", "The redelivery fee is required: whole dong before VAT, 0 or more");
+        }
+        if (fee.signum() > 0 && command.cause().customerAttributable() && !replyDays.of(orderId).printed()) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT, ("The contract of order %s was "
+                    + "sent before the failed-delivery clause; its redelivery fee is 0 (an appendix signed outside the "
+                    + "system charges more)").formatted(order.orderNumber()));
+        }
+        UUID travelsWith = null;
+        if (command.mode() == RedeliveryMode.WITH_NEXT_BATCH) {
+            com.stockflow.order.internal.domain.DeliveryBatch next = batches
+                    .nextUnreleasedAfter(order, failure.deliveryBatchId())
+                    .orElseThrow(() -> new BusinessException(ErrorCode.DELIVERY_FAILURE_NO_NEXT_BATCH, ("Order %s has "
+                            + "no delivery batch after the one of receipt %s left to release").formatted(
+                            order.orderNumber(), failure.receiptNumber())));
+            if (!next.id().equals(command.travelsWithBatchId())) {
+                throw new BusinessException(ErrorCode.DELIVERY_BATCH_NOT_NEXT, ("Order %s: the goods of receipt %s ride "
+                        + "with delivery batch %d, the next not released").formatted(order.orderNumber(),
+                        failure.receiptNumber(), next.seq()));
+            }
+            travelsWith = next.id();
+        } else if (command.travelsWithBatchId() != null) {
+            throw fieldError("travelsWithBatchId", "Only a redelivery with the next batch names the batch it rides with");
+        }
+        java.math.BigDecimal suggested = null;
+        if (command.feeSuggestionId() != null) {
+            var suggestion = suggestions.findById(command.feeSuggestionId())
+                    .filter(s -> s.getCaseId().equals(caseId) && s.getMode().equals(command.mode().name())
+                            && java.util.Objects.equals(s.getTravelsWithBatchId(), command.travelsWithBatchId()))
+                    .orElseThrow(() -> fieldError("feeSuggestionId", "The fee suggestion named is not one of this case "
+                            + "for the same way of delivering again"));
+            suggested = suggestion.getAmount();
+        }
+        Instant now = now();
+        java.math.BigDecimal rate = CarriageTax.rateOn(taxRates, now);
+        java.math.BigDecimal net = fee.setScale(0, java.math.RoundingMode.UNNECESSARY);
+        java.math.BigDecimal tax = net.signum() > 0 ? CarriageTax.taxOf(net, rate) : java.math.BigDecimal.ZERO;
+        failure.redeliver(new DeliveryFailureCase.Redelivery(command.mode(), travelsWith, net, rate, tax,
+                command.feeSuggestionId(), suggested), command.cause(), command.note(), by, now);
+        cases.save(failure);
+        if (order.heldForDeliveryFailure() && !decisionsWait(order, cases.ofOrder(orderId))) {
+            orderService.resumeAfterDeliveryFailure(orderId, command.note(), by, now);
+        }
+        shippingWarehouses.holdReturnedGoods(orderId);
+        log.info("Order {}: the goods of receipt {} are delivered again ({}{}), cause {}, fee {} before VAT",
+                order.orderNumber(), failure.receiptNumber(), command.mode(),
+                travelsWith == null ? "" : " with batch " + travelsWith, command.cause(), net.toPlainString());
+        return view(cases.find(caseId).orElseThrow());
+    }
+
+    private static BusinessException fieldError(String field, String message) {
+        return new BusinessException(ErrorCode.VALIDATION_FAILED, message,
+                List.of(new com.stockflow.common.api.FieldError(field, message, "Invalid")));
+    }
 
     /**
      * (b) Sales terminate what was not delivered (17 §4.15 step 64 (c), §4.8 step 33, 15 §4.6 step 19a): the hold is
@@ -813,9 +958,32 @@ public class DeliveryFailureService {
         boolean awaiting = awaitingDecision(order, failure);
         FailedDeliveryReplyDays.ReplyDays days = replyDays.of(order.id().value());
         Instant due = awaiting && failure.goodsBackAt() != null ? days.dueAt(failure.goodsBackAt()) : null;
+        // Redelivery spec PR 2: what the decision dialog offers, read only for a case that waits for it.
+        NextBatch next = !awaiting ? null : batches.nextUnreleasedAfter(order, failure.deliveryBatchId())
+                .map(b -> new NextBatch(b.id(), b.seq(), b.windowStart(), b.windowEnd())).orElse(null);
+        List<String> options = new java.util.ArrayList<>();
+        if (awaiting) {
+            options.add(OWN_TRIP);
+            if (next != null) {
+                options.add(WITH_NEXT_BATCH);
+            }
+            options.add(TERMINATE);
+        } else if (failure.status() == DeliveryFailureCase.Status.OPEN
+                || failure.status() == DeliveryFailureCase.Status.REDELIVERY
+                        && !(failure.released() && shippingWarehouses.pickedFor(failure))) {
+            // A stray OPEN record, or a redelivery whose goods are not picked yet: terminating withdraws it.
+            options.add(TERMINATE);
+        }
+        UUID travelsWith = failure.redelivery() == null ? null : failure.redelivery().travelsWithBatchId();
+        Integer travelsWithSeq = travelsWith == null ? null
+                : batches.batch(order, travelsWith).map(com.stockflow.order.internal.domain.DeliveryBatch::seq)
+                        .orElse(null);
+        UUID suggestionId = failure.redelivery() == null ? null : failure.redelivery().feeSuggestionId();
+        String source = suggestionId == null ? null : suggestions.findById(suggestionId)
+                .map(com.stockflow.order.internal.entity.DeliveryFailureFeeSuggestionJpaEntity::getSource).orElse(null);
         return new CaseView(failure, order.orderNumber().value(), order.customerId(), order.status(), held, ready,
                 awaiting, awaiting ? days.days() : null, due, due != null && !due.isAfter(clock.instant()),
-                days.printed());
+                days.printed(), next, travelsWithSeq, options, source);
     }
 
     /**

@@ -90,8 +90,26 @@ class OrderReleaseService implements OrderReleases {
         java.util.Optional<com.stockflow.order.internal.domain.DeliveryFailureCase> redelivery = deliveryFailures
                 .ofOrder(orderId).stream()
                 .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::awaitingRelease).findFirst();
+        if (redelivery.isPresent() && redelivery.get().redeliveryMode()
+                == com.stockflow.order.internal.domain.RedeliveryMode.WITH_NEXT_BATCH) {
+            return releaseWithNextBatch(order, redelivery.get(), warehouseId, warehouseCode, deliveryBatchId,
+                    releasedBy);
+        }
         if (redelivery.isPresent()) {
             return releaseRedelivery(order, redelivery.get(), warehouseId, warehouseCode, deliveryBatchId, releasedBy);
+        }
+        // Redelivery spec A9 (D58 (3)(a)): goods delivered again on a trip of their own go before the next batch, and
+        // alone - released with it, the two could share a vehicle and the fee charged for a separate trip would be
+        // untrue. (One delivered again with the next batch released that batch with it; the one after waits for it to
+        // be handed over by the ordinary rule.)
+        java.util.Optional<com.stockflow.order.internal.domain.DeliveryFailureCase> ownTrip = deliveryFailures
+                .ofOrder(orderId).stream().filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released)
+                .filter(c -> c.redeliveryMode() != com.stockflow.order.internal.domain.RedeliveryMode.WITH_NEXT_BATCH)
+                .findFirst();
+        if (ownTrip.isPresent()) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT, ("Order %s: the goods of "
+                    + "return receipt %s are being delivered again on a trip of their own; the next batch is released "
+                    + "once they are handed over").formatted(order.orderNumber(), ownTrip.get().receiptNumber()));
         }
         // Redelivery spec G1: goods reported back for a reason Sales decide will wait for that decision once received.
         // The DELIVERY_FAILED hold refuses a release after the receipt (Order.release / releaseLaterBatch); this closes
@@ -149,15 +167,7 @@ class OrderReleaseService implements OrderReleases {
     private OrderSummary releaseBatch(Order order, com.stockflow.order.internal.domain.DeliveryBatch batch,
                                       UUID warehouseId, String warehouseCode, UUID releasedBy) {
         shippingWarehouses.requireBatchHeld(order, batch);
-        java.time.Instant now = clock.instant();
-        if (batch.seq() == 1 || order.releasedAt() == null) {
-            order.release(warehouseId, warehouseCode, releasedBy, now, batch.id(), DeliveryBatchService.linesOf(batch));
-        } else {
-            order.releaseLaterBatch(warehouseId, warehouseCode, batch.id(), now);
-        }
-        allocation.allocate(order, warehouseCode, shippingWarehouses.heldFor(order, batch));
-        batchRecords.recordRelease(order.id().value(), new com.stockflow.order.internal.domain.DeliveryBatchRecords
-                .Release(batch.id(), batch.seq(), warehouseId, now, releasedBy));
+        applyBatchRelease(order, batch, warehouseId, warehouseCode, releasedBy);
         repository.save(order);
         events.publishEventsOf(order);
         log.info("Released delivery batch {} of order {} from {}: {}", batch.seq(), order.orderNumber(), warehouseCode,
@@ -179,14 +189,81 @@ class OrderReleaseService implements OrderReleases {
     private OrderSummary releaseRedelivery(Order order, com.stockflow.order.internal.domain.DeliveryFailureCase failure,
                                            UUID warehouseId, String warehouseCode, UUID deliveryBatchId,
                                            UUID releasedBy) {
+        if (deliveryBatchId != null && !deliveryBatchId.equals(failure.deliveryBatchId())) {
+            throw new BusinessException(ErrorCode.DELIVERY_BATCH_NOT_NEXT, ("Order %s releases the goods of return "
+                    + "receipt %s next, to be delivered again").formatted(order.orderNumber(), failure.receiptNumber()));
+        }
+        applyRedeliveryRelease(order, failure, warehouseId, warehouseCode, releasedBy);
+        repository.save(order);
+        events.publishEventsOf(order);
+        log.info("Released the goods of return receipt {} of order {} from {} to be delivered again",
+                failure.receiptNumber(), order.orderNumber(), warehouseCode);
+        return orders.findById(order.id().value()).orElseThrow();
+    }
+
+    /**
+     * Redelivery spec R2b (17 §4.15 step 64, D58 (3)(b)): goods that came back ride with the order's next batch - one
+     * step releases both, or neither. The next batch must be held in full first ({@code ORDER_STOCK_NOT_HELD} names
+     * it): the returned goods wait for their partner rather than leave alone, which would be a trip of their own. Each
+     * stays booked to its own batch - the redelivery's pick and shipment to the case's batch, the next batch's to its
+     * own - and the load must carry both: while the redelivery is released the batch in flight wants the returned
+     * units and the next batch's together ({@code DeliveryBatchService.inFlight}, {@code Order.unitsDueTogether}), so
+     * a handover or a load plan with one of them alone is a partial shipment, which Sales decide on the order.
+     *
+     * <p>Only the next batch's release is an {@code OrderReleased}: payment makes its own BEFORE_DELIVERY due; the
+     * returned goods' batch was released once and its installments reached then ({@code Installment.reach} never
+     * twice).</p>
+     *
+     * @throws BusinessException as {@link #releaseRedelivery} and {@link #releaseBatch}; {@code DELIVERY_BATCH_NOT_NEXT}
+     *         when the batch to release next is no longer the one decided (the schedule moved) or another is named
+     */
+    private OrderSummary releaseWithNextBatch(Order order,
+                                              com.stockflow.order.internal.domain.DeliveryFailureCase failure,
+                                              UUID warehouseId, String warehouseCode, UUID deliveryBatchId,
+                                              UUID releasedBy) {
+        UUID partnerId = failure.redelivery().travelsWithBatchId();
+        if (deliveryBatchId != null && !deliveryBatchId.equals(failure.deliveryBatchId())
+                && !deliveryBatchId.equals(partnerId)) {
+            throw new BusinessException(ErrorCode.DELIVERY_BATCH_NOT_NEXT, ("Order %s releases the goods of return "
+                    + "receipt %s next, with the batch they ride with").formatted(order.orderNumber(),
+                    failure.receiptNumber()));
+        }
+        com.stockflow.order.internal.domain.DeliveryBatch partner = batches.nextToRelease(order)
+                .filter(next -> next.id().equals(partnerId))
+                .orElseThrow(() -> new BusinessException(ErrorCode.DELIVERY_BATCH_NOT_NEXT, ("Order %s: the goods of "
+                        + "return receipt %s ride with a batch that is no longer the next to release; Sales decide "
+                        + "again").formatted(order.orderNumber(), failure.receiptNumber())));
+        shippingWarehouses.requireBatchHeld(order, partner);
+        applyRedeliveryRelease(order, failure, warehouseId, warehouseCode, releasedBy);
+        applyBatchRelease(order, partner, warehouseId, warehouseCode, releasedBy);
+        repository.save(order);
+        events.publishEventsOf(order);
+        log.info("Released the goods of return receipt {} of order {} from {} with delivery batch {}",
+                failure.receiptNumber(), order.orderNumber(), warehouseCode, partner.seq());
+        return orders.findById(order.id().value()).orElseThrow();
+    }
+
+    /** One delivery batch's release on the locked order, not saved: its holds allocated, the release recorded. */
+    private void applyBatchRelease(Order order, com.stockflow.order.internal.domain.DeliveryBatch batch,
+                                   UUID warehouseId, String warehouseCode, UUID releasedBy) {
+        java.time.Instant now = clock.instant();
+        if (batch.seq() == 1 || order.releasedAt() == null) {
+            order.release(warehouseId, warehouseCode, releasedBy, now, batch.id(), DeliveryBatchService.linesOf(batch));
+        } else {
+            order.releaseLaterBatch(warehouseId, warehouseCode, batch.id(), now);
+        }
+        allocation.allocate(order, warehouseCode, shippingWarehouses.heldFor(order, batch));
+        batchRecords.recordRelease(order.id().value(), new com.stockflow.order.internal.domain.DeliveryBatchRecords
+                .Release(batch.id(), batch.seq(), warehouseId, now, releasedBy));
+    }
+
+    /** A redelivery's release on the locked order, not saved: see {@link #releaseRedelivery}. */
+    private void applyRedeliveryRelease(Order order, com.stockflow.order.internal.domain.DeliveryFailureCase failure,
+                                        UUID warehouseId, String warehouseCode, UUID releasedBy) {
         if (!failure.warehouseId().equals(warehouseId)) {
             throw new BusinessException(ErrorCode.CONFLICT, ("The goods of return receipt %s came back to another "
                     + "warehouse; order %s delivers them again from there").formatted(failure.receiptNumber(),
                     order.orderNumber()));
-        }
-        if (deliveryBatchId != null && !deliveryBatchId.equals(failure.deliveryBatchId())) {
-            throw new BusinessException(ErrorCode.DELIVERY_BATCH_NOT_NEXT, ("Order %s releases the goods of return "
-                    + "receipt %s next, to be delivered again").formatted(order.orderNumber(), failure.receiptNumber()));
         }
         if (order.status() != com.stockflow.order.api.OrderStatus.PARTIALLY_FULFILLED) {
             throw new BusinessException(ErrorCode.ORDER_INVALID_TRANSITION, ("Order %s is %s: goods that came back are "
@@ -197,11 +274,6 @@ class OrderReleaseService implements OrderReleases {
         allocation.allocate(order, warehouseCode, shippingWarehouses.heldForRedelivery(order, failure));
         failure.release(releasedBy, clock.instant());
         deliveryFailures.save(failure);
-        repository.save(order);
-        events.publishEventsOf(order);
-        log.info("Released the goods of return receipt {} of order {} from {} to be delivered again",
-                failure.receiptNumber(), order.orderNumber(), warehouseCode);
-        return orders.findById(order.id().value()).orElseThrow();
     }
 
     @Override
