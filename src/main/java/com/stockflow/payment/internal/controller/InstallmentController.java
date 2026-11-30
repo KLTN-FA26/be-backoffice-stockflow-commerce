@@ -64,14 +64,17 @@ class InstallmentController {
     private final SalesReach reach;
     /** HOP-DONG-API-2 §C6 BS3: when the tied batches were delivered, asked once per answer (the order module's). */
     private final BatchDeliveries batchDeliveries;
+    private final com.stockflow.payment.internal.service.RefundService refunds;
 
     InstallmentController(InstallmentService installments, CustomerService customers, CustomerSearch customerSearch,
-                          SalesReach reach, BatchDeliveries batchDeliveries) {
+                          SalesReach reach, BatchDeliveries batchDeliveries,
+                          com.stockflow.payment.internal.service.RefundService refunds) {
         this.installments = installments;
         this.customers = customers;
         this.customerSearch = customerSearch;
         this.reach = reach;
         this.batchDeliveries = batchDeliveries;
+        this.refunds = refunds;
     }
 
     @GetMapping
@@ -147,7 +150,7 @@ class InstallmentController {
                                                           @AuthenticatedUser CurrentUser user) {
         var order = installments.ofOrder(orderId, customerOf(user));
         return ApiResponse.ok(PaymentWebMapper.toResponse(order, installments.today(), null,
-                deliveredOf(order.installments())));
+                deliveredOf(order.installments()), null));
     }
 
     @GetMapping("/me/{installmentId}")
@@ -181,7 +184,7 @@ class InstallmentController {
         var order = installments.ofOrder(orderId, null);
         var labels = customers.labels(order.installments().stream().map(i -> i.customerId()).toList());
         return ApiResponse.ok(PaymentWebMapper.toResponse(order, installments.today(), labels,
-                deliveredOf(order.installments())));
+                deliveredOf(order.installments()), refunds.feeBorneByCompany(orderId)));
     }
 
     @GetMapping("/{installmentId}")

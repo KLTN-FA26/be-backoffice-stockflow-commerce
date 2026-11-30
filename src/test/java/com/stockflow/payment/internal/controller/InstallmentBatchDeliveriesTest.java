@@ -49,7 +49,8 @@ class InstallmentBatchDeliveriesTest {
     private final CustomerService customers = mock(CustomerService.class);
     private final BatchDeliveries deliveries = mock(BatchDeliveries.class);
     private final InstallmentController controller = new InstallmentController(installments, customers,
-            mock(CustomerSearch.class), mock(SalesReach.class), deliveries);
+            mock(CustomerSearch.class), mock(SalesReach.class), deliveries,
+            mock(com.stockflow.payment.internal.service.RefundService.class));
     private final CurrentUser accountant = new CurrentUser(UUID.randomUUID(), "accountant", Set.of(Role.ACCOUNTANT),
             Set.of(), DataScope.ALL, Set.of(), Set.of());
 

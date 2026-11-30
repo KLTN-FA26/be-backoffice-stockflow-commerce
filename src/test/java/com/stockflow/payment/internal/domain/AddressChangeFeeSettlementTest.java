@@ -98,7 +98,7 @@ class AddressChangeFeeSettlementTest {
         List<Installment> ofOrder = plan(0);
         Installment fee = surcharge(ofOrder, 1_100_000);
         OrderSettlement.Fee agreed = new OrderSettlement.Fee(null, dong(500_000), "Printed cups",
-                "500 cups printed before the cancellation");
+                "500 cups printed before the cancellation", com.stockflow.payment.api.FeeBearer.CUSTOMER);
 
         OrderSettlement.Outcome outcome = OrderSettlement.cancel(ofOrder, agreed, STAFF, AT, DAY);
 

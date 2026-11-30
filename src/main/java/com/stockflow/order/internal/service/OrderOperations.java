@@ -128,7 +128,16 @@ public class OrderOperations {
     /** 17 §4.8: {@link CancellationRequestService#approve}. */
     public OrderSummary approveCancellationRequest(UUID orderId, UUID requestId, BigDecimal retainedPercent,
                                                    CancellationFee agreedFee, String note, UUID by) {
-        OrderSummary order = cancellationRequests.approve(orderId, requestId, retainedPercent, agreedFee, note, by);
+        return approveCancellationRequest(orderId, requestId, retainedPercent, agreedFee, null, note, by);
+    }
+
+    /** The same, with who bears a percentage fee (D46, D50); an agreed fee names its own bearer. */
+    public OrderSummary approveCancellationRequest(UUID orderId, UUID requestId, BigDecimal retainedPercent,
+                                                   CancellationFee agreedFee,
+                                                   com.stockflow.order.api.CancellationFeeBearer feeBearer,
+                                                   String note, UUID by) {
+        OrderSummary order = cancellationRequests.approve(orderId, requestId, retainedPercent, agreedFee, feeBearer,
+                note, by);
         onBehalf.record(orderId, by, OnBehalfAction.APPROVE_CANCELLATION_REQUEST);
         return order;
     }
