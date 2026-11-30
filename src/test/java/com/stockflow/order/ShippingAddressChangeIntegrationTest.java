@@ -122,6 +122,26 @@ class ShippingAddressChangeIntegrationTest {
         String appendix = text(as(() -> papers.appendix(orderId)).content());
         assertThat(appendix).containsSubsequence("Địa điểm giao hàng", "1 Le Loi", "9 Hai Ba Trung");
         assertThat(customerOrders.myOrder(customer, orderId).shippingAddressChangedAt()).isNotNull();
+
+        // BE-2 review S2-5: consent on file is a document the orphaned-file sweep must keep. The row as a file
+        // consent would leave it - written by hand: the history is append-only, and an upload is another test's.
+        String consentFile = "documents/consent-" + orderId + ".pdf";
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("UPDATE ordering.order_address_change SET evidence_message_id = NULL, evidence_file_key = ?, "
+                    + "evidence_file_name = 'dong-y.pdf' WHERE order_id = ?", consentFile, orderId);
+        });
+        assertThat(documentsKept(context, java.util.Set.of(consentFile, "documents/nobody-" + orderId + ".pdf")))
+                .as("the sweep keeps the consent file, and only what a row names").containsExactly(consentFile);
+    }
+
+    /** What the references of the documents category keep of {@code keys}, as the orphaned-file sweep asks them. */
+    static java.util.Set<String> documentsKept(ApplicationContext context, java.util.Set<String> keys) {
+        java.util.Set<String> kept = new java.util.HashSet<>();
+        context.getBeansOfType(com.stockflow.common.storage.StoredFileReferences.class).values().stream()
+                .filter(r -> r.categories().contains(com.stockflow.common.storage.FileCategory.DOCUMENT))
+                .forEach(r -> kept.addAll(r.referenced(com.stockflow.common.storage.FileCategory.DOCUMENT, keys)));
+        return kept;
     }
 
     @Test

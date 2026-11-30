@@ -262,6 +262,26 @@ class DeliveryBatchReleaseIntegrationTest {
         });
         assertThat(staff.note()).isEqualTo("Khach xin nhan som qua chat");
 
+        // BE-2 review S2-5: a window moved on consent on file keeps that file from the orphaned-file sweep. The row as
+        // a file consent would leave it, written by hand (the history is append-only; an upload is another test's),
+        // then put back as it was for the rest of the test.
+        String consentFile = "documents/window-consent-" + orderId + ".pdf";
+        UUID changeRow = jdbc.queryForObject("SELECT id FROM ordering.delivery_batch_window_change "
+                + "WHERE delivery_batch_id = ? AND evidence_message_id = ?", UUID.class, second, general);
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("UPDATE ordering.delivery_batch_window_change SET evidence_message_id = NULL, "
+                    + "evidence_file_key = ?, evidence_file_name = 'dong-y.pdf' WHERE id = ?", consentFile, changeRow);
+        });
+        assertThat(ShippingAddressChangeIntegrationTest.documentsKept(context,
+                java.util.Set.of(consentFile, "documents/nobody-" + orderId + ".pdf")))
+                .as("the sweep keeps the consent file, and only what a row names").containsExactly(consentFile);
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("UPDATE ordering.delivery_batch_window_change SET evidence_file_key = NULL, "
+                    + "evidence_file_name = NULL, evidence_message_id = ? WHERE id = ?", general, changeRow);
+        });
+
         DeliveryBatchService.WindowChangeView theirs = as(() -> batches.scheduleOfCustomer(customer, orderId))
                 .batches().get(1).windowChanges().getFirst();
         assertThat(theirs.newStart()).isEqualTo(today.plusDays(21));

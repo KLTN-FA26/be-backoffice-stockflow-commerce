@@ -156,6 +156,14 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
         // earlier one stays the record of what the customer was sent before asking for changes.
         kept.addAll(named.queryForList("SELECT sent_document_key FROM ordering.sales_contract_revision "
                 + "WHERE sent_document_key IN (:keys)", in, String.class));
+        // The customer's consent on file to a change the signed contract did not foresee (BE-2 review S2-5): a moved
+        // delivery window (17 BR-28) and a delivery address changed after signing (HOP-DONG-API-2 AC). Each is kept
+        // under the contract's retention - the record of what the customer agreed to - so the sweep must not call it
+        // orphaned.
+        kept.addAll(named.queryForList("SELECT evidence_file_key FROM ordering.delivery_batch_window_change "
+                + "WHERE evidence_file_key IN (:keys)", in, String.class));
+        kept.addAll(named.queryForList("SELECT evidence_file_key FROM ordering.order_address_change "
+                + "WHERE evidence_file_key IN (:keys)", in, String.class));
         return kept;
     }
 
