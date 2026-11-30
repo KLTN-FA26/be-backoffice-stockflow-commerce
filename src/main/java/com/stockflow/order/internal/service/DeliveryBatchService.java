@@ -545,14 +545,18 @@ public class DeliveryBatchService {
      * The messages the order's customer sent that Sales may cite as consent to move {@code batchId}'s window (17 BR-28):
      * in the customer's own conversations about this order or about none, newest first, at most
      * {@link #CONSENT_MESSAGES_LIMIT}. The same reach as {@link #changeWindow} accepts. A read, as
-     * {@link #beginEvidenceUpload}: the order as the caller's data scope sees it.
+     * {@link #beginEvidenceUpload}: the order as the caller's data scope sees it; and the messages only of conversations
+     * {@code user} may read on the staff chat screen ({@link ConsentMessages#customerMessages}) - a salesperson who may
+     * move the window but does not look after the customer is offered none, and cites an uploaded file instead (BE-2
+     * review S2-2).
      */
     @Transactional(readOnly = true)
-    public List<ConsentMessageView> consentMessages(UUID orderId, UUID batchId) {
+    public List<ConsentMessageView> consentMessages(CurrentUser user, UUID orderId, UUID batchId) {
         Order order = orders.findByIdInScopeForReading(new OrderId(orderId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order " + orderId));
         batchOf(order, batchId);
-        return consentMessages.customerMessages(order.customerId(), order.id().value(), CONSENT_MESSAGES_LIMIT).stream()
+        return consentMessages.customerMessages(order.customerId(), order.id().value(), CONSENT_MESSAGES_LIMIT, user)
+                .stream()
                 .map(m -> new ConsentMessageView(m.messageId(), m.kind(), m.text(), m.subject(), m.sentAt())).toList();
     }
 

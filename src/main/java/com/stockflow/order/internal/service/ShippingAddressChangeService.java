@@ -280,12 +280,12 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
 
     @Override
     @Transactional(readOnly = true)
-    public List<DeliveryBatchService.ConsentMessageView> consentMessages(UUID orderId) {
+    public List<DeliveryBatchService.ConsentMessageView> consentMessages(CurrentUser user, UUID orderId) {
         Order order = readable(orderId);
         if (order.customerId() == null) {
             return List.of();
         }
-        return consentMessages.customerMessages(order.customerId(), order.id().value(), CONSENT_MESSAGES_LIMIT)
+        return consentMessages.customerMessages(order.customerId(), order.id().value(), CONSENT_MESSAGES_LIMIT, user)
                 .stream().map(m -> new DeliveryBatchService.ConsentMessageView(m.messageId(), m.kind(), m.text(),
                         m.subject(), m.sentAt())).toList();
     }

@@ -103,13 +103,15 @@ class DeliveryBatchController {
     @GetMapping("/{orderId}/delivery-batches/{batchId}/window-change/evidence/messages")
     @Operation(summary = "The customer's chat messages Sales may cite as consent to move this batch's window (17 "
             + "BR-28): the customer's own words in their conversations about this order or about none, newest first - "
-            + "text and time, to be sent back as evidenceMessageId")
+            + "text and time, to be sent back as evidenceMessageId. Only messages of conversations the caller may read "
+            + "on the chat screen (chat supervisor, who may act for the customer, the open conversation's agent); "
+            + "anyone else gets an empty list and cites an uploaded file")
     @RequiresPermission(resource = OrderResources.SALES_CONTRACTS, action = Action.UPDATE)
     public ApiResponse<List<DeliveryBatchService.ConsentMessageView>> consentMessages(@PathVariable UUID orderId,
                                                                                       @PathVariable UUID batchId,
                                                                                       @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(batches.consentMessages(orderId, batchId));
+        return ApiResponse.ok(batches.consentMessages(user, orderId, batchId));
     }
 
     @PostMapping("/{orderId}/delivery-batches/{batchId}/window-change")

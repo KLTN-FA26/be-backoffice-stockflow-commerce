@@ -214,7 +214,7 @@ class DeliveryBatchReleaseIntegrationTest {
         ChatRows.message(jdbc, tx, stranger, null, "CUSTOMER", "Khach khac", now.minusSeconds(10));
 
         List<DeliveryBatchService.ConsentMessageView> offered = WithCurrentUser.call(sales, DataScope.ALL,
-                () -> batches.consentMessages(orderId, second));
+                () -> batches.consentMessages(sales, orderId, second));
         assertThat(offered).extracting(DeliveryBatchService.ConsentMessageView::messageId)
                 .as("the customer's own words about this order or none, newest first; no agent, no other order, "
                         + "no stranger, nothing taken back")
@@ -224,11 +224,29 @@ class DeliveryBatchReleaseIntegrationTest {
         assertThat(offered.getFirst().sentAt()).isNotNull();
         assertThat(offered.getFirst().subject()).isEqualTo("Lich giao");
         assertThat(((BusinessException) catchThrowable(() -> WithCurrentUser.call(sales, DataScope.ALL,
-                () -> batches.consentMessages(orderId, UUID.randomUUID())))).errorCode())
+                () -> batches.consentMessages(sales, orderId, UUID.randomUUID())))).errorCode())
                 .isEqualTo(ErrorCode.DELIVERY_BATCH_NOT_FOUND);
         assertThat(((BusinessException) catchThrowable(() -> WithCurrentUser.call(sales, DataScope.ALL,
-                () -> batches.consentMessages(UUID.randomUUID(), second)))).errorCode())
+                () -> batches.consentMessages(sales, UUID.randomUUID(), second)))).errorCode())
                 .isEqualTo(ErrorCode.NOT_FOUND);
+
+        // BE-2 review S2-2: another salesperson - not the owner, no cover, the customer owned by an active one - may
+        // move the window but may not read this customer's chat: offered nothing. Assigned the open conversation of
+        // the general message, they are offered that one only (the chat's own read rule, A1).
+        com.stockflow.support.StaffFixtures staffRows = new com.stockflow.support.StaffFixtures(jdbc, tx,
+                entityManager);
+        UUID otherId = staffRows.staff("SALES_STAFF");
+        CurrentUser other = new CurrentUser(otherId, "other-" + otherId, java.util.Set.of(
+                com.stockflow.common.security.Role.SALES_STAFF), java.util.Set.of(), DataScope.ALL, java.util.Set.of(),
+                java.util.Set.of());
+        assertThat(WithCurrentUser.call(other, DataScope.ALL, () -> batches.consentMessages(other, orderId, second)))
+                .as("not the customer's Sales: none of their words").isEmpty();
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE chat.conversation SET status = 'ASSIGNED', "
+                + "assigned_agent_id = ?, assigned_at = NOW() WHERE id = (SELECT conversation_id FROM chat.message "
+                + "WHERE id = ?)", otherId, general));
+        assertThat(WithCurrentUser.call(other, DataScope.ALL, () -> batches.consentMessages(other, orderId, second)))
+                .extracting(DeliveryBatchService.ConsentMessageView::messageId)
+                .as("the open conversation assigned to them, and nothing else").containsExactly(general);
 
         WithCurrentUser.call(sales, DataScope.ALL, () -> batches.changeWindow(sales, orderId, second,
                 new DeliveryBatchService.WindowChange(today.plusDays(21), today.plusDays(23),

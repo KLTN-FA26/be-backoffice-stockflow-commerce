@@ -86,7 +86,8 @@ class ShippingAddressChangeIntegrationTest {
 
         UUID agents = ChatRows.message(jdbc, tx, customer, orderId, "AGENT");
         UUID consent = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
-        List<DeliveryBatchService.ConsentMessageView> offered = as(() -> changes.consentMessages(orderId));
+        List<DeliveryBatchService.ConsentMessageView> offered = as(sales, () -> changes.consentMessages(sales,
+                orderId));
         assertThat(offered).extracting(DeliveryBatchService.ConsentMessageView::messageId).contains(consent)
                 .doesNotContain(agents);
 
@@ -121,6 +122,28 @@ class ShippingAddressChangeIntegrationTest {
         String appendix = text(as(() -> papers.appendix(orderId)).content());
         assertThat(appendix).containsSubsequence("Địa điểm giao hàng", "1 Le Loi", "9 Hai Ba Trung");
         assertThat(customerOrders.myOrder(customer, orderId).shippingAddressChangedAt()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("AC2 reads the customer's chat, so it answers by the chat's read rule (BE-2 review S2-2): another "
+            + "salesperson - not the owner, no cover, the customer owned by an active one - who may change the address "
+            + "is offered none of the customer's words; the owner is offered them")
+    void anotherSalespersonIsOfferedNoMessages() {
+        ConfirmedOrders orders = new ConfirmedOrders(context);
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        CustomerSkuRows.Issued sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 2);
+        UUID orderId = orders.signed(customer, ConfirmedOrders.Line.cartons(sku, 2, 6_000)).orderId();
+        CurrentUser owner = orders.sales();
+        UUID consent = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
+        UUID general = ChatRows.message(jdbc, tx, customer, null, "CUSTOMER");
+        UUID otherId = new com.stockflow.support.StaffFixtures(jdbc, tx, entityManager).staff("SALES_STAFF");
+        CurrentUser other = new CurrentUser(otherId, "other-" + otherId,
+                java.util.Set.of(com.stockflow.common.security.Role.SALES_STAFF), java.util.Set.of(), DataScope.ALL,
+                java.util.Set.of(), java.util.Set.of());
+
+        assertThat(as(other, () -> changes.consentMessages(other, orderId))).as("not the customer's Sales").isEmpty();
+        assertThat(as(owner, () -> changes.consentMessages(owner, orderId)))
+                .extracting(DeliveryBatchService.ConsentMessageView::messageId).contains(consent, general);
     }
 
     @Test
