@@ -447,9 +447,11 @@ receipt the shipment's failure reason chooses one of two paths (redelivery spec 
 `tg_order_shipment_reason_locked`).
 
 ```
-carrier reports it back (needs fulfillment-delivery-outcomes:APPROVE) → shipment RETURNED; order RETURNED (nothing
-    delivered) or PARTIALLY_FULFILLED (others delivered). Nothing closed, nothing settled. For any reason but LOST /
-    DAMAGED no later batch is released until the receipt (G1, DELIVERY_FAILURE_DECISION_PENDING).
+carrier reports it back (needs fulfillment-delivery-outcomes:APPROVE) → shipment RETURNED. Nothing closed, nothing
+    settled. LOST / DAMAGED: order RETURNED (nothing delivered) or PARTIALLY_FULFILLED. Any other reason, or none
+    (17 §4.15 step 62): the order stays DELIVERY_FAILED, a delivery_failure_case opens OPEN with no receipt
+    (OrderServiceImpl.recordShipmentReturned → DeliveryFailureCase.openAtReport; Sales are told), and no later batch
+    is released (G1, DELIVERY_FAILURE_DECISION_PENDING). Sales may already terminate (below).
 return receipt confirmed → ReturnedGoodsReceived → ReturnRequestService.goodsReceived (no return request named)
     → DeliveryFailureService.goodsReceived:
       LOST / DAMAGED (the carrier's): Order.closeReturnedShipment closes the shipment's units
@@ -457,13 +459,20 @@ return receipt confirmed → ReturnedGoodsReceived → ReturnRequestService.good
       same transaction (own batch first, then older debt, the rest refundable; kind SHIPMENT_RETURNED),
       ShipmentReturnSettled after commit; a delivery_failure_case records the cartons (units counted, not labels)
       and is CANCELLED at once (closure RECORDED_ON_RETURN).
-      any other reason, or none (R1): Order.awaitDecisionOnReturn - units_closed_at set, closed_goods_value NULL: the
-      units are OWED AGAIN on the order, nothing closed, nothing settled; the order ON_HOLD (DELIVERY_FAILED) from
-      PARTIALLY_FULFILLED (a hold for another reason is superseded, its row resolved "Superseded"); the case stays
-      OPEN for Sales (R3 reminders, the contract's failed_delivery_reply_days or the configured default).
+      any other reason, or none (R1): the receipt is attached to the report's case (receipt_id, goods_back_at - the
+      day the customer's answer period counts from, step 66); Order.awaitDecisionOnReturn - units_closed_at and
+      path_fixed_at set, closed_goods_value NULL: the units are OWED AGAIN on the order, nothing closed, nothing
+      settled; the order ON_HOLD (DELIVERY_FAILED) from PARTIALLY_FULFILLED; the case stays OPEN for Sales (R3
+      reminders, the contract's failed_delivery_reply_days or the configured default).
+      the rest already closed (a termination before the receipt, or any closure of the rest): nothing waits - the
+      receipt only books the goods in; no hold, no second case, no second fee (Order.canAwaitDecision).
       Once per shipment: a later receipt of it adds cartons, closes nothing.
-Sales terminate (POST /orders/{id}/delivery-failures/{caseId}/cancellation, cause required - decided_cause): the hold
-    lifted, the whole undelivered rest closed with the agreed fee (REMAINDER_CLOSED). Delivering again is PR 2.
+Sales terminate (POST /orders/{id}/delivery-failures/{caseId}/cancellation): cause required (decided_cause; another
+    OPEN case of the order needs its own in otherCauses), basis required (termination_basis AGREED / NOTICE - recorded
+    only, it changes no fee limit). Goods still on their way are taken in (Order.releaseReturnsOnTheirWay), the hold
+    lifted, the whole undelivered rest closed with the agreed fee (REMAINDER_CLOSED) - labelled cartons of later
+    batches too: fulfillment cancels them as a cancelled order's (OrderRemainderClosedListener, reason
+    DELIVERY_FAILED). Delivering again is PR 2.
 lost parcel (DELIVERY_FAILED, reason LOST) → Sales: POST /orders/{id}/shipments/{shipmentId}/lost-closure with the
     carrier's confirmation (sales-lost-shipment-closures:APPROVE) → closed and settled the same way, at that moment.
 refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.followRefunds; nightly too) → CLOSED.
@@ -475,11 +484,28 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   `check_order_closed_without_refund` refuses to close an order that still owes a unit (G4), and every "nothing more
   is coming" rule (`deliveriesOver`, `endedByCarrier`, `deliveredInFullAt`) stays false because the units are
   outstanding again. A report or a query that sums closed goods must filter `closed_goods_value IS NOT NULL`.
+- `path_fixed_at` / `owed_again_ended_at` tell the rows this path writes from the old ones: a row backfilled by
+  V20261217000400 has neither and keeps every rule it had (D58 (9): its batch delivery facts, AFTER_DELIVERY dates,
+  reason edits, and its termination's money - A1 is not applied to it). `OrderShipment.awaitsDecision` = owed again
+  on this path and not yet ended by a termination or a redelivery; `DeliveryBatchService`, `Order.owesUnitsOf` and the
+  SQL work queue (`DeliveryFailureCasesAdapter.AWAITING_DECISION`) read that, not `owedAgain` alone.
+- Holds under a failed delivery (17 §4.9, BR-17; review lifecycle M2): while the order is held for DELIVERY_FAILED
+  every other hold is **suspended**, never resolved - its `order_hold` row stays open with `suspended_at` set
+  (`uk_order_active_hold` counts only the hold the order stands on), also for one that arises meanwhile
+  (`OrderServiceImpl.putOnHold`, `installmentsShort`, a short pick). A redelivery (PR 2,
+  `resumeAfterDeliveryFailure`) holds the order again for the newest of them, and resolving that one restores the next
+  (`restoreSuspended`); a termination resolves them all with it, by the Sales user who decided (`resolveHoldRow`). The warehouse receiver never resolves a hold.
 - The cause Sales found (`delivery_failure_case.decided_cause`, written once, never on an OPEN case) is not the
   shipment's `failure_reason`, which only chose the path. Open decision A1 lives in one method,
-  `DeliveryFailureService.waivesShippingFeeOnTermination`: a customer's cause keeps the shipping fee owed on a
-  termination; any other keeps the Q-19 share of the returned shipment waived (`SettleRemainderClosureCommand
-  .broughtBackGoods`).
+  `DeliveryFailureService.waivesShippingFeeOnTermination`, per case: a customer's cause keeps the shipping fee owed on
+  a termination - also through the Q-19 "whole return" edge, which `OrderServiceImpl.ReturnsClosed` turns off when a
+  return's share is kept; any other cause waives the Q-19 share of the returned shipment
+  (`SettleRemainderClosureCommand.broughtBackGoods`, kept on `order_settlement.returned_goods_amount` for later
+  shares). A contract without the clause follows the same switch. The liquidation paper reads what was waived
+  (`ShippingFeeWaivers`), never "nothing delivered".
+- Goods held for an OPEN case are only what came back into stock (`DeliveryFailureCase.unitsWanted`: restocked
+  cartons, nothing on its way, nothing NOT_STOCKED), in whole cartons rounded down (`wholeCartonsToHold` never throws:
+  one bad case must not stop every top-up).
 
 - Shipping fee (Q-19, owner 23/11): each closure waives the share of the order's shipping fee (with VAT) that the
   shipment's goods are of the order's goods as signed - every shipment brought back waives the whole fee; the plate
