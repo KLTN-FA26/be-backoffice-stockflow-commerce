@@ -125,32 +125,40 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
         });
         if (Boolean.TRUE.equals(nothingToDo) || change.evidenceUploadId() == null) {
             return Boolean.TRUE.equals(nothingToDo) ? orders.findById(orderId).orElseThrow()
-                    : tx.execute(status -> record(orderId, change, by, null, inTransaction));
+                    : tx.execute(status -> record(orderId, change, by, null, inTransaction).summary());
         }
         try (PreparedFiles prepared = IncomingFiles.uploaded(by, List.of(change.evidenceUploadId()))
                 .prepare(FileCategory.DOCUMENT, files, staged)) {
             StoredFile stored = prepared.single().file();
             return tx.execute(status -> {
-                OrderSummary summary = record(orderId, change, by, stored, inTransaction);
-                prepared.adopt();
-                files.retainAfterCommit(stored.key(), RecordRetention.SALES_CONTRACT);
-                return summary;
+                Recorded recorded = record(orderId, change, by, stored, inTransaction);
+                // Only a change row that names the file keeps it (BE-2 review m2): when the write found the address
+                // already moved, no row points at it, and close() deletes what no transaction adopted.
+                if (recorded.written()) {
+                    prepared.adopt();
+                    files.retainAfterCommit(stored.key(), RecordRetention.SALES_CONTRACT);
+                }
+                return recorded.summary();
             });
         }
+    }
+
+    /** What the write did: the order as it now is, and whether a change row was written. */
+    private record Recorded(OrderSummary summary, boolean written) {
     }
 
     /**
      * The write: the order locked again and every rule checked again - a label, a cancellation or another change may
      * have come in while the file was kept - then the address, the fee item and the change row, in that order.
      */
-    private OrderSummary record(UUID orderId, AddressChange change, UUID by, StoredFile evidence,
-                                Runnable inTransaction) {
+    private Recorded record(UUID orderId, AddressChange change, UUID by, StoredFile evidence,
+                            Runnable inTransaction) {
         Order order = locked(orderId);
         Checked checked = check(order, change, by);
         if (checked == null) {
             // Changed to the same address meanwhile: nothing to record, and the file is not claimed.
             inTransaction.run();
-            return orders.findById(orderId).orElseThrow();
+            return new Recorded(orders.findById(orderId).orElseThrow(), false);
         }
         OrderAddressSnapshot previous = order.shippingAddress();
         order.changeShippingAddress(checked.to());
@@ -175,7 +183,7 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
         inTransaction.run();
         log.info("Order {}: delivery address changed by {}{}", order.orderNumber(), by, checked.signed()
                 ? " after signing, surcharge " + surcharge.toPlainString() + " before VAT" : "");
-        return orders.findById(orderId).orElseThrow();
+        return new Recorded(orders.findById(orderId).orElseThrow(), true);
     }
 
     /** STANDARD on the change's day: the class and the rate the order's shipping fee line would take that day. */

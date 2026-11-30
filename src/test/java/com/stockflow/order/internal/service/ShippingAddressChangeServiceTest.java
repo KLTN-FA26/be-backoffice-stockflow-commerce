@@ -265,6 +265,54 @@ class ShippingAddressChangeServiceTest {
         assertThat(recorded).as("the request is settled in the transaction that found nothing to do").hasValue(1);
     }
 
+    /** A consent file uploaded and accepted: what {@code StagedUploads.accept} hands the change. */
+    private com.stockflow.common.storage.PreparedFiles anUploadedFile(UUID uploadId) {
+        com.stockflow.common.storage.PreparedFiles prepared = mock(com.stockflow.common.storage.PreparedFiles.class);
+        com.stockflow.common.storage.StoredFile stored = mock(com.stockflow.common.storage.StoredFile.class);
+        when(stored.key()).thenReturn("documents/consent-" + uploadId + ".pdf");
+        when(stored.originalName()).thenReturn("dong-y.pdf");
+        when(prepared.single()).thenReturn(new com.stockflow.common.storage.PreparedFiles.PreparedFile(stored, "sha"));
+        when(staged.accept(any(), any(), any())).thenReturn(prepared);
+        return prepared;
+    }
+
+    @Test
+    @DisplayName("a consent file is adopted and kept with the contract when the change row naming it is written")
+    void aWrittenChangeKeepsItsFile() {
+        UUID upload = UUID.randomUUID();
+        com.stockflow.common.storage.PreparedFiles prepared = anUploadedFile(upload);
+
+        OrderAddressChangeJpaEntity row = change(new ShippingAddressChanges.AddressChange(NEW_ADDRESS, "Khách ký giấy",
+                upload, null, BigDecimal.ZERO));
+
+        assertThat(row.getEvidenceFileKey()).isEqualTo("documents/consent-" + upload + ".pdf");
+        verify(prepared).adopt();
+        verify(files).retainAfterCommit("documents/consent-" + upload + ".pdf",
+                com.stockflow.common.storage.RecordRetention.SALES_CONTRACT);
+    }
+
+    @Test
+    @DisplayName("BE-2 review m2: the address moved to the same place by someone else while the file was kept - the "
+            + "write records nothing, so the file is neither adopted nor kept: close() deletes it")
+    void aChangeThatTurnsOutTheSameKeepsNoFile() {
+        UUID upload = UUID.randomUUID();
+        com.stockflow.common.storage.PreparedFiles prepared = anUploadedFile(upload);
+        Order first = order;
+        Order movedMeanwhile = order(true);
+        when(movedMeanwhile.shippingAddress()).thenReturn(new OrderAddressSnapshot("Kho B", "0907654321",
+                "9 Hai Bà Trưng", null, "26737", "Phường Đa Kao", "79", "TP. Hồ Chí Minh", "VN", null));
+        when(orders.findByIdForUpdate(new OrderId(ORDER))).thenReturn(Optional.of(first), Optional.of(movedMeanwhile));
+
+        service.change(sales, ORDER, new ShippingAddressChanges.AddressChange(NEW_ADDRESS, "Khách ký giấy", upload,
+                null, BigDecimal.ZERO), recorded::incrementAndGet);
+
+        verify(changes, never()).save(any());
+        verify(prepared, never()).adopt();
+        verify(files, never()).retainAfterCommit(any(), any());
+        verify(prepared).close();
+        verifyNoInteractions(fees);
+    }
+
     @Test
     @DisplayName("the shape of a request is checked as the contract stands: AC3's rules, directly")
     void wellFormed() {
