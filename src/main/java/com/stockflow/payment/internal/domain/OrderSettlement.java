@@ -156,6 +156,13 @@ public final class OrderSettlement {
     private final UUID shipmentId;
     private final BigDecimal shippingFeeWaived;
     private final BigDecimal carriedToFee;
+    /**
+     * Review money m1 (redelivery spec A1): the goods of shipments brought back that a {@link Kind#REMAINDER_CLOSED}
+     * closed with their Q-19 share waived - a termination of a return that waited for Sales. Counted beside the earlier
+     * shipment returns' goods ({@link #shippingFeeShare}), so a later shipment return never waives that share again or
+     * less than its own. Zero for every other settlement.
+     */
+    private BigDecimal returnedGoods = BigDecimal.ZERO;
 
     /** Restores one that is not a shipment's: no shipment named, no shipping fee waived. */
     public OrderSettlement(UUID id, UUID orderId, UUID contractId, UUID customerId, String orderNumber,
@@ -578,6 +585,8 @@ public final class OrderSettlement {
                 broughtBackBefore = true;
                 goodsBefore = goodsBefore.add(earlier.closed().subtract(earlier.shippingFeeWaived()));
             }
+            // Money m1: goods a termination closed with their share waived count as brought back before.
+            goodsBefore = goodsBefore.add(earlier.returnedGoods());
         }
         BigDecimal whole = fee.setScale(0, RoundingMode.HALF_UP);
         BigDecimal left = whole.subtract(waivedBefore).max(BigDecimal.ZERO);
@@ -799,4 +808,20 @@ public final class OrderSettlement {
      * {@link #feeOwed}; zero for the other kinds.
      */
     public BigDecimal carriedToFee() { return carriedToFee; }
+
+    /** The goods brought back a closure of the rest waived the shipping fee share of (money m1); zero otherwise. */
+    public BigDecimal returnedGoods() { return returnedGoods; }
+
+    /**
+     * Records {@link #returnedGoods} on a closure of the rest that waived their share - when it is made, and when it is
+     * read back.
+     */
+    public OrderSettlement withReturnedGoods(BigDecimal goods) {
+        BigDecimal value = goods == null ? BigDecimal.ZERO : goods;
+        if (value.signum() < 0 || kind != Kind.REMAINDER_CLOSED && value.signum() != 0) {
+            throw new IllegalArgumentException("Only a closure of the rest records goods brought back, zero or more");
+        }
+        this.returnedGoods = value;
+        return this;
+    }
 }

@@ -100,6 +100,10 @@ public class OrderSettlementService {
         OrderSettlement.Outcome outcome = OrderSettlement.closeRemainder(ofOrder, command.closureId(),
                 command.closedAmount(), fee, command.closedBy(), command.closedAt(), day(command.closedAt()),
                 command.handedOverBatches(), waived, command.deliveringBatches());
+        if (command.broughtBackGoods() != null && waived.signum() > 0) {
+            // Money m1: the goods whose share this closure waived count as brought back for every later share.
+            outcome.settlement().withReturnedGoods(command.broughtBackGoods());
+        }
         OrderSettlement settlement = save(outcome);
         log.info("Order {}: rest closed, {} {} worth, shipping fee waived {}; {} taken off {} installment(s), {} of it "
                         + "carried onto the fee item from the batches closed; fee {} ({} of it owed), {} to refund",

@@ -35,12 +35,14 @@ import java.util.UUID;
  *                          and its gate never come. Null when not known: nothing is carried, as before
  * @param feeBearer         who bears {@code feeAmount} (D50): required with a fee, null without one
  *                          ({@link FeeBearer#COMPANY}: the customer is charged nothing, the fee is the company's cost)
- * @param broughtBackGoods  what the goods of shipments brought back and closed here are worth with their VAT, when
- *                          their failed trip waives its share of the shipping fee as a carrier's return does
- *                          (WF-05 Q-19; the order module decides when - a termination whose cause Sales found was not
- *                          the customer's, open question A1 of the redelivery spec); null for none. Their units were
- *                          owed again when they came back (redelivery spec R1), so no shipment return settled them and
- *                          this closure is where their share is waived
+ * @param broughtBackGoods  for a termination of returns that waited for Sales (redelivery spec R1): what the goods of
+ *                          the shipments whose failed trip waives its share of the shipping fee are worth with their
+ *                          VAT - the order module decides which (open question A1) - zero when it waives none, and
+ *                          then exactly none is waived (review money M2: the order module also turns off the Q-19
+ *                          "whole return" edge for a termination that keeps a return's share owed). Their units were
+ *                          owed again, so no shipment return settled them and this closure is where their share is
+ *                          waived; payment keeps them on the settlement for every later share (money m1). Null for any
+ *                          other closure: the rules it had before
  */
 public record SettleRemainderClosureCommand(UUID orderId, UUID closureId, BigDecimal closedAmount,
                                             BigDecimal feeAmount, String feeReason, String feeDetail, UUID closedBy,
