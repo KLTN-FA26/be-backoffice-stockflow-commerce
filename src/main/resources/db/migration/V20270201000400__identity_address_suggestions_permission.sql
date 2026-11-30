@@ -1,6 +1,6 @@
 -- =============================================================================
 -- address-suggestions:READ - Goong address suggestions through our server (kltn-docs 18 BR-13, decided 2026-12-01):
--- GET /api/v1/geo/address-suggestions?q= and GET /api/v1/geo/address-suggestions/{placeId}. The Goong key stays on
+-- GET /api/v1/geo/address-suggestions?q= and GET /api/v1/geo/address-suggestions/place?placeId=. The Goong key stays on
 -- the server; the endpoints answer suggestions only, about the text the caller typed, and no data of anyone.
 --
 -- Granted to exactly the roles that can already enter an address somewhere a suggestion is offered, whatever their
