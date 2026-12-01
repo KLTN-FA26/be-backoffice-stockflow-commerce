@@ -473,6 +473,12 @@ class PermissionMatrixTest {
                     Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             Map.entry("reporting-stock-summary:EXPORT", Set.of(Role.WAREHOUSE_MANAGER, Role.ACCOUNTANT,
                     Role.SYSTEM_ADMIN)),
+            // The warehouse floor dashboard (V20270201000600): the floor's first screen, its sections each behind their
+            // own screen's permissions.
+            Map.entry("reporting-warehouse-floor:VIEW_PAGE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("reporting-warehouse-floor:READ", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
+                    Role.SYSTEM_ADMIN)),
             // 4B-7, kltn-docs 17 §4.2 step 2: Sales chooses the shipping warehouse; those who follow the order read it.
             Map.entry("sales-order-shipping-warehouses:UPDATE", Set.of(Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
             // WF04 G2 (V20261204006100; kltn-docs 17 §2, §3 "Khách / Sale ... đổi địa chỉ"): Sales change the address.
