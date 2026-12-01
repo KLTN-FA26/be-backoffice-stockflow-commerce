@@ -522,15 +522,21 @@ class RedeliveryIntegrationTest {
         assertThat(owed.findValuesAsText("caseId")).contains(caseId.toString());
         assertThat(owed.get(0).path("redeliveryFeeRefundOwed").decimalValue()).isEqualByComparingTo("100000");
 
-        // Round 4 R4-4: the carrier was right after all - charged again on the same item, the 100,000 paid on it
-        // counting again: nothing is owed back any more, and no second item is opened.
+        // Round 5 R5-2/R5-3 (owner, no netting): the carrier was right after all - charged again on a NEW item, due
+        // today; the cancelled one stays cancelled with its 100,000, still owed back until Accounting record it.
         oc(body(post(BASE + "/shipments/" + trip[0] + "/delivery-outcome-correction"),
                 "{\"outcome\":\"DELIVERED\",\"reason\":\"found\"}")).andExpect(status().isOk());
-        assertThat(feeItems(orderId)).singleElement().satisfies(fee -> {
-            assertThat(fee.get("id")).isEqualTo(item);
-            assertThat(fee.get("status")).isEqualTo("PARTIALLY_PAID");
-        });
-        assertThat((BigDecimal) caseRow(caseId).get("redelivery_fee_refund_owed")).isEqualByComparingTo("0");
+        List<Map<String, Object>> fees = feeItems(orderId);
+        assertThat(fees).hasSize(2);
+        assertThat(fees.get(0)).containsEntry("id", item).containsEntry("status", "CANCELLED");
+        assertThat((BigDecimal) fees.get(0).get("paid_amount")).isEqualByComparingTo("100000");
+        assertThat(fees.get(1)).containsEntry("status", "DUE")
+                .containsEntry("due_date", java.sql.Date.valueOf(LocalDate.now(ConfirmedOrders.VIETNAM)));
+        assertThat((BigDecimal) caseRow(caseId).get("redelivery_fee_refund_owed")).isEqualByComparingTo("100000");
+        assertThat(data(as(accountant, "ACCOUNTANT", get(ORDERS + "/delivery-failures/refunds-owed"))
+                .andExpect(status().isOk())).findValuesAsText("caseId")).contains(caseId.toString());
+        // Round 5 m5-2: the figure falls only with a refund recorded in the same transaction.
+        refusedBySql("UPDATE ordering.delivery_failure_case SET redelivery_fee_refund_owed = 0 WHERE id = ?", caseId);
     }
 
     @Test
@@ -571,6 +577,35 @@ class RedeliveryIntegrationTest {
                 Long.class, caseId)).isEqualTo(1);
         assertThat(data(as(accountant, "ACCOUNTANT", get(ORDERS + "/delivery-failures/refunds-owed"))
                 .andExpect(status().isOk())).findValuesAsText("caseId")).doesNotContain(caseId.toString());
+
+        // Round 5 m5-3: recorded by mistake - Accounting void it, saying why; the case owes the money again.
+        JsonNode recorded = data(as(accountant, "ACCOUNTANT", get(refunds)).andExpect(status().isOk()));
+        assertThat(recorded).hasSize(1);
+        String refundId = recorded.get(0).path("id").asText();
+        as(accountant, "ACCOUNTANT", body(post(refunds + "/" + refundId + "/void"), "{\"reason\":\" \"}"))
+                .andExpect(status().isBadRequest());
+        sales(body(post(refunds + "/" + refundId + "/void"), "{\"reason\":\"wrong case\"}"))
+                .andExpect(status().isForbidden());
+        JsonNode voided = data(as(accountant, "ACCOUNTANT", body(post(refunds + "/" + refundId + "/void"),
+                "{\"reason\":\"the transfer bounced\"}")).andExpect(status().isOk()));
+        assertThat(voided.path("redeliveryFeeRefundOwed").decimalValue()).isEqualByComparingTo(gross);
+        as(accountant, "ACCOUNTANT", body(post(refunds + "/" + refundId + "/void"), "{\"reason\":\"again\"}"))
+                .andExpect(status().isConflict());
+        assertThat(data(as(accountant, "ACCOUNTANT", get(refunds)).andExpect(status().isOk())).get(0)
+                .path("voidReason").asText()).isEqualTo("the transfer bounced");
+        assertThat(data(as(accountant, "ACCOUNTANT", get(ORDERS + "/delivery-failures/refunds-owed"))
+                .andExpect(status().isOk())).findValuesAsText("caseId")).contains(caseId.toString());
+        // Round 5 m5-4: never dated before the trip whose fee it gives back.
+        as(accountant, "ACCOUNTANT", body(post(refunds), "{\"amount\":" + gross.toPlainString()
+                + ",\"refundedOn\":\"" + LocalDate.now(ConfirmedOrders.VIETNAM).minusDays(30)
+                + "\",\"reference\":\"FT-2\"}")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("refundedOn"));
+        as(accountant, "ACCOUNTANT", body(post(refunds), "{\"amount\":" + gross.toPlainString()
+                + ",\"refundedOn\":\"" + LocalDate.now(ConfirmedOrders.VIETNAM) + "\",\"reference\":\"FT-2\"}"))
+                .andExpect(status().isOk());
+        // Round 5 m5-2: the figure rises back only with a void recorded in the same transaction.
+        refusedBySql("UPDATE ordering.delivery_failure_case SET redelivery_fee_refund_owed = ? WHERE id = ?", gross,
+                caseId);
     }
 
     // ---- withdrawn, or not -----------------------------------------------------------------------------------------
@@ -845,8 +880,11 @@ class RedeliveryIntegrationTest {
         oc(body(post(BASE + "/shipments/" + trip[0] + "/delivery-outcome-correction"),
                 "{\"outcome\":\"DELIVERED\",\"reason\":\"the customer found the goods\"}")).andExpect(status().isOk());
         assertThat(caseRow(caseId)).containsEntry("redelivery_fee_state", "CHARGED");
-        assertThat(feeItems(orderId)).as("round 4: the same item revived, never a second one").singleElement()
-                .satisfies(fee -> assertThat(fee.get("status")).isEqualTo("DUE"));
+        // Round 5 R5-2/R5-3: a new item, due from this outcome - never the cancelled one with its old due date.
+        List<Map<String, Object>> fees = feeItems(orderId);
+        assertThat(fees).extracting(fee -> fee.get("status")).containsExactly("CANCELLED", "DUE");
+        assertThat(fees.get(1)).containsEntry("due_date", java.sql.Date.valueOf(LocalDate.now(ConfirmedOrders.VIETNAM)));
+        assertThat(caseRow(caseId).get("fee_installment_id")).isEqualTo(fees.get(1).get("id"));
     }
 
     @Test
@@ -1059,8 +1097,8 @@ class RedeliveryIntegrationTest {
     }
 
     private List<Map<String, Object>> feeItems(UUID orderId) {
-        return jdbc.queryForList("SELECT id, status, amount FROM payment.installment WHERE order_id = ? "
-                + "AND milestone = 'FAILED_TRIP_FEE'", orderId);
+        return jdbc.queryForList("SELECT id, status, amount, paid_amount, due_date FROM payment.installment "
+                + "WHERE order_id = ? AND milestone = 'FAILED_TRIP_FEE' ORDER BY seq", orderId);
     }
 
     private long redeliveryFeeLines(UUID invoice) {

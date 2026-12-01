@@ -12,6 +12,7 @@ import com.stockflow.common.security.ScopeGuards;
 import com.stockflow.order.internal.controller.dto.DeliveryFailureCaseRequests;
 import com.stockflow.order.internal.controller.dto.DeliveryFailureCaseResponse;
 import com.stockflow.order.internal.controller.dto.DeliveryFailureCountResponse;
+import com.stockflow.order.internal.controller.dto.DeliveryFailureFeeRefundResponse;
 import com.stockflow.order.internal.controller.dto.QuoteShippingEstimateResponses;
 import com.stockflow.order.internal.controller.dto.RedeliveryFeeSuggestionResponse;
 import com.stockflow.order.internal.service.RedeliveryFeeSuggestionService;
@@ -130,7 +131,8 @@ class DeliveryFailureController {
             + "(redeliveryFeeRefundOwed) - the whole figure, the day it was made and its bank reference or voucher, "
             + "with a note. The case then owes nothing and leaves the worklist. 404 DELIVERY_FAILURE_CASE_NOT_FOUND, "
             + "NOT_FOUND; 400 VALIDATION_FAILED on amount (not the whole figure owed, or nothing owed), refundedOn (in "
-            + "the future), reference")
+            + "the future, or before the trip whose fee it gives back), reference. A warehouse-bound caller records "
+            + "for the cases of their warehouses only, as the worklist shows them")
     @RequiresPermission(resource = OrderResources.PAYMENT_REFUNDS, action = Action.CREATE, scope = DataScope.ALL)
     public ApiResponse<DeliveryFailureCaseResponse> recordFeeRefund(@PathVariable UUID orderId,
             @PathVariable UUID caseId, @Valid @RequestBody DeliveryFailureCaseRequests.FeeRefund request,
@@ -138,7 +140,36 @@ class DeliveryFailureController {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(toResponses(List.of(failures.recordFeeRefund(orderId, caseId,
                 new DeliveryFailureService.FeeRefund(request.amount(), request.refundedOn(), request.reference(),
-                        request.note()), user.userId()))).getFirst());
+                        request.note()), OrderWarehouseVisibility.limitOf(user), user.userId()))).getFirst());
+    }
+
+    @GetMapping("/{orderId}/delivery-failures/{caseId}/redelivery-fee-refunds")
+    @Operation(summary = "Round 5: the refunds recorded for the case's redelivery fee, voided ones included, oldest "
+            + "first. 404 DELIVERY_FAILURE_CASE_NOT_FOUND")
+    @RequiresPermission(resource = OrderResources.PAYMENT_REFUNDS, action = Action.READ, scope = DataScope.ALL)
+    public ApiResponse<List<DeliveryFailureFeeRefundResponse>> feeRefunds(@PathVariable UUID orderId,
+            @PathVariable UUID caseId, @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(failures.feeRefunds(orderId, caseId, OrderWarehouseVisibility.limitOf(user)).stream()
+                .map(r -> new DeliveryFailureFeeRefundResponse(r.id(), r.caseId(), r.amount(), r.refundedOn(),
+                        r.reference(), r.note(), r.recordedBy(), r.recordedAt(), r.voidedAt(), r.voidedBy(),
+                        r.voidReason()))
+                .toList());
+    }
+
+    @PostMapping("/{orderId}/delivery-failures/{caseId}/redelivery-fee-refunds/{refundId}/void")
+    @Operation(summary = "Round 5: Accounting void a refund recorded by mistake, saying why - the record stays, "
+            + "marked void, and the case owes its amount back again (back on the worklist). Audited. 404 "
+            + "DELIVERY_FAILURE_CASE_NOT_FOUND, NOT_FOUND (no such refund of the case); 409 CONFLICT (voided already); "
+            + "400 VALIDATION_FAILED on reason")
+    @RequiresPermission(resource = OrderResources.PAYMENT_REFUNDS, action = Action.UPDATE, scope = DataScope.ALL)
+    public ApiResponse<DeliveryFailureCaseResponse> voidFeeRefund(@PathVariable UUID orderId,
+            @PathVariable UUID caseId, @PathVariable UUID refundId,
+            @Valid @RequestBody DeliveryFailureCaseRequests.FeeRefundVoid request,
+            @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(toResponses(List.of(failures.voidFeeRefund(orderId, caseId, refundId, request.reason(),
+                OrderWarehouseVisibility.limitOf(user), user.userId()))).getFirst());
     }
 
     @GetMapping("/delivery-failures/count")

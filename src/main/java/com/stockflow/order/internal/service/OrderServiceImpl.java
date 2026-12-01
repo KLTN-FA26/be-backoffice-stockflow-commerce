@@ -1077,15 +1077,6 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     }
 
     /**
-     * WF-05 redelivery review round 3 (owner): every redelivery fee of the order is set where the facts of its trip put
-     * it now ({@link com.stockflow.order.internal.domain.TripFee#decide}) - called after anything that changes them: a
-     * trip's outcome reported or corrected, its return received or closed as lost, its follow-up case closed, the order
-     * closed. CHARGED opens a FAILED_TRIP_FEE item for the fee with the VAT fixed at the decision, due at once; leaving
-     * CHARGED cancels that item and the case owes back what was paid on it. Under the order's row lock, after the
-     * order's rows are written (the case names shipments), in the caller's transaction: the order, then payment's
-     * installments.
-     */
-    /**
      * Round 4 m4-2: what drops a fee left pending - the order's rest closed, or the order itself ended. A customer's
      * claim owning the order for a while is not that: the fee waits for the facts it already waited for.
      */
@@ -1094,6 +1085,16 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 || order.status() == OrderStatus.COMPLETED || order.status() == OrderStatus.CLOSED;
     }
 
+    /**
+     * WF-05 redelivery review round 3 (owner): every redelivery fee of the order is set where the facts of its trip put
+     * it now ({@link com.stockflow.order.internal.domain.TripFee#decide}) - called after anything that changes them: a
+     * trip's outcome reported or corrected, its return received or closed as lost, its follow-up case closed, the order
+     * closed. CHARGED opens a FAILED_TRIP_FEE item for the fee with the VAT fixed at the decision, due at once - a new
+     * item each time, never one cancelled before (round 5 R5-2/R5-3, owner); leaving CHARGED cancels that item and the
+     * case owes back what was paid on it until Accounting record the refund. Under the order's row lock, after the
+     * order's rows are written (the case names shipments), in the caller's transaction: the order, then payment's
+     * installments.
+     */
     void reevaluateTripFees(Order order, UUID by, Instant at) {
         UUID orderId = order.id().value();
         java.util.List<com.stockflow.order.internal.domain.DeliveryFailureCase> cases = deliveryFailures.ofOrder(orderId);
@@ -1117,17 +1118,12 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             }
             var terms = failure.redelivery();
             if (target == com.stockflow.order.internal.domain.DeliveryFailureCase.FeeState.CHARGED) {
-                // Round 4 (R4-4, m4-3): the item cancelled before comes back while what was paid on it is still owed
-                // back - that money counts again and nothing is listed to refund; otherwise a new item.
-                java.util.Optional<BigDecimal> revived = failure.cancelledFeeItemId() == null ? java.util.Optional.empty()
-                        : redeliveryFees.revive(orderId, failure.cancelledFeeItemId(), failure.feeRefundOwed(), at);
-                if (revived.isPresent()) {
-                    failure.chargeRedeliveryFee(terms.feeGross(), failure.cancelledFeeItemId(), revived.get());
-                } else {
-                    UUID feeItem = redeliveryFees.charge(new com.stockflow.payment.api.RedeliveryFees.ChargeRedelivery(
-                            orderId, failure.id(), terms.feeNet(), terms.feeTax(), by, at));
-                    failure.chargeRedeliveryFee(terms.feeGross(), feeItem);
-                }
+                // Round 5 R5-2/R5-3 (owner, simplest): a fee charged again is a new item, due from this outcome; an
+                // item cancelled before stays cancelled, and what was paid on it stays owed back until Accounting
+                // record the refund - never credited here.
+                UUID feeItem = redeliveryFees.charge(new com.stockflow.payment.api.RedeliveryFees.ChargeRedelivery(
+                        orderId, failure.id(), terms.feeNet(), terms.feeTax(), by, at));
+                failure.chargeRedeliveryFee(terms.feeGross(), feeItem);
             } else {
                 BigDecimal paid = failure.redeliveryFeeCharged()
                         ? redeliveryFees.cancel(orderId, failure.feeInstallmentId(), at) : BigDecimal.ZERO;

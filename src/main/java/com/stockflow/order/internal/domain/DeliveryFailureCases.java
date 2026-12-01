@@ -128,10 +128,23 @@ public interface DeliveryFailureCases {
      */
     List<DeliveryFailureCase> withRefundOwed(Collection<UUID> warehouses, Collection<UUID> customers, int limit);
 
-    /** Round 4 R4-4: Accounting refunded what a case owed back, outside the system. */
+    /**
+     * Round 4 R4-4: Accounting refunded what a case owed back, outside the system; round 5 m5-3: voided with why when
+     * recorded by mistake ({@code voidedAt} null otherwise).
+     */
     record FeeRefund(UUID id, UUID caseId, java.math.BigDecimal amount, java.time.LocalDate refundedOn, String reference,
-                     String note, UUID recordedBy, java.time.Instant recordedAt) {
+                     String note, UUID recordedBy, java.time.Instant recordedAt, java.time.Instant voidedAt,
+                     UUID voidedBy, String voidReason) {
+
+        /** Recorded now, not voided. */
+        public FeeRefund(UUID id, UUID caseId, java.math.BigDecimal amount, java.time.LocalDate refundedOn,
+                         String reference, String note, UUID recordedBy, java.time.Instant recordedAt) {
+            this(id, caseId, amount, refundedOn, reference, note, recordedBy, recordedAt, null, null, null);
+        }
     }
+
+    /** Round 5 m5-3: voids refund {@code refundId}, recorded by mistake - append-only. */
+    void voidFeeRefund(UUID refundId, String reason, UUID by, java.time.Instant at);
 
     /** Records {@code refund} - append-only. */
     void recordFeeRefund(FeeRefund refund);

@@ -63,6 +63,12 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                          JOIN ordering.order_shipment y ON y.id = x.shipment_id
                                         WHERE x.order_line_id = ol.id AND y.units_closed_at IS NULL))))))""";
 
+    /**
+     * Round 5 R5-4: from when the customer's answer period counts, in SQL as {@code DeliveryFailureCase.replyPeriodFrom}
+     * - the receipt, or a later withdrawal for a ride the warehouse missed. Alias {@code c} is the case.
+     */
+    static final String REPLY_PERIOD_FROM = "(CASE WHEN c.redelivery_withdrawn_reason = 'MISSED_RIDE' AND c.redelivery_withdrawn_at > c.goods_back_at THEN c.redelivery_withdrawn_at ELSE c.goods_back_at END)";
+
     private final EntityManager entityManager;
 
     DeliveryFailureCasesAdapter(EntityManager entityManager) {
@@ -261,12 +267,24 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
     @SuppressWarnings("unchecked")
     public List<FeeRefund> feeRefundsOf(UUID caseId) {
         List<Object[]> rows = entityManager.createNativeQuery("""
-                        SELECT id, case_id, amount, refunded_on, reference, note, recorded_by, recorded_at
-                          FROM ordering.delivery_failure_fee_refund WHERE case_id = :case ORDER BY recorded_at, id""")
+                        SELECT r.id, r.case_id, r.amount, r.refunded_on, r.reference, r.note, r.recorded_by, r.recorded_at,
+                               v.voided_at, v.voided_by, v.reason
+                          FROM ordering.delivery_failure_fee_refund r
+                          LEFT JOIN ordering.delivery_failure_fee_refund_void v ON v.refund_id = r.id
+                         WHERE r.case_id = :case ORDER BY r.recorded_at, r.id""")
                 .setParameter("case", caseId).getResultList();
         return rows.stream().map(r -> new FeeRefund((UUID) r[0], (UUID) r[1], (BigDecimal) r[2],
-                ((java.sql.Date) r[3]).toLocalDate(), (String) r[4], (String) r[5], (UUID) r[6], instant(r[7])))
-                .toList();
+                ((java.sql.Date) r[3]).toLocalDate(), (String) r[4], (String) r[5], (UUID) r[6], instant(r[7]),
+                instant(r[8]), (UUID) r[9], (String) r[10])).toList();
+    }
+
+    @Override
+    public void voidFeeRefund(UUID refundId, String reason, UUID by, Instant at) {
+        entityManager.createNativeQuery("""
+                        INSERT INTO ordering.delivery_failure_fee_refund_void (refund_id, reason, voided_by, voided_at)
+                        VALUES (:refund, :reason, :by, :at)""")
+                .setParameter("refund", refundId).setParameter("reason", reason).setParameter("by", by)
+                .setParameter("at", Timestamp.from(at)).executeUpdate();
     }
 
     @Override
@@ -306,7 +324,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             // start of the day after the last day to answer reached - counted from the receipt, the days from the
             // order's live contract, or the default for a contract without the clause.
             where.append(" AND ").append(AWAITING_DECISION).append(" AND c.goods_back_at IS NOT NULL")
-                    .append(" AND (CAST(CAST(c.goods_back_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE)")
+                    .append(" AND (CAST(CAST(").append(REPLY_PERIOD_FROM)
+                    .append(" AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE)")
                     .append(" + COALESCE((SELECT sc.failed_delivery_reply_days FROM ordering.sales_contract sc")
                     .append(" WHERE sc.order_id = c.order_id AND sc.status <> 'CANCELLED' LIMIT 1),")
                     .append(" CAST(:defaultReplyDays AS INTEGER)) + 1 AS TIMESTAMP)")

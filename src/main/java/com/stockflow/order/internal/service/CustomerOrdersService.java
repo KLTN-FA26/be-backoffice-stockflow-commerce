@@ -237,7 +237,7 @@ class CustomerOrdersService implements CustomerOrders {
                     ? null : batches.batch(order, terms.travelsWithBatchId())
                     .map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null);
             return new DeliveryFailure(failure.shipmentId(), state,
-                    awaiting && failure.goodsBackAt() != null ? days.dueAt(failure.goodsBackAt()) : null,
+                    awaiting && failure.replyPeriodFrom() != null ? days.dueAt(failure.replyPeriodFrom()) : null,
                     terms == null ? null : terms.mode().name(), seq,
                     owed ? terms.feeNet() : null, owed ? terms.feeTax() : null,
                     failure.redeliveryShipmentId());

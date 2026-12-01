@@ -379,28 +379,6 @@ public final class Installment {
         return true;
     }
 
-    /**
-     * Review round 4: a redelivery fee item cancelled before is owed again - its status from what was paid on it (DUE,
-     * PARTIALLY_PAID or PAID), the money paid counting again.
-     *
-     * @return whether it was revived now; false when it is not a cancelled FAILED_TRIP_FEE item
-     */
-    public boolean reviveFailedTripFee(Instant at) {
-        if (milestone != InstallmentMilestone.FAILED_TRIP_FEE || status != InstallmentStatus.CANCELLED) {
-            return false;
-        }
-        this.cancelledAt = null;
-        if (paidAmount.signum() == 0) {
-            this.status = InstallmentStatus.DUE;
-        } else if (paidAmount.compareTo(amount) < 0) {
-            this.status = InstallmentStatus.PARTIALLY_PAID;
-        } else {
-            this.status = InstallmentStatus.PAID;
-            this.paidAt = Objects.requireNonNull(at, "at");
-        }
-        return true;
-    }
-
     public boolean cancel(Instant at) {
         if (status == InstallmentStatus.PAID || status == InstallmentStatus.CANCELLED
                 || !milestone.followsCancellation()) {

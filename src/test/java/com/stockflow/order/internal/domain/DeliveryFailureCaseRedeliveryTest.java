@@ -199,6 +199,19 @@ class DeliveryFailureCaseRedeliveryTest {
         assertThat(failure.releasedAt()).isNull();
         assertThat(failure.redelivery()).isNull();
         assertThat(failure.feeState()).isNull();
+        assertThat(failure.replyPeriodFrom()).as("round 5 R5-4: the answer period restarts at the missed ride")
+                .isEqualTo(DECIDED.plusSeconds(600));
+    }
+
+    @Test
+    @DisplayName("Round 5 R5-4: only a missed ride restarts the answer period; Sales withdrawing does not (round 2 N5)")
+    void onlyAMissedRideRestartsTheAnswerPeriod() {
+        var failure = open(batch);
+        Instant received = failure.goodsBackAt();
+        assertThat(failure.replyPeriodFrom()).isEqualTo(received);
+        failure.redeliver(ownTrip(500_000, 40_000), DeliveryFailureReason.REFUSED, "deliver", SALES, DECIDED);
+        failure.withdrawRedelivery(DECIDED.plusSeconds(30));
+        assertThat(failure.replyPeriodFrom()).isEqualTo(received);
     }
 
     @Test
@@ -221,9 +234,9 @@ class DeliveryFailureCaseRedeliveryTest {
     }
 
     @Test
-    @DisplayName("Round 4 R4-4: a charge undone owes back what was paid; reviving the item counts it again; a refund is "
-            + "recorded for the whole figure only")
-    void aRefundOwedIsCreditedOrRecorded() {
+    @DisplayName("Round 5 R5-2/R5-3: a charge undone owes back what was paid; charged again on a new item it is still "
+            + "owed; a refund is recorded for the whole figure only, and a void owes it again")
+    void aRefundOwedStaysOwedUntilRecorded() {
         var failure = open(batch);
         failure.redeliver(ownTrip(500_000, 40_000), DeliveryFailureReason.REFUSED, "note", SALES, DECIDED);
         failure.release(SALES, DECIDED.plusSeconds(60));
@@ -234,17 +247,21 @@ class DeliveryFailureCaseRedeliveryTest {
         assertThat(failure.cancelledFeeItemId()).isEqualTo(item);
         assertThat(failure.feeRefundOwed()).isEqualByComparingTo("540000");
 
-        failure.chargeRedeliveryFee(new BigDecimal("540000"), item, new BigDecimal("540000"));
-        assertThat(failure.feeRefundOwed()).as("the money paid counts again").isEqualByComparingTo("0");
-        assertThat(failure.cancelledFeeItemId()).isNull();
+        UUID second = UUID.randomUUID();
+        failure.chargeRedeliveryFee(new BigDecimal("540000"), second);
+        assertThat(failure.feeInstallmentId()).as("a new item").isEqualTo(second);
+        assertThat(failure.feeRefundOwed()).as("never credited: still owed back").isEqualByComparingTo("540000");
 
-        failure.unchargeRedeliveryFee(DeliveryFailureCase.FeeState.DROPPED, new BigDecimal("540000"), DECIDED);
         assertThatThrownBy(() -> failure.recordFeeRefund(new BigDecimal("100000"))).as("the whole figure only")
                 .isInstanceOf(BusinessException.class);
         failure.recordFeeRefund(new BigDecimal("540000"));
         assertThat(failure.feeRefundOwed()).isEqualByComparingTo("0");
         assertThatThrownBy(() -> failure.recordFeeRefund(new BigDecimal("540000"))).as("never twice")
                 .isInstanceOf(BusinessException.class);
+
+        failure.voidFeeRefund(new BigDecimal("540000"));
+        assertThat(failure.feeRefundOwed()).as("a refund voided is owed again").isEqualByComparingTo("540000");
+        assertThatThrownBy(() -> failure.voidFeeRefund(BigDecimal.ZERO)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

@@ -178,7 +178,7 @@ public final class DeliveryFailureCase {
     private FeeState feeState;
     /** What was paid on the fee item cancelled since and not refunded yet - owed back to the customer. */
     private BigDecimal feeRefundOwed = BigDecimal.ZERO;
-    /** Round 4: the fee item cancelled when the fee last left CHARGED - revived if it is charged again. */
+    /** Round 4: the fee item cancelled when the fee last left CHARGED - a record of it. */
     private UUID cancelledFeeItemId;
     /** Round 4: why the last decision to deliver again was withdrawn, and when; null when none was. */
     private WithdrawnReason withdrawnReason;
@@ -500,8 +500,8 @@ public final class DeliveryFailureCase {
     /**
      * What was paid on the fee item cancelled since and not refunded yet, owed back to the customer. Not part of the
      * order's refund ({@code GET /api/v1/refunds}): Accounting refunds it by hand from the worklist
-     * {@code GET /api/v1/orders/delivery-failures/refunds-owed} and records it there ({@link #recordFeeRefund}); a
-     * charge made again first revives the cancelled item, so the money paid on it counts again.
+     * {@code GET /api/v1/orders/delivery-failures/refunds-owed} and records it there ({@link #recordFeeRefund}). A fee
+     * charged again opens a new item and never credits this money (round 5, owner: no netting).
      */
     public BigDecimal feeRefundOwed() {
         return feeRefundOwed;
@@ -514,15 +514,6 @@ public final class DeliveryFailureCase {
      * @throws IllegalStateException when charged already; IllegalArgumentException for another figure
      */
     public void chargeRedeliveryFee(BigDecimal feeGross, UUID feeInstallmentId) {
-        chargeRedeliveryFee(feeGross, feeInstallmentId, BigDecimal.ZERO);
-    }
-
-    /**
-     * The same, on the item cancelled before and revived ({@code creditedBack}: what was paid on it, which counts again
-     * - owed back no more) or on a new one (zero). Round 4 R4-4: never billed in full while a refund of the same money
-     * is listed.
-     */
-    public void chargeRedeliveryFee(BigDecimal feeGross, UUID feeInstallmentId, BigDecimal creditedBack) {
         if (feeState == null || feeState == FeeState.CHARGED) {
             throw new IllegalStateException("Delivery failure case of receipt " + receiptNumber
                     + ": no redelivery fee to charge");
@@ -535,11 +526,6 @@ public final class DeliveryFailureCase {
         this.failedTripFee = feeGross;
         this.feeInstallmentId = Objects.requireNonNull(feeInstallmentId, "feeInstallmentId");
         this.redeliveryFeeCancelledAt = null;
-        if (feeInstallmentId.equals(cancelledFeeItemId)) {
-            this.cancelledFeeItemId = null;
-        }
-        this.feeRefundOwed = feeRefundOwed.subtract(creditedBack == null ? BigDecimal.ZERO : creditedBack)
-                .max(BigDecimal.ZERO);
     }
 
     /**
@@ -602,8 +588,31 @@ public final class DeliveryFailureCase {
         this.feeRefundOwed = BigDecimal.ZERO;
     }
 
-    /** The fee item cancelled when the fee last left CHARGED; null when none waits to be revived. */
+    /**
+     * Round 5 m5-3: a refund recorded by mistake was voided - the case owes its {@code amount} back again.
+     */
+    public void voidFeeRefund(BigDecimal amount) {
+        if (amount == null || amount.signum() <= 0) {
+            throw new IllegalArgumentException("A refund voided gives back a positive amount");
+        }
+        this.feeRefundOwed = feeRefundOwed.add(amount);
+    }
+
+    /** The fee item cancelled when the fee last left CHARGED; null when none was. */
     public UUID cancelledFeeItemId() { return cancelledFeeItemId; }
+    /**
+     * Round 5 R5-4 (owner): from when the customer's answer period counts - the receipt of the goods, or, after a ride
+     * the warehouse missed, that withdrawal: the customer had answered, and the seller's own failure never lets the
+     * period it answered in run out under them. Null while the goods are on their way back.
+     */
+    public Instant replyPeriodFrom() {
+        if (goodsBackAt == null) {
+            return null;
+        }
+        return withdrawnReason == WithdrawnReason.MISSED_RIDE && withdrawnAt != null && withdrawnAt.isAfter(goodsBackAt)
+                ? withdrawnAt : goodsBackAt;
+    }
+
     /** Why the last decision to deliver again was withdrawn; null when none was. */
     public WithdrawnReason withdrawnReason() { return withdrawnReason; }
     public Instant withdrawnAt() { return withdrawnAt; }

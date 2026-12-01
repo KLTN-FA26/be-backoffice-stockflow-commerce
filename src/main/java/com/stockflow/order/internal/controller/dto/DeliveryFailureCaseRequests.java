@@ -24,6 +24,14 @@ public final class DeliveryFailureCaseRequests {
             @Schema(nullable = true) @Size(max = 1000) String note) {
     }
 
+    /** Round 5 m5-3: Accounting void a refund recorded by mistake. */
+    @Schema(name = "DeliveryFailureFeeRefundVoidRequest", description = "Void a refund recorded by mistake: the case "
+            + "owes its amount back again")
+    public record FeeRefundVoid(
+            @Schema(description = "Why it was recorded by mistake")
+            @NotBlank(message = "reason is required") @Size(max = 500) String reason) {
+    }
+
     /** Owner decision 1: withdraw a decision to deliver again before its release. */
     @Schema(name = "DeliveryFailureRedeliveryWithdrawalRequest", description = "Withdraw a decision to deliver again "
             + "that the warehouse has not released: the case is OPEN again for a new decision")

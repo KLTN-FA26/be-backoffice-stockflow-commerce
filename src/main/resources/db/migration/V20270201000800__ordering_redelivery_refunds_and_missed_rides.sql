@@ -1,13 +1,14 @@
 -- =============================================================================
--- WF-05 redelivery, review round 4 of PR #540 + #541 (owner, 2026-12-01):
+-- WF-05 redelivery, review rounds 4-5 of PR #540 + #541 (owner, 2026-12-01; unmerged, revised in place for round 5):
 --
 --   1. R4-2: a FAILED_TRIP_FEE item paid in full may be cancelled (its trip no longer makes the fee due; the case owes
---      the money back), and a cancelled one revived with what was paid on it when the fee is charged again - one item
---      per case for life, never a new seq per cycle (m4-3). ck_installment_status_facts and
+--      the money back). A cancelled item never comes back (round 5 R5-2/R5-3, owner: simplest, no netting): a fee
+--      charged again opens a new item, due when that outcome is known. ck_installment_status_facts and
 --      payment.check_installment_transition (V20261202000200's body) widened for that milestone only.
---   2. R4-4: the refund owed is recorded as made by Accounting - ordering.delivery_failure_fee_refund, append-only, one
---      row per refund of the whole figure - and the case's figure falls to 0 then; the item cancelled is remembered
---      (redelivery_fee_cancelled_item_id) so a charge made again revives it and the money paid counts again.
+--   2. R4-4, round 5 m5-2/m5-3: the refund owed is recorded as made by Accounting - ordering.delivery_failure_fee_refund,
+--      append-only, the whole figure - and voided when recorded by mistake (delivery_failure_fee_refund_void,
+--      append-only). The case's figure falls only with a refund recorded in the same transaction and rises back only
+--      with a void, or when a charge is undone (redelivery_fee_cancelled_item_id: the item last cancelled).
 --   3. R4-1 / R4-3: a decision withdrawn is recorded with why - by Sales, or a ride missed once the batch left without
 --      the goods (redelivery_withdrawn_reason / _at); a released case is withdrawn only as a missed ride.
 -- =============================================================================
@@ -55,10 +56,7 @@ BEGIN
         RAISE EXCEPTION 'installment % of contract %: its milestone came on %; that does not change', OLD.seq,
             OLD.contract_number, OLD.reached_at USING ERRCODE = 'check_violation';
     END IF;
-    -- WF-05 redelivery round 4: a redelivery fee item is cancelled and charged again as the facts of its trip move -
-    -- revived with what was paid on it, never changed otherwise.
-    IF OLD.status = 'CANCELLED' AND NOT (OLD.milestone = 'FAILED_TRIP_FEE' AND NEW.status <> 'CANCELLED'
-            AND NEW.paid_amount = OLD.paid_amount) THEN
+    IF OLD.status = 'CANCELLED' THEN
         RAISE EXCEPTION 'installment % of contract %: a CANCELLED installment does not change', OLD.seq,
             OLD.contract_number USING ERRCODE = 'check_violation';
     END IF;
@@ -71,10 +69,8 @@ BEGIN
         -- Back to DUE / NOT_DUE only by a receipt voided (15 §4.4 step 12).
         OR (OLD.status = 'PARTIALLY_PAID' AND NEW.status IN ('PAID', 'CANCELLED', 'DUE', 'NOT_DUE'))
         OR (OLD.status = 'PAID' AND NEW.status IN ('PARTIALLY_PAID', 'DUE', 'NOT_DUE'))
-        -- Round 4 R4-2: a redelivery fee item paid in full is cancelled too (the case owes the money back), and revived.
-        OR (OLD.milestone = 'FAILED_TRIP_FEE' AND OLD.status = 'PAID' AND NEW.status = 'CANCELLED')
-        OR (OLD.milestone = 'FAILED_TRIP_FEE' AND OLD.status = 'CANCELLED'
-            AND NEW.status IN ('DUE', 'PARTIALLY_PAID', 'PAID'))) THEN
+        -- Round 4 R4-2: a redelivery fee item paid in full is cancelled too (the case owes the money back).
+        OR (OLD.milestone = 'FAILED_TRIP_FEE' AND OLD.status = 'PAID' AND NEW.status = 'CANCELLED')) THEN
         RAISE EXCEPTION 'installment % of contract %: % -> % is not a transition (15 §5.1)', OLD.seq,
             OLD.contract_number, OLD.status, NEW.status USING ERRCODE = 'check_violation';
     END IF;
@@ -93,11 +89,11 @@ ALTER TABLE ordering.delivery_failure_case
         (redelivery_withdrawn_reason IS NULL) = (redelivery_withdrawn_at IS NULL)
         AND (redelivery_withdrawn_reason IS NULL OR redelivery_withdrawn_reason IN ('SALES', 'MISSED_RIDE')));
 COMMENT ON COLUMN ordering.delivery_failure_case.redelivery_fee_cancelled_item_id IS
-    'Round 4: the fee item cancelled when the fee last left CHARGED - revived, with what was paid on it, when the fee is '
-    'charged again while that money is still owed back (or nothing was paid).';
+    'Round 4: the fee item cancelled when the fee last left CHARGED - a record only; a fee charged again opens a new '
+    'item (round 5).';
 COMMENT ON COLUMN ordering.delivery_failure_case.redelivery_fee_refund_owed IS
-    'What was paid on the fee item cancelled since and not refunded yet - owed back to the customer. Falls to 0 when '
-    'Accounting records the refund (delivery_failure_fee_refund) or the fee is charged again on the revived item.';
+    'What was paid on fee items cancelled since and not refunded yet - owed back to the customer. Rises when a charge is '
+    'undone or a refund voided; falls to 0 only when Accounting record the refund (delivery_failure_fee_refund).';
 COMMENT ON COLUMN ordering.delivery_failure_case.redelivery_withdrawn_reason IS
     'Round 4: why the last decision to deliver again was withdrawn - SALES (before its release) or MISSED_RIDE (its '
     'batch left without the goods riding with it). NULL when none was.';
@@ -124,7 +120,26 @@ CREATE TRIGGER tg_delivery_failure_fee_refund_append_only
     FOR EACH ROW EXECUTE FUNCTION platform.append_only('ordering.delivery_failure_case', 'case_id');
 COMMENT ON TABLE ordering.delivery_failure_fee_refund IS
     'Round 4 R4-4: Accounting''s record that the redelivery fee paid and then dropped was refunded to the customer, '
-    'outside the system - the whole figure owed at once. Append-only.';
+    'outside the system - the whole figure owed at once. Append-only; voided by delivery_failure_fee_refund_void.';
+
+-- Round 5 m5-3: a refund recorded by mistake is voided - never deleted - and the case owes its amount again.
+CREATE TABLE ordering.delivery_failure_fee_refund_void (
+    refund_id   UUID          NOT NULL,
+    reason      VARCHAR(500)  NOT NULL,
+    voided_by   UUID          NOT NULL,
+    voided_at   TIMESTAMPTZ   NOT NULL,
+    created_at  TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    CONSTRAINT pk_delivery_failure_fee_refund_void PRIMARY KEY (refund_id),
+    CONSTRAINT ck_delivery_failure_fee_refund_void_reason CHECK (btrim(reason) <> ''),
+    CONSTRAINT fk_delivery_failure_fee_refund_void_refund FOREIGN KEY (refund_id)
+        REFERENCES ordering.delivery_failure_fee_refund (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_delivery_failure_fee_refund_void_by FOREIGN KEY (voided_by) REFERENCES identity.app_user (id)
+);
+CREATE TRIGGER tg_delivery_failure_fee_refund_void_append_only
+    BEFORE DELETE OR UPDATE ON ordering.delivery_failure_fee_refund_void
+    FOR EACH ROW EXECUTE FUNCTION platform.append_only('ordering.delivery_failure_fee_refund', 'refund_id');
+COMMENT ON TABLE ordering.delivery_failure_fee_refund_void IS
+    'Round 5 m5-3: a redelivery fee refund recorded by mistake, voided by Accounting with why; the case owes it again.';
 
 -- 3. ---------------------------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ordering.check_delivery_failure_case() RETURNS TRIGGER
@@ -189,8 +204,10 @@ BEGIN
     -- column of the decision cleared, nothing charged. Round 3 R3-4: goods riding with the next batch whose batch left
     -- without them are withdrawn the same way after their release (the release cleared too).
     withdrawing := OLD.status = 'REDELIVERY' AND NEW.status = 'OPEN';
-    -- Round 4 R4-1 / m4-5: released and withdrawn only as a missed ride - its batch left (a shipment of it handed over)
-    -- - recorded as such.
+    -- Round 4 R4-1 / m4-5: released and withdrawn only as a missed ride - its batch left - recorded as such. An
+    -- order_shipment row exists only from its handover (handed_over_at NOT NULL), so the row of the batch is "some of
+    -- it handed over"; "all of it" lives in fulfillment's shipments, which this schema does not read - the order
+    -- service checks it (DeliveryBatchService.onItsWayOut, round 5 m5-2).
     IF withdrawing AND OLD.released_at IS NOT NULL AND (NEW.redelivery_withdrawn_reason IS DISTINCT FROM 'MISSED_RIDE'
             OR NOT EXISTS (SELECT 1 FROM ordering.order_shipment s
                             WHERE s.order_id = OLD.order_id AND s.delivery_batch_id = OLD.travels_with_batch_id)) THEN
@@ -215,11 +232,27 @@ BEGIN
              OR NEW.failed_trip_fee IS DISTINCT FROM OLD.failed_trip_fee
              OR NEW.fee_installment_id IS DISTINCT FROM OLD.fee_installment_id
              OR NEW.redelivery_fee_cancelled_at IS DISTINCT FROM OLD.redelivery_fee_cancelled_at
-             OR NEW.redelivery_fee_refund_owed IS DISTINCT FROM OLD.redelivery_fee_refund_owed
              OR NEW.redelivery_fee_cancelled_item_id IS DISTINCT FROM OLD.redelivery_fee_cancelled_item_id);
-    -- Round 4 R4-4: Accounting records the refund owed as made, whole - only that figure falls to 0 then.
-    refunding := OLD.status = 'REDELIVERED' AND NOT settling AND OLD.redelivery_fee_refund_owed > 0
-        AND NEW.redelivery_fee_refund_owed = 0;
+    -- (The refund owed moving alone is not settling: only a refund or a void row moves it then, below.)
+    -- Round 4 R4-4, round 5 m5-2: the refund owed falls to 0 only with Accounting's refund of that whole figure
+    -- recorded in this transaction, and rises back only with a void of one recorded in this transaction (the rows are
+    -- written before the case: created_at = NOW(), the transaction's own time).
+    refunding := OLD.status = 'REDELIVERED' AND NOT settling
+        AND ((OLD.redelivery_fee_refund_owed > 0 AND NEW.redelivery_fee_refund_owed = 0
+              AND EXISTS (SELECT 1 FROM ordering.delivery_failure_fee_refund r
+                           WHERE r.case_id = OLD.id AND r.amount = OLD.redelivery_fee_refund_owed
+                             AND r.created_at = NOW()))
+          OR (NEW.redelivery_fee_refund_owed > OLD.redelivery_fee_refund_owed
+              AND EXISTS (SELECT 1 FROM ordering.delivery_failure_fee_refund_void v
+                            JOIN ordering.delivery_failure_fee_refund r ON r.id = v.refund_id
+                           WHERE r.case_id = OLD.id
+                             AND r.amount = NEW.redelivery_fee_refund_owed - OLD.redelivery_fee_refund_owed
+                             AND v.created_at = NOW())));
+    -- A charge undone only adds what was paid on the item it cancels (round 5 m5-2): never lowers the figure.
+    IF settling AND NEW.redelivery_fee_refund_owed < OLD.redelivery_fee_refund_owed THEN
+        RAISE EXCEPTION 'delivery failure case % of order %: the refund owed falls only by a refund recorded', OLD.id,
+            OLD.order_id USING ERRCODE = 'check_violation';
+    END IF;
     IF (NOT settling AND NOT refunding AND (NEW.redelivery_fee_state IS DISTINCT FROM OLD.redelivery_fee_state
                               AND NOT (OLD.status = 'REDELIVERY' AND NEW.status = 'REDELIVERED')
                               OR NEW.redelivery_fee_cancelled_at IS DISTINCT FROM OLD.redelivery_fee_cancelled_at

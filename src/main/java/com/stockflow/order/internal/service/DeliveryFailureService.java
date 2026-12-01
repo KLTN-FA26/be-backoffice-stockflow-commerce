@@ -814,7 +814,8 @@ public class DeliveryFailureService {
 
     /**
      * The same rule the termination applies, so the case's {@code noticeAllowed} never says yes to a refusal (round 2
-     * N7). Round 2 N5 (owner): a withdrawal does not restart the period - it counts from the receipt.
+     * N7). Round 2 N5 (owner): Sales withdrawing a decision does not restart the period - it counts from the receipt;
+     * round 5 R5-4 (owner): a ride the warehouse missed does ({@code DeliveryFailureCase.replyPeriodFrom}).
      */
     private boolean noticeAllowed(Order order, List<DeliveryFailureCase> undecided,
                                   FailedDeliveryReplyDays.ReplyDays days) {
@@ -825,8 +826,9 @@ public class DeliveryFailureService {
     }
 
     private boolean noticeAllowed(DeliveryFailureCase failure, FailedDeliveryReplyDays.ReplyDays days) {
-        return failure.status() == DeliveryFailureCase.Status.OPEN && failure.goodsBackAt() != null
-                && !failure.awaitingReceipt() && !days.dueAt(failure.goodsBackAt()).isAfter(clock.instant());
+        // Round 5 R5-4: counted from the receipt, or from a ride the warehouse missed (replyPeriodFrom).
+        return failure.status() == DeliveryFailureCase.Status.OPEN && failure.replyPeriodFrom() != null
+                && !failure.awaitingReceipt() && !days.dueAt(failure.replyPeriodFrom()).isAfter(clock.instant());
     }
 
     /**
@@ -1081,38 +1083,91 @@ public class DeliveryFailureService {
     /**
      * Round 4 R4-4: Accounting refunded the customer what a case owed back (the redelivery fee paid and then dropped),
      * outside the system - recorded once, for the whole figure, and the case owes nothing more
-     * ({@code DeliveryFailureCase.recordFeeRefund}); the worklist no longer lists it. Under the order's lock, so a fee
-     * charged again at the same moment either revives the item first (nothing owed any more: refused here) or comes
-     * after (a new item, the money having gone back).
+     * ({@code DeliveryFailureCase.recordFeeRefund}); the worklist no longer lists it. Under the order's lock. The refund
+     * row is written before the case: the database lets the figure fall only with such a row of this transaction.
+     * Round 5 m5-4: within the caller's warehouses as the worklist, and never dated before the trip whose fee it gives
+     * back was handed over.
      *
-     * @throws BusinessException {@code DELIVERY_FAILURE_CASE_NOT_FOUND}; {@code VALIDATION_FAILED} on amount (not the
-     *         whole figure owed, or nothing owed), refundedOn (in the future) or reference (blank)
+     * @param warehouses the caller's warehouse limit; null: none
+     * @throws BusinessException {@code DELIVERY_FAILURE_CASE_NOT_FOUND} (also another warehouse's case);
+     *         {@code VALIDATION_FAILED} on amount (not the whole figure owed, or nothing owed), refundedOn (in the
+     *         future, or before the trip) or reference (blank)
      */
     @Auditable(action = AuditAction.UPDATE, resourceType = "delivery-failure-case", resourceId = "#caseId",
             details = "{feeRefund: #refund.amount()}")
-    public CaseView recordFeeRefund(UUID orderId, UUID caseId, FeeRefund refund, UUID by) {
+    public CaseView recordFeeRefund(UUID orderId, UUID caseId, FeeRefund refund, Set<UUID> warehouses, UUID by) {
         java.util.Objects.requireNonNull(refund, "refund");
         if (refund.reference() == null || refund.reference().isBlank() || refund.reference().strip().length() > 100) {
             throw fieldError("reference", "The refund names its bank reference or voucher, in at most 100 characters");
         }
         if (refund.refundedOn() == null
-                || refund.refundedOn().isAfter(java.time.LocalDate.ofInstant(clock.instant(), BUSINESS_ZONE))) {
+                || refund.refundedOn().isAfter(com.stockflow.common.domain.BusinessCalendar.date(clock.instant()))) {
             throw fieldError("refundedOn", "The day the refund was made, today or before");
         }
         lock(orderId);
-        DeliveryFailureCase failure = load(orderId, caseId);
+        DeliveryFailureCase failure = loadWithin(orderId, caseId, warehouses);
+        if (failure.redeliveredAt() != null && refund.refundedOn()
+                .isBefore(com.stockflow.common.domain.BusinessCalendar.date(failure.redeliveredAt()))) {
+            throw fieldError("refundedOn", "A refund of this fee is made after the trip it was charged for");
+        }
         failure.recordFeeRefund(refund.amount());
         Instant now = now();
-        cases.save(failure);
         cases.recordFeeRefund(new DeliveryFailureCases.FeeRefund(Identifiers.newId(), caseId, refund.amount(),
                 refund.refundedOn(), refund.reference().strip(), refund.note() == null || refund.note().isBlank()
                         ? null : refund.note().strip(), by, now));
+        cases.save(failure);
         log.info("Delivery failure case {}: redelivery fee refund {} recorded ({})", caseId,
                 refund.amount().toPlainString(), refund.reference().strip());
         return view(cases.find(caseId).orElseThrow());
     }
 
-    private static final java.time.ZoneId BUSINESS_ZONE = java.time.ZoneId.of("Asia/Ho_Chi_Minh");
+    /**
+     * Round 5 m5-3: Accounting void a redelivery fee refund recorded by mistake - never deleted: a void row with why,
+     * and the case owes its amount back again, listed on the worklist. Audited. A refund already voided is not voided
+     * twice.
+     *
+     * @throws BusinessException {@code DELIVERY_FAILURE_CASE_NOT_FOUND}; {@code NOT_FOUND} for a refund not of this case;
+     *         {@code CONFLICT} for one voided already; {@code VALIDATION_FAILED} on reason
+     */
+    @Auditable(action = AuditAction.UPDATE, resourceType = "delivery-failure-case", resourceId = "#caseId",
+            details = "{feeRefundVoided: #refundId}")
+    public CaseView voidFeeRefund(UUID orderId, UUID caseId, UUID refundId, String reason, Set<UUID> warehouses,
+                                  UUID by) {
+        if (reason == null || reason.isBlank() || reason.strip().length() > 500) {
+            throw fieldError("reason", "Voiding a refund says why, in at most 500 characters");
+        }
+        lock(orderId);
+        DeliveryFailureCase failure = loadWithin(orderId, caseId, warehouses);
+        DeliveryFailureCases.FeeRefund refund = cases.feeRefundsOf(caseId).stream()
+                .filter(r -> r.id().equals(refundId)).findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No refund " + refundId + " of the case"));
+        if (refund.voidedAt() != null) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Refund %s was voided on %s".formatted(refundId,
+                    refund.voidedAt()));
+        }
+        failure.voidFeeRefund(refund.amount());
+        cases.voidFeeRefund(refundId, reason.strip(), by, now());
+        cases.save(failure);
+        log.info("Delivery failure case {}: redelivery fee refund {} voided ({})", caseId, refundId, reason.strip());
+        return view(cases.find(caseId).orElseThrow());
+    }
+
+    /** Round 5 m5-3: the refunds recorded for a case, voided ones included, oldest first. */
+    @Transactional(readOnly = true)
+    public List<DeliveryFailureCases.FeeRefund> feeRefunds(UUID orderId, UUID caseId, Set<UUID> warehouses) {
+        loadWithin(orderId, caseId, warehouses);
+        return cases.feeRefundsOf(caseId);
+    }
+
+    /** A case of the order within the caller's warehouses (null: no limit); another's is not found. */
+    private DeliveryFailureCase loadWithin(UUID orderId, UUID caseId, Set<UUID> warehouses) {
+        DeliveryFailureCase failure = load(orderId, caseId);
+        if (warehouses != null && !warehouses.contains(failure.warehouseId())) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_CASE_NOT_FOUND,
+                    "No delivery failure case " + caseId + " on order " + orderId);
+        }
+        return failure;
+    }
 
     /** The same, kept to the cases past their answer day when {@code overdue}, as the list keeps them. */
     @Transactional(readOnly = true)
@@ -1170,7 +1225,7 @@ public class DeliveryFailureService {
         // no end yet.
         boolean awaiting = awaitingDecision(order, failure);
         FailedDeliveryReplyDays.ReplyDays days = reads.days(order.id().value());
-        Instant due = awaiting && failure.goodsBackAt() != null ? days.dueAt(failure.goodsBackAt()) : null;
+        Instant due = awaiting && failure.replyPeriodFrom() != null ? days.dueAt(failure.replyPeriodFrom()) : null;
         // Redelivery spec PR 2: what the decision dialog offers, read only for a case that waits for it - the next batch
         // only while the goods could ride with it now (review M1 / S2, owner decision 2).
         NextBatch next = !awaiting || failure.awaitingReceipt() ? null
