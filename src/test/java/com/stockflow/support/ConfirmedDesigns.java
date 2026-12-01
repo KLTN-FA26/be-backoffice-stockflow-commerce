@@ -95,8 +95,10 @@ public final class ConfirmedDesigns {
         UUID designer = tx.execute(s -> ReferenceRows.user(em));
         tx.executeWithoutResult(s -> {
             jdbc.update("""
-                    INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts)
-                    VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb)""", draft, customerId, productId);
+                    INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts,
+                        project_id)
+                    VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)""",
+                            draft, customerId, productId, ReferenceRows.designProject(jdbc, customerId));
             for (Stored f : files) {
                 jdbc.update("""
                         INSERT INTO design.design_artifact (id, draft_id, storage_key, original_name, content_type,

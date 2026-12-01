@@ -33,4 +33,11 @@ public interface DesignProjectJpaRepository extends BaseJpaRepository<DesignProj
             + "order by p.createdAt desc, p.id desc")
     Page<DesignProjectJpaEntity> findOwnedBy(@Param("userId") UUID userId,
                                              @Param("statuses") Collection<ProjectStatus> statuses, Pageable page);
+
+    /** The customer's default project, if they have one (kltn-docs 12 BR-23.2; at most one, uk_design_project_default). */
+    @Query("select p.id from DesignProjectJpaEntity p where p.customerId = :customerId and p.defaultProject = true")
+    Optional<UUID> findDefaultOf(@Param("customerId") UUID customerId);
+
+    /** How many of the customer's projects have ever been their default by name: the next default's number (B50). */
+    long countByCustomerIdAndNameStartingWith(UUID customerId, String prefix);
 }

@@ -11,6 +11,18 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+
+-- Every design is in a design project (kltn-docs 12 BR-23.1, V20270203000100): a design row below is written into
+-- its customer's QA project, made here once per customer.
+CREATE FUNCTION pg_temp.qa_design_project(p_customer UUID) RETURNS UUID LANGUAGE sql AS $f$
+    INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+    SELECT md5('qa:design-project:' || c.id)::uuid, c.id,
+           COALESCE(c.user_id, (SELECT u.id FROM identity.app_user u ORDER BY u.id LIMIT 1)), 'QA project', 'ACTIVE',
+           NOW()
+      FROM customer.customer c WHERE c.id = p_customer
+    ON CONFLICT (id) DO NOTHING;
+    SELECT md5('qa:design-project:' || p_customer)::uuid;
+$f$;
 \if :{?every}
 SELECT set_config('qa92.every', 'on', FALSE) \g /dev/null
 \endif
@@ -81,8 +93,8 @@ INSERT INTO product.variants (id, product_id, sku, name, status, is_default, att
                               created_at)
 VALUES (md5('qa92:blank')::uuid, md5('qa92:product')::uuid, 'QA-EC-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,
         NOW());
-INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts)
-SELECT md5('qa92:draft')::uuid, c.id, md5('qa92:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb
+INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, project_id)
+SELECT md5('qa92:draft')::uuid, c.id, md5('qa92:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb, pg_temp.qa_design_project(c.id)
   FROM qa92_customer c WHERE c.n = 1;
 INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest)
 VALUES (md5('qa92:snap')::uuid, md5('qa92:draft')::uuid, repeat('c', 64), 'https://example.com/c.pdf', NOW(), NOW(),

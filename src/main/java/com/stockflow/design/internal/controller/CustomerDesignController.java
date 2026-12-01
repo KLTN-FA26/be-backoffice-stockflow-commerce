@@ -77,8 +77,9 @@ class CustomerDesignController {
     }
 
     @PostMapping("/mine")
-    @Operation(summary = "Start a design on a variant's template, in one of the caller's open projects with room if "
-            + "one is named (a project is optional, kltn-docs 12 BR-17); the customer and owner are the caller")
+    @Operation(summary = "Start a design on a variant's template, in the caller's open project named (with room) or "
+            + "else in the customer's default project, made if needed (kltn-docs 12 BR-23.2); the customer and owner "
+            + "are the caller")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.CREATE)
     public ResponseEntity<ApiResponse<DesignDraftResponse>> start(@Valid @RequestBody StartRequest request,
                                                                   @AuthenticatedUser CurrentUser user) {

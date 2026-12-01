@@ -617,8 +617,11 @@ class ProductLifecycleIntegrationTest {
         ProductSummary inUse = draftProduct();
         UUID design = Identifiers.newId();
         tx.executeWithoutResult(s -> jdbc.update("""
-                INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts)
-                VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb)""", design, DemoData.CUSTOMER_ID, inUse.productId()));
+                INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts,
+                    project_id)
+                VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)""",
+                        design, DemoData.CUSTOMER_ID, inUse.productId(),
+                        ReferenceRows.designProject(jdbc, DemoData.CUSTOMER_ID)));
         assertRefused(send("DELETE", editor(), "/api/v1/products/" + inUse.productId() + "?version=" + inUse.version(), null),
                 409, "PRODUCT_IN_USE");
         // The whole deletion was undone.

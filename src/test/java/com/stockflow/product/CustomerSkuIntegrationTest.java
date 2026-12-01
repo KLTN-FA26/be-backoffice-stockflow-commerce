@@ -105,7 +105,9 @@ class CustomerSkuIntegrationTest {
         UUID snapshot = Identifiers.newId();
         tx.executeWithoutResult(s -> {
             jdbc.update("INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, "
-                    + "current_artifacts) VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb)", draft, customerId, productId);
+                    + "current_artifacts, project_id) "
+                    + "VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)", draft, customerId, productId,
+                    ReferenceRows.designProject(jdbc, customerId));
             jdbc.update("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
                     + "created_at, artifact_manifest) VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), "
                     + "'[]'::jsonb)", snapshot, draft, "a".repeat(64));

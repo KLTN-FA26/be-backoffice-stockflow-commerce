@@ -265,7 +265,8 @@ class DesignWorkQueueFilterIntegrationTest {
                 INSERT INTO design.design_draft (id, customer_id, product_id, owner_user_id, status, created_at,
                     current_artifacts, name, project_id)
                 VALUES (?, ?, ?, ?, ?, NOW(), '{}'::jsonb, 'Coc logo', ?)""", id, customerId, DemoData.PRODUCT_CUP,
-                account, status, projectId);
+                account, status, projectId != null ? projectId
+                        : tx.execute(s -> ReferenceRows.designProject(entityManager, customerId)));
         return id;
     }
 

@@ -769,14 +769,13 @@ class PermissionMatrixTest {
                     INSERT INTO customer.address (id, customer_id, type, recipient_name, phone, line1, ward, ward_code, province, province_code, country, is_default, version, created_at)
                     VALUES (?, ?, 'SHIPPING', 'Victim', '0900000000', '1 Victim St', 'Ward', '26734', 'Province', '79', 'VN', TRUE, 0, NOW())""",
                     victimAddress, victimCustomer);
-            jdbc.update("""
-                    INSERT INTO design.design_draft (id, customer_id, product_id, owner_user_id, status, created_at, current_artifacts)
-                    VALUES (?, ?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb)""", victimDesign, victimCustomer, DemoData.PRODUCT_CUP, victimUser);
-            // The victim's design project (2F-9), holding their design.
+            // The victim's design project (2F-9), holding their design: every design is in one (BR-23.1).
             jdbc.update("""
                     INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
                     VALUES (?, ?, ?, 'Victim project', 'ACTIVE', NOW())""", victimProject, victimCustomer, victimUser);
-            jdbc.update("UPDATE design.design_draft SET project_id = ? WHERE id = ?", victimProject, victimDesign);
+            jdbc.update("""
+                    INSERT INTO design.design_draft (id, customer_id, product_id, owner_user_id, status, created_at, current_artifacts, project_id)
+                    VALUES (?, ?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)""", victimDesign, victimCustomer, DemoData.PRODUCT_CUP, victimUser, victimProject);
             jdbc.update("""
                     INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, status, total_amount, currency, placed_at, version, created_at, hold_reason)
                     VALUES (?, ?, ?, ?, 'ON_HOLD', 1000, 'VND', NOW(), 0, NOW(), 'CREDIT')""",

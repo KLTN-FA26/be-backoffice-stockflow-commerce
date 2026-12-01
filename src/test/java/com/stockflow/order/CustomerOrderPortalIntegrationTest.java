@@ -173,8 +173,10 @@ class CustomerOrderPortalIntegrationTest {
         UUID stockLine = Identifiers.newId();
         tx.executeWithoutResult(s -> {
             jdbc.update("""
-                    INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts)
-                    VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb)""", draft, customerA, DemoData.PRODUCT_CUP);
+                    INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts,
+                        project_id)
+                    VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)""",
+                            draft, customerA, DemoData.PRODUCT_CUP, ReferenceRows.designProject(jdbc, customerA));
             jdbc.update("""
                     INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at,
                                                         artifact_manifest)

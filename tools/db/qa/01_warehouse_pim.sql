@@ -9,6 +9,18 @@
 \set ON_ERROR_STOP on
 BEGIN;
 
+-- Every design is in a design project (kltn-docs 12 BR-23.1, V20270203000100): a design row below is written into
+-- its customer's QA project, made here once per customer.
+CREATE FUNCTION pg_temp.qa_design_project(p_customer UUID) RETURNS UUID LANGUAGE sql AS $f$
+    INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+    SELECT md5('qa:design-project:' || c.id)::uuid, c.id,
+           COALESCE(c.user_id, (SELECT u.id FROM identity.app_user u ORDER BY u.id LIMIT 1)), 'QA project', 'ACTIVE',
+           NOW()
+      FROM customer.customer c WHERE c.id = p_customer
+    ON CONFLICT (id) DO NOTHING;
+    SELECT md5('qa:design-project:' || p_customer)::uuid;
+$f$;
+
 -- Inserts a warehouse whether or not the pre-C2 column "code" still exists (C2 drops it).
 CREATE FUNCTION pg_temp.qa_warehouse(wid UUID, wprefix TEXT, wunit TEXT, w NUMERIC, h NUMERIC) RETURNS void
 LANGUAGE plpgsql AS $$
@@ -237,9 +249,9 @@ SELECT pg_temp.expect_fail('P16j a customer SKU without its design snapshot', $q
       FROM customer.customer c ORDER BY c.id LIMIT 1 $q$);
 -- A customer's draft on the cup's template, with one uploaded image (V20261108000800): rolled back with the rest.
 INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, variant_id, sku,
-                                 template_id, template_code)
+                                 template_id, template_code, project_id)
 SELECT md5('qa:design:CUP')::uuid, c.id, md5('qa:product:CUP')::uuid, 'DRAFT', NOW(), '{}'::jsonb,
-       md5('qa:variant:CUP')::uuid, 'QACUP-8OZ', md5('qa:template:CUP')::uuid, 'CUP-BODY'
+       md5('qa:variant:CUP')::uuid, 'QACUP-8OZ', md5('qa:template:CUP')::uuid, 'CUP-BODY', pg_temp.qa_design_project(c.id)
 FROM customer.customer c ORDER BY c.id LIMIT 1;
 INSERT INTO design.design_asset (draft_id, id, storage_key, original_name, content_type, size_bytes, checksum, width_px,
                                  height_px, created_at)
