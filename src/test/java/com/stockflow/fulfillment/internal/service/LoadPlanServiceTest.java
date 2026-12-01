@@ -122,6 +122,11 @@ class LoadPlanServiceTest {
     @BeforeEach
     void aPlanReadFromItsRows() {
         planned = FulfillmentFixtures.plannedPlan(2, 1);
+        // VC-13: these plans combine shipments as plans did before the switch; the switch off is
+        // LoadPlanConsolidationIntegrationTest's and LoadPlanTest's.
+        ConsolidationSettings consolidation = mock(ConsolidationSettings.class);
+        when(consolidation.allowed()).thenReturn(true);
+        service.consolidationSettings(consolidation);
         // The store writes the rows and copies the plan's state onto its header, as LoadPlanStore does.
         when(store.save(any(), any(), any())).thenAnswer(call -> {
             LoadPlanJpaEntity saved = call.getArgument(1);

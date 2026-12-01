@@ -73,7 +73,8 @@ public class LoadPlanStore {
                 header.getAcknowledgedBy(), header.getAcknowledgeNote(), header.getConfirmedAt(),
                 header.getConfirmedBy(), header.getReopenedAt(), header.getReopenedBy(), header.getReopenReason(),
                 header.getDispatchedAt(), header.getCancelledAt(), header.getCancelledBy(), header.getCancelReason(),
-                header.getVersion(), typeIds, members, vs, header.getCancelReasonCode()));
+                header.getVersion(), typeIds, members, vs, header.getCancelReasonCode(),
+                header.isConsolidationAllowed()));
     }
 
     /** Inserts a new plan with whatever it already holds. */
