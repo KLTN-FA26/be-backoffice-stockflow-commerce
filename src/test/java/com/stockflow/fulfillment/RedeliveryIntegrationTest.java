@@ -394,10 +394,26 @@ class RedeliveryIntegrationTest {
         assertThat(open.path("awaitingDecision").asBoolean()).as("in Sales' work queue").isTrue();
         assertThat(orders.findById(orderId).orElseThrow().status()).as("round 4 R4-3: never on hold mid-dispatch")
                 .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM notification.user_notification WHERE source_id = ?",
-                Long.class, caseId.toString())).as("Sales told").isPositive();
+        Await.until("Sales told, after the commit (round 5 m5-5)", ASYNC, () -> jdbc.queryForObject(
+                "SELECT count(*) FROM notification.user_notification WHERE source_id = ?", Long.class,
+                caseId.toString()) > 0);
         Await.until("the rider's task cancelled", ASYNC, () -> "CANCELLED".equals(jdbc.queryForObject(
                 "SELECT status FROM fulfillment.pick WHERE id = ?", String.class, rider[1])));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM platform.audit_log WHERE resource_type = "
+                + "'delivery-failure-case' AND resource_id = ? AND details LIKE '%MISSED_RIDE%'", Long.class,
+                caseId.toString())).as("round 5 m5-1: audited once, for the case withdrawn").isEqualTo(1);
+
+        // Round 5 R5-4: the goods came back long ago, but the warehouse missed the ride - the customer's answer period
+        // restarts from the withdrawal, so no termination by notice yet.
+        tx.executeWithoutResult(st -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("UPDATE ordering.delivery_failure_case SET goods_back_at = goods_back_at - INTERVAL '60 days' "
+                    + "WHERE id = ?", caseId);
+        });
+        JsonNode restarted = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
+        assertThat(restarted.path("noticeAllowed").asBoolean()).as("the period runs again from the missed ride").isFalse();
+        assertThat(java.time.Instant.parse(restarted.path("decisionDueAt").asText()))
+                .isAfter(java.time.Instant.now());
 
         JsonNode again = data(sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"),
                 redeliver("OWN_TRIP", null, "WRONG_ADDRESS", "450000", null))).andExpect(status().isOk()));
@@ -475,6 +491,90 @@ class RedeliveryIntegrationTest {
         assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERED");
         assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.pick WHERE id = ?", String.class, rider[1]))
                 .isNotEqualTo("CANCELLED");
+    }
+
+    @Test
+    @DisplayName("Round 5 R5-1: the batch leaves on the plan's first vehicle without the goods riding with it, and the "
+            + "plan is finished by dropping its second vehicle (another order's goods) - the ride is missed all the "
+            + "same: the case is OPEN again (MISSED_RIDE) for Sales")
+    void aPlanFinishedByADropWithdrawsAMissedRide() throws Exception {
+        UUID customer = invoicedCustomer();
+        UUID orderId = batchedOrder(customer);
+        List<UUID> batches = batchIds(orderId);
+        OrderSummary order = confirmedOrders.release(orderId, HCM, coordinator);
+        payBeforeDelivery(customer, orderId, batches.get(0));
+        UUID[] first = handedOver(order, ghn);
+        failedAndCameBack(first[0], "WRONG_ADDRESS");
+        UUID caseId = receivedBack(first[0]);
+        releasedFromQuarantine(first[0]);
+        Await.until("the goods that came back held for their order again", ASYNC, () -> heldForCase(caseId) == 4);
+        sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"), redeliver("WITH_NEXT_BATCH",
+                batches.get(1), "WRONG_ADDRESS", "0", null))).andExpect(status().isOk());
+        LocalDate today = LocalDate.now(ConfirmedOrders.VIETNAM);
+        UUID consent = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
+        WithCurrentUser.call(confirmedOrders.sales(), DataScope.ALL, () -> context.getBean(DeliveryBatchService.class)
+                .changeWindow(confirmedOrders.sales(), orderId, batches.get(1), new DeliveryBatchService.WindowChange(
+                        today, today.plusDays(2), WindowChangeReason.CUSTOMER_REQUEST, "With the returned goods", null,
+                        consent)));
+        OrderSummary released = release(orderId);
+        Await.until("batch 2's BEFORE_DELIVERY reached by its release", ASYNC,
+                () -> beforeDelivery(orderId, batches.get(1)).get("reached_at") != null);
+        payBeforeDelivery(customer, orderId, batches.get(1));
+        UUID[] rider = packed(released);
+        UUID[] next = packed(released);
+        sales(put(ORDERS + "/" + orderId + "/partial-shipment").contentType("application/json")
+                .content("{\"allowed\":true,\"note\":\"Batch 2 goes first\"}")).andExpect(status().isOk());
+
+        UUID otherCustomer = invoicedCustomer();
+        UUID otherOrder = batchedOrder(otherCustomer);
+        OrderSummary otherReleased = confirmedOrders.release(otherOrder, HCM, coordinator);
+        payBeforeDelivery(otherCustomer, otherOrder, batchIds(otherOrder).get(0));
+        UUID[] other = packed(otherReleased);
+
+        List<Map<String, Object>> nextBoxes = boxesOf(next[0]);
+        List<Map<String, Object>> otherBoxes = boxesOf(other[0]);
+        assertThat(nextBoxes).hasSize(2);
+        assertThat(otherBoxes).hasSize(2);
+        int l = mm(nextBoxes.get(0).get("length_cm"));
+        int w = mm(nextBoxes.get(0).get("width_cm"));
+        int h = mm(nextBoxes.get(0).get("height_cm"));
+        assertThat(List.of(mm(otherBoxes.get(0).get("length_cm")), mm(otherBoxes.get(0).get("width_cm")),
+                mm(otherBoxes.get(0).get("height_cm")))).as("the same carton").containsExactly(l, w, h);
+        UUID twoCartons = UUID.randomUUID();
+        tx.executeWithoutResult(st -> jdbc.update("""
+                INSERT INTO fulfillment.vehicle_type (id, code, name, kind, inner_length_mm, inner_width_mm,
+                    inner_height_mm, max_payload_kg, available_count, status)
+                VALUES (?, ?, 'Two cartons', 'TRUCK', ?, ?, ?, 5000, 5, 'ACTIVE')""", twoCartons,
+                "TWO-" + twoCartons.toString().substring(0, 8).toUpperCase(), l + 20, 2 * w + 20, h + 20));
+        JsonNode plan = data(dispatch(body(post(PLANS), "{\"requestId\":\"" + UUID.randomUUID()
+                + "\",\"warehouseId\":\"" + HCM + "\",\"shipmentIds\":" + ids(List.of(next[0], other[0]))
+                + ",\"vehicleTypeIds\":[\"" + twoCartons + "\"],\"selectionMode\":\"SINGLE_TYPE\"}"))
+                .andExpect(status().isCreated()));
+        plan = step(plan, "/calculation", version(plan));
+        assertThat(plan.path("vehicles")).hasSize(2);
+        // Batch 2 on vehicle 1, the other order on vehicle 2; the rider on neither.
+        plan = data(dispatch(body(put(PLANS + "/" + plan.path("loadPlanId").asText() + "/placements"),
+                "{\"expectedVersion\":" + plan.path("version").asLong() + ",\"vehicles\":["
+                        + vehicle(1, nextBoxes.get(0), nextBoxes.get(1), w, h, l) + ","
+                        + vehicle(2, otherBoxes.get(0), otherBoxes.get(1), w, h, l) + "],\"tray\":[]}"))
+                .andExpect(status().isOk()));
+        plan = step(plan, "/confirmation", version(plan));
+        String v1 = loadOf(plan, 1);
+        String v2 = loadOf(plan, 2);
+
+        loadAll(v1, ghtk);
+        handOver(v1).andExpect(status().isOk());
+        assertThat(caseRow(caseId)).as("the plan has not finished: nothing decided yet")
+                .containsEntry("status", "REDELIVERY").containsEntry("redelivery_withdrawn_reason", null);
+
+        as(coordinator, "WAREHOUSE_MANAGER", body(post(LOADS + "/" + v2 + "/plan-removal"),
+                "{\"reasonCode\":\"KHAC\",\"note\":\"no truck is free today\"}")).andExpect(status().isOk());
+
+        assertThat(caseRow(caseId)).as("the plan finished by the drop: the ride was missed")
+                .containsEntry("status", "OPEN").containsEntry("redelivery_withdrawn_reason", "MISSED_RIDE")
+                .containsEntry("released_at", null);
+        Await.until("the rider's task cancelled", ASYNC, () -> "CANCELLED".equals(jdbc.queryForObject(
+                "SELECT status FROM fulfillment.pick WHERE id = ?", String.class, rider[1])));
     }
 
     private List<Map<String, Object>> boxesOf(UUID shipment) {

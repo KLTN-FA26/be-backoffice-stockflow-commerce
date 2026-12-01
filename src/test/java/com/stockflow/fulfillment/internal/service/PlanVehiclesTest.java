@@ -266,7 +266,14 @@ class PlanVehiclesTest {
             Set<UUID> onSecond = ofSecond().placedHere();
             planVehicles.requireOtherVehiclesLeft(ofSecond());
 
-            assertThat(planVehicles.drop(ofSecond(), NOW)).isTrue();
+            MissedRides missedRides = mock(MissedRides.class);
+            planVehicles.missedRides(missedRides);
+            UUID by = UUID.randomUUID();
+            assertThat(planVehicles.drop(ofSecond(), NOW, by)).isTrue();
+
+            // Round 5 R5-1: a plan finished by a drop asks about missed rides, over what the vehicles that left carried.
+            verify(missedRides).afterPlanFinished(first.placements().stream().map(LoadPlan.Placed::packageId)
+                    .collect(java.util.stream.Collectors.toSet()), by, NOW);
 
             assertThat(twoVehicles.status()).isEqualTo(LoadPlanStatus.DISPATCHED);
             assertThat(twoVehicles.activeVehicles()).extracting(LoadPlan.Vehicle::id).containsExactly(first.id());
@@ -287,10 +294,15 @@ class PlanVehiclesTest {
             DispatchLoadJpaEntity theLoad = load(LoadStatus.DISPATCHED, vehicle.id());
             when(loads.findByLoadPlanVehicleIdIn(List.of(vehicle.id()))).thenReturn(List.of(theLoad));
 
-            assertThat(planVehicles.completeIfDispatched(header, plan, NOW)).isTrue();
+            MissedRides missedRides = mock(MissedRides.class);
+            planVehicles.missedRides(missedRides);
+            UUID by = UUID.randomUUID();
+
+            assertThat(planVehicles.completeIfDispatched(header, plan, NOW, by)).isTrue();
 
             assertThat(plan.status()).isEqualTo(LoadPlanStatus.DISPATCHED);
             verify(planStore).save(plan, header, NOW);
+            verify(missedRides).afterPlanFinished(scenario.placed(), by, NOW);
         }
 
         @Test
@@ -299,10 +311,14 @@ class PlanVehiclesTest {
             DispatchLoadJpaEntity theLoad = load(LoadStatus.LOADING, vehicle.id());
             when(loads.findByLoadPlanVehicleIdIn(List.of(vehicle.id()))).thenReturn(List.of(theLoad));
 
-            assertThat(planVehicles.completeIfDispatched(header, plan, NOW)).isFalse();
+            MissedRides missedRides = mock(MissedRides.class);
+            planVehicles.missedRides(missedRides);
+
+            assertThat(planVehicles.completeIfDispatched(header, plan, NOW, null)).isFalse();
 
             assertThat(plan.status()).isEqualTo(LoadPlanStatus.CONFIRMED);
             verify(planStore, never()).save(any(), any(), any());
+            verify(missedRides, never()).afterPlanFinished(any(), any(), any());
         }
 
         @Test
@@ -311,7 +327,7 @@ class PlanVehiclesTest {
             DispatchLoadJpaEntity theLoad = load(LoadStatus.CANCELLED, vehicle.id());
             when(loads.findByLoadPlanVehicleIdIn(List.of(vehicle.id()))).thenReturn(List.of(theLoad));
 
-            assertThat(planVehicles.completeIfDispatched(header, plan, NOW)).isFalse();
+            assertThat(planVehicles.completeIfDispatched(header, plan, NOW, null)).isFalse();
         }
 
         @Test
@@ -319,7 +335,7 @@ class PlanVehiclesTest {
         void onlyAConfirmedPlan() {
             plan.reopen("again", false, UUID.randomUUID(), NOW);
 
-            assertThat(planVehicles.completeIfDispatched(header, plan, NOW)).isFalse();
+            assertThat(planVehicles.completeIfDispatched(header, plan, NOW, null)).isFalse();
             verify(loads, never()).findByLoadPlanVehicleIdIn(any());
         }
 
@@ -331,15 +347,20 @@ class PlanVehiclesTest {
             DispatchLoadJpaEntity theLoad = load(LoadStatus.DISPATCHED, vehicle.id());
             when(loads.findByLoadPlanVehicleIdIn(List.of(vehicle.id()))).thenReturn(List.of(theLoad));
 
-            planVehicles.completePlansOf(Set.of(vehicle.id()), NOW);
+            MissedRides missedRides = mock(MissedRides.class);
+            planVehicles.missedRides(missedRides);
+
+            planVehicles.completePlansOf(Set.of(vehicle.id()), NOW, null);
 
             assertThat(plan.status()).isEqualTo(LoadPlanStatus.DISPATCHED);
+            // Round 5 R5-1: a plan finished by an order's cancellation (the system) asks as well.
+            verify(missedRides).afterPlanFinished(scenario.placed(), null, NOW);
         }
 
         @Test
         @DisplayName("no vehicles, no work")
         void nothingToComplete() {
-            planVehicles.completePlansOf(Set.of(), NOW);
+            planVehicles.completePlansOf(Set.of(), NOW, null);
 
             verify(plans, never()).lockById(any());
         }

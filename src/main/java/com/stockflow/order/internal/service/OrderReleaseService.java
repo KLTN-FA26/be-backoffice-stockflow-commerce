@@ -269,7 +269,10 @@ class OrderReleaseService implements OrderReleases {
 
     /**
      * Round 4 R4-3: a case OPEN with its goods back and owed - after a missed ride the order is not on hold (that would
-     * have stopped the batch's other vehicles), so the release asks the case itself.
+     * have stopped the batch's other vehicles), so the release asks the case itself. Round 5 m5-6: this asks every
+     * OPEN received case, so lifting an order's DELIVERY_FAILED hold by hand no longer lets a release through while
+     * such a case waits - on purpose: the goods it owes are Sales' to decide (deliver again or terminate), and a batch
+     * released past them would ship as if they were not owed. The hold is not the gate; the case is.
      */
     private static boolean caseAwaitsSales(Order order, List<DeliveryFailureCase> cases) {
         return !order.heldForDeliveryFailure() && cases.stream()
