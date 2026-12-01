@@ -229,8 +229,13 @@ ALTER TABLE ordering.delivery_failure_case ALTER COLUMN receipt_number DROP NOT 
 ALTER TABLE ordering.delivery_failure_case ADD COLUMN goods_back_at TIMESTAMPTZ;
 ALTER TABLE ordering.delivery_failure_case ADD COLUMN decided_cause VARCHAR(24);
 ALTER TABLE ordering.delivery_failure_case ADD COLUMN termination_basis VARCHAR(16);
--- Every existing case was opened when its receipt was confirmed.
+-- Every existing case was opened when its receipt was confirmed. A closed case (REDELIVERED, CANCELLED) takes the
+-- column too, and tg_delivery_failure_case refuses any change to one ("it is CANCELLED and does not change"), so the
+-- trigger is off for this one backfill. Fixed 2026-12-01 after a cancelled case on the VPS failed this migration on
+-- three deploys; it never applied there, so no database that ran it holds rows it would have refused.
+ALTER TABLE ordering.delivery_failure_case DISABLE TRIGGER tg_delivery_failure_case;
 UPDATE ordering.delivery_failure_case SET goods_back_at = opened_at;
+ALTER TABLE ordering.delivery_failure_case ENABLE TRIGGER tg_delivery_failure_case;
 ALTER TABLE ordering.delivery_failure_case ADD CONSTRAINT ck_delivery_failure_case_receipt CHECK (
     (receipt_id IS NULL) = (receipt_number IS NULL)
     AND (receipt_id IS NULL) = (goods_back_at IS NULL)
