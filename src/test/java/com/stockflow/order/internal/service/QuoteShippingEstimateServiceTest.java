@@ -140,6 +140,11 @@ class QuoteShippingEstimateServiceTest {
             public UUID getCustomerId() {
                 return customer;
             }
+
+            @Override
+            public String getQuoteNumber() {
+                return "QT-20261130-0001";
+            }
         };
     }
 
@@ -353,59 +358,95 @@ class QuoteShippingEstimateServiceTest {
                 .isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE);
     }
 
-    @Test
-    @DisplayName("at send: the snapshot copies the vehicles of the latest ON_DEMAND estimate of the quote made for "
-            + "exactly the lines and batches sent, whatever its revision - a revision re-sent with its lines unchanged "
-            + "keeps the vehicles asked for on an earlier one (BE-2 review m6)")
-    void snapshotCopiesAMatchingRun() {
-        var lines = List.of(new QuoteShippingEstimateService.Line("CUP-A", 10));
-        service.vehicles(sales, quoteId, 2, lines);
-        QuoteShippingEstimateJpaEntity asked = saved.getFirst();
-        assertThat(asked.getRevision()).isEqualTo(3);
-        when(repository.findFirstByQuoteIdAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
-                "ON_DEMAND", asked.getLinesFingerprint())).thenReturn(Optional.of(asked));
+    /** A BUDGET row as the budget service writes it: one line of CUP-A, priced, with its budget per carton. */
+    private QuoteShippingEstimateJpaEntity budgetRow(String fingerprint) {
+        var lines = List.of(new QuoteShippingEstimateService.LineBudget("CUP-A", 10, List.of(5, 5),
+                new BigDecimal("0.06"), new BigDecimal("0.6"), true, null, new BigDecimal("1100000.0000"),
+                new BigDecimal("110000.0000"), new BigDecimal("110000")));
+        return new QuoteShippingEstimateJpaEntity(UUID.randomUUID(), quoteId, 3, "ON_DEMAND", fingerprint, 2, 10,
+                new BigDecimal("0.600"), new BigDecimal("65.0"), json.valueToTree(List.of()), null, null, salesId, NOW)
+                .budget(WAREHOUSE, "79", "INTRA_PROVINCE", new BigDecimal("10.00"), "PRICED", null,
+                        new BigDecimal("1000000.0000"), new BigDecimal("1100000"), json.valueToTree(List.of()),
+                        json.valueToTree(lines), null, null);
+    }
 
+    private static final UUID WAREHOUSE = UUID.randomUUID();
+    private static final UUID ADDRESS = UUID.randomUUID();
+
+    private QuoteShippingSnapshots.SentFreight freight(int surcharge) {
+        return new QuoteShippingSnapshots.SentFreight(WAREHOUSE, ADDRESS.toString(), List.of(
+                new QuoteShippingSnapshots.SentLine("CUP-A", 10, List.of(5, 5), BigDecimal.valueOf(surcharge))),
+                BigDecimal.valueOf(surcharge * 10L));
+    }
+
+    @Test
+    @DisplayName("at send (VC-14, HOP-DONG-API 1.8): the SENT row copies the newest BUDGET estimate of the quote made for "
+            + "exactly the offer - warehouse, address, batches, cartons per batch - whatever its revision, with the fee "
+            + "and the surcharges sent; the budget per carton comes back by SKU")
+    void snapshotCopiesTheMatchingBudget() {
+        String fingerprint = QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE, ADDRESS.toString(), 2,
+                freight(120000).lines());
+        QuoteShippingEstimateJpaEntity asked = budgetRow(fingerprint);
+        when(repository.findFirstByQuoteIdAndKindAndMethodAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
+                "ON_DEMAND", "BUDGET", fingerprint)).thenReturn(Optional.of(asked));
         UUID sender = UUID.randomUUID();
         Instant sentAt = NOW.plusSeconds(60);
-        // Revision 4: reopened for a new validity, lines and batches as they were.
-        service.recordAtSend(quoteId, 4, 2, List.of(new QuoteShippingSnapshots.SentLine("CUP-A", 10)), sender, sentAt);
 
+        // Revision 4: reopened for a new validity, its shipping as it was.
+        Map<String, BigDecimal> perCarton = service.recordAtSend(quoteId, 4, 2, freight(120000).lines(), sender,
+                sentAt, freight(120000));
+
+        assertThat(perCarton).containsOnlyKeys("CUP-A");
+        assertThat(perCarton.get("CUP-A")).isEqualByComparingTo("110000");
         QuoteShippingEstimateJpaEntity sent = saved.getLast();
         assertThat(sent.getKind()).isEqualTo("SENT");
+        assertThat(sent.getMethod()).isEqualTo("BUDGET");
         assertThat(sent.getRevision()).isEqualTo(4);
-        assertThat(sent.getCartons()).isEqualTo(10);
-        assertThat(sent.getLinesFingerprint()).isEqualTo(asked.getLinesFingerprint());
-        assertThat(sent.getWholeVehicles()).isEqualTo(asked.getWholeVehicles());
-        assertThat(sent.getPerBatchVehicles()).isEqualTo(asked.getPerBatchVehicles());
+        assertThat(sent.getLinesFingerprint()).isEqualTo(fingerprint);
+        assertThat(sent.getBudget()).isEqualByComparingTo("1100000");
+        assertThat(sent.getContingencyPercent()).isEqualByComparingTo("10");
+        assertThat(sent.getRouteKind()).isEqualTo("INTRA_PROVINCE");
+        assertThat(sent.getLineBudgets()).isEqualTo(asked.getLineBudgets());
+        assertThat(sent.getShippingFee()).isEqualByComparingTo("1200000");
+        assertThat(sent.getSurcharges().get(0).path("lineFee").decimalValue()).isEqualByComparingTo("1200000");
+        assertThat(sent.getWholeVehicles()).isNull();
         assertThat(sent.getComputedBy()).isEqualTo(sender);
         assertThat(sent.getComputedAt()).isEqualTo(sentAt);
     }
 
     @Test
-    @DisplayName("at send: lines changed since the estimate (or never estimated) keep no vehicles; missing carton data "
-            + "is recorded, never refused")
-    void snapshotWithoutAMatchingRun() {
-        when(repository.findFirstByQuoteIdAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(any(),
-                anyString(), anyString())).thenReturn(Optional.empty());
+    @DisplayName("at send: no budget estimated for exactly the offer (never asked, or a batch, the address or the "
+            + "warehouse changed since) refuses the send with QUOTE_SHIPPING_ESTIMATE_STALE and writes nothing")
+    void noMatchingBudgetIsStale() {
+        when(repository.findFirstByQuoteIdAndKindAndMethodAndLinesFingerprintOrderByComputedAtDescIdDesc(any(),
+                anyString(), anyString(), anyString())).thenReturn(Optional.empty());
 
-        service.recordAtSend(quoteId, 3, null, List.of(new QuoteShippingSnapshots.SentLine("CUP-A", 11),
-                new QuoteShippingSnapshots.SentLine("LID-B", 4), new QuoteShippingSnapshots.SentLine("GHOST-E", 1)),
-                salesId, NOW);
+        BusinessException refused = refusal(() -> service.recordAtSend(quoteId, 3, 2, freight(0).lines(), salesId,
+                NOW, freight(0)));
 
-        ArgumentCaptor<String> fingerprint = ArgumentCaptor.forClass(String.class);
-        verify(repository).findFirstByQuoteIdAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(
-                eq(quoteId), eq("ON_DEMAND"), fingerprint.capture());
-        assertThat(fingerprint.getValue()).isEqualTo(QuoteShippingEstimateService.fingerprint(1, List.of(
-                new QuoteShippingEstimateService.Line("CUP-A", 11), new QuoteShippingEstimateService.Line("LID-B", 4),
-                new QuoteShippingEstimateService.Line("GHOST-E", 1))));
-        QuoteShippingEstimateJpaEntity sent = saved.getLast();
-        assertThat(sent.getPlannedDeliveryBatches()).as("no planned batches: one").isEqualTo(1);
-        assertThat(sent.getWholeVehicles()).isNull();
-        assertThat(sent.getPerBatchVehicles()).isNull();
-        assertThat(sent.getCartons()).isEqualTo(11);
-        assertThat(sent.getMissing()).hasSize(2);
-        assertThat(sent.getMissing().get(0).path("reason").asText()).isEqualTo("NO_CARTON_SIZE");
+        assertThat(refused.errorCode()).isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE);
+        assertThat(refusal(() -> service.requireBudgetMatches(quoteId, "QT-1", 2, freight(0))).errorCode())
+                .isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE);
+        assertThat(saved).isEmpty();
         verify(estimator, never()).estimate(any());
+    }
+
+    @Test
+    @DisplayName("fingerprint v2: the warehouse, the address (or province), the batches and each line's split all count; "
+            + "the order of the lines and the surcharges do not")
+    void theBudgetFingerprint() {
+        var a = new QuoteShippingSnapshots.SentLine("CUP-A", 10, List.of(5, 5), BigDecimal.ONE);
+        var b = new QuoteShippingSnapshots.SentLine("LID-B", 4, List.of(4, 0), null);
+        String base = QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE, "a", 2, List.of(a, b));
+        assertThat(base).hasSize(64).isEqualTo(QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE, "a", 2,
+                List.of(b, new QuoteShippingSnapshots.SentLine("CUP-A", 10, List.of(5, 5), BigDecimal.TEN))));
+        assertThat(QuoteShippingEstimateService.budgetFingerprint(UUID.randomUUID(), "a", 2, List.of(a, b)))
+                .isNotEqualTo(base);
+        assertThat(QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE, "b", 2, List.of(a, b))).isNotEqualTo(base);
+        assertThat(QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE, "a", 2, List.of(a,
+                new QuoteShippingSnapshots.SentLine("LID-B", 4, List.of(3, 1), null)))).isNotEqualTo(base);
+        assertThat(QuoteShippingEstimateService.addressKey(null, "79")).isEqualTo("province:79");
+        assertThat(QuoteShippingEstimateService.addressKey(ADDRESS, "79")).isEqualTo(ADDRESS.toString());
     }
 
     @Test
@@ -414,10 +455,15 @@ class QuoteShippingEstimateServiceTest {
     void estimates() {
         service.vehicles(sales, quoteId, 2, List.of(new QuoteShippingEstimateService.Line("CUP-A", 10)));
         QuoteShippingEstimateJpaEntity asked = saved.getFirst();
-        service.recordAtSend(quoteId, 3, 1, List.of(new QuoteShippingSnapshots.SentLine("CUP-A", 10)), salesId, NOW);
-        QuoteShippingEstimateJpaEntity sent = saved.getLast();
-        when(repository.findFirstByQuoteIdAndKindOrderByComputedAtDescIdDesc(quoteId, "ON_DEMAND"))
-                .thenReturn(Optional.of(asked));
+        // A snapshot of a revision sent before the budget: its figures, no vehicles matched.
+        QuoteShippingEstimateJpaEntity sent = new QuoteShippingEstimateJpaEntity(UUID.randomUUID(), quoteId, 3, "SENT",
+                asked.getLinesFingerprint(), 1, 10, new BigDecimal("0.600"), new BigDecimal("65.0"),
+                json.valueToTree(List.of()), null, null, salesId, NOW);
+        when(repository.findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(quoteId, "ON_DEMAND",
+                "VEHICLES")).thenReturn(Optional.of(asked));
+        QuoteShippingEstimateJpaEntity budget = budgetRow("f".repeat(64));
+        when(repository.findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(quoteId, "ON_DEMAND",
+                "BUDGET")).thenReturn(Optional.of(budget));
         when(repository.findAllByQuoteIdAndKindOrderByComputedAtDescIdDesc(quoteId, "SENT")).thenReturn(List.of(sent));
 
         var found = service.estimates(sales, quoteId);
@@ -429,9 +475,16 @@ class QuoteShippingEstimateServiceTest {
         assertThat(found.latestOnDemand().totals().cartons()).isEqualTo(10);
         assertThat(found.sent()).singleElement().satisfies(s -> {
             assertThat(s.revision()).isEqualTo(3);
+            assertThat(s.method()).isEqualTo("VEHICLES");
             assertThat(s.whole()).isNull();
             assertThat(s.sentByName()).isEqualTo("Lan Sales");
         });
+        // Q4: the newest budget estimate, its lines and its suggestion read back from the row.
+        assertThat(found.latestBudget().estimateId()).isEqualTo(budget.getId());
+        assertThat(found.latestBudget().budget()).isEqualByComparingTo("1100000");
+        assertThat(found.latestBudget().suggestedFee()).isEqualByComparingTo("1100000");
+        assertThat(found.latestBudget().lines()).singleElement()
+                .satisfies(l -> assertThat(l.budgetPerCarton()).isEqualByComparingTo("110000"));
 
         UUID unknown = UUID.randomUUID();
         when(repository.headOf(unknown)).thenReturn(Optional.empty());

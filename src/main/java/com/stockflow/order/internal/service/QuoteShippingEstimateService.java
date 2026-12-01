@@ -9,6 +9,7 @@ import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.inventory.api.UomConversionService;
+import com.stockflow.order.internal.domain.FreightBudgetMath;
 import com.stockflow.order.internal.entity.QuoteShippingEstimateJpaEntity;
 import com.stockflow.order.internal.repository.QuoteShippingEstimateJpaRepository;
 import com.stockflow.order.spi.QuoteShippingEstimator;
@@ -30,40 +31,44 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
 
 /**
- * The Sales shipping estimate of a quote (HOP-DONG-API-2 SE; QUYET-DINH C4): how many cartons, m³ and kg a quote's lines
- * make, and how many vehicles of each of the active vehicle types likely to cost least they would fill, the cheapest
- * first (QUYET-DINH B9) - a figure Sales price the shipping of an offer with, never a plan and never shown to the
- * customer.
+ * The Sales shipping estimates of a quote: the vehicle estimate of role screens wave 2 (HOP-DONG-API-2 SE; QUYET-DINH
+ * C4) and the shipping budget a quote is sent with since the shipping fee plan of 2026-12-01 (HOP-DONG-API §1.3 - §1.8).
+ * Staff figures, never shown to the customer.
  *
  * <p><b>Cartons from the catalogue, never from the client.</b> Each line's carton is its SKU's one carton unit
- * ({@code UomConversion.cartonOf}, measured by {@link CartonMeasures}) as {@link UomConversionService#conversionsOf} answers it - which works for a customer's
- * SKU no order has named yet. A line that cannot be measured is left out and named with its reason ({@code UNKNOWN_SKU},
- * {@code NO_CARTON}, {@code NO_CARTON_SIZE}); the rest is still worked out. The totals are those of the lines that
- * can be measured.</p>
+ * ({@code UomConversion.cartonOf}, measured by {@link CartonMeasures}) as {@link UomConversionService#conversionsOf}
+ * answers it - which works for a customer's SKU no order has named yet. A line that cannot be measured is left out and
+ * named with its reason ({@code UNKNOWN_SKU}, {@code NO_CARTON}, {@code NO_CARTON_SIZE}); the rest is still worked
+ * out.</p>
  *
- * <p><b>Vehicles</b> ({@link #vehicles}) go to fulfillment through {@link QuoteShippingEstimator}, which plans for
- * seconds: no transaction is open meanwhile ({@link Propagation#NOT_SUPPORTED}), the quote is read before in a short
- * read-only transaction and the on-demand row written after in a short one. With several planned batches, one even
- * batch (each line's cartons divided by the batches, rounded up) is estimated beside the whole quote, at the same time.</p>
+ * <p><b>Vehicles</b> ({@link #vehicles}, deprecated for new clients) go to fulfillment through
+ * {@link QuoteShippingEstimator}; the budget ({@link QuoteShippingBudgetService}) through {@code QuoteFreightPricing}.
+ * Both plan for seconds: no transaction is open meanwhile, the quote is read before in a short read-only transaction and
+ * the on-demand row written after in a short one.</p>
  *
- * <p><b>Snapshots</b> ({@link #recordAtSend}): what was sent is kept with the vehicles Sales asked for on exactly those
- * lines and batches - matched by {@link #fingerprint} - or none, and it never refuses a send.</p>
+ * <p><b>The snapshot at send</b> ({@link #recordAtSend}): a quote is now sent only with a budget estimated for exactly
+ * the offer - the origin warehouse, the address, the batches and every line's cartons per batch, matched by
+ * {@link #budgetFingerprint} - so the budget, the contingency, the price sources and the surcharges Sales set are kept
+ * together, append-only (VC-14, KE-HOACH A.4). No match refuses the send ({@code QUOTE_SHIPPING_ESTIMATE_STALE}): the
+ * estimate used to be advice that never stopped an offer, but the budget per carton now travels to the order and its
+ * trucks (VC-11), so it must be of the cartons sent.</p>
  *
- * <p><b>Whose quote.</b> Storing an estimate on a quote (SE2 with a quote) and reading a quote's estimates (SE3) ask the
- * same question as every other quote step (14 BR-25, {@link CustomerOwnership#requireMayActFor}): the record of "the
- * estimate this price was based on" must not name someone who could not act for the customer. SE2 without a quote
- * stores nothing and asks nothing.</p>
+ * <p><b>Whose quote.</b> Storing an estimate on a quote and reading a quote's estimates ask the same question as every
+ * other quote step (14 BR-25, {@link CustomerOwnership#requireMayActFor}).</p>
  */
 @Service
 public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
@@ -110,20 +115,86 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
      * @param estimateId null when nothing was stored (no quote yet, or {@code cutOff})
      * @param perBatch   one even batch's options, only with more than one planned batch
      * @param cutOff     every option of the whole quote, or of the even batch, timed out: the answer is returned for
-     *                   what it is but not stored - it carries no figure to price with, and a send must not keep it
+     *                   what it is but not stored - it carries no figure to price with
      */
     public record Vehicles(UUID estimateId, UUID quoteId, int plannedDeliveryBatches, Totals totals,
                            List<VehicleOption> whole, List<VehicleOption> perBatch, BatchTotals perBatchTotals,
                            Instant computedAt, String computedByName, boolean cutOff) {
     }
 
-    /** What was kept when a revision was sent; {@code whole} and {@code perBatch} null when no estimate matched. */
-    public record Snapshot(int revision, int plannedDeliveryBatches, Totals totals, List<VehicleOption> whole,
-                           List<VehicleOption> perBatch, Instant sentAt, String sentByName) {
+    // ---- the budget (HOP-DONG-API §1.3 - §1.5, §3.3 Q3); these records are the JSON of the BUDGET rows -------------
+
+    /** The vehicle type chosen for a batch and how many of it. */
+    public record ChosenVehicle(UUID vehicleTypeId, String code, String name, int vehicles,
+                                int lastVehicleFillPercent) {
     }
 
-    /** A quote's estimates: the latest asked on demand, and those kept at each send, newest first. */
-    public record Estimates(Vehicles latestOnDemand, List<Snapshot> sent) {
+    /**
+     * One delivery batch priced (VC-5, VC-10): its cartons, the planner's options, the vehicle chosen and its price,
+     * where the price came from and why the carrier did not price it. Prices are of one vehicle; {@code costExclVat} is
+     * vehicles x {@code unitPriceExclVat}.
+     *
+     * @param status {@code PRICED} or {@code NOT_PRICED} (then {@code notPricedReason})
+     */
+    public record BudgetBatch(int batchNo, int cartons, BigDecimal volumeM3, BigDecimal weightKg, String status,
+                              String notPricedReason, List<VehicleOption> options, ChosenVehicle chosen,
+                              String priceSource, String carrierPriceMissing, String carrierCode,
+                              String carrierEnvironment, String carrierRefusalCode, String serviceCode,
+                              BigDecimal unitPriceInclVat, BigDecimal unitVat, BigDecimal unitPriceExclVat,
+                              BigDecimal costExclVat) {
+    }
+
+    /**
+     * One carton line's part of the budget (VC-3).
+     *
+     * @param cartonVolumeM3 one carton's m³, unrounded; null when it cannot be measured
+     * @param budgetShare    the line's part of the budget in VND ({@code B x c_i x v_i / V}, 4 dp)
+     * @param budgetPerCarton {@code b_i} (4 dp), internal: copied to the order line (VC-11)
+     * @param suggestedSurchargePerCarton {@code s_i}, whole VND, rounded up
+     */
+    public record LineBudget(String sku, int cartons, List<Integer> batchCartons, BigDecimal cartonVolumeM3,
+                             BigDecimal volumeM3, boolean estimable, String missingReason, BigDecimal budgetShare,
+                             BigDecimal budgetPerCarton, BigDecimal suggestedSurchargePerCarton) {
+    }
+
+    /** One line's surcharge as it was sent (VC-2). */
+    public record SentSurcharge(String sku, int cartons, BigDecimal surchargePerCarton, BigDecimal lineFee) {
+    }
+
+    /**
+     * A budget estimate (Q3, and the {@code latestBudget} of Q4).
+     *
+     * @param estimateId null when nothing was stored (no quote named)
+     * @param routeKind  {@code INTRA_PROVINCE}, {@code INTER_PROVINCE} or {@code PROVINCE_ONLY}
+     * @param budget     {@code B}, whole VND; null when {@code NOT_PRICED}
+     * @param fingerprint the v2 fingerprint of what was estimated: a send matches it
+     */
+    public record Budget(UUID estimateId, UUID quoteId, Instant computedAt, String computedByName,
+                         UUID originWarehouseId, String deliveryProvinceCode, String routeKind,
+                         BigDecimal contingencyPercent, String status, String notPricedReason, Totals totals,
+                         List<BudgetBatch> batches, BigDecimal estimatedCost, BigDecimal budget,
+                         List<LineBudget> lines, BigDecimal suggestedFee, BigDecimal suggestedDifference,
+                         String fingerprint) {
+    }
+
+    /**
+     * What was kept when a revision was sent. A VEHICLES row ({@code method}) has {@code whole} and {@code perBatch}
+     * (null when no estimate matched); a BUDGET row has the budget fields, the fee sent and each line's surcharge, and
+     * the difference from the budget (VC-2) - shown, never refused.
+     */
+    public record Snapshot(int revision, int plannedDeliveryBatches, Totals totals, List<VehicleOption> whole,
+                           List<VehicleOption> perBatch, Instant sentAt, String sentByName, String method,
+                           String status, String notPricedReason, String routeKind, BigDecimal contingencyPercent,
+                           BigDecimal estimatedCost, BigDecimal budget, List<BudgetBatch> batches,
+                           List<LineBudget> lines, BigDecimal shippingFee, List<SentSurcharge> surcharges,
+                           BigDecimal difference, BigDecimal differencePercent) {
+    }
+
+    /**
+     * A quote's estimates: the latest vehicle estimate asked on demand, the latest budget estimate, and those kept at
+     * each send, newest first.
+     */
+    public record Estimates(Vehicles latestOnDemand, List<Snapshot> sent, Budget latestBudget) {
     }
 
     /** One even batch as stored: its totals and its options. */
@@ -132,6 +203,9 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
 
     private static final TypeReference<List<VehicleOption>> OPTIONS = new TypeReference<>() { };
     private static final TypeReference<List<Missing>> MISSING = new TypeReference<>() { };
+    private static final TypeReference<List<BudgetBatch>> BATCHES = new TypeReference<>() { };
+    private static final TypeReference<List<LineBudget>> LINE_BUDGETS = new TypeReference<>() { };
+    private static final TypeReference<List<SentSurcharge>> SURCHARGES = new TypeReference<>() { };
 
     private final QuoteShippingEstimateJpaRepository estimates;
     private final CartonMeasures measures;
@@ -172,11 +246,11 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
     // ---- SE2 --------------------------------------------------------------------------------------------------------
 
     /**
-     * SE2: the vehicles of the lines, the whole quote and - with more than one planned batch - one even batch. With a
-     * quote the answer is stored as its ON_DEMAND estimate of the quote's current revision, for a caller who may act
-     * for its customer; without one (a quote being drawn up) nothing is stored. An answer {@link Vehicles#cutOff cut
-     * off} in every option of a set is returned but not stored (BE-2 review m1): it would become the quote's latest
-     * estimate, and the send's snapshot, with no figure in it.
+     * SE2, deprecated since the budget (HOP-DONG-API §3.3 Q3): the vehicles of the lines, the whole quote and - with
+     * more than one planned batch - one even batch. With a quote the answer is stored as its ON_DEMAND estimate of
+     * method VEHICLES, for a caller who may act for its customer; its fingerprint is the old one and never matches a
+     * send. An answer {@link Vehicles#cutOff cut off} in every option of a set is returned but not stored (BE-2 review
+     * m1).
      *
      * @param plannedDeliveryBatches null: one
      * @throws BusinessException {@code NOT_FOUND} (no such quote), {@code CUSTOMER_OWNED_BY_OTHER_SALES} (the quote's
@@ -237,7 +311,7 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
      *
      * @throws BusinessException {@code NOT_FOUND}; {@code CUSTOMER_OWNED_BY_OTHER_SALES}
      */
-    private QuoteShippingEstimateJpaRepository.QuoteHead mayActOn(CurrentUser user, UUID quoteId) {
+    QuoteShippingEstimateJpaRepository.QuoteHead mayActOn(CurrentUser user, UUID quoteId) {
         QuoteShippingEstimateJpaRepository.QuoteHead head = estimates.headOf(quoteId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No quote " + quoteId));
         ownership.requireMayActFor(user, head.getCustomerId());
@@ -265,31 +339,41 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
         return CartonMeasures.cartons(lines);
     }
 
-    // ---- SE3 --------------------------------------------------------------------------------------------------------
+    // ---- SE3 / Q4 ---------------------------------------------------------------------------------------------------
 
     /**
-     * SE3: the quote's latest on-demand estimate and what was kept at each send, newest first, in a fixed number of
-     * statements whatever their number - to a caller who may act for the quote's customer (14 BR-25). A stored
-     * estimate keeps the totals and what was missing, not each line's figures: its {@code totals.lines} is empty.
+     * SE3 / Q4: the quote's latest on-demand vehicle estimate, its latest budget estimate, and what was kept at each
+     * send, newest first, in a fixed number of statements whatever their number - to a caller who may act for the
+     * quote's customer (14 BR-25). A stored estimate keeps the totals and what was missing, not each line's figures:
+     * its {@code totals.lines} is empty (the budget's lines carry their own).
      *
      * @throws BusinessException {@code NOT_FOUND} for no such quote; {@code CUSTOMER_OWNED_BY_OTHER_SALES}
      */
     @Transactional(readOnly = true)
     public Estimates estimates(CurrentUser user, UUID quoteId) {
         mayActOn(user, quoteId);
-        QuoteShippingEstimateJpaEntity onDemand = estimates.findFirstByQuoteIdAndKindOrderByComputedAtDescIdDesc(
-                quoteId, QuoteShippingEstimateJpaEntity.ON_DEMAND).orElse(null);
+        QuoteShippingEstimateJpaEntity onDemand = estimates
+                .findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(quoteId,
+                        QuoteShippingEstimateJpaEntity.ON_DEMAND, QuoteShippingEstimateJpaEntity.VEHICLES)
+                .orElse(null);
+        QuoteShippingEstimateJpaEntity budget = estimates
+                .findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(quoteId,
+                        QuoteShippingEstimateJpaEntity.ON_DEMAND, QuoteShippingEstimateJpaEntity.BUDGET)
+                .orElse(null);
         List<QuoteShippingEstimateJpaEntity> sent = estimates.findAllByQuoteIdAndKindOrderByComputedAtDescIdDesc(
                 quoteId, QuoteShippingEstimateJpaEntity.SENT);
         Set<UUID> people = new LinkedHashSet<>();
         if (onDemand != null) {
             people.add(onDemand.getComputedBy());
         }
+        if (budget != null) {
+            people.add(budget.getComputedBy());
+        }
         sent.forEach(row -> people.add(row.getComputedBy()));
         Map<UUID, String> names = people.isEmpty() ? Map.of() : identities.displayNames(people);
         Vehicles latest = onDemand == null ? null : vehicles(onDemand, names.get(onDemand.getComputedBy()));
         return new Estimates(latest, sent.stream().map(row -> snapshot(row, names.get(row.getComputedBy())))
-                .toList());
+                .toList(), budget == null ? null : budget(budget, names.get(budget.getComputedBy())));
     }
 
     private Vehicles vehicles(QuoteShippingEstimateJpaEntity row, String computedByName) {
@@ -299,11 +383,31 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
                 perBatch == null ? null : perBatch.totals(), row.getComputedAt(), computedByName, false);
     }
 
+    /** A stored budget row read back as the answer it was (its lines and batches from the JSON). */
+    Budget budget(QuoteShippingEstimateJpaEntity row, String computedByName) {
+        List<LineBudget> lines = lineBudgets(row);
+        return new Budget(row.getId(), row.getQuoteId(), row.getComputedAt(), computedByName,
+                row.getOriginWarehouseId(), row.getDeliveryProvinceCode(), row.getRouteKind(),
+                row.getContingencyPercent(), row.getStatus(), row.getNotPricedReason(), storedTotals(row),
+                batches(row), row.getEstimatedCost(), wholeOrNull(row.getBudget()), lines, suggestedFee(row, lines),
+                suggestedFee(row, lines) == null ? null : suggestedFee(row, lines).subtract(row.getBudget()),
+                row.getLinesFingerprint());
+    }
+
     private Snapshot snapshot(QuoteShippingEstimateJpaEntity row, String sentByName) {
+        if (QuoteShippingEstimateJpaEntity.BUDGET.equals(row.getMethod())) {
+            BigDecimal fee = wholeOrNull(row.getShippingFee());
+            BigDecimal budget = wholeOrNull(row.getBudget());
+            return new Snapshot(row.getRevision(), row.getPlannedDeliveryBatches(), storedTotals(row), null, null,
+                    row.getComputedAt(), sentByName, row.getMethod(), row.getStatus(), row.getNotPricedReason(),
+                    row.getRouteKind(), row.getContingencyPercent(), row.getEstimatedCost(), budget, batches(row),
+                    lineBudgets(row), fee, surcharges(row), FreightBudgetMath.difference(fee, budget),
+                    FreightBudgetMath.differencePercent(fee, budget));
+        }
         PerBatch perBatch = perBatch(row);
         return new Snapshot(row.getRevision(), row.getPlannedDeliveryBatches(), storedTotals(row),
                 options(row.getWholeVehicles()), perBatch == null ? null : perBatch.options(), row.getComputedAt(),
-                sentByName);
+                sentByName, row.getMethod(), null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     private Totals storedTotals(QuoteShippingEstimateJpaEntity row) {
@@ -321,55 +425,156 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
         return node == null || node.isNull() ? null : json.convertValue(node, PerBatch.class);
     }
 
+    private List<BudgetBatch> batches(QuoteShippingEstimateJpaEntity row) {
+        JsonNode node = row.getBatches();
+        return node == null || node.isNull() ? List.of() : json.convertValue(node, BATCHES);
+    }
+
+    private List<LineBudget> lineBudgets(QuoteShippingEstimateJpaEntity row) {
+        JsonNode node = row.getLineBudgets();
+        return node == null || node.isNull() ? List.of() : json.convertValue(node, LINE_BUDGETS);
+    }
+
+    private List<SentSurcharge> surcharges(QuoteShippingEstimateJpaEntity row) {
+        JsonNode node = row.getSurcharges();
+        return node == null || node.isNull() ? List.of() : json.convertValue(node, SURCHARGES);
+    }
+
+    /** {@code sum of s_i x c_i} of a priced row; null when not priced or a line has no suggestion. */
+    private static BigDecimal suggestedFee(QuoteShippingEstimateJpaEntity row, List<LineBudget> lines) {
+        if (row.getBudget() == null || lines.isEmpty()
+                || lines.stream().anyMatch(l -> l.suggestedSurchargePerCarton() == null)) {
+            return null;
+        }
+        return lines.stream().map(l -> l.suggestedSurchargePerCarton().multiply(BigDecimal.valueOf(l.cartons())))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    private static BigDecimal wholeOrNull(BigDecimal amount) {
+        return amount == null ? null : amount.setScale(0, java.math.RoundingMode.UNNECESSARY);
+    }
+
     // ---- at send ----------------------------------------------------------------------------------------------------
 
     /**
      * {@inheritDoc}
      *
-     * <p>The totals are worked out from the lines sent, whatever can be measured, the rest named as missing. The
-     * vehicles are copied from the latest on-demand estimate of the quote made for exactly these lines and planned
-     * batches, whatever its revision (BE-2 review m6): the fingerprint alone says the figures are of these cartons, so a
-     * revision re-sent with its lines unchanged - a new validity or price - keeps the vehicles Sales asked for on an
-     * earlier one. None matching - Sales never asked, or changed a line or the batches since - leaves them null rather
-     * than show vehicles of other cartons. A planned batch count outside 1..20 is kept as one: the snapshot must not
-     * refuse the send A10's validation already let through.</p>
+     * <p>Looks up the newest ON_DEMAND budget row of the quote with the offer's v2 fingerprint, whatever its revision
+     * (a revision re-sent with its offer unchanged keeps the budget Sales estimated on an earlier one), and appends a
+     * SENT row copying it, with the fee sent and each line's surcharge (HOP-DONG-API §1.8). No age limit (O-12).</p>
      */
     @Override
     @Transactional
-    public void recordAtSend(UUID quoteId, int revision, Integer plannedDeliveryBatches, List<SentLine> lines,
-                             UUID sentBy, Instant sentAt) {
-        int batches = plannedDeliveryBatches == null || plannedDeliveryBatches < 1 || plannedDeliveryBatches > 20 ? 1
-                : plannedDeliveryBatches;
-        List<Measured> measured = measure(lines == null ? List.of()
-                : lines.stream().map(l -> new Line(l.sku(), l.cartons())).toList());
-        Totals totals = totalsOf(measured);
-        String fingerprint = fingerprint(batches, linesOf(measured));
-        QuoteShippingEstimateJpaEntity asked = estimates
-                .findFirstByQuoteIdAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
-                        QuoteShippingEstimateJpaEntity.ON_DEMAND, fingerprint)
-                .orElse(null);
+    public Map<String, BigDecimal> recordAtSend(UUID quoteId, int revision, Integer plannedDeliveryBatches,
+                                                List<SentLine> lines, UUID sentBy, Instant sentAt,
+                                                SentFreight freight) {
+        QuoteShippingEstimateJpaEntity asked = matching(quoteId, plannedDeliveryBatches, freight);
+        List<SentSurcharge> surcharges = freight.lines().stream().map(l -> new SentSurcharge(l.sku(), l.cartons(),
+                l.surchargePerCarton(), l.surchargePerCarton() == null ? null
+                        : l.surchargePerCarton().multiply(BigDecimal.valueOf(l.cartons())))).toList();
         estimates.saveAndFlush(new QuoteShippingEstimateJpaEntity(Identifiers.newId(), quoteId, revision,
-                QuoteShippingEstimateJpaEntity.SENT, fingerprint, batches, Math.toIntExact(totals.cartons()),
-                totals.volumeM3(),
-                totals.weightKg(), json.valueToTree(totals.missing()),
-                asked == null ? null : asked.getWholeVehicles(),
-                asked == null ? null : asked.getPerBatchVehicles(), sentBy, sentAt));
+                QuoteShippingEstimateJpaEntity.SENT, asked.getLinesFingerprint(), asked.getPlannedDeliveryBatches(),
+                asked.getCartons(), asked.getVolumeM3(), asked.getWeightKg(), asked.getMissing(), null, null, sentBy,
+                sentAt).budget(asked.getOriginWarehouseId(), asked.getDeliveryProvinceCode(), asked.getRouteKind(),
+                asked.getContingencyPercent(), asked.getStatus(), asked.getNotPricedReason(),
+                asked.getEstimatedCost(), asked.getBudget(), asked.getBatches(), asked.getLineBudgets(),
+                freight.shippingFee().setScale(0, java.math.RoundingMode.UNNECESSARY),
+                json.valueToTree(surcharges)));
+        Map<String, BigDecimal> perCarton = new LinkedHashMap<>();
+        for (LineBudget line : lineBudgets(asked)) {
+            if (line.budgetPerCarton() != null) {
+                perCarton.put(line.sku(), line.budgetPerCarton());
+            }
+        }
+        return perCarton;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public void requireBudgetMatches(UUID quoteId, String quoteNumber, Integer plannedDeliveryBatches,
+                                     SentFreight freight) {
+        matching(quoteId, plannedDeliveryBatches, freight, quoteNumber);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<LatestBudget> latestBudget(UUID quoteId) {
+        return estimates.findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(quoteId,
+                        QuoteShippingEstimateJpaEntity.ON_DEMAND, QuoteShippingEstimateJpaEntity.BUDGET)
+                .map(row -> {
+                    List<LineBudget> lines = lineBudgets(row);
+                    return new LatestBudget(row.getId(), row.getLinesFingerprint(), row.getStatus(),
+                            row.getNotPricedReason(), row.getRouteKind(), row.getContingencyPercent(),
+                            row.getEstimatedCost(), wholeOrNull(row.getBudget()), suggestedFee(row, lines),
+                            row.getComputedAt(), row.getComputedBy());
+                });
+    }
+
+    private QuoteShippingEstimateJpaEntity matching(UUID quoteId, Integer plannedDeliveryBatches,
+                                                    SentFreight freight) {
+        return matching(quoteId, plannedDeliveryBatches, freight, null);
+    }
+
+    /** @throws BusinessException 409 {@code QUOTE_SHIPPING_ESTIMATE_STALE} when no budget row has the fingerprint */
+    private QuoteShippingEstimateJpaEntity matching(UUID quoteId, Integer plannedDeliveryBatches, SentFreight freight,
+                                                    String quoteNumber) {
+        String fingerprint = budgetFingerprint(freight.originWarehouseId(), freight.deliveryAddressKey(),
+                plannedDeliveryBatches == null ? 0 : plannedDeliveryBatches, freight.lines());
+        String named = quoteNumber == null ? quoteId.toString() : quoteNumber;
+        return estimates.findFirstByQuoteIdAndKindAndMethodAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
+                        QuoteShippingEstimateJpaEntity.ON_DEMAND, QuoteShippingEstimateJpaEntity.BUDGET, fingerprint)
+                .orElseThrow(() -> new BusinessException(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE, ("Quote %s: no "
+                        + "shipping budget was estimated for these lines, batches, address and warehouse")
+                        .formatted(named)).localized("refusal.quote.shippingEstimateStale", named));
     }
 
     // ---- the figures ------------------------------------------------------------------------------------------------
 
     /**
-     * The fingerprint of a set of lines and planned batches: the lowercase hex SHA-256 of the batches, then each line
-     * as {@code sku|cartons}, sorted by SKU, one per line. Whatever order Sales typed the lines in, the same lines
-     * match.
+     * The v1 fingerprint of a set of lines and planned batches: the lowercase hex SHA-256 of the batches, then each
+     * line as {@code sku|cartons}, sorted by SKU, one per line. Kept for the vehicle rows only; it never matches a send.
      */
     public static String fingerprint(int plannedDeliveryBatches, Collection<Line> lines) {
         StringBuilder text = new StringBuilder().append(plannedDeliveryBatches);
         lines.stream().sorted(Comparator.comparing(Line::sku).thenComparingInt(Line::cartons))
                 .forEach(l -> text.append('\n').append(l.sku()).append('|').append(l.cartons()));
+        return sha256(text.toString());
+    }
+
+    /**
+     * The v2 fingerprint of an offer's shipping (HOP-DONG-API §1.8): the lowercase hex SHA-256 of
+     * <pre>
+     * v2
+     * &lt;originWarehouseId&gt;
+     * &lt;deliveryAddressId | "province:" + deliveryProvinceCode&gt;
+     * &lt;N&gt;
+     * &lt;sku&gt;|&lt;cartons&gt;|&lt;c_i1&gt;,&lt;c_i2&gt;,...   one line per carton line, sorted by sku
+     * </pre>
+     * Validity, terms, prices and surcharges are not in it: they do not move the trucks. A send matches it, so the
+     * budget kept is of exactly the cartons, batches, address and warehouse offered.
+     *
+     * @param addressKey {@link #addressKey}
+     */
+    public static String budgetFingerprint(UUID originWarehouseId, String addressKey, int plannedDeliveryBatches,
+                                           Collection<SentLine> lines) {
+        StringBuilder text = new StringBuilder("v2\n").append(originWarehouseId).append('\n').append(addressKey)
+                .append('\n').append(plannedDeliveryBatches);
+        lines.stream().sorted(Comparator.comparing(SentLine::sku).thenComparingInt(SentLine::cartons))
+                .forEach(l -> text.append('\n').append(l.sku()).append('|').append(l.cartons()).append('|')
+                        .append(l.batchCartons() == null ? ""
+                                : l.batchCartons().stream().map(String::valueOf).collect(Collectors.joining(","))));
+        return sha256(text.toString());
+    }
+
+    /** The address part of the v2 fingerprint: the book entry's id, else {@code province:} and the province. */
+    public static String addressKey(UUID deliveryAddressId, String deliveryProvinceCode) {
+        return deliveryAddressId != null ? deliveryAddressId.toString() : "province:" + deliveryProvinceCode;
+    }
+
+    private static String sha256(String text) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(text.toString().getBytes(StandardCharsets.UTF_8)));
+                    .digest(text.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is always available", e);
         }
@@ -380,16 +585,34 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
     }
 
     /** {@link CartonMeasures#measure}: the one measuring the redelivery fee suggestion shares. */
-    private List<Measured> measure(List<Line> lines) {
+    List<Measured> measure(List<Line> lines) {
         return measures.measure(lines);
     }
 
-    private static Totals totalsOf(List<Measured> measured) {
+    static Totals totalsOf(List<Measured> measured) {
         return CartonMeasures.totalsOf(measured);
     }
 
     private static BatchTotals batchTotals(List<Measured> batch) {
         Totals t = totalsOf(batch);
         return new BatchTotals(Math.toIntExact(t.cartons()), t.volumeM3(), t.weightKg());
+    }
+
+    /** Writes a budget row in its own short transaction; the caller holds none (it priced for seconds before). */
+    UUID store(QuoteShippingEstimateJpaEntity row) {
+        return writes.execute(s -> estimates.saveAndFlush(row).getId());
+    }
+
+    /** A read in its own short read-only transaction. */
+    <T> T read(java.util.function.Supplier<T> what) {
+        return reads.execute(s -> what.get());
+    }
+
+    String displayName(UUID userId) {
+        return identities.displayNames(List.of(userId)).get(userId);
+    }
+
+    ObjectMapper json() {
+        return json;
     }
 }

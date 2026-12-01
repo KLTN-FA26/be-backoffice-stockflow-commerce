@@ -56,12 +56,17 @@ class QuoteTest {
         return new Quote.Offer(VALID_UNTIL, "Net of VAT", List.of(lines));
     }
 
+    /** {@link #offer}, with what a send needs of its shipping (VC-2, VC-7, VC-9, VC-10): {@link DeliverableOffers}. */
+    private static Quote.Offer deliverable(QuoteLine... lines) {
+        return DeliverableOffers.of(offer(lines));
+    }
+
     @Test
     void theRequestedDeliveryDateIsPartOfTheOfferAndOnlyADraftChangesIt() {
         java.time.LocalDate asked = java.time.LocalDate.of(2026, 12, 15);
         Quote quote = Quote.draft(UUID.randomUUID(), "QT-20261014-0002", UUID.randomUUID(), UUID.randomUUID(),
-                new Quote.Offer(VALID_UNTIL, "Net of VAT", asked,
-                        List.of(line(1, 20))));
+                DeliverableOffers.of(new Quote.Offer(VALID_UNTIL, "Net of VAT", asked,
+                        List.of(line(1, 20)))));
         assertThat(quote.offer().requestedDeliveryDate()).isEqualTo(asked);
         // The three-argument offer is one without a date.
         assertThat(offer(line(1, 20)).requestedDeliveryDate()).isNull();
@@ -81,7 +86,7 @@ class QuoteTest {
 
     private Quote draft() {
         return Quote.draft(UUID.randomUUID(), "QT-20261014-0001", UUID.randomUUID(), UUID.randomUUID(),
-                offer(line(1, 20)));
+                deliverable(line(1, 20)));
     }
 
     private Quote sent() {
@@ -170,7 +175,7 @@ class QuoteTest {
                 .isEqualTo(ErrorCode.QUOTE_NOT_PRICED);
         assertThat(quote.status()).isEqualTo(QuoteStatus.DRAFT);
 
-        quote.revise(offer(line(1, 20)));
+        quote.revise(deliverable(line(1, 20)));
         quote.send(sales, NOW);
         assertThat(quote.status()).isEqualTo(QuoteStatus.SENT);
     }
@@ -179,22 +184,29 @@ class QuoteTest {
     void sendThenAcceptFixesCartonsAndPricesFromEachSkusOwnTiers() {
         QuoteLine first = line(1, "LY12-ACME-01", 20);
         QuoteLine second = line(2, "LY16-ACME-01", 10);
-        Quote quote = Quote.draft(UUID.randomUUID(), "QT-1", UUID.randomUUID(), UUID.randomUUID(), offer(first, second));
+        QuoteLine third = line(3, "LY20-ACME-01", 60);
+        Quote quote = Quote.draft(UUID.randomUUID(), "QT-1", UUID.randomUUID(), UUID.randomUUID(),
+                deliverable(first, second, third));
         assertThat(quote.offer().proposedQuantity("LY12-ACME-01")).isEqualTo(20);
         quote.send(sales, NOW);
         assertThat(quote.status()).isEqualTo(QuoteStatus.SENT);
         assertThat(quote.sentBy()).isEqualTo(sales);
 
-        quote.accept(Map.of(second.id(), 60), customerUser, NOW.plusSeconds(60));
+        // VC-16: a line named at its proposed cartons is accepted; one not named is too.
+        quote.accept(Map.of(second.id(), 10), customerUser, NOW.plusSeconds(60));
 
         assertThat(quote.status()).isEqualTo(QuoteStatus.ACCEPTED);
         assertThat(quote.respondedBy()).isEqualTo(customerUser);
-        assertThat(first.acceptedQuantity()).isEqualTo(20);
-        assertThat(first.acceptedUnits()).isEqualTo(1000);
-        assertThat(first.acceptedUnitPrice()).as("its own 20 cartons: the first break").isEqualTo(Money.vnd(2000));
-        assertThat(second.acceptedQuantity()).as("the customer picked more cartons").isEqualTo(60);
-        assertThat(second.acceptedUnits()).isEqualTo(3000);
-        assertThat(second.acceptedUnitPrice()).as("60 cartons reach the 50 break").isEqualTo(Money.vnd(1800));
+        QuoteLine one = quote.offer().lines().get(0);
+        QuoteLine two = quote.offer().lines().get(1);
+        QuoteLine three = quote.offer().lines().get(2);
+        assertThat(one.acceptedQuantity()).isEqualTo(20);
+        assertThat(one.acceptedUnits()).isEqualTo(1000);
+        assertThat(one.acceptedUnitPrice()).as("its own 20 cartons: the first break").isEqualTo(Money.vnd(2000));
+        assertThat(two.acceptedQuantity()).as("the cartons offered").isEqualTo(10);
+        assertThat(two.acceptedUnitPrice()).isEqualTo(Money.vnd(2000));
+        assertThat(three.acceptedUnits()).isEqualTo(3000);
+        assertThat(three.acceptedUnitPrice()).as("60 cartons reach the 50 break").isEqualTo(Money.vnd(1800));
     }
 
     @Test
@@ -205,11 +217,12 @@ class QuoteTest {
                 .extracting(QuoteTest::code).isEqualTo(ErrorCode.QUOTE_BELOW_MOQ);
 
         Quote quote = Quote.draft(UUID.randomUUID(), "QT-3", UUID.randomUUID(), UUID.randomUUID(),
-                offer(line(1, "LY12-ACME-01", 10), line(2, "LY16-ACME-01", 10)));
+                deliverable(line(1, "LY12-ACME-01", 10), line(2, "LY16-ACME-01", 10)));
         quote.send(sales, NOW);
         UUID first = quote.offer().lines().getFirst().id();
+        // VC-16: the cartons are Sales'; fewer than offered is refused before any break is read.
         assertThatThrownBy(() -> quote.accept(Map.of(first, 9), customerUser, NOW.plusSeconds(60)))
-                .extracting(QuoteTest::code).isEqualTo(ErrorCode.QUOTE_BELOW_MOQ);
+                .extracting(QuoteTest::code).isEqualTo(ErrorCode.QUOTE_ACCEPTANCE_CARTONS_FIXED);
         assertThat(quote.status()).isEqualTo(QuoteStatus.SENT);
     }
 
@@ -232,13 +245,19 @@ class QuoteTest {
     }
 
     @Test
-    void acceptanceBelowTheMoqOrOfAnotherQuotesLineChangesNothing() {
+    @org.junit.jupiter.api.DisplayName("VC-16: acceptance at other cartons than offered - fewer, more, none - or of "
+            + "another quote's line changes nothing")
+    void acceptanceAtOtherCartonsOrOfAnotherQuotesLineChangesNothing() {
         Quote quote = sent();
         UUID lineId = quote.offer().lines().getFirst().id();
-        assertThatThrownBy(() -> quote.accept(Map.of(lineId, 9), customerUser, NOW))
-                .extracting(QuoteTest::code).isEqualTo(ErrorCode.QUOTE_BELOW_MOQ);
-        assertThatThrownBy(() -> quote.accept(Map.of(lineId, 0), customerUser, NOW))
-                .extracting(QuoteTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        for (int other : new int[] {9, 21, 60, 0}) {
+            assertThatThrownBy(() -> quote.accept(Map.of(lineId, other), customerUser, NOW))
+                    .isInstanceOfSatisfying(BusinessException.class, e -> {
+                        assertThat(e.errorCode()).isEqualTo(ErrorCode.QUOTE_ACCEPTANCE_CARTONS_FIXED);
+                        assertThat(e.fieldErrors()).extracting(com.stockflow.common.api.FieldError::field)
+                                .containsExactly("lines[0].cartons");
+                    });
+        }
         assertThatThrownBy(() -> quote.accept(Map.of(UUID.randomUUID(), 20), customerUser, NOW))
                 .extracting(QuoteTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
         assertThat(quote.status()).isEqualTo(QuoteStatus.SENT);
@@ -280,7 +299,7 @@ class QuoteTest {
         assertThat(quote.status()).isEqualTo(QuoteStatus.DRAFT);
         assertThat(quote.revision()).isEqualTo(2);
         assertThat(quote.customerFeedback()).isNull();
-        quote.revise(offer(line(1, 20)));
+        quote.revise(deliverable(line(1, 20)));
         quote.send(sales, NOW.plusSeconds(10));
         assertThat(quote.status()).isEqualTo(QuoteStatus.SENT);
     }
@@ -329,7 +348,7 @@ class QuoteTest {
                 .isEqualTo(ErrorCode.QUOTE_LINES_LEGACY);
         assertThat(draft.status()).isEqualTo(QuoteStatus.DRAFT);
         // Sales revises it onto the customer's own SKUs: every line replaced, then it goes.
-        draft.revise(offer(line(1, 20)));
+        draft.revise(deliverable(line(1, 20)));
         draft.send(sales, NOW);
         assertThat(draft.status()).isEqualTo(QuoteStatus.SENT);
 
@@ -376,9 +395,9 @@ class QuoteTest {
                 new Quote.Offer(VALID_UNTIL, null, null, List.of(taxed), List.of(plate)));
         assertThatThrownBy(() -> unpricedFee.send(sales, NOW)).extracting(QuoteTest::code)
                 .isEqualTo(ErrorCode.QUOTE_NOT_PRICED);
-        unpricedFee.revise(new Quote.Offer(VALID_UNTIL, null, null, List.of(taxed),
+        unpricedFee.revise(DeliverableOffers.of(new Quote.Offer(VALID_UNTIL, null, null, List.of(taxed),
                 List.of(new QuoteFee(plate.id(), plate.kind(), plate.sku(), Money.vnd(0), "STANDARD",
-                        new BigDecimal("10")))));
+                        new BigDecimal("10"))))));
         unpricedFee.send(sales, NOW);
         assertThat(unpricedFee.status()).as("a plate fee waived at 0 is a price").isEqualTo(QuoteStatus.SENT);
     }
@@ -444,11 +463,14 @@ class QuoteTest {
                 planned(3, "79", "Thành phố Hồ Chí Minh"));
         quote.revise(planned(2, "01", "Thành phố Hà Nội"));
         assertThat(quote.offer().plannedDeliveryBatches()).isEqualTo(2);
+        // VC-7: once it has an address, the province is the address's.
+        quote.revise(DeliverableOffers.of(planned(2, "79", "Thanh pho Ho Chi Minh")));
 
         quote.send(sales, NOW);
         assertThatThrownBy(() -> quote.revise(planned(4, null, null))).isInstanceOf(BusinessException.class);
-        quote.accept(Map.of(quote.offer().lines().getFirst().id(), 30), customerUser, NOW);
-        assertThat(quote.offer().plannedDeliveryBatches()).as("accepting changes cartons, never the plan").isEqualTo(2);
-        assertThat(quote.offer().deliveryProvinceCode()).isEqualTo("01");
+        quote.accept(Map.of(), customerUser, NOW);
+        assertThat(quote.offer().plannedDeliveryBatches()).as("accepting never changes the plan").isEqualTo(2);
+        assertThat(quote.offer().lines().getFirst().batchCartons()).containsExactly(10, 10);
+        assertThat(quote.offer().deliveryProvinceCode()).isEqualTo("79");
     }
 }

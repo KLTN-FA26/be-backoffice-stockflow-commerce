@@ -54,20 +54,36 @@ public final class Quote {
      *                              none.
      * @param plannedDeliveryBatches in how many deliveries the goods are expected to go (HOP-DONG-API-2 QF, QUYET-DINH
      *                              C1): the delivery plan the shipping fee was priced for, 1 to
-     *                              {@link ContractTerms#MAX_ROWS} - a contract has no more batches than that. Advice
-     *                              only: the contract's schedule is agreed on its own and only warned about when it
-     *                              differs. Null when Sales gave none
+     *                              {@link ContractTerms#MAX_ROWS} - a contract has no more batches than that. Each
+     *                              carton line spreads its cartons over them ({@link QuoteLine#batchCartons()}, VC-10)
+     *                              and each batch's vehicles are priced on their own; the contract's schedule is still
+     *                              agreed on its own and only warned about when it differs (O-14). Null on an offer
+     *                              written before; a draft saved since has one (1 when Sales gave none)
      * @param deliveryProvinceCode  the province the goods are expected to go to (QF), as an address names it - code and
-     *                              name together, both or neither - so the shipping fee can be read against where the
-     *                              order is delivered. Never checked against the address the order is given
+     *                              name together, both or neither. With a delivery address, the address's own (VC-7);
+     *                              without one, a draft may still be priced by province alone
      * @param deliveryProvinceName  its name, as the province list Sales chose it from names it
+     * @param deliveryAddress       VC-7, VC-8: the address the goods go to, a snapshot of the customer's book entry -
+     *                              what the customer accepts and the order is delivered to. Required to send; null on
+     *                              an offer written before, and on a draft without one yet
+     * @param originWarehouseId     VC-9: the warehouse Sales expect the goods to leave from, for the route the vehicles
+     *                              are priced on only. Required to send
      */
     public record Offer(Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate,
                         List<QuoteLine> lines, List<QuoteFee> fees, Integer plannedDeliveryBatches,
-                        String deliveryProvinceCode, String deliveryProvinceName) {
+                        String deliveryProvinceCode, String deliveryProvinceName, QuoteDeliveryAddress deliveryAddress,
+                        UUID originWarehouseId) {
 
         public static final int MAX_PROVINCE_CODE = 20;
         public static final int MAX_PROVINCE_NAME = 120;
+
+        /** An offer without a delivery address or an origin warehouse (written before VC-7, VC-9). */
+        public Offer(Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate,
+                     List<QuoteLine> lines, List<QuoteFee> fees, Integer plannedDeliveryBatches,
+                     String deliveryProvinceCode, String deliveryProvinceName) {
+            this(validUntil, terms, requestedDeliveryDate, lines, fees, plannedDeliveryBatches, deliveryProvinceCode,
+                    deliveryProvinceName, null, null);
+        }
 
         /** An offer without a delivery plan (QF). */
         public Offer(Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate,
@@ -140,6 +156,14 @@ public final class Quote {
             }
             lines = List.copyOf(lines);
             fees = fees == null ? List.of() : List.copyOf(fees);
+            // VC-7: with an address, the province is the address's own - one place the route is read from.
+            if (deliveryAddress != null && !deliveryAddress.provinceCode().equals(deliveryProvinceCode)) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The delivery province is the delivery "
+                        + "address's, " + deliveryAddress.provinceCode() + ", not " + deliveryProvinceCode,
+                        List.of(com.stockflow.common.api.FieldError.of("deliveryProvinceCode",
+                                "the province of the delivery address")));
+            }
+            requireBatches(lines, plannedDeliveryBatches);
             // 4B-3 (14 BR-17, BR-20): at most one shipping fee; one plate fee per SKU on the quote, none on a legacy one.
             var platedSkus = new HashSet<String>();
             var onQuote = new HashSet<String>();
@@ -164,6 +188,62 @@ public final class Quote {
                             .localized("refusal.quote.onePlateFee", fee.sku().code());
                 }
             }
+            requireDerivedShippingFee(lines, fees);
+        }
+
+        /**
+         * VC-10, HOP-DONG-API §1.2 rules 1 and 3 (rule 2 is each line's own): once a line carries its cartons per
+         * batch, every carton line has one figure per planned batch, and no batch is empty over the quote. An offer
+         * written before has no split at all, and is read as it was.
+         */
+        private static void requireBatches(List<QuoteLine> lines, Integer batches) {
+            if (lines.stream().allMatch(line -> line.batchCartons() == null)) {
+                return;
+            }
+            List<DeliveryBatchSplit.LineSplit> splits = new java.util.ArrayList<>();
+            for (int i = 0; i < lines.size(); i++) {
+                QuoteLine line = lines.get(i);
+                if (!line.legacy()) {
+                    splits.add(new DeliveryBatchSplit.LineSplit(i, line.lineNo(), line.quantity(), line.batchCartons()));
+                }
+            }
+            DeliveryBatchSplit.require(splits, batches == null ? 0 : batches);
+        }
+
+        /**
+         * VC-1, VC-2: once a line carries its surcharge per carton, the shipping fee line is theirs - the sum of
+         * surcharge x cartons, there when above 0 and absent at 0 (14 BR-20) - and never a figure typed beside them. An
+         * offer whose lines carry none (written by the old form) keeps the fee Sales typed until it is sent (O-13).
+         */
+        private static void requireDerivedShippingFee(List<QuoteLine> lines, List<QuoteFee> fees) {
+            if (lines.stream().allMatch(line -> line.shippingSurchargePerCarton() == null)) {
+                return;
+            }
+            BigDecimal derived = FreightBudgetMath.fee(lines.stream().map(line -> new FreightBudgetMath.Surcharge(
+                    line.quantity(), line.shippingSurchargePerCarton())).toList());
+            QuoteFee shipping = fees.stream().filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.SHIPPING_FEE)
+                    .findFirst().orElse(null);
+            boolean agrees = shipping == null ? derived.signum() == 0
+                    : derived.signum() > 0 && shipping.amount() != null
+                    && shipping.amount().amount().compareTo(derived) == 0;
+            if (!agrees) {
+                throw new BusinessException(ErrorCode.QUOTE_SHIPPING_FEE_DERIVED, "The shipping fee is the sum of the "
+                        + "lines' surcharges per carton, " + derived.toPlainString() + " VND");
+            }
+        }
+
+        /** VC-1: the SHIPPING_FEE amount the lines' surcharges make; null while no line carries one. */
+        public BigDecimal derivedShippingFee() {
+            if (lines.stream().allMatch(line -> line.shippingSurchargePerCarton() == null)) {
+                return null;
+            }
+            return FreightBudgetMath.fee(lines.stream().map(line -> new FreightBudgetMath.Surcharge(line.quantity(),
+                    line.shippingSurchargePerCarton())).toList());
+        }
+
+        /** Whether every carton line carries its surcharge: the fee line is then the lines' (VC-1). */
+        public boolean shippingFeeDerived() {
+            return !legacy() && lines.stream().allMatch(line -> line.shippingSurchargePerCarton() != null);
         }
 
         /**
@@ -374,8 +454,69 @@ public final class Quote {
         priceReviewPending = false;
     }
 
-    /** What a quote must be to go to the customer: carton lines, priced and taxed, valid ahead, at or above the MOQ. */
+    /**
+     * What a quote must be to go to the customer: carton lines, priced and taxed, valid ahead, at or above the MOQ
+     * ({@link #requireOfferReady}); delivered to an address from a warehouse (VC-7, VC-9, {@link #requireDeliveryPlan});
+     * and with every line's shipping surcharge (VC-2, {@link #requireSurcharges}). {@code tg_quote_send_ready} states
+     * the last two again. The service adds, in between and after, what needs a lookup: the warehouse still active and a
+     * budget estimate matching the offer (HOP-DONG-API §1.7, §1.8).
+     */
     private void requireSendable(Instant now) {
+        requireOfferReady(now);
+        requireDeliveryPlan();
+        requireSurcharges();
+    }
+
+    /**
+     * VC-7, VC-9: the address the goods go to - which the customer accepts with the offer (VC-8) - and the warehouse
+     * the route is priced from. Neither is needed while drafting.
+     */
+    public void requireDeliveryPlan() {
+        if (offer.deliveryAddress() == null) {
+            throw new BusinessException(ErrorCode.QUOTE_DELIVERY_ADDRESS_REQUIRED, "Quote %s has no delivery address"
+                    .formatted(quoteNumber)).localized("refusal.quote.deliveryAddressRequired", quoteNumber);
+        }
+        if (offer.originWarehouseId() == null) {
+            throw new BusinessException(ErrorCode.QUOTE_ORIGIN_WAREHOUSE_REQUIRED,
+                    "Quote %s has no origin warehouse".formatted(quoteNumber));
+        }
+    }
+
+    /**
+     * VC-2, VC-10: every carton line carries its cartons per batch and its surcharge per carton (0 allowed), so the fee
+     * line is theirs and the budget was priced on those batches. A draft of the old form with a typed fee and no
+     * surcharge stops here (O-13).
+     */
+    public void requireSurcharges() {
+        for (int i = 0; i < offer.lines().size(); i++) {
+            QuoteLine line = offer.lines().get(i);
+            if (line.legacy()) {
+                continue;
+            }
+            if (line.shippingSurchargePerCarton() == null) {
+                throw new BusinessException(ErrorCode.QUOTE_SHIPPING_SURCHARGE_MISSING, ("Quote %s line %d has no "
+                        + "shipping surcharge per carton").formatted(quoteNumber, line.lineNo()),
+                        List.of(com.stockflow.common.api.FieldError.of("lines[" + i + "].shippingSurchargePerCarton",
+                                "required to send")))
+                        .localized("refusal.quote.shippingSurchargeMissing", quoteNumber, line.lineNo());
+            }
+            if (line.batchCartons() == null || offer.plannedDeliveryBatches() == null) {
+                int planned = offer.plannedDeliveryBatches() == null ? 0 : offer.plannedDeliveryBatches();
+                int size = line.batchCartons() == null ? 0 : line.batchCartons().size();
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Quote %s line %d has no cartons per "
+                        + "delivery batch").formatted(quoteNumber, line.lineNo()),
+                        List.of(com.stockflow.common.api.FieldError.of("lines[" + i + "].batchCartons",
+                                "one figure per planned batch")))
+                        .localized("refusal.quote.batchCount", line.lineNo(), size, planned);
+            }
+        }
+    }
+
+    /**
+     * What any offer must be to go to the customer, before its shipping: carton lines, priced and taxed, valid ahead,
+     * at or above the MOQ. Public so the service can say the shipping refusals in their order (HOP-DONG-API §3.3 Q5).
+     */
+    public void requireOfferReady(Instant now) {
         requireCartonLines("sent");
         offer.requireMoq();
         for (QuoteLine line : offer.lines()) {
@@ -431,10 +572,14 @@ public final class Quote {
     }
 
     /**
-     * SENT → ACCEPTED within the validity (BR-ORD-008). Each line is accepted at the cartons asked for — its
-     * proposed cartons when none are given — and at its own break for the accepted total of its SKU (14 BR-07).
+     * SENT → ACCEPTED within the validity (BR-ORD-008), at the cartons Sales proposed and at each line's break for them
+     * (14 BR-07). VC-16 (owner, 2026-12-01): the customer no longer picks another number - the vehicles, the batches and
+     * the shipping fee were reckoned on exactly these cartons, so a different number would make them wrong. A line named
+     * at other cartons is refused ({@code QUOTE_ACCEPTANCE_CARTONS_FIXED}); the customer asks for changes and Sales send
+     * a new revision. Applies to every quote, those sent before included. The request keeps its shape: a line named at
+     * its proposed cartons is accepted.
      *
-     * @param cartons per line id; a line not named is accepted at its proposed cartons
+     * @param cartons per line id; a line not named is accepted at its proposed cartons, a line named must say them
      */
     public void accept(Map<UUID, Integer> cartons, UUID by, Instant now) {
         Objects.requireNonNull(by, "by");
@@ -450,12 +595,14 @@ public final class Quote {
             }
         }
         Map<UUID, Integer> chosen = new HashMap<>();
-        for (QuoteLine line : offer.lines()) {
+        for (int i = 0; i < offer.lines().size(); i++) {
+            QuoteLine line = offer.lines().get(i);
             int quantity = asked.getOrDefault(line.id(), line.quantity());
-            if (quantity < 1) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                        "Line " + line.lineNo() + " needs at least 1 carton")
-                        .localized("refusal.quote.atLeastOneCarton", line.lineNo());
+            if (quantity != line.quantity()) {
+                throw new BusinessException(ErrorCode.QUOTE_ACCEPTANCE_CARTONS_FIXED, ("Quote %s line %d is offered at "
+                        + "%d cartons, not %d: the quantities are set by Sales").formatted(quoteNumber, line.lineNo(),
+                        line.quantity(), quantity), List.of(com.stockflow.common.api.FieldError.of(
+                        "lines[" + i + "].cartons", "the cartons offered, " + line.quantity())));
             }
             chosen.put(line.id(), quantity);
         }
@@ -467,6 +614,19 @@ public final class Quote {
         status = QuoteStatus.ACCEPTED;
         respondedAt = now;
         respondedBy = by;
+    }
+
+    /**
+     * VC-11: the budget of one carton of each line, from the estimate the revision was just sent with, kept on the line
+     * so the order copies it at conversion. Written in the sending transaction only, right after the send; a line not
+     * named (not measured, or nothing priced) has none.
+     */
+    public void recordFreightBudgets(Map<UUID, BigDecimal> perCartonByLine) {
+        Objects.requireNonNull(perCartonByLine, "perCartonByLine");
+        if (status != QuoteStatus.SENT) {
+            throw new IllegalStateException("Budgets are recorded as quote " + quoteNumber + " is sent, not " + status);
+        }
+        offer.lines().forEach(line -> line.recordFreightBudget(perCartonByLine.get(line.id())));
     }
 
     /** SENT → CHANGES_REQUESTED within the validity, saying what to change. */

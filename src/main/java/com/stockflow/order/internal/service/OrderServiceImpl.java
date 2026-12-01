@@ -221,6 +221,11 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 // 4B-3 (14 BR-21): the rate fixed on the accepted quote line; the tax is the line's total at it.
                 orderLine.withTax(line.taxRate());
             }
+            if (line.freightBudgetPerCarton() != null) {
+                // VC-11: the shipping budget of one carton as the quote was sent, so a booking can weigh the price of
+                // a vehicle against the share of the goods on it.
+                orderLine.withFreightBudgetPerCarton(line.freightBudgetPerCarton());
+            }
             orderLine.withRequestedDeliveryDate(line.requestedDeliveryDate());
             if (line.designSnapshotId() != null) {
                 orderLine.recordDesignChecksum(designs.verifySnapshotForSku(line.designSnapshotId(), command.customerId(), line.sku().code()).checksum());
@@ -230,8 +235,13 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
 
         Order order;
         if (command.snapshotCustomer()) {
-            CheckoutCustomer checkout = customers.resolveCheckout(command.customerId(),
-                    command.shippingAddressId(), command.billingAddressId());
+            // VC-8: the address the customer accepted on the quote, as the quote kept it; only a quote sent before it had
+            // one names a book entry instead. No default shipping address is ever taken for a quoted order.
+            CheckoutCustomer checkout = command.agreedShippingAddress() != null
+                    ? customers.resolveCheckoutWithShipping(command.customerId(),
+                            agreedAddress(command.agreedShippingAddress()), command.billingAddressId())
+                    : customers.resolveCheckout(command.customerId(), command.shippingAddressId(),
+                            command.billingAddressId());
             order = Order.customerDraft(orderNumber, command.customerId(), command.requestId(),
                     lines, clock.instant(), checkout.fullName(), checkout.email(), checkout.phone(),
                     toSnapshot(checkout.shippingAddress()), toSnapshot(checkout.billingAddress()));
@@ -1903,6 +1913,12 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 order.packedAt(), order.shippedAt(), order.deliveredAt(), order.deliveryFailureReason(), order.completedAt(),
                 order.closedAt(), order.billable(), order.amountDueBeforeHandover(), progress, shipments, order.allowPartialShipment(), order.goodsLeftAt(),
                 order.firstLabeledAt());
+    }
+
+    private static CheckoutCustomer.CheckoutAddress agreedAddress(PlaceOrderCommand.AgreedAddress agreed) {
+        return new CheckoutCustomer.CheckoutAddress(agreed.recipientName(), agreed.phone(), agreed.line1(),
+                agreed.line2(), agreed.wardCode(), agreed.wardName(), agreed.provinceCode(), agreed.provinceName(),
+                agreed.countryCode(), agreed.postalCode(), agreed.geo());
     }
 
     private static OrderAddressSnapshot toSnapshot(CheckoutCustomer.CheckoutAddress address) {

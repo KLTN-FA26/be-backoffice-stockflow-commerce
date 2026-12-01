@@ -90,6 +90,28 @@ public class QuoteJpaEntity extends BaseEntity {
     @Column(name = "delivery_province_name", length = 120)
     private String deliveryProvinceName;
 
+    /**
+     * V20270203000200 (VC-7, VC-8): the book entry the delivery address was taken from (NULL once deleted), and the
+     * snapshot of it - all or nothing ({@code ck_quote_delivery_address}).
+     */
+    @Column(name = "delivery_address_id")
+    private UUID deliveryAddressId;
+    @Column(name = "delivery_recipient_name", length = 200) private String deliveryRecipientName;
+    @Column(name = "delivery_phone", length = 32) private String deliveryPhone;
+    @Column(name = "delivery_line1", length = 255) private String deliveryLine1;
+    @Column(name = "delivery_line2", length = 255) private String deliveryLine2;
+    @Column(name = "delivery_ward_code", length = 20) private String deliveryWardCode;
+    @Column(name = "delivery_ward_name", length = 120) private String deliveryWardName;
+    @Column(name = "delivery_country_code", length = 2) private String deliveryCountryCode;
+    @Column(name = "delivery_postal_code", length = 20) private String deliveryPostalCode;
+    @Column(name = "delivery_latitude", precision = 9, scale = 6) private java.math.BigDecimal deliveryLatitude;
+    @Column(name = "delivery_longitude", precision = 9, scale = 6) private java.math.BigDecimal deliveryLongitude;
+    @Column(name = "delivery_geo_source", length = 16) private String deliveryGeoSource;
+
+    /** V20270203000200 (VC-9): the warehouse the goods are expected to leave from, for the route only. */
+    @Column(name = "origin_warehouse_id")
+    private UUID originWarehouseId;
+
     /** V20261230000200 (14 BR-10): PENDING while the draft waits for its prices to be approved, else NONE. */
     @Column(name = "price_review", nullable = false, length = 16)
     private String priceReview = "NONE";
@@ -136,6 +158,42 @@ public class QuoteJpaEntity extends BaseEntity {
         this.deliveryProvinceCode = deliveryProvinceCode;
         this.deliveryProvinceName = deliveryProvinceName;
     }
+
+    /**
+     * The delivery address and the origin warehouse of the offer (VC-7, VC-9), changed with it; a null address clears
+     * every column of the snapshot.
+     */
+    public void deliveryAddress(UUID addressId, String recipientName, String phone, String line1, String line2,
+                                String wardCode, String wardName, String countryCode, String postalCode,
+                                com.stockflow.common.domain.GeoPoint geo, UUID originWarehouseId) {
+        this.deliveryAddressId = addressId;
+        this.deliveryRecipientName = recipientName;
+        this.deliveryPhone = phone;
+        this.deliveryLine1 = line1;
+        this.deliveryLine2 = line2;
+        this.deliveryWardCode = wardCode;
+        this.deliveryWardName = wardName;
+        this.deliveryCountryCode = countryCode;
+        this.deliveryPostalCode = postalCode;
+        this.deliveryLatitude = com.stockflow.common.domain.GeoPoint.latitudeOf(geo);
+        this.deliveryLongitude = com.stockflow.common.domain.GeoPoint.longitudeOf(geo);
+        this.deliveryGeoSource = com.stockflow.common.domain.GeoPoint.sourceOf(geo);
+        this.originWarehouseId = originWarehouseId;
+    }
+
+    public UUID getDeliveryAddressId() { return deliveryAddressId; }
+    public String getDeliveryRecipientName() { return deliveryRecipientName; }
+    public String getDeliveryPhone() { return deliveryPhone; }
+    public String getDeliveryLine1() { return deliveryLine1; }
+    public String getDeliveryLine2() { return deliveryLine2; }
+    public String getDeliveryWardCode() { return deliveryWardCode; }
+    public String getDeliveryWardName() { return deliveryWardName; }
+    public String getDeliveryCountryCode() { return deliveryCountryCode; }
+    public String getDeliveryPostalCode() { return deliveryPostalCode; }
+    public com.stockflow.common.domain.GeoPoint getDeliveryGeo() {
+        return com.stockflow.common.domain.GeoPoint.ofNullable(deliveryLatitude, deliveryLongitude, deliveryGeoSource);
+    }
+    public UUID getOriginWarehouseId() { return originWarehouseId; }
 
     public void priceReview(boolean pending) {
         this.priceReview = pending ? "PENDING" : "NONE";

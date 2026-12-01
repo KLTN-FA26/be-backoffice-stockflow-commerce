@@ -35,6 +35,10 @@ public class QuoteShippingEstimateJpaEntity implements Persistable<UUID> {
 
     public static final String ON_DEMAND = "ON_DEMAND";
     public static final String SENT = "SENT";
+    /** V20270203000220: the vehicle estimate of role screens wave 2 (every row before), whole quote and even batch. */
+    public static final String VEHICLES = "VEHICLES";
+    /** V20270203000220 (VC-4, VC-5): the per-batch budget estimate a quote is sent with. */
+    public static final String BUDGET = "BUDGET";
 
     @Id
     @Column(name = "id", nullable = false, updatable = false)
@@ -60,6 +64,26 @@ public class QuoteShippingEstimateJpaEntity implements Persistable<UUID> {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "per_batch_vehicles", updatable = false, columnDefinition = "jsonb")
     private JsonNode perBatchVehicles;
+    @Column(name = "method", nullable = false, updatable = false, length = 16) private String method = VEHICLES;
+    @Column(name = "origin_warehouse_id", updatable = false) private UUID originWarehouseId;
+    @Column(name = "delivery_province_code", updatable = false, length = 20) private String deliveryProvinceCode;
+    @Column(name = "route_kind", updatable = false, length = 16) private String routeKind;
+    @Column(name = "contingency_percent", updatable = false, precision = 5, scale = 2)
+    private BigDecimal contingencyPercent;
+    @Column(name = "status", updatable = false, length = 16) private String status;
+    @Column(name = "not_priced_reason", updatable = false, length = 32) private String notPricedReason;
+    @Column(name = "estimated_cost", updatable = false, precision = 19, scale = 4) private BigDecimal estimatedCost;
+    @Column(name = "budget", updatable = false, precision = 19, scale = 4) private BigDecimal budget;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "batches", updatable = false, columnDefinition = "jsonb")
+    private JsonNode batches;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "line_budgets", updatable = false, columnDefinition = "jsonb")
+    private JsonNode lineBudgets;
+    @Column(name = "shipping_fee", updatable = false, precision = 19, scale = 4) private BigDecimal shippingFee;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "surcharges", updatable = false, columnDefinition = "jsonb")
+    private JsonNode surcharges;
     @Column(name = "computed_by", nullable = false, updatable = false) private UUID computedBy;
     @Column(name = "computed_at", nullable = false, updatable = false) private Instant computedAt;
     @Column(name = "created_at", nullable = false, updatable = false) private Instant createdAt;
@@ -92,6 +116,33 @@ public class QuoteShippingEstimateJpaEntity implements Persistable<UUID> {
         this.fresh = true;
     }
 
+    /**
+     * The budget part of a {@link #BUDGET} row (VC-4, VC-5, VC-14), set once, before the row is written; the row is
+     * append-only. {@code shippingFee} and {@code surcharges} only on a SENT row.
+     */
+    public QuoteShippingEstimateJpaEntity budget(UUID originWarehouseId, String deliveryProvinceCode, String routeKind,
+                                                 BigDecimal contingencyPercent, String status, String notPricedReason,
+                                                 BigDecimal estimatedCost, BigDecimal budget, JsonNode batches,
+                                                 JsonNode lineBudgets, BigDecimal shippingFee, JsonNode surcharges) {
+        if (!fresh) {
+            throw new IllegalStateException("An estimate row is written once");
+        }
+        this.method = BUDGET;
+        this.originWarehouseId = originWarehouseId;
+        this.deliveryProvinceCode = deliveryProvinceCode;
+        this.routeKind = routeKind;
+        this.contingencyPercent = contingencyPercent;
+        this.status = status;
+        this.notPricedReason = notPricedReason;
+        this.estimatedCost = estimatedCost;
+        this.budget = budget;
+        this.batches = batches;
+        this.lineBudgets = lineBudgets;
+        this.shippingFee = shippingFee;
+        this.surcharges = surcharges;
+        return this;
+    }
+
     @PostLoad
     @PostPersist
     void stored() {
@@ -118,4 +169,17 @@ public class QuoteShippingEstimateJpaEntity implements Persistable<UUID> {
     public UUID getComputedBy() { return computedBy; }
     public Instant getComputedAt() { return computedAt; }
     public Instant getCreatedAt() { return createdAt; }
+    public String getMethod() { return method; }
+    public UUID getOriginWarehouseId() { return originWarehouseId; }
+    public String getDeliveryProvinceCode() { return deliveryProvinceCode; }
+    public String getRouteKind() { return routeKind; }
+    public BigDecimal getContingencyPercent() { return contingencyPercent; }
+    public String getStatus() { return status; }
+    public String getNotPricedReason() { return notPricedReason; }
+    public BigDecimal getEstimatedCost() { return estimatedCost; }
+    public BigDecimal getBudget() { return budget; }
+    public JsonNode getBatches() { return batches; }
+    public JsonNode getLineBudgets() { return lineBudgets; }
+    public BigDecimal getShippingFee() { return shippingFee; }
+    public JsonNode getSurcharges() { return surcharges; }
 }

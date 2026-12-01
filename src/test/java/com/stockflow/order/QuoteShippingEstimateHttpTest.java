@@ -207,22 +207,37 @@ class QuoteShippingEstimateHttpTest {
         boolean enabled = stats.isStatisticsEnabled();
         stats.setStatisticsEnabled(true);
         try {
-            snapshots.recordAtSend(quote, 1, 1, List.of(new QuoteShippingSnapshots.SentLine(sku, 2)), sales,
-                    java.time.Instant.now());
+            sentSnapshot(sales, 2);
             com.stockflow.common.security.CurrentUser reader = new com.stockflow.common.security.CurrentUser(sales,
                     "sales", java.util.Set.of(Role.SALES_STAFF), java.util.Set.of(),
                     com.stockflow.common.security.DataScope.ALL, java.util.Set.of(), java.util.Set.of());
             long withOne = quietestRead(stats, reader);
             for (int i = 0; i < 4; i++) {
                 UUID sender = tx.execute(s -> ReferenceRows.user(entityManager));
-                snapshots.recordAtSend(quote, 1, 1, List.of(new QuoteShippingSnapshots.SentLine(sku, 3 + i)), sender,
-                        java.time.Instant.now());
+                sentSnapshot(sender, 3 + i);
             }
             assertThat(snapshots.estimates(reader, quote).sent().size()).isGreaterThanOrEqualTo(5);
             assertThat(quietestRead(stats, reader)).as("flat: no statement per snapshot or sender").isEqualTo(withOne);
         } finally {
             stats.setStatisticsEnabled(enabled);
         }
+    }
+
+    @Autowired com.stockflow.order.internal.repository.QuoteShippingEstimateJpaRepository estimateRows;
+
+    /**
+     * A snapshot kept at a send, as the table holds it: a BUDGET row of the shipping fee plan (VC-14), its fee and
+     * surcharges, named by whoever sent it.
+     */
+    private void sentSnapshot(UUID sender, int cartons) {
+        tx.executeWithoutResult(s -> estimateRows.saveAndFlush(new com.stockflow.order.internal.entity
+                .QuoteShippingEstimateJpaEntity(com.stockflow.common.id.Identifiers.newId(), quote, 1, "SENT",
+                "a".repeat(64), 1, cartons, new java.math.BigDecimal("0.120"), new java.math.BigDecimal("13.0"),
+                json.valueToTree(List.of()), null, null, sender, java.time.Instant.now())
+                .budget(com.stockflow.support.DemoData.WAREHOUSE_HCM, "79", "PROVINCE_ONLY",
+                        new java.math.BigDecimal("10.00"), "PRICED", null, new java.math.BigDecimal("1000000"),
+                        new java.math.BigDecimal("1100000"), json.valueToTree(List.of()), json.valueToTree(List.of()),
+                        java.math.BigDecimal.ZERO, json.valueToTree(List.of()))));
     }
 
     /**
