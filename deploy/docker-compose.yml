@@ -197,6 +197,22 @@ services:
       BANK_FEED_API_BASE_URL: ${BANK_FEED_API_BASE_URL:-https://userapi.sepay.vn/v2}
       # Goong address suggestions (kltn-docs 18 BR-13; .env.example). Blank: off, address inputs are plain text fields.
       GOONG_API_KEY: ${GOONG_API_KEY:-}
+      # The back-office AI assistant on Claude (docs/assistant-design.md; .env.example). Off unless ASSISTANT_ENABLED=true,
+      # and then it needs ANTHROPIC_API_KEY. Its work features that ask no model (the work queue, an order's next steps,
+      # the match suggestions...) answer either way. Every default is application.yml's own: compose hands an unset
+      # variable to Spring as an empty string, which would blank the model name. On Claude the rules are searched by
+      # keyword: Anthropic has no embedding model, and Gemini's serve a Gemini assistant only (design §6.4).
+      ASSISTANT_ENABLED: ${ASSISTANT_ENABLED:-false}
+      ASSISTANT_PROVIDER: ${ASSISTANT_PROVIDER:-anthropic}
+      ASSISTANT_MODEL: ${ASSISTANT_MODEL:-claude-opus-5-5}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ASSISTANT_DAILY_LIMIT: ${ASSISTANT_DAILY_LIMIT:-50}
+      ASSISTANT_PSEUDONYMISE_CUSTOMERS: ${ASSISTANT_PSEUDONYMISE_CUSTOMERS:-true}
+      # Background work, off by default: the morning digest of each user's work queue (no model), and the watch of held
+      # orders that asks the model about what changed (it costs tokens every run).
+      ASSISTANT_DIGEST_ENABLED: ${ASSISTANT_DIGEST_ENABLED:-false}
+      ASSISTANT_DIGEST_CRON: ${ASSISTANT_DIGEST_CRON:-0 30 7 * * MON-SAT}
+      ASSISTANT_WATCH_ENABLED: ${ASSISTANT_WATCH_ENABLED:-false}
       TRACE_SAMPLING: ${TRACE_SAMPLING:-1.0}
       # B2B onboarding (SCRUM-429): the portal page an invitation links to. Without it Sales cannot create a customer
       # (503 PORTAL_INVITATION_UNAVAILABLE) and, with self-registration gone, nobody can. Required, never guessed.
