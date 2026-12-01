@@ -76,7 +76,7 @@ public class OrderShipmentJpaEntity extends BaseEntity {
 
     /**
      * Redelivery spec G2: when the return receipt (or a lost closure, or a termination) fixed the shipment's path -
-     * set with {@link #unitsClosedAt} by everything written since V20270201000100, null on older rows, which keep their
+     * set with {@link #unitsClosedAt} by everything written since V20270202000100, null on older rows, which keep their
      * old rules (D58 (9)).
      */
     @Column(name = "path_fixed_at")
