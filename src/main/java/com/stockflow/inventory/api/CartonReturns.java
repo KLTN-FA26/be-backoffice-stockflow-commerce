@@ -99,7 +99,8 @@ public interface CartonReturns {
 
     /**
      * Of these LPNs, the cartons out of quarantine and put away (WF-05 redelivery review stock S3; 17 §4.15 step 63:
-     * "thùng gỡ cách ly, cất xong"): in stock on a storage bin that is not a quarantine area. A carton still in the
+     * "thùng gỡ cách ly, cất xong"): in stock on a storage bin, or in an OVERFLOW area where a carton no bin takes is
+     * put away (05 BR-13), that is not a quarantine area. A carton still in the
      * quarantine area it came back into, written off, or unknown is absent. A read.
      */
     Set<String> putAwayOf(Collection<String> lpns);

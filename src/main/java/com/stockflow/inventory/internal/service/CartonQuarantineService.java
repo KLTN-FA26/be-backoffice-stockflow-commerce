@@ -72,11 +72,14 @@ public class CartonQuarantineService {
     private final ApplicationEventPublisher events;
     private final ReturnedCartonOwnership ownership;
 
+    private final ReturnedCartonOrigins origins;
+
     public CartonQuarantineService(StockOperations operations, StockPackageRepository stockPackages,
                                    StockAdjustmentRepository adjustments,
                                    InventoryPolicyRepository policies,
                                    PutawayTasks tasks, WarehouseService warehouses, ApplicationEventPublisher events,
-                                   ReturnedCartonOwnership ownership) {
+                                   ReturnedCartonOwnership ownership, ReturnedCartonOrigins origins) {
+        this.origins = origins;
         this.ownership = ownership;
         this.operations = operations;
         this.stockPackages = stockPackages;
@@ -133,6 +136,18 @@ public class CartonQuarantineService {
      */
     @Transactional
     public UUID release(String lpn, UUID actorId) {
+        return release(lpn, actorId, null);
+    }
+
+    /**
+     * The same, while working the cartons of one return receipt (WF-05, kltn-docs 20 §4.4 step 3, 17 §4.15): a carton
+     * whose stay in quarantine did not begin on {@code returnReceiptId} - another order's return, or a hand
+     * quarantine - is refused before anything else is said about it. Null checks no receipt.
+     *
+     * @throws BusinessException as {@link #release(String, UUID)}, and {@code STOCK_PACKAGE_NOT_IN_RETURN}
+     */
+    @Transactional
+    public UUID release(String lpn, UUID actorId, UUID returnReceiptId) {
         StockPackage seen = find(lpn);
         // A carton's SKU is its own item's: its carton row is its variant's, shared by every SKU of the variant (Q1).
         policies.lock(seen.sku().code());
@@ -146,6 +161,9 @@ public class CartonQuarantineService {
             throw new BusinessException(ErrorCode.STOCK_PACKAGE_NOT_QUARANTINED,
                     "%s is not in quarantine; only a quarantined carton is released".formatted(carton.lpn()),
                     List.of(), Map.of("lpn", carton.lpn()));
+        }
+        if (returnReceiptId != null) {
+            origins.requireCameBackOn(carton.id().value(), carton.lpn(), returnReceiptId);
         }
         if (stockPackages.openedOnReturn(carton.id())) {
             throw new BusinessException(ErrorCode.RETURN_CARTON_OPENED, ("%s came back opened on a return: it holds "

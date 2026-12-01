@@ -310,7 +310,10 @@ public class CartonReturnService implements CartonReturns {
         }
         return stockPackages.findByLpns(normal).stream()
                 .filter(carton -> carton.status() == com.stockflow.inventory.internal.domain.StockPackageStatus.IN_STOCK)
-                .filter(carton -> carton.location() != null && locations.isBin(carton.location())
+                // Put away is into a bin, or - when no bin takes the carton - an OVERFLOW area, which counts as put
+                // away (kltn-docs 05 BR-13): an OPEN case holds those cartons for its order too (17 §4.15 step 63).
+                .filter(carton -> carton.location() != null
+                        && (locations.isBin(carton.location()) || locations.isOverflowArea(carton.location()))
                         && !locations.isQuarantineArea(carton.location()))
                 .map(StockPackage::lpn).collect(Collectors.toUnmodifiableSet());
     }

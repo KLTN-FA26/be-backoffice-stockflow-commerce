@@ -18,6 +18,8 @@ import java.util.UUID;
  *                            of its warehouse, where it may be put instead (kltn-docs 05 BR-13); empty otherwise
  * @param source              {@code RECEIPT} or {@code QUARANTINE_RELEASE} (kltn-docs 05 BR-01); a release has no
  *                            receipt or receipt line
+ * @param returnOrigin        a release of a carton that came back on a return receipt: where it came from, read from
+ *                            the carton's ledger; null otherwise
  */
 public record PutawayTaskResponse(UUID id, UUID goodsReceiptId, UUID goodsReceiptLineId, String sku, String lotNumber,
                                   int quantity, int left, String sourceLocationCode,
@@ -28,5 +30,9 @@ public record PutawayTaskResponse(UUID id, UUID goodsReceiptId, UUID goodsReceip
                                   @Schema(description = "The warehouse's code (its location prefix)", example = "HCM",
                                           nullable = true)
                                   String warehouseCode,
-                                  @Schema(nullable = true) String warehouseName) {
+                                  @Schema(nullable = true) String warehouseName,
+                                  @Schema(description = "For a QUARANTINE_RELEASE task of a carton that came back on "
+                                          + "a return receipt: that receipt, its order and shipment (WF-05)",
+                                          nullable = true)
+                                  ReturnOriginResponse returnOrigin) {
 }

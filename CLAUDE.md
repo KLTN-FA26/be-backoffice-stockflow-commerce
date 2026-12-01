@@ -339,6 +339,15 @@ synchronous on purpose (a 200 means the goods are in the bin). Each task that be
 `procurement`'s `PutawayCompletedListener` calls `GoodsReceipt.closeIfPutAway` under `findByIdForUpdate`, and putting
 goods away tops up the orders waiting for stock (above). Loose tasks are history: V20261111000110 boxed all loose stock.
 
+A `QUARANTINE_RELEASE` task names no receipt (`ck_putaway_task_source`), so where its carton came back from is read from
+the carton's own ledger, never from its SKU (`ReturnedCartonOrigins`, `ReturnOriginSearch`): a stay in quarantine begins
+with the latest line into QUARANTINE that is a return receipt's (`GOODS_RECEIPT`, its id, `order_id`) or came from
+another status; the task's stay is the one begun at or before its `PUTAWAY_TASK` line (now, while open). The receipt is
+named by `procurement` (`inventory :: spi` `ReturnReceiptReferences`), the shipment's case by `order` (`inventory :: api`
+`ReturnedShipmentCases`), both optional. `PutawayTaskResponse.returnOrigin` carries it; the quarantine works one return
+at a time from `GET /inventory/stock-packages/quarantine-returns`, and `POST …/{lpn}/quarantine-release?returnReceiptId=`
+refuses a carton whose stay did not begin on that receipt (409 `STOCK_PACKAGE_NOT_IN_RETURN`).
+
 ### Picking, only by LPN — through `inventory :: consumption`
 
 `PickListService.confirm` (`fulfillment/internal/service/`), one `@Transactional` method:
@@ -491,7 +500,9 @@ Sales deliver again (POST .../{caseId}/redelivery, PR 2): mode OWN_TRIP | WITH_N
     off or cancelled), their decision is withdrawn (missed ride: OPEN again, reason MISSED_RIDE, nothing charged, the
     customer's answer period restarted, Sales told in their inbox after the commit, the order not put on hold - the
     next release waits for the case instead)
-    → a second pick (pick.redelivery_case_id), carton check, vehicle → handover: case REDELIVERED, fee PENDING →
+    → a second pick (pick.redelivery_case_id; the create-task list offers the order while a released case has no
+    pick - an OWN_TRIP release writes no delivery_batch_release row, TaskCandidateService), carton check, vehicle →
+    handover: case REDELIVERED, fee PENDING →
     re-evaluated from the trip's facts (TripFee) at every change: delivered → CHARGED (FAILED_TRIP_FEE item, fee + VAT);
     LOST/DAMAGED, a follow-up case closed with a cause not the customer's or by the system, or the order closed while
     pending → DROPPED; the follow-up case closed for good with the customer's cause → CHARGED; a delivery corrected to

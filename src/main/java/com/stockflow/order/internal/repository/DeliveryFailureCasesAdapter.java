@@ -377,6 +377,43 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
     }
 
     @Override
+    public List<com.stockflow.order.api.ReleasedRedeliveryOfOrder> releasedRedeliveriesOfPartiallyFulfilled(
+            UUID warehouseId) {
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT c.order_id, c.id
+                          FROM ordering.delivery_failure_case c
+                          JOIN ordering.customer_order o ON o.id = c.order_id
+                         WHERE c.status = 'REDELIVERY' AND c.released_at IS NOT NULL
+                           AND o.status = 'PARTIALLY_FULFILLED'
+                           AND (CAST(:warehouse AS UUID) IS NULL OR c.warehouse_id = CAST(:warehouse AS UUID))
+                         ORDER BY c.released_at, c.id""")
+                .setParameter("warehouse", warehouseId).getResultList();
+        return rows.stream().map(r -> new com.stockflow.order.api.ReleasedRedeliveryOfOrder((UUID) r[0], (UUID) r[1]))
+                .toList();
+    }
+
+    @Override
+    public Map<UUID, ShipmentCase> casesOfShipments(
+            Collection<UUID> shipmentIds) {
+        List<UUID> wanted = shipmentIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (wanted.isEmpty()) {
+            return Map.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT c.shipment_id, c.id, c.status FROM ordering.delivery_failure_case c
+                         WHERE c.shipment_id IN (:shipments)""")
+                .setParameter("shipments", wanted).getResultList();
+        Map<UUID, ShipmentCase> cases = new LinkedHashMap<>();
+        for (Object[] row : rows) {
+            cases.put((UUID) row[0], new ShipmentCase((UUID) row[1],
+                    DeliveryFailureCase.Status.valueOf((String) row[2])));
+        }
+        return cases;
+    }
+
+    @Override
     public List<UUID> ordersReturnedByCancellation(int skip, int limit) {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""

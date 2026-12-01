@@ -76,6 +76,37 @@ class SmallServicesTest {
     }
 
     @Test
+    @DisplayName("WF-05 D58: an order whose returned goods are released on a trip of their own is offered until a "
+            + "pick names its case, though no batch release row says so")
+    void releasedRedeliveryIsACandidateUntilPicked() {
+        FulfillmentCandidates orders = mock(FulfillmentCandidates.class);
+        PickJpaRepository picks = mock(PickJpaRepository.class);
+        UUID order = UUID.randomUUID();
+        UUID shippedBatch = UUID.randomUUID();
+        UUID failureCase = UUID.randomUUID();
+        when(orders.releasedRedeliveries(null)).thenReturn(List.of(
+                new com.stockflow.order.api.ReleasedRedeliveryOfOrder(order, failureCase)));
+        // The first delivery's pick of the batch: it names the batch, not the case.
+        var firstPick = new com.stockflow.fulfillment.internal.entity.PickJpaEntity(UUID.randomUUID(), order, "SO-1",
+                WAREHOUSE, com.stockflow.fulfillment.internal.domain.PickStatus.PICKED).forDeliveryBatch(shippedBatch);
+        when(picks.findByOrderIdIn(List.of(order))).thenReturn(List.of(firstPick));
+        PageResponse<FulfillmentCandidate> page = PageResponse.of(List.of(), 0, 20, 0);
+        when(orders.awaitingTask(null, Set.of(order), 0, 20)).thenReturn(page);
+        TaskCandidateService service = new TaskCandidateService(orders, mock(WarehouseService.class), picks);
+
+        assertThat(service.candidates(null, 0, 20)).isSameAs(page);
+
+        var redeliveryPick = new com.stockflow.fulfillment.internal.entity.PickJpaEntity(UUID.randomUUID(), order,
+                "SO-1", WAREHOUSE, com.stockflow.fulfillment.internal.domain.PickStatus.PENDING)
+                .forDeliveryBatch(shippedBatch).forRedelivery(failureCase);
+        when(picks.findByOrderIdIn(List.of(order))).thenReturn(List.of(firstPick, redeliveryPick));
+        when(orders.awaitingTask(null, Set.of(), 0, 20)).thenReturn(page);
+
+        assertThat(service.candidates(null, 0, 20)).isSameAs(page);
+        verify(orders).awaitingTask(null, Set.of(), 0, 20);
+    }
+
+    @Test
     @DisplayName("a shipment's task is the pick of its pack; a shipment made without a pack has none")
     void tasksOfShipments() {
         PackJpaRepository packs = mock(PackJpaRepository.class);

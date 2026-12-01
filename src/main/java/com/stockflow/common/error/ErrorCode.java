@@ -911,6 +911,11 @@ public enum ErrorCode {
      * so it never goes back on sale; it is only written off.
      */
     RETURN_CARTON_OPENED("This carton came back opened; it can only be written off, not released", 409),
+    /**
+     * WF-05 (17 §4.15, 20 §4.4): a carton released while working one return receipt's cartons did not come back into
+     * quarantine on that receipt - it belongs to another order's return, or was quarantined by hand.
+     */
+    STOCK_PACKAGE_NOT_IN_RETURN("This carton did not come back on the chosen return receipt", 409),
     /** Team plan 4C-3 (20 §4.3, BR-05): one adjustment of a carton waits for approval at a time. */
     STOCK_PACKAGE_ADJUSTMENT_PENDING("Another adjustment of this carton is waiting for approval", 409),
     /** Docs 07 step 9: a pick task closes only when every line is picked. */

@@ -78,6 +78,13 @@ class LocationDirectoryAdapter implements LocationDirectory {
     }
 
     @Override
+    public boolean isOverflowArea(LocationId location) {
+        return warehouses.findLocation(location.code())
+                .map(view -> view.areaType() == com.stockflow.warehouse.api.StorageLocationView.AreaType.OVERFLOW)
+                .orElse(false);
+    }
+
+    @Override
     public boolean isBin(LocationId location) {
         return warehouses.findLocation(location.code())
                 .map(view -> view.kind() == com.stockflow.warehouse.api.StorageLocationView.Kind.BIN)
