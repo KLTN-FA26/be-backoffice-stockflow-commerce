@@ -14,6 +14,7 @@ import com.stockflow.inventory.internal.controller.dto.CustomerCustodyResponse;
 import com.stockflow.inventory.internal.controller.dto.EndCustodyRequest;
 import com.stockflow.inventory.internal.controller.dto.MoveSuggestionResponse;
 import com.stockflow.inventory.internal.controller.dto.PutawayTaskResponse;
+import com.stockflow.inventory.internal.controller.dto.QuarantinedReturnResponse;
 import com.stockflow.inventory.internal.controller.dto.QuarantineStockPackageRequest;
 import com.stockflow.inventory.internal.controller.dto.StockPackageDetailResponse;
 import com.stockflow.inventory.internal.controller.dto.StockPackageLabelRequest;
@@ -26,11 +27,13 @@ import com.stockflow.inventory.internal.service.CartonQuarantineService;
 import com.stockflow.inventory.internal.service.CustomerGoodsCustody;
 import com.stockflow.inventory.internal.service.MoveSuggestionService;
 import com.stockflow.inventory.internal.service.PutawayService;
+import com.stockflow.inventory.internal.service.ReturnedCartonOrigins;
 import com.stockflow.inventory.internal.service.StockPackageLabel;
 import com.stockflow.inventory.internal.service.StockPackageLabelPdfRenderer;
 import com.stockflow.inventory.internal.service.StockPackageLabels;
 import com.stockflow.inventory.internal.service.StockPackageLookup;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -92,10 +95,13 @@ class StockPackageController {
     private final ResponseLabels responseLabels;
     private final MoveSuggestionService moveSuggestions;
 
+    private final ReturnedCartonOrigins origins;
+
     StockPackageController(StockPackageLabels labels, StockPackageLabelPdfRenderer renderer, StockPackageLookup lookup,
                            StockPackageWebMapper mapper, CartonQuarantineService quarantine, PutawayService putaway,
                            Clock clock, CustomerGoodsCustody custody, ResponseLabels responseLabels,
-                           MoveSuggestionService moveSuggestions) {
+                           MoveSuggestionService moveSuggestions, ReturnedCartonOrigins origins) {
+        this.origins = origins;
         this.responseLabels = responseLabels;
         this.custody = custody;
         this.moveSuggestions = moveSuggestions;
@@ -202,10 +208,37 @@ class StockPackageController {
                     + "approval).")
     @RequiresPermission(resource = InventoryResources.STOCK_PACKAGES, action = Action.UPDATE,
             scope = DataScope.WAREHOUSE)
-    public ApiResponse<PutawayTaskResponse> releaseFromQuarantine(@PathVariable String lpn,
-                                                                  @AuthenticatedUser CurrentUser actor) {
-        UUID task = quarantine.release(lpn, actor.userId());
-        return ApiResponse.ok(PutawayController.toResponse(putaway.get(task), responseLabels));
+    public ApiResponse<PutawayTaskResponse> releaseFromQuarantine(
+            @PathVariable String lpn,
+            @Parameter(description = "The return receipt whose cartons are being worked (WF-05): a carton that did not "
+                    + "come back into quarantine on it is refused, 409 STOCK_PACKAGE_NOT_IN_RETURN")
+            @RequestParam(required = false) UUID returnReceiptId,
+            @AuthenticatedUser CurrentUser actor) {
+        UUID task = quarantine.release(lpn, actor.userId(), returnReceiptId);
+        return ApiResponse.ok(PutawayController.toResponse(putaway.get(task), responseLabels, origins));
+    }
+
+    @GetMapping("/quarantine-returns")
+    @Operation(summary = "Confirmed return receipts with cartons still in quarantine, and those cartons (WF-05)",
+            description = "One entry per return receipt, oldest first: its order, the shipment the carrier brought "
+                    + "back (with its delivery failure case) or the return request, and each of its cartons in stock "
+                    + "in quarantine now with what may be done with it (AWAITING_DECISION, PUTAWAY_PENDING, "
+                    + "WRITE_OFF_PENDING, REFUND_DECISION_PENDING). Read from each carton's ledger: a carton is under "
+                    + "the receipt its current stay in quarantine began on, so under one order only. warehouseId "
+                    + "narrows to one warehouse; out of scope 403, unknown 404 WAREHOUSE_NOT_FOUND.")
+    @RequiresPermission(resource = InventoryResources.STOCK_PACKAGES, action = Action.READ,
+            scope = DataScope.WAREHOUSE)
+    public ApiResponse<java.util.List<QuarantinedReturnResponse>> quarantinedReturns(
+            @RequestParam(required = false) UUID warehouseId) {
+        var groups = origins.quarantinedReturns(warehouseId);
+        var warehouses = responseLabels.warehouses(groups.stream()
+                .map(ReturnedCartonOrigins.QuarantinedReturnGroup::warehouseId));
+        return ApiResponse.ok(groups.stream().map(group -> new QuarantinedReturnResponse(
+                PutawayController.toResponse(group.origin()), group.warehouseId(),
+                ResponseLabels.code(warehouses, group.warehouseId()),
+                group.cartons().stream().map(c -> new QuarantinedReturnResponse.Carton(c.lpn(), c.sku(),
+                        c.lotNumber(), c.quantity(), c.locationCode(), c.state().name(), c.putawayTaskId()))
+                        .toList())).toList());
     }
 
     @GetMapping("/customer-custody")

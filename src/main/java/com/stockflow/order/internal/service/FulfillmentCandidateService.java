@@ -39,21 +39,29 @@ class FulfillmentCandidateService implements FulfillmentCandidates {
     private final OrderRepository orders;
     private final ShippingWarehouseService shippingWarehouses;
     private final SalesContractRepository contracts;
+    private final com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures;
 
     FulfillmentCandidateService(OrderSearchRepository search, CustomerService customers,
                                 DeliveryBatchRecords batchRecords, OrderRepository orders,
-                                ShippingWarehouseService shippingWarehouses, SalesContractRepository contracts) {
+                                ShippingWarehouseService shippingWarehouses, SalesContractRepository contracts,
+                                com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures) {
         this.search = search;
         this.customers = customers;
         this.batchRecords = batchRecords;
         this.orders = orders;
         this.shippingWarehouses = shippingWarehouses;
         this.contracts = contracts;
+        this.deliveryFailures = deliveryFailures;
     }
 
     @Override
     public List<ReleasedBatchOfOrder> lastReleasedBatches(UUID warehouseId) {
         return batchRecords.lastReleasePerPartiallyFulfilled(warehouseId);
+    }
+
+    @Override
+    public List<com.stockflow.order.api.ReleasedRedeliveryOfOrder> releasedRedeliveries(UUID warehouseId) {
+        return deliveryFailures.releasedRedeliveriesOfPartiallyFulfilled(warehouseId);
     }
 
     @Override

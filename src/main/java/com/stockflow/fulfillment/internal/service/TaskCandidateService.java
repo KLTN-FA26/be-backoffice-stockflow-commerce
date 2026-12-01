@@ -7,6 +7,7 @@ import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.order.api.FulfillmentCandidate;
 import com.stockflow.order.api.FulfillmentCandidates;
 import com.stockflow.order.api.ReleasedBatchOfOrder;
+import com.stockflow.order.api.ReleasedRedeliveryOfOrder;
 import com.stockflow.fulfillment.internal.entity.PickJpaEntity;
 import com.stockflow.fulfillment.internal.repository.PickJpaRepository;
 import com.stockflow.warehouse.api.WarehouseService;
@@ -56,13 +57,25 @@ class TaskCandidateService implements TaskCandidates {
      */
     private Set<UUID> ordersWithBatchToPick(UUID warehouseId) {
         List<ReleasedBatchOfOrder> released = orders.lastReleasedBatches(warehouseId);
-        if (released.isEmpty()) {
+        List<ReleasedRedeliveryOfOrder> redeliveries = orders.releasedRedeliveries(warehouseId);
+        if (released.isEmpty() && redeliveries.isEmpty()) {
             return Set.of();
         }
-        Set<UUID> picked = picks.findByOrderIdIn(released.stream().map(ReleasedBatchOfOrder::orderId).toList())
-                .stream().map(PickJpaEntity::getDeliveryBatchId).filter(java.util.Objects::nonNull)
-                .collect(Collectors.toSet());
-        return released.stream().filter(batch -> !picked.contains(batch.batchId()))
-                .map(ReleasedBatchOfOrder::orderId).collect(Collectors.toSet());
+        List<PickJpaEntity> existing = picks.findByOrderIdIn(java.util.stream.Stream.concat(
+                released.stream().map(ReleasedBatchOfOrder::orderId),
+                redeliveries.stream().map(ReleasedRedeliveryOfOrder::orderId)).distinct().toList());
+        Set<UUID> pickedBatches = existing.stream().map(PickJpaEntity::getDeliveryBatchId)
+                .filter(java.util.Objects::nonNull).collect(Collectors.toSet());
+        Set<UUID> pickedCases = existing.stream().map(PickJpaEntity::getRedeliveryCaseId)
+                .filter(java.util.Objects::nonNull).collect(Collectors.toSet());
+        Set<UUID> awaiting = new java.util.HashSet<>();
+        released.stream().filter(batch -> !pickedBatches.contains(batch.batchId()))
+                .map(ReleasedBatchOfOrder::orderId).forEach(awaiting::add);
+        // WF-05 D58 (17 §4.15 step 65): goods that came back, released to be delivered again on a trip of their own,
+        // write no batch release row - their batch was picked on the first delivery - yet createTask opens a pick for
+        // them (redeliveryToPick: a case released and named by no pick). Offered by that same rule.
+        redeliveries.stream().filter(redelivery -> !pickedCases.contains(redelivery.caseId()))
+                .map(ReleasedRedeliveryOfOrder::orderId).forEach(awaiting::add);
+        return awaiting;
     }
 }

@@ -63,7 +63,8 @@ class CartonQuarantineServiceTest {
     private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     private final CartonQuarantineService service = new CartonQuarantineService(operations, stockPackages,
             mock(StockAdjustmentRepository.class), mock(InventoryPolicyRepository.class), tasks, warehouses, events,
-            mock(com.stockflow.inventory.internal.domain.ReturnedCartonOwnership.class));
+            mock(com.stockflow.inventory.internal.domain.ReturnedCartonOwnership.class),
+            mock(ReturnedCartonOrigins.class));
 
     private final StockPackageId cartonId = new StockPackageId(UUID.randomUUID());
     private final UUID areaId = UUID.randomUUID();

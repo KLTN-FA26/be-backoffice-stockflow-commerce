@@ -105,6 +105,23 @@ public interface DeliveryFailureCases {
     List<UUID> ordersWantingGoodsHeld(Collection<String> skus);
 
     /**
+     * The cases released to be delivered again (REDELIVERY, {@code released_at} set) of PARTIALLY_FULFILLED orders,
+     * at {@code warehouseId} (any when null) - kltn-docs 17 §4.15 step 65: what a redelivery pick is opened for. A
+     * case handed over is REDELIVERED and no longer one of them.
+     */
+    List<com.stockflow.order.api.ReleasedRedeliveryOfOrder> releasedRedeliveriesOfPartiallyFulfilled(UUID warehouseId);
+
+    /**
+     * By shipment id, the id and status of the case of each of {@code shipmentIds} that has one (one per shipment,
+     * {@code uk_delivery_failure_case_shipment}) - for the cartons that came back on it. One read.
+     */
+    java.util.Map<UUID, ShipmentCase> casesOfShipments(Collection<UUID> shipmentIds);
+
+    /** The case of a shipment that came back, as the warehouse names it. */
+    record ShipmentCase(UUID caseId, DeliveryFailureCase.Status status) {
+    }
+
+    /**
      * RTM-RETURNED: orders a shipment of which came back, waiting for the refund of what it closed - RETURNED with
      * nothing delivered, or PARTIALLY_FULFILLED with every other shipment delivered - oldest return first.
      */
