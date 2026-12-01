@@ -43,7 +43,7 @@ import java.util.function.Function;
  * Customization templates of a variant (kltn-docs 01 §4.10, BR-21): what a customer may print on it and where. The
  * Sales Manager's ({@code product-customization-templates}, held by SALES_MANAGER and SYSTEM_ADMIN).
  *
- * <p>The request carries the product's model and, per print area, only its name and margins: the areas' position and
+ * <p>The request carries the product's model and, per print area, only its name: the areas' position and
  * shape are computed on the server, so the storefront and the preflight draw the same geometry. A template is created
  * inactive; activating it retires the variant's template active before. Handlers are public so the permission proxy
  * is certain to advise them.</p>
@@ -127,7 +127,7 @@ class CustomizationTemplateController {
                     + "Content-Type application/json), part file the glTF 2.0 binary (.glb, at most 10 MB) the "
                     + "measurements were generated from. Only on a variant of a CUSTOMIZABLE product (else 409 "
                     + "PRODUCT_NOT_CUSTOMIZABLE). A cup has one area, BODY; a bag four, FRONT, BACK, LEFT, RIGHT. A "
-                    + "model with impossible sizes, a missing or extra area, or margins leaving nothing to print on is "
+                    + "model with impossible sizes, or a missing or extra area, is "
                     + "400 PRINT_CONFIG_INVALID; a code the variant already has is 409 PRINT_CONFIG_CODE_TAKEN. "
                     + MODEL_FILE_RULES)
     @RequiresPermission(resource = ProductResources.CUSTOMIZATION_TEMPLATES, action = Action.CREATE)
@@ -173,8 +173,8 @@ class CustomizationTemplateController {
 
     @PutMapping(value = "/{templateId}", consumes = MediaType.APPLICATION_JSON_VALUE)
     @Operation(summary = "Change what the 3D model file does not determine",
-            description = "The JSON form of the multipart update, without a file: names, limits, margins, a cup's "
-                    + "seam and rim, material and handle. Changing a measurement the file determines is 409 "
+            description = "The JSON form of the multipart update, without a file: names, limits, a cup's rim, "
+                    + "a bag's top fold, material and handle. Changing a measurement the file determines is 409 "
                     + "PRINT_CONFIG_MODEL_FILE_REQUIRED. version is required: a changed template is 409 "
                     + "OPTIMISTIC_LOCK.")
     @RequiresPermission(resource = ProductResources.CUSTOMIZATION_TEMPLATES, action = Action.UPDATE)

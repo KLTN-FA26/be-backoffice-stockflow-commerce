@@ -7,19 +7,21 @@ import java.util.List;
 
 /**
  * A cup wall unrolled flat: the same arithmetic as the storefront's {@code engine/surfaces/cup.ts} ({@code cupSector},
- * {@code isCylindricalCup} and the bleed box), so the print area the server stores is the one the browser draws.
+ * {@code isCylindricalCup} and the flat bounding box), so the print area the server stores is the one the browser
+ * draws.
  *
  * <p>The wall is a truncated cone. Cut along a seam and laid flat it becomes an annular sector about the cone's apex:
  * the rim edge at radius {@code R = rt * slant / (rt - rb)}, the base edge one slant length inside it, spanning the
  * angle that makes the rim's arc as long as its circumference. The printed band is that sector less the unprinted
- * offsets at rim and base, plus a glue flap past one end. A wall whose radii differ by less than half a millimetre is
+ * offsets at rim and base; it closes exactly once round the cup, with no glue flap - the overlap is the producer's
+ * (kltn-docs 01 §4.10, owner decision 2026-12-01). A wall whose radii differ by less than half a millimetre is
  * unrolled as a rectangle instead: its apex would be metres away and the sector numerically meaningless.</p>
  */
 public final class CupGeometry {
 
     /** Below this top/bottom radius difference the wall is unrolled as a cylinder. */
     static final double CYLINDER_TAPER_MM = 0.5;
-    /** Angles sampled along the bleed arcs when measuring the flat bounding box, as the storefront samples them. */
+    /** Angles sampled along the arcs when measuring the flat bounding box, as the storefront samples them. */
     static final int BOUNDS_SAMPLES = 256;
 
     private CupGeometry() {
@@ -27,7 +29,7 @@ public final class CupGeometry {
 
     /** The unrolled band; radii from the cone's apex. */
     public record Sector(double slantMm, double outerRadiusMm, double innerRadiusMm, double sweepRad,
-                         double midRadiusMm, double trimOuterMm, double trimInnerMm, double seamRad) {
+                         double midRadiusMm, double trimOuterMm, double trimInnerMm) {
     }
 
     /** A box in millimetres. */
@@ -53,22 +55,16 @@ public final class CupGeometry {
         double inner = outer - slant;
         double trimInner = inner + model.bandBottomOffsetMm();
         return new Sector(slant, outer, inner, 2 * Math.PI * rt / outer, (outer + inner) / 2,
-                outer - model.bandTopOffsetMm(), trimInner, model.seamMm() / trimInner);
+                outer - model.bandTopOffsetMm(), trimInner);
     }
 
     /**
-     * The bounding box of the band's bleed region, relative to the apex: the bleed radii, the trim angles widened by
-     * {@code bleed / trimInner}, sampled along the arcs and at every axis direction inside them (where an arc reaches
-     * its extreme), exactly as the storefront measures it.
+     * The bounding box of the band, relative to the apex: its two radii over its angles, sampled along the arcs and at
+     * every axis direction inside them (where an arc reaches its extreme), exactly as the storefront measures it.
      */
-    public static Box bleedBox(Sector s, double bleed) {
-        double widen = bleed / s.trimInnerMm();
-        double lo = -s.sweepRad() / 2 - widen;
-        double hi = s.sweepRad() / 2 + s.seamRad() + widen;
-        if (!(hi - lo < 2 * Math.PI)) {
-            // PrintConfigRules refuses such a cup first; this keeps the axis loop below to a handful of turns.
-            throw new IllegalArgumentException("A band spanning more than one turn has no flat bounding box");
-        }
+    public static Box box(Sector s) {
+        double lo = -s.sweepRad() / 2;
+        double hi = s.sweepRad() / 2;
         List<Double> angles = new ArrayList<>(BOUNDS_SAMPLES + 4);
         for (int i = 0; i < BOUNDS_SAMPLES; i++) {
             angles.add(lo + (hi - lo) * i / (BOUNDS_SAMPLES - 1));
@@ -76,7 +72,7 @@ public final class CupGeometry {
         for (int k = (int) Math.ceil(lo / (Math.PI / 2)); k * (Math.PI / 2) <= hi; k++) {
             angles.add(k * (Math.PI / 2));
         }
-        double[] radii = {s.trimOuterMm() + bleed, s.trimInnerMm() - bleed};
+        double[] radii = {s.trimOuterMm(), s.trimInnerMm()};
         double minX = Double.POSITIVE_INFINITY;
         double minY = Double.POSITIVE_INFINITY;
         double maxX = Double.NEGATIVE_INFINITY;

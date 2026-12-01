@@ -119,7 +119,6 @@ final class TemplateShapes {
                 model.put("bottomDiameterMm", cup.bottomDiameterMm());
                 model.put("heightMm", cup.heightMm());
                 model.put("rimMm", cup.rimMm());
-                model.put("seamMm", cup.seamMm());
                 model.put("bandTopOffsetMm", cup.bandTopOffsetMm());
                 model.put("bandBottomOffsetMm", cup.bandBottomOffsetMm());
                 model.put("material", cup.material());
@@ -130,8 +129,6 @@ final class TemplateShapes {
                 model.put("gussetMm", bag.gussetMm());
                 model.put("heightMm", bag.heightMm());
                 model.put("topFoldMm", bag.topFoldMm());
-                model.put("glueFlapMm", bag.glueFlapMm());
-                model.put("bottomFoldMm", bag.bottomFoldMm());
                 model.put("handle", bag.handle());
                 model.put("material", bag.material());
             }
@@ -148,7 +145,6 @@ final class TemplateShapes {
                 shape.put("innerRadiusMm", sector.innerRadiusMm());
                 shape.put("outerRadiusMm", sector.outerRadiusMm());
                 shape.put("sweepRad", sector.sweepRad());
-                shape.put("seamMm", sector.seamMm());
             }
         }
         Map<String, Object> map = new LinkedHashMap<>();
@@ -158,8 +154,6 @@ final class TemplateShapes {
         map.put("yMm", area.yMm());
         map.put("widthMm", area.widthMm());
         map.put("heightMm", area.heightMm());
-        map.put("safeMarginMm", area.safeMarginMm());
-        map.put("bleedMm", area.bleedMm());
         map.put("shape", shape);
         map.put("uvMapping", Map.of("meshPart", area.meshPart()));
         return map;

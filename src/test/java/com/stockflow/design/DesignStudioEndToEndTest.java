@@ -223,9 +223,9 @@ class DesignStudioEndToEndTest {
         JsonNode template = data(mvc.perform(TemplateModelFiles.create(base,
                 "{\"code\":\"CUP12-BODY\",\"name\":\"Ly 12oz\",\"allowedFileFormats\":[\"image/png\"],"
                         + "\"maxFileSizeMb\":20,\"model\":{\"kind\":\"parametric-cup\",\"topDiameterMm\":90,"
-                        + "\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,\"seamMm\":8,\"bandTopOffsetMm\":6,"
+                        + "\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,\"bandTopOffsetMm\":6,"
                         + "\"bandBottomOffsetMm\":8,\"material\":\"paper-white\"},\"printAreas\":[{\"code\":\"BODY\","
-                        + "\"name\":\"Thân ly\",\"safeMarginMm\":3,\"bleedMm\":2}]}")).andExpect(status().isCreated()));
+                        + "\"name\":\"Thân ly\"}]}")).andExpect(status().isCreated()));
         mvc.perform(post(base + "/" + template.get("templateId").asText() + "/activation")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + template.get("version") + "}"))
                 .andExpect(status().isOk());
@@ -314,7 +314,8 @@ class DesignStudioEndToEndTest {
         assertThat(download.headers().firstValue("Access-Control-Allow-Origin")).isPresent();
         try (PDDocument stamped = Loader.loadPDF(download.body())) {
             assertThat(stamped.getDocumentInformation().getCustomMetadataValue("GTS_PDFXVersion")).isEqualTo("PDF/X-4");
-            assertThat(stamped.getPage(0).getTrimBox().getWidth()).isLessThan(stamped.getPage(0).getMediaBox()
+            // The page is the print area: no bleed around it, the trim is all of it.
+            assertThat(stamped.getPage(0).getTrimBox().getWidth()).isEqualTo(stamped.getPage(0).getMediaBox()
                     .getWidth());
         }
     }

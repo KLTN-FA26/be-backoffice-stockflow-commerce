@@ -17,30 +17,31 @@ import static org.assertj.core.api.Assertions.within;
 
 /**
  * The server's preflight (kltn-docs 12 BR-05, plan D6) on the studio's geometry: a bag face, a tapered cup unrolled to
- * a sector, and a straight cup unrolled to a rectangle with its glue flap; every finding blocks.
+ * a sector, and a straight cup unrolled to a rectangle. The print area is the one line to stay inside - no safe line,
+ * no bleed, no glue flap (owner decision 2026-12-01); every finding blocks.
  */
 class LayoutPreflightTest {
 
     private static final String LOGO = "0190f3a1-0000-7000-8000-000000000001";
     private static final Map<String, LayoutPreflight.Asset> ASSETS = Map.of(LOGO,
             new LayoutPreflight.Asset("image/png", 2048, 1200, 1200));
-    private static final CupModel CUP = new CupModel(90, 60, 110, 3, 8, 6, 8, "paper-white");
+    private static final CupModel CUP = new CupModel(90, 60, 110, 3, 6, 8, "paper-white");
 
     private static PrintConfig template(ProductModel model, List<PrintArea> areas, List<String> fonts) {
         return new PrintConfig(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "SKU", "T", "Template", 300,
                 "CMYK", List.of("image/png", "image/jpeg"), 20, null, fonts, true, model, areas, null, null, 0);
     }
 
-    /** A bag face: trim 200 x 300, bleed 3, safe 5. */
+    /** A bag face: 200 x 300 mm. */
     private static PrintConfig bag() {
         return template(new BagModel(200, 80, 300, 40, "twisted", "kraft-brown"),
-                List.of(new PrintArea("FRONT", "Mặt trước", 0, 0, 200, 300, 5, 3, new PrintAreaShape.Rect(), "front")),
+                List.of(new PrintArea("FRONT", "Mặt trước", 0, 0, 200, 300, new PrintAreaShape.Rect(), "front")),
                 null);
     }
 
     private static PrintConfig cup(CupModel model) {
-        // The surface is computed from the model; the area contributes its code, bleed and safe margin.
-        return template(model, List.of(new PrintArea("BODY", "Thân ly", 0, 0, 280, 104, 3, 2,
+        // The surface is computed from the model; the area contributes its code.
+        return template(model, List.of(new PrintArea("BODY", "Thân ly", 0, 0, 280, 104,
                 new PrintAreaShape.Rect(), "body")), null);
     }
 
@@ -71,26 +72,24 @@ class LayoutPreflightTest {
     }
 
     @Test
-    void onABagFaceAnImageMustStayInsideTheSafeLine() {
+    void onABagFaceAnImageMustStayInsideThePrintArea() {
         assertThat(LayoutPreflight.check(layout("FRONT", image("in", 100, 150, 40, 40, 1)), bag(), ASSETS)).isEmpty();
+        // u, v from the area's top-left: 2 mm from the edge is still on it - there is no safe line.
+        assertThat(LayoutPreflight.check(layout("FRONT", image("edge", 12, 150, 20, 20, 1)), bag(), ASSETS)).isEmpty();
 
-        // u, v from the trim's top-left: the safe line is 5 mm in.
-        var crossing = LayoutPreflight.check(layout("FRONT", image("edge", 8, 150, 20, 20, 1)), bag(), ASSETS);
-        assertThat(crossing).singleElement().satisfies(issue -> {
-            assertThat(issue.rule()).isEqualTo("CROSSES_SAFE_AREA");
+        var past = LayoutPreflight.check(layout("FRONT", image("past", 8, 150, 20, 20, 1)), bag(), ASSETS);
+        assertThat(past).singleElement().satisfies(issue -> {
+            assertThat(issue.rule()).isEqualTo("OUTSIDE_PRINT_AREA");
             assertThat(issue.surfaceCode()).isEqualTo("FRONT");
-            assertThat(issue.elementId()).isEqualTo("edge");
+            assertThat(issue.elementId()).isEqualTo("past");
         });
-        assertThat(rules(LayoutPreflight.check(layout("FRONT", image("past", 0, 150, 20, 20, 1)), bag(), ASSETS)))
-                .containsExactly("OUTSIDE_PRINT_AREA");
-        // Entirely in the bleed strip, beyond the trim: it would be cut away.
+        // Entirely beyond the edge: nothing of it would be printed.
         assertThat(rules(LayoutPreflight.check(layout("FRONT", image("strip", -1.6, 150, 2, 2, 1)), bag(), ASSETS)))
                 .containsExactly("OUTSIDE_PRINT_AREA");
         // Turned 45 degrees, a square near the edge reaches further than its unturned box.
-        String turned = image("turned", 17, 150, 20, 20, 1).replace("\"rotationDeg\":0", "\"rotationDeg\":45");
-        assertThat(LayoutPreflight.check(layout("FRONT", image("square", 17, 150, 20, 20, 1)), bag(), ASSETS)).isEmpty();
+        String turned = image("turned", 12, 150, 20, 20, 1).replace("\"rotationDeg\":0", "\"rotationDeg\":45");
         assertThat(rules(LayoutPreflight.check(layout("FRONT", turned), bag(), ASSETS)))
-                .containsExactly("CROSSES_SAFE_AREA");
+                .containsExactly("OUTSIDE_PRINT_AREA");
     }
 
     @Test
@@ -119,7 +118,7 @@ class LayoutPreflightTest {
     }
 
     @Test
-    void textMustBeInAnAllowedFontAndAnchoredInsideTheSafeLine() {
+    void textMustBeInAnAllowedFontAndAnchoredOnThePrintArea() {
         String text = "{\"id\":\"t\",\"type\":\"text\",\"content\":\"Cà phê A\",\"fontCode\":\"COMIC\","
                 + "\"placement\":{\"u\":100,\"v\":150,\"rotationDeg\":0,\"scale\":1}}";
         PrintConfig anyFont = bag();
@@ -129,21 +128,23 @@ class LayoutPreflightTest {
         assertThat(rules(LayoutPreflight.check(layout("FRONT", text), roboto, ASSETS)))
                 .containsExactly("FONT_NOT_ALLOWED");
         // Only the anchor is checked - the server has no font metrics - but that much it can.
-        assertThat(rules(LayoutPreflight.check(layout("FRONT", text.replace("\"u\":100", "\"u\":2")), anyFont,
-                ASSETS))).containsExactly("CROSSES_SAFE_AREA");
+        assertThat(LayoutPreflight.check(layout("FRONT", text.replace("\"u\":100", "\"u\":2")), anyFont, ASSETS))
+                .isEmpty();
         assertThat(rules(LayoutPreflight.check(layout("FRONT", text.replace("\"u\":100", "\"u\":-500")), anyFont,
                 ASSETS))).containsExactly("OUTSIDE_PRINT_AREA");
     }
 
-    /** Review of 2F-5: a background - an image or drawing covering the whole trim - reaches into the bleed by design. */
+    /** Review of 2F-5: a background - an image or drawing covering the whole area - is cut to the area by design. */
     @Test
-    void aBackgroundCoveringTheWholeTrimMayReachIntoTheBleed() {
-        // The bag face's bleed box is 206 x 306 mm: an image of exactly that size, centred.
-        assertThat(LayoutPreflight.check(layout("FRONT", image("photo", 100, 150, 206, 306, 1)), bag(),
-                Map.of(LOGO, new LayoutPreflight.Asset("image/png", 2048, 2500, 3700)))).isEmpty();
-        // Larger than the bleed box, it is cut off: still refused.
-        assertThat(rules(LayoutPreflight.check(layout("FRONT", image("photo", 100, 150, 220, 320, 1)), bag(),
-                Map.of(LOGO, new LayoutPreflight.Asset("image/png", 2048, 2700, 3900)))))
+    void aBackgroundCoveringTheWholeAreaIsCutToIt() {
+        // Exactly the face, and larger than it: both cover all of it.
+        assertThat(LayoutPreflight.check(layout("FRONT", image("photo", 100, 150, 200, 300, 1)), bag(),
+                Map.of(LOGO, new LayoutPreflight.Asset("image/png", 2048, 2400, 3600)))).isEmpty();
+        assertThat(LayoutPreflight.check(layout("FRONT", image("photo", 100, 150, 220, 320, 1)), bag(),
+                Map.of(LOGO, new LayoutPreflight.Asset("image/png", 2048, 2700, 3900)))).isEmpty();
+        // Past one edge without covering the rest: part of it would be lost.
+        assertThat(rules(LayoutPreflight.check(layout("FRONT", image("photo", 30, 150, 100, 100, 1)), bag(),
+                Map.of(LOGO, new LayoutPreflight.Asset("image/png", 2048, 1200, 1200)))))
                 .containsExactly("OUTSIDE_PRINT_AREA");
 
         PrintSurface wall = PrintSurface.of(CUP, cup(CUP).printAreas().get(0));
@@ -162,9 +163,11 @@ class LayoutPreflightTest {
                 + "\"points\":[[-10,0,0.5],[10,0,0.5]]}],\"placement\":{\"u\":100,\"v\":150,\"rotationDeg\":0,"
                 + "\"scale\":1}}";
         assertThat(LayoutPreflight.check(layout("FRONT", drawing), bag(), ASSETS)).isEmpty();
-        // The ink reaches 0.75 x 2 mm past its points: drawn 6 mm from the edge, it crosses the 5 mm safe line.
-        assertThat(rules(LayoutPreflight.check(layout("FRONT", drawing.replace("\"u\":100", "\"u\":16")), bag(),
-                ASSETS))).containsExactly("CROSSES_SAFE_AREA");
+        // The ink reaches 0.75 x 2 mm past its points: its end 0.5 mm from the edge, the ink crosses it.
+        assertThat(LayoutPreflight.check(layout("FRONT", drawing.replace("\"u\":100", "\"u\":12")), bag(), ASSETS))
+                .isEmpty();
+        assertThat(rules(LayoutPreflight.check(layout("FRONT", drawing.replace("\"u\":100", "\"u\":10.5")), bag(),
+                ASSETS))).containsExactly("OUTSIDE_PRINT_AREA");
 
         String noPlacement = "{\"id\":\"p\",\"type\":\"image\",\"assetId\":\"" + LOGO + "\",\"widthMm\":10,"
                 + "\"heightMm\":10}";
@@ -176,7 +179,7 @@ class LayoutPreflightTest {
     }
 
     @Test
-    void onATaperedCupTheWallIsASectorAndTheGlueFlapIsOutsideTheSafeArea() {
+    void onATaperedCupTheWallIsASectorClosingOnceRoundTheCup() {
         PrintSurface surface = PrintSurface.of(CUP, cup(CUP).printAreas().get(0));
         assertThat(surface.sector()).isTrue();
         double uMid = (surface.uFrom() + surface.uTo()) / 2;
@@ -184,23 +187,29 @@ class LayoutPreflightTest {
         // The wall's numbers, as the studio computes them (cupSector): 6 mm below the rim to 8 mm above the base.
         assertThat(surface.vFrom()).isCloseTo(6, within(1e-9));
         assertThat(surface.vTo() - surface.vFrom()).isCloseTo(Math.hypot(110, 15) - 14, within(1e-9));
+        // The flat page is the band's bounding box, no flap: the template's pinned 269.39 x 117.43 mm.
+        assertThat(surface.flatWidth()).isCloseTo(269.39, within(0.01));
+        assertThat(surface.flatHeight()).isCloseTo(117.43, within(0.01));
 
         assertThat(LayoutPreflight.check(layout("BODY", image("front", uMid, vMid, 30, 30, 1)), cup(CUP), ASSETS))
                 .isEmpty();
-        // On the flap at the end of the wall: in the trim, but hidden under the overlap.
-        double onFlap = surface.uTo() - 2;
-        assertThat(rules(LayoutPreflight.check(layout("BODY", image("flap", onFlap, vMid, 2, 10, 1)), cup(CUP),
-                ASSETS))).containsExactly("CROSSES_SAFE_AREA");
-        // Between the trim's top edge and the safe line, 3 mm below it.
-        assertThat(rules(LayoutPreflight.check(layout("BODY", image("rim", uMid, surface.vFrom() + 3.5, 30, 4, 1)),
-                cup(CUP), ASSETS))).containsExactly("CROSSES_SAFE_AREA");
+        // At the end of the wall there is no flap to hide under: still on the wall.
+        assertThat(LayoutPreflight.check(layout("BODY", image("end", surface.uTo() - 2, vMid, 2, 10, 1)), cup(CUP),
+                ASSETS)).isEmpty();
+        assertThat(rules(LayoutPreflight.check(layout("BODY", image("past", surface.uTo(), vMid, 4, 10, 1)), cup(CUP),
+                ASSETS))).containsExactly("OUTSIDE_PRINT_AREA");
+        // Close under the rim is on the band; past its top edge it is not.
+        assertThat(LayoutPreflight.check(layout("BODY", image("rim", uMid, surface.vFrom() + 3.5, 30, 4, 1)),
+                cup(CUP), ASSETS)).isEmpty();
+        assertThat(rules(LayoutPreflight.check(layout("BODY", image("rim", uMid, surface.vFrom() + 1, 30, 4, 1)),
+                cup(CUP), ASSETS))).containsExactly("OUTSIDE_PRINT_AREA");
     }
 
     @Test
     void aWideLogoWrappedRoundTheCupFollowsTheArcWhereARigidOneLeavesIt() {
         PrintSurface surface = PrintSurface.of(CUP, cup(CUP).printAreas().get(0));
         double uMid = (surface.uFrom() + surface.uTo()) / 2;
-        // Its top edge half a millimetre inside the safe line under the rim. Wrapped, the top follows the rim's arc;
+        // Its top edge 3.5 mm under the band's top. Wrapped, the top follows the rim's arc;
         // rigid, a 150 mm straight top edge has its corners well above it.
         double v = surface.vFrom() + 3.5 + 4;
         String rigid = image("rigid", uMid, v, 150, 8, 1);
@@ -208,20 +217,22 @@ class LayoutPreflightTest {
         var banner = Map.of(LOGO, new LayoutPreflight.Asset("image/png", 2048, 4000, 400));
 
         assertThat(rules(LayoutPreflight.check(layout("BODY", rigid), cup(CUP), banner)))
-                .containsAnyOf("OUTSIDE_PRINT_AREA", "CROSSES_SAFE_AREA");
+                .containsExactly("OUTSIDE_PRINT_AREA");
         assertThat(LayoutPreflight.check(layout("BODY", wrapped), cup(CUP), banner)).isEmpty();
     }
 
     @Test
-    void aStraightCupUnrollsToARectangleWithItsFlapAtTheRightEnd() {
-        CupModel straight = new CupModel(80, 80, 100, 3, 8, 5, 5, "paper-white");
+    void aStraightCupUnrollsToARectangleOnceRoundTheCup() {
+        CupModel straight = new CupModel(80, 80, 100, 3, 5, 5, "paper-white");
         PrintSurface surface = PrintSurface.of(straight, cup(straight).printAreas().get(0));
         assertThat(surface.sector()).isFalse();
-        assertThat(surface.uTo()).isCloseTo(Math.PI * 80 + 8, within(1e-9));
+        assertThat(surface.uTo()).isCloseTo(Math.PI * 80, within(1e-9));
 
         assertThat(LayoutPreflight.check(layout("BODY", image("mid", 120, 50, 30, 30, 1)), cup(straight), ASSETS))
                 .isEmpty();
-        assertThat(rules(LayoutPreflight.check(layout("BODY", image("flap", surface.uTo() - 3, 50, 4, 4, 1)),
-                cup(straight), ASSETS))).containsExactly("CROSSES_SAFE_AREA");
+        assertThat(LayoutPreflight.check(layout("BODY", image("end", surface.uTo() - 3, 50, 4, 4, 1)),
+                cup(straight), ASSETS)).isEmpty();
+        assertThat(rules(LayoutPreflight.check(layout("BODY", image("past", surface.uTo(), 50, 4, 4, 1)),
+                cup(straight), ASSETS))).containsExactly("OUTSIDE_PRINT_AREA");
     }
 }

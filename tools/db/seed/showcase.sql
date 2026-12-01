@@ -371,23 +371,23 @@ INSERT INTO s_product VALUES
     ('LY-GIAY', 1, 'LYG12', 'Ly giấy 2 lớp in logo', 'ly-giay-2-lop-in-logo', 'LY_GIAY', 'Ly giấy in logo',
      'LY-GIAY-12OZ', 'Ly giấy 2 lớp in logo - 12 oz', 'DUNG_TICH=12OZ', 'ly', 1000, 60, 40, 50, 8.6, 0.008, 9, 9, 11,
      1150, TRUE,
-     '{"kind": "parametric-cup", "topDiameterMm": 90, "bottomDiameterMm": 60, "heightMm": 110, "rimMm": 3, "seamMm": 8, "bandTopOffsetMm": 6, "bandBottomOffsetMm": 8, "material": "paper-white"}'),
+     '{"kind": "parametric-cup", "topDiameterMm": 90, "bottomDiameterMm": 60, "heightMm": 110, "rimMm": 3, "bandTopOffsetMm": 6, "bandBottomOffsetMm": 8, "material": "paper-white"}'),
     ('LY-NHUA', 2, 'LYP16', 'Ly nhựa PET in logo', 'ly-nhua-pet-in-logo', 'LY_NHUA', 'Ly nhựa in logo',
      'LY-NHUA-16OZ', 'Ly nhựa PET in logo - 16 oz', 'DUNG_TICH=16OZ', 'ly', 1000, 55, 45, 60, 11.0, 0.011, 9.5, 9.5, 13,
      950, TRUE,
-     '{"kind": "parametric-cup", "topDiameterMm": 95, "bottomDiameterMm": 60, "heightMm": 130, "rimMm": 2, "seamMm": 0, "bandTopOffsetMm": 10, "bandBottomOffsetMm": 10, "material": "pet-clear"}'),
+     '{"kind": "parametric-cup", "topDiameterMm": 95, "bottomDiameterMm": 60, "heightMm": 130, "rimMm": 2, "bandTopOffsetMm": 10, "bandBottomOffsetMm": 10, "material": "pet-clear"}'),
     ('TO-GIAY', 3, 'TOG750', 'Tô giấy kraft in logo', 'to-giay-kraft-in-logo', 'TO_HOP', 'Tô và hộp giấy in logo',
      'TO-GIAY-750ML', 'Tô giấy kraft in logo - 750 ml', 'DUNG_TICH=750ML', 'tô', 500, 50, 40, 45, 7.5, 0.015, 15, 15, 7,
      1950, TRUE,
-     '{"kind": "parametric-cup", "topDiameterMm": 150, "bottomDiameterMm": 125, "heightMm": 70, "rimMm": 3, "seamMm": 8, "bandTopOffsetMm": 5, "bandBottomOffsetMm": 5, "material": "kraft"}'),
+     '{"kind": "parametric-cup", "topDiameterMm": 150, "bottomDiameterMm": 125, "heightMm": 70, "rimMm": 3, "bandTopOffsetMm": 5, "bandBottomOffsetMm": 5, "material": "kraft"}'),
     ('HOP-BANH', 4, 'HOPM', 'Hộp giấy đựng bánh in logo', 'hop-giay-dung-banh-in-logo', 'TO_HOP',
      'Tô và hộp giấy in logo', 'HOP-BANH-M', 'Hộp giấy đựng bánh in logo - cỡ M', 'KICH_THUOC=M', 'hộp', 300, 60, 40,
      40, 9.0, 0.03, 20, 15, 8, 3400, FALSE,
-     '{"kind": "parametric-bag", "widthMm": 200, "gussetMm": 150, "heightMm": 80, "topFoldMm": 0, "glueFlapMm": 20, "bottomFoldMm": 90, "handle": "none", "material": "kraft-white"}'),
+     '{"kind": "parametric-bag", "widthMm": 200, "gussetMm": 150, "heightMm": 80, "topFoldMm": 0, "handle": "none", "material": "kraft-white"}'),
     ('TUI-GIAY', 5, 'TUIL', 'Túi giấy xi măng in logo', 'tui-giay-xi-mang-in-logo', 'TUI_GIAY', 'Túi giấy in logo',
      'TUI-GIAY-L', 'Túi giấy xi măng in logo - cỡ L', 'KICH_THUOC=L', 'túi', 500, 50, 35, 30, 10.0, 0.02, 32, 22, 1,
      2800, TRUE,
-     '{"kind": "parametric-bag", "widthMm": 320, "gussetMm": 110, "heightMm": 220, "topFoldMm": 40, "glueFlapMm": 20, "bottomFoldMm": 66, "handle": "twisted", "material": "kraft-brown"}');
+     '{"kind": "parametric-bag", "widthMm": 320, "gussetMm": 110, "heightMm": 220, "topFoldMm": 40, "handle": "twisted", "material": "kraft-brown"}');
 
 INSERT INTO product.categories (id, parent_id, code, name, slug, path, depth, sort_order, is_active, version,
                                 created_at, created_by)
@@ -443,11 +443,11 @@ SELECT pg_temp.sid('template:' || variant_sku), pg_temp.sid('variant:' || varian
        pg_temp.at(228, '09:00'), pg_temp.staff('sales1')::text
   FROM s_product;
 
-INSERT INTO product.print_areas (id, template_id, code, name, x_mm, y_mm, width_mm, height_mm, safe_margin_mm,
-                                 bleed_mm, shape_json, uv_mapping_json, version, created_at, created_by)
+INSERT INTO product.print_areas (id, template_id, code, name, x_mm, y_mm, width_mm, height_mm, shape_json,
+                                 uv_mapping_json, version, created_at, created_by)
 SELECT pg_temp.sid('print-area:' || variant_sku), pg_temp.sid('template:' || variant_sku),
        CASE WHEN model ->> 'kind' = 'parametric-bag' THEN 'FRONT' ELSE 'BODY' END,
-       CASE WHEN model ->> 'kind' = 'parametric-bag' THEN 'Mặt trước' ELSE 'Thân' END, 10, 10, 200, 80, 3, 2,
+       CASE WHEN model ->> 'kind' = 'parametric-bag' THEN 'Mặt trước' ELSE 'Thân' END, 10, 10, 200, 80,
        CASE WHEN model ->> 'kind' = 'parametric-bag' THEN '{"type": "rect"}'::jsonb
             ELSE '{"type": "annular-sector"}'::jsonb END,
        '{"meshPart": "body"}'::jsonb, 0, pg_temp.at(228, '09:00'), pg_temp.staff('sales1')::text

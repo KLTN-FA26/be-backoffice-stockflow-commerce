@@ -16,22 +16,22 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class PrintFactsTest {
 
     private static PrintConfig template(String name, String areaName, int minDpi, boolean active, String reference,
-                                        double bleed) {
+                                        double widthMm) {
         return new PrintConfig(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "CUP-12", "CUP12-BODY", name,
                 minDpi, "CMYK", List.of("image/png"), 20, null, null, active,
-                new CupModel(90, 60, 110, 3, 8, 6, 8, "paper-white"),
-                List.of(new PrintArea("BODY", areaName, 0, 0, 280, 104, 3, bleed, new PrintAreaShape.Rect(), "body")),
+                new CupModel(90, 60, 110, 3, 6, 8, "paper-white"),
+                List.of(new PrintArea("BODY", areaName, 0, 0, widthMm, 104, new PrintAreaShape.Rect(), "body")),
                 reference, reference, 7);
     }
 
     @Test
     void labelsActivationAndTheReferenceDieLineAreNotWhatFilesAreDrawnOn() {
-        PrintFacts facts = PrintFacts.of(template("Ly", "Thân", 300, true, null, 2));
+        PrintFacts facts = PrintFacts.of(template("Ly", "Thân", 300, true, null, 280));
 
-        assertThat(PrintFacts.of(template("Ly mới", "Thân ly", 300, false, "print-templates/k.pdf", 2)))
+        assertThat(PrintFacts.of(template("Ly mới", "Thân ly", 300, false, "print-templates/k.pdf", 280)))
                 .isEqualTo(facts);
-        assertThat(PrintFacts.of(template("Ly", "Thân", 600, true, null, 2))).isNotEqualTo(facts);
-        assertThat(PrintFacts.of(template("Ly", "Thân", 300, true, null, 3))).isNotEqualTo(facts);
+        assertThat(PrintFacts.of(template("Ly", "Thân", 600, true, null, 280))).isNotEqualTo(facts);
+        assertThat(PrintFacts.of(template("Ly", "Thân", 300, true, null, 300))).isNotEqualTo(facts);
     }
 
     @Test
