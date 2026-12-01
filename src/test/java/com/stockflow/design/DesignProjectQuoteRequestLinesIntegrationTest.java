@@ -116,10 +116,13 @@ class DesignProjectQuoteRequestLinesIntegrationTest {
         // Asked as it stands: the request as it is, nothing written, nobody told.
         long history = projectEvents("PROJECT_QUOTE_REQUESTED");
         long decisions = decisions(cup);
+        long told = published("com.stockflow.contracts.DesignProjectQuoteRequested", request);
+        assertThat(told).as("each change told the sales staff").isEqualTo(3);
         JsonNode again = data(add(project, later, cup, 12).andExpect(status().isOk()));
         assertThat(again.path("version").asLong()).isEqualTo(third.path("version").asLong());
         assertThat(projectEvents("PROJECT_QUOTE_REQUESTED")).isEqualTo(history);
         assertThat(decisions(cup)).isEqualTo(decisions);
+        assertThat(published("com.stockflow.contracts.DesignProjectQuoteRequested", request)).isEqualTo(told);
         assertThat(requests(project)).isEqualTo(1);
     }
 
@@ -163,11 +166,19 @@ class DesignProjectQuoteRequestLinesIntegrationTest {
         JsonNode unversioned = data(edit(project, request, null, cup, 3).andExpect(status().isOk()));
         assertThat(cartonsOf(unversioned)).containsExactlyEntriesOf(Map.of(cup, 3));
 
-        // A version named while nothing is open: the request it was read from is gone.
+        // A version goes with the request it was read from: versions count per request, and a request opened since
+        // starts at 0 again - a bare number could match it and drop its lines.
+        edit(project, null, unversioned.path("version").asLong(), cup, 3).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("requestId"));
         edit(project, request, null).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CLOSED"));
-        edit(project, null, unversioned.path("version").asLong(), cup, 3).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CONFLICT"));
-        assertThat(requests(project)).isEqualTo(1);
+        UUID mug2 = approved(project);
+        JsonNode reopened = data(add(project, wanted, mug2, 1).andExpect(status().isCreated()));
+        assertThat(reopened.path("version").asLong()).as("a new request starts at 0 again").isZero();
+        edit(project, request, 0L, cup, 3).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_QUOTE_REQUEST_CLOSED"));
+        assertThat(lineCount(UUID.fromString(reopened.path("id").asText()))).as("the new request untouched")
+                .isEqualTo(1);
+        assertThat(requests(project)).isEqualTo(2);
     }
 
     @Test
@@ -313,6 +324,12 @@ class DesignProjectQuoteRequestLinesIntegrationTest {
     private long projectEvents(String event) {
         return jdbc.queryForObject("SELECT count(*) FROM design.design_project_event WHERE project_id = ? AND event = ?",
                 Long.class, project, event);
+    }
+
+    /** The publications of {@code eventType} about {@code request}: one per notice the listeners are sent. */
+    private long published(String eventType, String request) {
+        return jdbc.queryForObject("SELECT count(DISTINCT serialized_event) FROM event_publication WHERE event_type = ?"
+                + " AND serialized_event LIKE ?", Long.class, eventType, "%" + request + "%");
     }
 
     private long decisions(UUID design) {

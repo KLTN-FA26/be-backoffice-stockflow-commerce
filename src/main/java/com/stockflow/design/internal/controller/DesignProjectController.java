@@ -188,7 +188,8 @@ class DesignProjectController {
     /**
      * What a project's request asks now, every line of it (12 BR-25.4): an empty list closes the open request.
      * {@code requestId}, the request being changed, as the customer read it: changed only while it is open;
-     * {@code version}, its version as read: optional, and when given a request changed since is a 409 {@code CONFLICT}.
+     * {@code version}, its version as read: optional, sent with {@code requestId}; a request changed since is a 409
+     * {@code CONFLICT}.
      */
     record ProjectQuoteRequest(@NotNull @Size(max = 20) List<@Valid @NotNull QuoteLine> lines,
                                LocalDate desiredDeliveryDate, UUID requestId, @PositiveOrZero Long version) {

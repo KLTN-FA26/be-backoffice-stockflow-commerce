@@ -92,7 +92,9 @@ import org.springframework.transaction.annotation.Transactional;
  * <p><b>A closed project</b> asks a quote too, over approved designs only ({@link DesignProjectRules#requireQuotable}):
  * reordering a printed design of a closed project goes through it.</p>
  *
- * <p><b>Locks, always in this order:</b> the project, then the designs named (id order), then the request. The
+ * <p><b>Locks, always in this order:</b> the project, then the designs (id order: the customer's ask locks every design
+ * the request will name in one run; a submission's are locked by the submission first, then the request's other
+ * designs, each run in id order), then the request. The
  * customer changes a request, and a salesperson closes it or draws its quote, under the project's lock; a design
  * approved or deleted reaches its request from the design's own lock (design, then request) and writes no project
  * history - a project event's foreign key would wait on the project a customer's ask holds while that ask waits on the
@@ -199,13 +201,15 @@ public class DesignProjectQuoteRequestService {
      *                  it must still be open: a request a quote answered is not changed, and no other one is opened in
      *                  its place behind the customer's back
      * @param version   the request's version as the customer read it; null skips the check (a client that does not
-     *                  send it yet). Given, it must be the open request's version now: a line another tab or a
-     *                  submission added meanwhile would otherwise be dropped unseen
+     *                  send it yet). Given, it goes with {@code requestId} - versions count per request, and a request
+     *                  opened since starts at 0 again, so a bare number could match another request - and must be that
+     *                  request's version now: a line another tab or a submission added meanwhile would otherwise be
+     *                  dropped unseen
      * @throws BusinessException 400 for no line and no request open, a design named twice, cartons out of range, a
-     *         past date; 409 {@code DESIGN_NOT_APPROVED} (with {@code details.designIds}) for a design that cannot be
-     *         asked - a draft never reviewed, one deleted -, {@code QUOTE_REQUEST_ALREADY_QUOTED},
-     *         {@code DESIGN_QUOTE_REQUEST_CLOSED}, {@code CONFLICT} for a {@code version} not the open request's (or
-     *         given with none open), {@code DESIGN_PROJECT_ARCHIVED} (with {@code details.designIds}) for a closed
+     *         past date, a {@code version} without {@code requestId}; 409 {@code DESIGN_NOT_APPROVED} (with
+     *         {@code details.designIds}) for a design that cannot be asked - a draft never reviewed, one deleted -,
+     *         {@code QUOTE_REQUEST_ALREADY_QUOTED}, {@code DESIGN_QUOTE_REQUEST_CLOSED}, {@code CONFLICT} for a
+     *         {@code version} the named request no longer has, {@code DESIGN_PROJECT_ARCHIVED} (with {@code details.designIds}) for a closed
      *         project and a design not approved, {@code CUSTOMER_NOT_ACTIVE}; 404 for a design or request not of the
      *         project, or anyone but the owner
      */
@@ -213,6 +217,11 @@ public class DesignProjectQuoteRequestService {
     public Asked request(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate,
                          UUID requestId, Long version) {
         List<LineInput> wanted = asked == null ? List.of() : asked;
+        if (version != null && requestId == null) {
+            String message = "version names the version of a request: send the requestId it was read from";
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, message,
+                    List.of(new FieldError("requestId", message, "NotNull")));
+        }
         Set<UUID> named = requireValidAsk(wanted, desiredDeliveryDate);
         // Open or closed: what a closed project's request may name is checked once its designs are read under lock.
         DesignProjectJpaEntity project = projectService.lock(projectId, actor);
@@ -682,8 +691,9 @@ public class DesignProjectQuoteRequestService {
     }
 
     /**
-     * The open request at the version the customer read, when they name one: a line added meanwhile - by another tab,
-     * a submission or the add button - or the request closed would otherwise be lost by an edit of every line.
+     * The open request - the one the customer named, checked by the caller - at the version they read, when they name
+     * one: a line added meanwhile, by another tab, a submission or the add button, would otherwise be lost by an edit
+     * of every line. None open is a conflict too (the caller refuses a named request that closed first).
      */
     private static void requireVersion(Optional<DesignProjectQuoteRequestJpaEntity> open, Long version) {
         if (version != null && open.map(request -> request.getVersion() != version).orElse(true)) {

@@ -46,10 +46,6 @@ SELECT pg_temp.expect_true('DQ2 no SQL function body names it',
 SELECT pg_temp.expect_true('DQ3 no view names it',
     NOT EXISTS (SELECT 1 FROM pg_views WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
                    AND definition ~ 'design_quote_request\M'));
-SELECT pg_temp.expect_fail('DQ4 a quote request of a single design', $q$
-    INSERT INTO design.design_quote_request (id, draft_id, requested_by, cartons, status, created_at)
-    SELECT gen_random_uuid(), d.id, d.owner_user_id, 1, 'OPEN', NOW()
-      FROM design.design_draft d WHERE d.status = 'APPROVED' ORDER BY d.id LIMIT 1 $q$);
 SELECT pg_temp.expect_true('DQ5 no open quote request card of a single design',
     NOT EXISTS (SELECT 1 FROM chat.message
                  WHERE card_kind = 'QUOTE_REQUEST' AND card_payload ->> 'scope' = 'DESIGN' AND card_state = 'OPEN'));

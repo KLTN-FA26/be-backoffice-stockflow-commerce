@@ -206,7 +206,7 @@ a quote asked with a submission is the project's request (BR-25.1). For each des
 | `POST /api/v1/design-projects/{id}/preflight-failures` | `{items: [{designId, issues: [{rule, surfaceCode?, elementId?}]}]}` | 201, one history row `{actorId, event: "BATCH_PREFLIGHT_FAILED", notes, createdAt}`. For a batch the studio's own preflight refused; nothing else changes. 1–20 items, 1–50 issues each, every field at most 64 characters; a `message` is accepted and not stored. Notes: `"<designId>: RULE SURFACE/element, ...; ..."`. 404 for a design not in the project; 409 `DESIGN_PROJECT_ARCHIVED`; 429 `RATE_LIMITED` (60 an hour) |
 | `POST /api/v1/design-projects/{id}/review-rounds` | `{designs: [{id, version}, ...], quoteRequest?}` | "Gửi duyệt" - the only submission, details below |
 | `POST /api/v1/design-projects/{id}/quote-request-lines` | `{lines: [{designId, cartons}], desiredDeliveryDate?}` | **Adds** designs to the project's open request, or opens one. A design already on it takes the cartons sent now; every other line stays; `desiredDeliveryDate`, when sent, replaces the request's, else it is kept. 201 with a new request; 200 when added, or when it already asks exactly that (nothing written, nobody told). 1–20 lines, each design once, cartons 1..max, date today or later (400); 404 for a design not of the project or a project not the caller's; 409 `DESIGN_NOT_APPROVED` (`details.designIds`), `DESIGN_PROJECT_ARCHIVED` (`details.designIds`), `CUSTOMER_NOT_ACTIVE`. Answers the request (`DesignProjectQuoteRequestResponse`, with `version`) |
-| `POST /api/v1/design-projects/{id}/quote-requests` | `{lines: [{designId, cartons}], desiredDeliveryDate?, requestId?, version?}` | **Replaces every line**: the customer's edit of the request (drop a line, change cartons or the date); a line left out is dropped, an empty `lines` closes the open request. Use `quote-request-lines` to add. `version` (optional): the request's `version` as read; when sent and the request changed since (a line added by another tab, a submission or the add button) or none is open, 409 `CONFLICT` and nothing changes; not sent, the old behaviour. 201 new / 200 open one; 409 `QUOTE_REQUEST_ALREADY_QUOTED`, `DESIGN_QUOTE_REQUEST_CLOSED` for a `requestId` no longer open, `DESIGN_NOT_APPROVED`, `DESIGN_PROJECT_ARCHIVED`, `CUSTOMER_NOT_ACTIVE` |
+| `POST /api/v1/design-projects/{id}/quote-requests` | `{lines: [{designId, cartons}], desiredDeliveryDate?, requestId?, version?}` | **Replaces every line**: the customer's edit of the request (drop a line, change cartons or the date); a line left out is dropped, an empty `lines` closes the open request. Use `quote-request-lines` to add. `version` (optional): the request's `version` as read, **sent together with that request's `requestId`** (400 without it: versions count per request, a new request starts at 0 again); when the request changed since (a line added by another tab, a submission or the add button), 409 `CONFLICT` and nothing changes; not sent, the old behaviour. 201 new / 200 open one; 409 `QUOTE_REQUEST_ALREADY_QUOTED`, `DESIGN_QUOTE_REQUEST_CLOSED` for a `requestId` no longer open, `DESIGN_NOT_APPROVED`, `DESIGN_PROJECT_ARCHIVED`, `CUSTOMER_NOT_ACTIVE` |
 | `GET /api/v1/design-projects/{id}/quote-requests` | | The project's requests, newest first, each with `version` |
 
 **Batch submission (`review-rounds`):**
@@ -318,7 +318,8 @@ would leave the measurements of the file before.
 **`GET /design-project-quote-requests`:**
 - Each line carries the design as it is now: `designStatus`, `customerSku` once approved, and `returnReason` while it
   is a draft again; `approvedCount` / `lineCount` say whether it can be quoted.
-- `closedOutcome` (`QUOTED`, `CLOSED_BY_STAFF`, `CLOSED`) says how a closed request ended.
+- `closedOutcome` (`QUOTED`, `CLOSED_BY_STAFF`) says how a closed request ended; a request the customer emptied, or
+  whose designs were all deleted, has none.
 - The permission resource `design-quote-requests` keeps its code; its screen is `/design-project-quote-requests`.
 
 **Who reads what:**
@@ -338,8 +339,9 @@ would leave the measurements of the file before.
 | A project quote asked, or lines added or changed | whoever looks after the customer | `/admin/design-project-quote-requests` |
 | Every design of an open project request approved | whoever looks after the customer | `/admin/design-project-quote-requests` |
 
-There is no chat module yet. The quote-request card (16 BR-11) and routing to one salesperson (16 §4.1) come with it.
-Until then every holder of the right hears.
+"Whoever looks after the customer" is its Sales owner or the owner's cover; a customer with no active owner reaches
+the Sales Managers, marked "cần phân công" (14 §4.1 step 1). The project request also has its card in the chat
+(16 BR-11).
 
 ---
 
