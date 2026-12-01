@@ -78,8 +78,8 @@ class DesignAssetServiceTest {
     private void template(List<String> types) {
         when(printConfigs.byId(templateId)).thenReturn(Optional.of(new PrintConfig(templateId, UUID.randomUUID(),
                 UUID.randomUUID(), "CUP-12", "CUP12-BODY", "Ly", 300, "CMYK", types, 20, null, null, true,
-                new CupModel(90, 60, 110, 3, 8, 6, 8, "paper-white"),
-                List.of(new PrintArea("BODY", "Thân", 0, 0, 280, 104, 3, 2, new PrintAreaShape.Rect(), "body")),
+                new CupModel(90, 60, 110, 3, 6, 8, "paper-white"),
+                List.of(new PrintArea("BODY", "Thân", 0, 0, 280, 104, new PrintAreaShape.Rect(), "body")),
                 null, null, 0)));
     }
 

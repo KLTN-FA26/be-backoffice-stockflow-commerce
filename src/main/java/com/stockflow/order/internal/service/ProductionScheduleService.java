@@ -57,8 +57,9 @@ import java.util.UUID;
  * manager) sees only their warehouses (step 47: "Quản lý kho chỉ thấy kho mình").</p>
  *
  * <p>Read live, not from a stored projection: the short batches come from the same count a production order is drawn up
- * from ({@link ProductionOrderService#shortage}), so the screen and the draw-up never disagree. That count is a few
- * statements per order, so it runs only for candidates SQL already narrowed (a batch in the range of days, with an
+ * from ({@link ProductionOrderService#shortages}, counted as {@link ProductionOrderService#shortage} counts one), so
+ * the screen and the draw-up never disagree. That count reads every candidate at once, in a fixed number of statements
+ * (#525), and runs only for candidates SQL already narrowed (a batch in the range of days, with an
  * alert when only those are asked for), the most urgent first, and at most {@code limit} of them; the open production
  * orders are cut at {@code limit} too. Every day shown or filtered on is a batch's window in force (17 BR-28), the one
  * draw-up takes the need-by day from, not the window signed. {@link Schedule#truncated} says a list was cut, so the screen asks to narrow the
@@ -247,9 +248,12 @@ public class ProductionScheduleService {
         List<String> statuses = DelayAlertService.SHORTAGE_FOLLOWED.stream().map(OrderStatus::name).toList();
         List<FollowedOrder> candidates = query.ordersIn(statuses, warehouseId, scope, from, to, alertsOnly, limit + 1);
         boolean truncated = candidates.size() > limit;
+        List<FollowedOrder> asked = candidates.subList(0, Math.min(limit, candidates.size()));
+        Map<UUID, ProductionOrderService.Shortage> shortages = productionOrders.shortages(
+                asked.stream().map(FollowedOrder::salesOrderId).toList());
         List<Counted> found = new ArrayList<>();
-        for (FollowedOrder followed : candidates.subList(0, Math.min(limit, candidates.size()))) {
-            ProductionOrderService.Shortage shortage = productionOrders.shortage(followed.salesOrderId());
+        for (FollowedOrder followed : asked) {
+            ProductionOrderService.Shortage shortage = shortages.get(followed.salesOrderId());
             if (shortage == null) {
                 continue;
             }

@@ -95,7 +95,7 @@ JPEG/PNG/WebP up to 15 MB; goods receipt photos JPEG/PNG up to 20 MB; invoice sc
 `GET /api/v1/designs/{designId}/artifacts/{artifactId}/preflight` answers `{passed, findings: [{code,
 detail, blocking}]}` for one revision - show it to the designer after an upload and to the reviewer.
 Blocking: `FONT_NOT_EMBEDDED`, `LOW_RESOLUTION` (an image below 150 dpi at its printed size),
-`PDF_UNREADABLE`, `IMAGE_UNREADABLE`. Warnings: `RGB_COLOUR`, `NO_BLEED`, `RASTER_ARTWORK` (pixel size of
+`PDF_UNREADABLE`, `IMAGE_UNREADABLE`. Warnings: `RGB_COLOUR`, `RASTER_ARTWORK` (pixel size of
 a JPEG/PNG/WebP, whose print size only the reviewer can judge). Passing a technical review
 (`POST /designs/{id}/technical-reviews` with `passed: true`) is refused with 409 while a blocking
 finding remains; rejecting is always allowed.

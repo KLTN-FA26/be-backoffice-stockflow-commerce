@@ -18,6 +18,7 @@ import com.stockflow.design.internal.controller.dto.DesignProjectQuoteRequestRes
 import com.stockflow.design.internal.controller.dto.DesignProjectResponse;
 import com.stockflow.design.internal.controller.dto.DesignProjectSummaryResponse;
 import com.stockflow.design.internal.controller.dto.DesignProjectTextResponse;
+import com.stockflow.design.internal.domain.DesignProjectRules;
 import com.stockflow.design.internal.domain.QuoteRequestRules;
 import com.stockflow.design.internal.domain.QuoteRequestStatus;
 import com.stockflow.design.internal.domain.TextStyle;
@@ -121,8 +122,9 @@ class DesignProjectController {
      * At most a project's designs (B42), so a request names nothing a project cannot hold; {@code quoteRequest}, a quote
      * asked over some of them with the submission (12 BR-25.1).
      */
-    record BatchRequest(@NotNull @Size(min = 2, max = 20) List<@Valid @NotNull DesignAtVersion> designs,
-                        @Valid BatchQuoteRequest quoteRequest) {
+    record BatchRequest(
+            @NotNull @Size(min = DesignProjectRules.MIN_BATCH, max = 20) List<@Valid @NotNull DesignAtVersion> designs,
+            @Valid BatchQuoteRequest quoteRequest) {
     }
 
     /**
@@ -206,7 +208,7 @@ class DesignProjectController {
             @RequestParam(required = false) Integer size) {
         return ApiResponse.ok(Pages.toResponse(projects.list(actor(user), status, pageOf(page, size))
                 .map(p -> new DesignProjectSummaryResponse(p.id(), p.name(), p.description(), p.status().name(),
-                        p.version(), p.designCount(), p.createdAt(), p.archivedAt()))));
+                        p.version(), p.designCount(), p.createdAt(), p.archivedAt(), p.isDefault()))));
     }
 
     @GetMapping("/design-projects/{id}")
@@ -353,7 +355,8 @@ class DesignProjectController {
     }
 
     /**
-     * Submits two or more drafts of the project together (kltn-docs 12 §4.10): all or none. 422
+     * Submits one or more drafts of the project together (kltn-docs 12 §4.10, BR-19): all or none - the only way a design
+     * is submitted for review (owner decision 2026-12-01). 422
      * {@code DESIGN_BATCH_PREFLIGHT_FAILED} with {@code details.designs} when any does not pass. With
      * {@code quoteRequest}, asks a quote over some of them in the same step (BR-25.1); 400 {@code VALIDATION_FAILED}
      * with {@code fieldErrors} on {@code quoteRequest.lines[i].designId}, {@code .cartons} or
@@ -361,7 +364,7 @@ class DesignProjectController {
      */
     @PostMapping("/design-projects/{id}/review-rounds")
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Submit drafts of the project together for review: all of them or none")
+    @Operation(summary = "Submit one or more drafts of the project for review: all of them or none")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.UPDATE)
     public ApiResponse<DesignBatchSubmittedResponse> submitBatch(@PathVariable UUID id,
             @Valid @RequestBody BatchRequest request, @AuthenticatedUser CurrentUser user) {
@@ -456,7 +459,8 @@ class DesignProjectController {
 
     private DesignProjectResponse toResponse(DesignProjectService.ProjectView p) {
         return new DesignProjectResponse(p.id(), p.name(), p.description(), p.status().name(), p.version(),
-                p.createdAt(), p.archivedAt(), p.designs().stream().map(drafts::toResponse).toList(), p.assetCount());
+                p.createdAt(), p.archivedAt(), p.designs().stream().map(drafts::toResponse).toList(), p.assetCount(),
+                p.isDefault());
     }
 
     private static DesignProjectAssetResponse toResponse(DesignProjectAssetService.LibraryAssetView a) {

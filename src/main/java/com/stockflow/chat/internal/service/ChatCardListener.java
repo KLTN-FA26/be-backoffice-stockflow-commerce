@@ -1,10 +1,10 @@
 package com.stockflow.chat.internal.service;
 
+import com.stockflow.contracts.DesignBatchSubmittedForReview;
 import com.stockflow.contracts.DesignProjectQuoteRequested;
 import com.stockflow.contracts.DesignQuoteRequestClosed;
 import com.stockflow.contracts.DesignQuoteRequested;
 import com.stockflow.contracts.DesignReviewed;
-import com.stockflow.contracts.DesignSubmittedForReview;
 import com.stockflow.contracts.EInvoiceIssued;
 import com.stockflow.contracts.InstallmentDue;
 import com.stockflow.contracts.InstallmentOverdue;
@@ -51,8 +51,9 @@ class ChatCardListener {
     }
 
     @ApplicationModuleListener
-    public void on(DesignSubmittedForReview event) {
-        cards.designChanged(event.designId());
+    public void on(DesignBatchSubmittedForReview event) {
+        // A design returned and submitted again: the cards that show it move to "waiting for review" (BR-25.3).
+        event.designIds().forEach(cards::designChanged);
     }
 
     @ApplicationModuleListener

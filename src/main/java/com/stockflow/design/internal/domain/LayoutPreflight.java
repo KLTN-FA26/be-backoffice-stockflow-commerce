@@ -16,12 +16,10 @@ import java.util.Map;
  *   <li>{@code EMPTY_DESIGN} - no surface has a background or a visible element;</li>
  *   <li>{@code ELEMENT_INVALID} - an element the rules below cannot read (a placement, a size, a stroke missing or not
  *       a number);</li>
- *   <li>{@code OUTSIDE_PRINT_AREA} - an image or a drawing reaches past the bleed, or covers none of the trim; text
- *       anchored outside the trim;</li>
- *   <li>{@code CROSSES_SAFE_AREA} - an image or a drawing reaches outside the safe line, where the cut or, on a cup,
- *       the glue flap takes it - unless it covers the whole trim: that is a background, which reaches into the bleed
- *       by design (BR-05 keeps text and logos inside the safe area, and everything inside the print area and its
- *       bleed); text anchored outside the safe line;</li>
+ *   <li>{@code OUTSIDE_PRINT_AREA} - an image or a drawing reaches past the print area, or covers none of it - unless
+ *       it covers the whole area: that is a background, cut to the area; text anchored outside the area (BR-05 keeps
+ *       every image, text and logo on the print area; there is no bleed and no safe line any more - kltn-docs 12 BR-05,
+ *       owner decision 2026-12-01);</li>
  *   <li>{@code DPI_BELOW_MIN} - an image placed so large that it falls under the template's minimum resolution,
  *       counted from the pixel size the server measured, not the one the browser sent;</li>
  *   <li>{@code ASSET_INVALID} - an image that is not one of this design's, or no longer of a type or size the
@@ -173,8 +171,8 @@ public final class LayoutPreflight {
     }
 
     /**
-     * {@code OUTSIDE_PRINT_AREA} when the element reaches past the bleed or covers none of the trim; otherwise
-     * {@code CROSSES_SAFE_AREA} when any of it is outside the safe line.
+     * {@code OUTSIDE_PRINT_AREA} when the element covers none of the print area, or reaches past it without covering all
+     * of it (a background covering the whole area is cut to it).
      */
     private static java.util.Optional<Issue> areaIssue(String code, String id, PrintSurface surface,
                                                        Placement placement, Box box, Flip flip, boolean wrap) {
@@ -182,49 +180,44 @@ public final class LayoutPreflight {
         List<PrintSurface.Point> outline = pulledIn(outline(surface, placement, box, flip, wrapped));
         // On a sector the inner arc is concave: the middle of a straight edge leaves the area before its corners do.
         List<PrintSurface.Point> points = surface.sector() && !wrapped ? alongEdges(outline) : outline;
-        boolean pastBleed = points.stream().anyMatch(p -> !surface.contains(p, PrintSurface.Region.BLEED));
-        if (pastBleed || !overlapsTrim(surface, outline)) {
+        if (!overlapsArea(surface, outline)) {
             return java.util.Optional.of(new Issue("OUTSIDE_PRINT_AREA", code, id,
                     "The element lies outside the print area and would be cut off"));
         }
-        // A background covers all of the trim and reaches into the bleed on purpose, so the cut leaves no white edge.
-        if (surface.trimSamples().stream().allMatch(p -> inPolygon(p, outline))) {
+        // A background covers all of the area: what reaches past it is cut to the area, on purpose.
+        if (surface.areaSamples().stream().allMatch(p -> inPolygon(p, outline))) {
             return java.util.Optional.empty();
         }
-        if (points.stream().anyMatch(p -> !surface.contains(p, PrintSurface.Region.SAFE))) {
-            return java.util.Optional.of(new Issue("CROSSES_SAFE_AREA", code, id,
-                    "The element crosses the safe line and may be cut or hidden by the seam"));
+        if (points.stream().anyMatch(p -> !surface.contains(p))) {
+            return java.util.Optional.of(new Issue("OUTSIDE_PRINT_AREA", code, id,
+                    "The element reaches past the print area and would be cut off"));
         }
         return java.util.Optional.empty();
     }
 
     /**
-     * Where a text element is anchored: inside the trim, and inside the safe line. How far the text then reaches is
-     * the studio's to check - it has the fonts.
+     * Where a text element is anchored: on the print area. How far the text then reaches is the studio's to check - it
+     * has the fonts.
      */
     private static java.util.Optional<Issue> anchorIssue(String code, String id, PrintSurface surface,
                                                          Placement placement) {
         PrintSurface.Placed anchor = surface.toFlat(placement.u(), placement.v());
         PrintSurface.Point point = new PrintSurface.Point(anchor.x(), anchor.y());
-        if (!surface.contains(point, PrintSurface.Region.TRIM)) {
+        if (!surface.contains(point)) {
             return java.util.Optional.of(new Issue("OUTSIDE_PRINT_AREA", code, id,
                     "The text is anchored outside the print area"));
-        }
-        if (!surface.contains(point, PrintSurface.Region.SAFE)) {
-            return java.util.Optional.of(new Issue("CROSSES_SAFE_AREA", code, id,
-                    "The text is anchored outside the safe line"));
         }
         return java.util.Optional.empty();
     }
 
     /**
-     * Whether the element covers any of the trim: an edge runs through it, or the element encloses it. A full-bleed
-     * background has every corner in the bleed strip yet covers the whole trim, so corners alone are not enough.
+     * Whether the element covers any of the area: an edge runs through it, or the element encloses it. A background
+     * larger than the area has every corner outside it yet covers all of it, so corners alone are not enough.
      */
-    private static boolean overlapsTrim(PrintSurface surface, List<PrintSurface.Point> outline) {
+    private static boolean overlapsArea(PrintSurface surface, List<PrintSurface.Point> outline) {
         PrintSurface.Placed centre = surface.toFlat((surface.uFrom() + surface.uTo()) / 2,
                 (surface.vFrom() + surface.vTo()) / 2);
-        return alongEdges(outline).stream().anyMatch(p -> surface.contains(p, PrintSurface.Region.TRIM))
+        return alongEdges(outline).stream().anyMatch(surface::contains)
                 || inPolygon(new PrintSurface.Point(centre.x(), centre.y()), outline);
     }
 

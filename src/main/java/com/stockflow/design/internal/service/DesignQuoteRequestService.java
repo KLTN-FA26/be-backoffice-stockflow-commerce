@@ -45,7 +45,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * A customer's quote request on their design (kltn-docs 12 §4.8; 16 §4.2 step 5; BR-15; B40): asked on an approved
- * design, or with a draft's submission ({@link DesignSubmissionService}). The sales staff are told
+ * design. A quote asked with a submission goes to the project's request instead ({@link DesignProjectQuoteRequestService};
+ * designs are submitted only through their project, owner decision 2026-12-01). The sales staff are told
  * ({@link DesignQuoteRequested}) and list the requests; a request on a design waiting for review is quoted only once
  * the design is approved (BR-15), which tells them too. One request per design is open at a time: asking again while
  * it is open changes what it asks. A design returned after its request keeps it open and the request follows the
@@ -73,8 +74,6 @@ public class DesignQuoteRequestService {
     private final EntityManager entityManager;
     private final Clock clock;
 
-    /** Where a submission's quote request sits in its body: a refusal names the field as the client sent it. */
-    private static final String SUBMITTED = "quoteRequest.";
 
     public DesignQuoteRequestService(DesignDraftJpaRepository drafts, DesignQuoteRequestJpaRepository requests,
                                      DesignDecisionJpaRepository decisions, DesignSnapshotJpaRepository snapshots,
@@ -138,26 +137,6 @@ public class DesignQuoteRequestService {
                 .flatMap(snapshot -> customerSkus.ofSnapshot(snapshot.getId())).map(CustomerSku::sku).orElse(null);
         Optional<DesignQuoteRequestJpaEntity> open = requests.findOpen(designId);
         return new Asked(views(List.of(ask(draft, actor, input, customerSku, open))).getFirst(), open.isEmpty());
-    }
-
-    /**
-     * Whether a draft about to be submitted may carry {@code input} (§4.8 step 24): checked before the preflight, so a
-     * request that could not be asked refuses the submission rather than half of it.
-     */
-    void requireAttachable(DesignDraftJpaEntity draft, UUID actor, QuoteRequestInput input) {
-        QuoteRequestRules.requireValid(input.cartons(), input.desiredDeliveryDate(), today(), SUBMITTED);
-        requireActiveCustomer(actor, draft);
-    }
-
-    /**
-     * Asks the request a submission carries, under the design's lock once it is submitted: the sales staff have it at
-     * once, and quote it once the design is approved (BR-15). A design returned after its request still has it open
-     * (B40): the request follows the design and now asks this. Checked again here - the preflight took time, and the
-     * day may have turned.
-     */
-    void attach(DesignDraftJpaEntity draft, UUID actor, QuoteRequestInput input) {
-        QuoteRequestRules.requireValid(input.cartons(), input.desiredDeliveryDate(), today(), SUBMITTED);
-        ask(draft, actor, input, null, requests.findOpen(draft.getId()));
     }
 
     /**

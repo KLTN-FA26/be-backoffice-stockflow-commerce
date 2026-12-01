@@ -123,6 +123,17 @@ class StockPackageRepositoryAdapter implements StockPackageRepository {
                 .map(StockPackageRepositoryAdapter::toDomain).toList();
     }
 
+    @Override
+    public Map<UUID, Integer> countByReceiptLines(Collection<UUID> goodsReceiptLineIds) {
+        if (goodsReceiptLineIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Integer> counts = new java.util.HashMap<>();
+        jpa.countLiveByGoodsReceiptLineIdIn(java.util.Set.copyOf(goodsReceiptLineIds))
+                .forEach(row -> counts.put((UUID) row[0], ((Number) row[1]).intValue()));
+        return counts;
+    }
+
     /**
      * Locked by one native {@code FOR UPDATE} in the database's id order, then refreshed.
      *

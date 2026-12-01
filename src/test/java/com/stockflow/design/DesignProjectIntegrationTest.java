@@ -12,7 +12,6 @@ import com.stockflow.common.storage.UploadInspection;
 import com.stockflow.contracts.DesignBatchSubmittedForReview;
 import com.stockflow.contracts.DesignProjectQuoteRequestReady;
 import com.stockflow.contracts.DesignProjectQuoteRequested;
-import com.stockflow.contracts.DesignSubmittedForReview;
 import com.stockflow.design.internal.domain.PrintSurface;
 import com.stockflow.design.internal.service.DesignProjectService;
 import com.stockflow.inventory.api.UomConversionDraft;
@@ -107,6 +106,8 @@ class DesignProjectIntegrationTest {
     private String sku;
     private PrintSurface surface;
     private String project;
+    /** Another open project of the customer's, made by {@link #elsewhere()} when a test needs one. */
+    private String elsewhere;
 
     @BeforeEach
     void aCustomerWithAProject() throws Exception {
@@ -127,9 +128,9 @@ class DesignProjectIntegrationTest {
         JsonNode template = data(mvc.perform(TemplateModelFiles.create(base,
                 "{\"code\":\"CUP12-BODY\",\"name\":\"Ly 12oz\",\"allowedFileFormats\":[\"image/png\"],"
                         + "\"maxFileSizeMb\":20,\"model\":{\"kind\":\"parametric-cup\",\"topDiameterMm\":90,"
-                        + "\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,\"seamMm\":8,\"bandTopOffsetMm\":6,"
+                        + "\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,\"bandTopOffsetMm\":6,"
                         + "\"bandBottomOffsetMm\":8,\"material\":\"paper-white\"},\"printAreas\":[{\"code\":\"BODY\","
-                        + "\"name\":\"Thân ly\",\"safeMarginMm\":3,\"bleedMm\":2}]}")).andExpect(status().isCreated()));
+                        + "\"name\":\"Thân ly\"}]}")).andExpect(status().isCreated()));
         String templateId = template.get("templateId").asText();
         mvc.perform(post(base + "/" + templateId + "/activation").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + template.get("version") + "}")).andExpect(status().isOk());
@@ -195,10 +196,12 @@ class DesignProjectIntegrationTest {
 
     /**
      * A draft started in {@code inProject}, its logo placed at {@code u}, its three files rendered. {@code null} is a
-     * design in no project, as a project is optional (kltn-docs 12 BR-17).
+     * design outside {@link #project}: every design is in a project (BR-23.1, V20270203000100), so it is started in
+     * another open project of the same customer's, {@link #elsewhere()}.
      */
     private String draft(String inProject, double u) throws Exception {
-        String design = data(start(inProject, null).andExpect(status().isCreated())).get("id").asText();
+        String design = data(start(inProject == null ? elsewhere() : inProject, null).andExpect(status().isCreated()))
+                .get("id").asText();
         String logo = data(mvc.perform(multipart("/api/v1/designs/" + design + "/assets")
                 .file(new MockMultipartFile("file", "logo.png", "image/png", png(1200, 1200))))
                 .andExpect(status().isCreated())).get("assetId").asText();
@@ -212,6 +215,14 @@ class DesignProjectIntegrationTest {
                 .content("{\"productId\":\"" + productId + "\",\"sku\":\"" + sku + "\",\"templateCode\":\"CUP12-BODY\","
                         + "\"name\":\"Ly\"" + (inProject == null ? "" : ",\"projectId\":\"" + inProject + "\"") + "}");
         return mvc.perform(key == null ? request : request.header("Idempotency-Key", key));
+    }
+
+    /** The customer's other open project, made on first use: where a design outside {@link #project} is. */
+    private String elsewhere() throws Exception {
+        if (elsewhere == null) {
+            elsewhere = newProject("Quán khác");
+        }
+        return elsewhere;
     }
 
     /** One more open project of the caller's. */
@@ -273,9 +284,9 @@ class DesignProjectIntegrationTest {
         JsonNode template = data(mvc.perform(TemplateModelFiles.create(base,
                 "{\"code\":\"CUP16-BODY\",\"name\":\"Ly 16oz\",\"allowedFileFormats\":[\"image/png\"],"
                         + "\"maxFileSizeMb\":20,\"model\":{\"kind\":\"parametric-cup\",\"topDiameterMm\":90,"
-                        + "\"bottomDiameterMm\":60,\"heightMm\":130,\"rimMm\":3,\"seamMm\":8,\"bandTopOffsetMm\":6,"
+                        + "\"bottomDiameterMm\":60,\"heightMm\":130,\"rimMm\":3,\"bandTopOffsetMm\":6,"
                         + "\"bandBottomOffsetMm\":8,\"material\":\"paper-white\"},\"printAreas\":[{\"code\":\"BODY\","
-                        + "\"name\":\"Thân ly\",\"safeMarginMm\":3,\"bleedMm\":2}]}")).andExpect(status().isCreated()));
+                        + "\"name\":\"Thân ly\"}]}")).andExpect(status().isCreated()));
         mvc.perform(post(base + "/" + template.get("templateId").asText() + "/activation")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + template.get("version") + "}"))
                 .andExpect(status().isOk());
@@ -372,29 +383,53 @@ class DesignProjectIntegrationTest {
     }
 
     /**
-     * BR-17 (T1): a project is optional. A design started without one is written as a stand-alone draft: no project, no
-     * project decision in its history, and it counts against the draft limit as any design does. Nothing about the
-     * request is refused.
+     * BR-23.2 (T1, owner decision 2026-12-01): a design started without a project goes into the customer's default
+     * project, made the first time and the same one after; a retry with the same Idempotency-Key is the first answer.
+     * A full default is retired and a new one, numbered after it, takes the next design (B50).
      */
     @Test
-    void aDesignStartedWithoutAProjectStandsAlone() throws Exception {
-        long designs = designsOfTheCustomer();
-        long drafts = draftsOfTheCustomer();
-        JsonNode started = data(start(null, UUID.randomUUID().toString()).andExpect(status().isCreated()));
-        String design = started.get("id").asText();
-        assertThat(started.path("projectId").isNull() || started.path("projectId").isMissingNode()).isTrue();
-        assertThat(projectOf(design)).isNull();
-        assertThat(decisionsOf(design)).contains("CREATED").doesNotContain("ADDED_TO_PROJECT");
-        assertThat(designsOfTheCustomer()).isEqualTo(designs + 1);
-        assertThat(draftsOfTheCustomer()).isEqualTo(drafts + 1);
-        // It goes on as any design does: it can be renamed, and joins a project later when its owner adds it.
-        mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isOk());
-        move(design, project).andExpect(status().isOk());
-        assertThat(projectOf(design)).isEqualTo(project);
+    void aDesignStartedWithoutAProjectGoesIntoTheCustomersDefaultProject() throws Exception {
+        String key = UUID.randomUUID().toString();
+        String first = data(start(null, key).andExpect(status().isCreated())).get("id").asText();
+        String byDefault = projectOf(first);
+        assertThat(byDefault).isNotEqualTo(project);
+        assertThat(isDefault(byDefault)).isTrue();
+        assertThat(decisionsOf(first)).contains("CREATED", "ADDED_TO_PROJECT");
+        start(null, key).andExpect(status().isCreated()).andExpect(header().string("Idempotency-Replayed", "true"))
+                .andExpect(jsonPath("$.data.id").value(first));
+        String second = data(start(null, null).andExpect(status().isCreated())).get("id").asText();
+        assertThat(projectOf(second)).as("the same default the next time").isEqualTo(byDefault);
+        mvc.perform(get("/api/v1/designs/" + second)).andExpect(jsonPath("$.data.projectId").value(byDefault));
+        mvc.perform(get("/api/v1/design-projects/" + byDefault)).andExpect(jsonPath("$.data.isDefault").value(true));
+        mvc.perform(get("/api/v1/design-projects")).andExpect(jsonPath("$.data.items[?(@.id == '" + byDefault
+                + "')].isDefault").value(true));
+
+        fill(byDefault);
+        String third = data(start(null, null).andExpect(status().isCreated())).get("id").asText();
+        String next = projectOf(third);
+        assertThat(next).isNotEqualTo(byDefault);
+        assertThat(isDefault(next)).isTrue();
+        assertThat(isDefault(byDefault)).as("the full one is retired, its designs stay").isFalse();
+        assertThat(nameOf(next)).isEqualTo(nameOf(byDefault) + " 2");
+        assertThat(projectOf(first)).isEqualTo(byDefault);
+        // A project the caller names is taken as before, the default untouched.
+        String named = data(start(project, null).andExpect(status().isCreated())).get("id").asText();
+        assertThat(projectOf(named)).isEqualTo(project);
+        assertThat(isDefault(project)).isFalse();
+    }
+
+    private boolean isDefault(String projectId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT is_default FROM design.design_project WHERE id = ?::uuid",
+                Boolean.class, projectId));
+    }
+
+    private String nameOf(String projectId) {
+        return jdbc.queryForObject("SELECT name FROM design.design_project WHERE id = ?::uuid", String.class,
+                projectId);
     }
 
     /**
-     * A project that is named takes a new design only when it is one of the caller's open projects with room (T2). A closed or a full project is
+     * BR-23.2 (T2): only one of the caller's open projects with room takes a new design. A closed or a full project is
      * a 409 that a retry with the same key runs again (it may be answered otherwise once there is room); another
      * customer's project does not exist for the caller, a 404 the retry is told again. No design is written.
      */
@@ -495,8 +530,7 @@ class DesignProjectIntegrationTest {
 
     /**
      * BR-23.3 (T6b): a revision of a design staff started - no template of its own - is written into a project as any
-     * revision is: the source's own, or the one the caller names. A source in no project (a project is optional,
-     * BR-17) has none to lend: the revision stands alone as its source does, unless the caller names one.
+     * revision is: the source's own, or the one the caller names.
      */
     @Test
     void aRevisionOfADesignStaffStartedIsWrittenIntoAProjectToo() throws Exception {
@@ -505,14 +539,8 @@ class DesignProjectIntegrationTest {
                 .andExpect(status().isOk())).get("id").asText();
         assertThat(projectOf(revision)).isEqualTo(project);
 
-        String alone = approvedByStaff(null);
-        long designs = designsOfTheCustomer();
-        String standalone = data(mvc.perform(post("/api/v1/designs/" + alone + "/revisions"))
-                .andExpect(status().isOk())).get("id").asText();
-        assertThat(projectOf(standalone)).isNull();
-        assertThat(designsOfTheCustomer()).isEqualTo(designs + 1);
         String other = newProject("Quán B");
-        String named = data(mvc.perform(post("/api/v1/designs/" + alone + "/revisions")
+        String named = data(mvc.perform(post("/api/v1/designs/" + inProject + "/revisions")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"projectId\":\"" + other + "\"}"))
                 .andExpect(status().isOk())).get("id").asText();
         assertThat(projectOf(named)).isEqualTo(other);
@@ -527,11 +555,11 @@ class DesignProjectIntegrationTest {
         mvc.perform(post("/api/v1/design-projects/" + project + "/designs").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"designId\":\"" + alone + "\"}")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.designs.length()").value(2));
-        // Adding it again changes nothing (moving it to another project: see aDesignMovesBetweenItsOwnersOpenProjects).
+        // Moved in from the customer's other project (BR-23.4); adding it again changes nothing.
         List<String> written = decisionsOf(alone);
         mvc.perform(post("/api/v1/design-projects/" + project + "/designs").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"designId\":\"" + alone + "\"}")).andExpect(status().isOk());
-        assertThat(decisionsOf(alone)).isEqualTo(written).doesNotContain("REMOVED_FROM_PROJECT");
+        assertThat(decisionsOf(alone)).isEqualTo(written);
 
         // T7 (BR-23.4): a design is never taken out of its project into none - there is no such endpoint any more.
         for (String design : List.of(inside, alone)) {
@@ -539,12 +567,10 @@ class DesignProjectIntegrationTest {
                     .andExpect(result -> assertThat(result.getResponse().getStatus()).isIn(404, 405));
             assertThat(projectOf(design)).isEqualTo(project);
         }
-        assertThat(decisionsOf(alone)).doesNotContain("REMOVED_FROM_PROJECT");
+        assertThat(decisionsOf(alone)).isEqualTo(written);
 
         // Waiting for review, a design does not let the project close.
-        mvc.perform(post("/api/v1/designs/" + inside + "/technical-review-requests")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version(inside) + "}"))
-                .andExpect(status().isOk());
+        batch(inside).andExpect(status().isCreated());
         mvc.perform(post("/api/v1/design-projects/" + project + "/archive").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + projectVersion() + "}")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_PROJECT_HAS_PENDING"));
@@ -608,14 +634,20 @@ class DesignProjectIntegrationTest {
         String archived = draft(project, middle());
         tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET status = 'ARCHIVED', archived_at = "
                 + "NOW() WHERE id = ?::uuid", archived));
-        // A design is in a project of its own customer only (the table's key says so): another customer's is in none.
+        // A design is in a project of its own customer only (the table's key says so): another customer's is in theirs.
         String anotherCustomers = draft(project, middle());
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET project_id = NULL, customer_id = ? "
-                + "WHERE id = ?::uuid", ReferenceRows.customer(entityManager), anotherCustomers));
+        UUID theirProject = tx.execute(s -> {
+            UUID them = ReferenceRows.customer(entityManager);
+            UUID theirs = ReferenceRows.designProject(jdbc, them);
+            jdbc.update("UPDATE design.design_draft SET project_id = ?, customer_id = ? WHERE id = ?::uuid", theirs,
+                    them, anotherCustomers);
+            return theirs;
+        });
         String third = newProject("Quán C");
         for (String design : List.of(strangers, archived, anotherCustomers)) {
             move(design, third).andExpect(status().isNotFound());
-            assertThat(projectOf(design)).isEqualTo(design.equals(anotherCustomers) ? null : project);
+            assertThat(projectOf(design))
+                    .isEqualTo(design.equals(anotherCustomers) ? theirProject.toString() : project);
         }
         mvc.perform(get("/api/v1/design-projects/" + third)).andExpect(jsonPath("$.data.designs.length()").value(0));
     }
@@ -628,9 +660,7 @@ class DesignProjectIntegrationTest {
     void aDesignStaysInItsProjectWhileItWaitsForReviewOrOnceTheProjectIsClosed() throws Exception {
         String other = newProject("Quán B");
         String design = draft(project, middle());
-        mvc.perform(post("/api/v1/designs/" + design + "/technical-review-requests")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version(design) + "}"))
-                .andExpect(status().isOk());
+        batch(design).andExpect(status().isCreated());
         move(design, other).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_PENDING_IN_PROJECT"));
         assertThat(projectOf(design)).isEqualTo(project);
@@ -688,34 +718,30 @@ class DesignProjectIntegrationTest {
     }
 
     /**
-     * FE request BE-15: the storefront offers a project only the designs in none, a page at a time - filtered in the
-     * query, so the page and its total agree.
+     * FE request BE-15: the own designs list filters on being in a project, in the query, so the page and its total
+     * agree. Every design is in one since BR-23.1 (V20270203000100): "in none" lists nothing, and each design is named
+     * with its project, so the studio does not read every project to label it.
      */
     @Test
     void theOwnDesignsListKeepsThoseInAProjectOrThoseInNone() throws Exception {
         String inside = draft(project, middle());
-        String alone = draft(null, middle());
-        String alsoAlone = draft(null, middle());
+        String outside = draft(null, middle());
+        String alsoOutside = draft(null, middle());
 
-        mvc.perform(get("/api/v1/designs").param("inProject", "false").param("size", "1"))
+        mvc.perform(get("/api/v1/designs").param("inProject", "false"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.totalElements").value(2))
+                .andExpect(jsonPath("$.data.totalElements").value(0));
+        mvc.perform(get("/api/v1/designs").param("inProject", "true").param("size", "1"))
+                .andExpect(jsonPath("$.data.totalElements").value(3))
                 .andExpect(jsonPath("$.data.items.length()").value(1))
-                .andExpect(jsonPath("$.data.items[0].id").value(alsoAlone));
-        mvc.perform(get("/api/v1/designs").param("inProject", "false").param("page", "1").param("size", "1"))
-                .andExpect(jsonPath("$.data.items[0].id").value(alone));
-        mvc.perform(get("/api/v1/designs").param("inProject", "true"))
-                .andExpect(jsonPath("$.data.totalElements").value(1))
-                .andExpect(jsonPath("$.data.items[0].id").value(inside))
-                .andExpect(jsonPath("$.data.items[0].projectId").value(project))
-                // Named on the design itself, so the studio does not read every project to label it.
-                .andExpect(jsonPath("$.data.items[0].projectName").value("Nhận diện quán A"))
-                .andExpect(jsonPath("$.data.items[0].projectStatus").value("ACTIVE"));
+                .andExpect(jsonPath("$.data.items[0].id").value(alsoOutside));
         mvc.perform(get("/api/v1/designs/" + inside))
-                .andExpect(jsonPath("$.data.projectName").value("Nhận diện quán A"));
-        mvc.perform(get("/api/v1/designs/" + alone))
-                .andExpect(jsonPath("$.data.projectName").doesNotExist())
-                .andExpect(jsonPath("$.data.projectStatus").doesNotExist());
+                .andExpect(jsonPath("$.data.projectId").value(project))
+                .andExpect(jsonPath("$.data.projectName").value("Nhận diện quán A"))
+                .andExpect(jsonPath("$.data.projectStatus").value("ACTIVE"));
+        mvc.perform(get("/api/v1/designs/" + outside))
+                .andExpect(jsonPath("$.data.projectId").value(elsewhere()))
+                .andExpect(jsonPath("$.data.projectName").value("Quán khác"));
         // The project's history names who took each step.
         String ownerName = jdbc.queryForObject(
                 "SELECT COALESCE(NULLIF(full_name, ''), username) FROM identity.app_user WHERE id = ?", String.class,
@@ -723,7 +749,7 @@ class DesignProjectIntegrationTest {
         mvc.perform(get("/api/v1/design-projects/" + project + "/history")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[?(@.event == 'PROJECT_CREATED')].actorName").value(ownerName));
         mvc.perform(get("/api/v1/designs").param("inProject", "false").param("status", "DRAFT"))
-                .andExpect(jsonPath("$.data.totalElements").value(2));
+                .andExpect(jsonPath("$.data.totalElements").value(0));
         mvc.perform(get("/api/v1/designs")).andExpect(jsonPath("$.data.totalElements").value(3));
         mvc.perform(get("/api/v1/designs").param("inProject", "maybe")).andExpect(status().isBadRequest());
     }
@@ -827,8 +853,8 @@ class DesignProjectIntegrationTest {
                 .contains(broken + ": OUTSIDE_PRINT_AREA", stale + ": files to render again");
         assertThat(jdbc.queryForList("SELECT decision FROM design.design_decision WHERE draft_id = ?::uuid",
                 String.class, broken)).contains("PREFLIGHT_FAILED");
-        // One draft is no batch.
-        batch(first).andExpect(status().isBadRequest());
+        // Nothing chosen is no batch; one draft alone is one (BR-19, 2026-12-01), see below.
+        batch().andExpect(status().isBadRequest());
 
         String logo = jdbc.queryForObject("SELECT id::text FROM design.design_asset WHERE draft_id = ?::uuid",
                 String.class, broken);
@@ -838,10 +864,8 @@ class DesignProjectIntegrationTest {
         assertThat(statusOf(broken)).isEqualTo("PENDING_REVIEW");
         assertThat(recorded.matching(DesignBatchSubmittedForReview.class, e -> e.roundId().toString().equals(round)))
                 .singleElement().satisfies(e -> assertThat(e.designIds()).hasSize(2));
-        assertThat(recorded.matching(DesignSubmittedForReview.class,
-                e -> e.designId().toString().equals(first) || e.designId().toString().equals(broken))).isEmpty();
 
-        // One item in the rounds' queue, none in the queue of designs submitted alone.
+        // One item in the rounds' queue, none in the queue kept for designs submitted alone before 2026-12-01.
         as(manager, REVIEWER);
         mvc.perform(get("/api/v1/designs/review-queue"))
                 .andExpect(jsonPath("$.data.items[?(@.id == '" + first + "')]").isEmpty());
@@ -864,16 +888,18 @@ class DesignProjectIntegrationTest {
         mvc.perform(get("/api/v1/design-review-rounds/" + round)).andExpect(jsonPath("$.data.closedAt").exists());
         assertThat(projectEvents()).containsSubsequence("BATCH_SUBMITTED", "BATCH_SUBMITTED", "BATCH_CLOSED");
 
-        // Returned once more and submitted alone, it is in the queue of designs submitted alone.
+        // Returned once more and sent again on its own, it is a round of one design (BR-19, 2026-12-01).
         decide(stale, false, "Màu chưa đúng").andExpect(status().isOk());
         as(owner, Set.of());
-        mvc.perform(post("/api/v1/designs/" + stale + "/technical-review-requests")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version(stale) + "}"))
-                .andExpect(status().isOk());
+        String alone = data(batch(stale).andExpect(status().isCreated())).get("roundId").asText();
+        assertThat(recorded.matching(DesignBatchSubmittedForReview.class, e -> e.roundId().toString().equals(alone)))
+                .singleElement().satisfies(e -> assertThat(e.designIds()).extracting(UUID::toString)
+                        .containsExactly(stale));
         as(manager, REVIEWER);
+        mvc.perform(get("/api/v1/design-review-rounds/" + alone))
+                .andExpect(jsonPath("$.data.designs.length()").value(1));
         mvc.perform(get("/api/v1/designs/review-queue"))
-                .andExpect(jsonPath("$.data.items[?(@.id == '" + stale + "')]").isNotEmpty())
-                .andExpect(jsonPath("$.data.items[?(@.id == '" + first + "')]").isEmpty());
+                .andExpect(jsonPath("$.data.items[?(@.id == '" + stale + "')]").isEmpty());
     }
 
     @Test
@@ -903,9 +929,7 @@ class DesignProjectIntegrationTest {
         String fresh = draft(project, middle());
         String stale = draft(project, middle());
         String submitted = draft(project, middle());
-        mvc.perform(post("/api/v1/designs/" + submitted + "/technical-review-requests")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version(submitted) + "}"))
-                .andExpect(status().isOk());
+        batch(submitted).andExpect(status().isCreated());
         String alone = draft(null, middle());
         String body = ("{\"designs\":[{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d},"
                 + "{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d}]}")

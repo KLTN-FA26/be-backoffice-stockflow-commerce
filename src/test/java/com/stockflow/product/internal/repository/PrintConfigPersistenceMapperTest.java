@@ -25,8 +25,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class PrintConfigPersistenceMapperTest {
 
-    private static final CupModel CONE = new CupModel(90, 60, 110, 3, 8, 6, 8, "paper-white");
-    private static final CupModel CYLINDER = new CupModel(80, 80, 110, 3, 8, 6, 8, "kraft");
+    private static final CupModel CONE = new CupModel(90, 60, 110, 3, 6, 8, "paper-white");
+    private static final CupModel CYLINDER = new CupModel(80, 80, 110, 3, 6, 8, "kraft");
 
     @Test
     void aConicalCupBandStoredWithNoNumbersIsReadAsTheModelComputesIt() {
@@ -36,11 +36,10 @@ class PrintConfigPersistenceMapperTest {
         PrintAreaShape.AnnularSector read = (PrintAreaShape.AnnularSector) config.printAreas().get(0).shape();
         // What PrintConfigRules computes when the template is written is what is read when it holds no numbers.
         PrintArea computed = PrintConfigRules
-                .areas(CONE, List.of(new PrintConfigRules.AreaSpec("BODY", "Thân ly", 3, 2))).get(0);
+                .areas(CONE, List.of(new PrintConfigRules.AreaSpec("BODY", "Thân ly"))).get(0);
         assertThat(read).isEqualTo(computed.shape());
         assertThat(read.innerRadiusMm()).isPositive();
         assertThat(read.outerRadiusMm()).isGreaterThan(read.innerRadiusMm());
-        assertThat(read.seamMm()).isEqualTo(CONE.seamMm());
     }
 
     @Test
@@ -50,12 +49,13 @@ class PrintConfigPersistenceMapperTest {
         stored.put("innerRadiusMm", 70.5);
         stored.put("outerRadiusMm", 160.0);
         stored.put("sweepRad", 1.9);
+        // A seamMm stored before the glue flap was dropped (2026-12-01) is ignored.
         stored.put("seamMm", 8.0);
 
         PrintConfig config = PrintConfigPersistenceMapper.toConfig(template(CONE), UUID.randomUUID(), "LY-12OZ",
                 List.of(row(stored)));
 
-        assertThat(config.printAreas().get(0).shape()).isEqualTo(new PrintAreaShape.AnnularSector(70.5, 160.0, 1.9, 8.0));
+        assertThat(config.printAreas().get(0).shape()).isEqualTo(new PrintAreaShape.AnnularSector(70.5, 160.0, 1.9));
     }
 
     @Test
@@ -89,7 +89,6 @@ class PrintConfigPersistenceMapperTest {
 
     private static PrintAreaJpaEntity row(Map<String, Object> shape) {
         return new PrintAreaJpaEntity(UUID.randomUUID(), UUID.randomUUID(), "BODY", "Thân ly", BigDecimal.TEN,
-                BigDecimal.TEN, new BigDecimal("200"), new BigDecimal("80"), new BigDecimal("3"), new BigDecimal("2"),
-                shape, Map.of("meshPart", "body"), 0);
+                BigDecimal.TEN, new BigDecimal("200"), new BigDecimal("80"), shape, Map.of("meshPart", "body"), 0);
     }
 }

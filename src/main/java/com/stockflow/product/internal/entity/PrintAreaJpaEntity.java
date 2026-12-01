@@ -41,11 +41,7 @@ public class PrintAreaJpaEntity extends BaseEntity {
     @Column(name = "height_mm", nullable = false, precision = 10, scale = 2, updatable = false)
     private BigDecimal heightMm;
 
-    @Column(name = "safe_margin_mm", nullable = false, precision = 10, scale = 2, updatable = false)
-    private BigDecimal safeMarginMm;
 
-    @Column(name = "bleed_mm", nullable = false, precision = 10, scale = 2, updatable = false)
-    private BigDecimal bleedMm;
 
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "shape_json", nullable = false, columnDefinition = "jsonb", updatable = false)
@@ -62,8 +58,7 @@ public class PrintAreaJpaEntity extends BaseEntity {
     }
 
     public PrintAreaJpaEntity(UUID id, UUID templateId, String code, String name, BigDecimal xMm, BigDecimal yMm,
-                              BigDecimal widthMm, BigDecimal heightMm, BigDecimal safeMarginMm, BigDecimal bleedMm,
-                              Map<String, Object> shape, Map<String, Object> uvMapping, int sortOrder) {
+                              BigDecimal widthMm, BigDecimal heightMm, Map<String, Object> shape, Map<String, Object> uvMapping, int sortOrder) {
         super(id);
         this.templateId = templateId;
         this.code = code;
@@ -72,8 +67,6 @@ public class PrintAreaJpaEntity extends BaseEntity {
         this.yMm = yMm;
         this.widthMm = widthMm;
         this.heightMm = heightMm;
-        this.safeMarginMm = safeMarginMm;
-        this.bleedMm = bleedMm;
         this.shape = shape;
         this.uvMapping = uvMapping;
         this.sortOrder = sortOrder;
@@ -86,8 +79,6 @@ public class PrintAreaJpaEntity extends BaseEntity {
     public BigDecimal getYMm() { return yMm; }
     public BigDecimal getWidthMm() { return widthMm; }
     public BigDecimal getHeightMm() { return heightMm; }
-    public BigDecimal getSafeMarginMm() { return safeMarginMm; }
-    public BigDecimal getBleedMm() { return bleedMm; }
     public Map<String, Object> getShape() { return shape; }
     public Map<String, Object> getUvMapping() { return uvMapping; }
     public int getSortOrder() { return sortOrder; }

@@ -442,8 +442,11 @@ class AwaitingStockIntegrationTest {
         UUID order = Identifiers.newId();
         tx.executeWithoutResult(s -> {
             jdbc.update("""
-                    INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts)
-                    VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb)""", draft, DemoData.CUSTOMER_ID, DemoData.PRODUCT_CUP);
+                    INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts,
+                        project_id)
+                    VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)""",
+                            draft, DemoData.CUSTOMER_ID, DemoData.PRODUCT_CUP,
+                            ReferenceRows.designProject(jdbc, DemoData.CUSTOMER_ID));
             jdbc.update("""
                     INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at,
                                                         artifact_manifest)

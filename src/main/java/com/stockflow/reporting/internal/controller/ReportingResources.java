@@ -10,6 +10,9 @@ final class ReportingResources {
     /** Stock in, out and on hand per SKU and warehouse (2026-11-14 plan, BE2-C); seeded by V20261126000100. */
     static final String STOCK_SUMMARY = "reporting-stock-summary";
 
+    /** The warehouse floor dashboard: one person's work in one warehouse; seeded by V20270202000900. */
+    static final String WAREHOUSE_FLOOR = "reporting-warehouse-floor";
+
     private ReportingResources() {
     }
 }

@@ -7,7 +7,8 @@ import java.util.UUID;
 /**
  * The redelivery fee of a delivery failure case (WF-05 redelivery spec PR 2; kltn-docs 15 §4.10, BR-25; D58 (4)): the
  * price of the trip that carries again the goods of a shipment that came back, owed on a fee item of its own - milestone
- * {@code FAILED_TRIP_FEE}, revived for it - so it is collected and counted like every other part of the contract.
+ * {@code FAILED_TRIP_FEE}, used again for it (no longer written by the old failed-trip flow) - so it is collected and
+ * counted like every other part of the contract.
  *
  * <p>Called by the order module when the trip delivering again has its outcome - delivered, or back again for a cause of
  * the customer's (owner decision 6; a decision withdrawn, a trip lost or damaged charges nothing) - in the transaction
@@ -31,6 +32,12 @@ public interface RedeliveryFees {
      * ({@code payment.check_delivery_failure_fee_item}, checked at commit). Round 5 R5-2/R5-3 (owner): a fee charged
      * again after it was dropped is always a new item - a cancelled one never comes back, and what was paid on it is
      * not credited here; it stays owed back on the case until Accounting record the refund.
+     *
+     * <p>Round 6 m6-2: each such item takes one of the contract's 20 fee item numbers (21-40, shared with cancellation
+     * and address-change fees). Past the last one this refuses with {@code CONTRACT_FEE_ITEMS_EXHAUSTED} (409), and
+     * the outcome or correction that would charge the fee is refused with it.</p>
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code CONTRACT_FEE_ITEMS_EXHAUSTED}
      */
     UUID charge(ChargeRedelivery command);
 

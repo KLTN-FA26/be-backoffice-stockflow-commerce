@@ -71,6 +71,10 @@ git config user.email "you@example.com"    # the email on your GitHub account
 - An assistant (Claude Code, etc.) working in this repo commits **as the repo owner / current
   contributor**, using the identity already configured in the clone — it must never invent an
   identity or use an Anthropic/Claude name or email.
+- **Exception — Claude Code on the web / cloud sessions** (`CLAUDE_CODE_REMOTE=true`): the container
+  is ephemeral and the environment sets the git identity (`/root/.gitconfig`). Commit with that
+  identity as it is: do not change it, and do not stop to ask whose name to use (repo owner's
+  decision, 2026-12-01). The pull request is still opened, reviewed and merged by a person.
 
 ## Stronger enforcement than a skill (optional)
 

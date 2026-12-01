@@ -201,6 +201,14 @@ class DeliveryFailureCaseRedeliveryTest {
         assertThat(failure.feeState()).isNull();
         assertThat(failure.replyPeriodFrom()).as("round 5 R5-4: the answer period restarts at the missed ride")
                 .isEqualTo(DECIDED.plusSeconds(600));
+
+        // Round 6 m6-1: Sales decide again and withdraw that decision - the restart stands.
+        failure.redeliver(ownTrip(500_000, 40_000), DeliveryFailureReason.REFUSED, "own trip", SALES,
+                DECIDED.plusSeconds(700));
+        failure.withdrawRedelivery(DECIDED.plusSeconds(800));
+        assertThat(failure.withdrawnReason()).isEqualTo(DeliveryFailureCase.WithdrawnReason.SALES);
+        assertThat(failure.replyPeriodFrom()).isEqualTo(DECIDED.plusSeconds(600));
+        assertThat(failure.lastMissedRideAt()).isEqualTo(DECIDED.plusSeconds(600));
     }
 
     @Test

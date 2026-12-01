@@ -27,7 +27,7 @@ class CustomizationTemplateWebMapper {
                 request.allowedFileFormats(), request.maxFileSizeMb(), request.maxColors(),
                 request.allowedFontCodes());
         var areas = request.printAreas().stream()
-                .map(a -> new PrintConfigRules.AreaSpec(a.code(), a.name(), a.safeMarginMm(), a.bleedMm()))
+                .map(a -> new PrintConfigRules.AreaSpec(a.code(), a.name()))
                 .toList();
         List<TemplateModel3d.Surface> surfaces = request.model3d() == null || request.model3d().surfaces() == null
                 ? null
@@ -60,12 +60,9 @@ class CustomizationTemplateWebMapper {
         return switch (m.kind()) {
             case CupModel.KIND -> new CupModel(required(m.topDiameterMm(), "topDiameterMm"),
                     required(m.bottomDiameterMm(), "bottomDiameterMm"), required(m.heightMm(), "heightMm"),
-                    orZero(m.rimMm()), orZero(m.seamMm()), orZero(m.bandTopOffsetMm()),
-                    orZero(m.bandBottomOffsetMm()), m.material());
-            // A bag's glue flap and bottom fold, left out, take the model's defaults: BagModel keeps them in one place.
-            case BagModel.KIND -> BagModel.withDefaults(required(m.widthMm(), "widthMm"),
-                    required(m.gussetMm(), "gussetMm"), required(m.heightMm(), "heightMm"), orZero(m.topFoldMm()),
-                    m.glueFlapMm(), m.bottomFoldMm(), m.handle(), m.material());
+                    orZero(m.rimMm()), orZero(m.bandTopOffsetMm()), orZero(m.bandBottomOffsetMm()), m.material());
+            case BagModel.KIND -> new BagModel(required(m.widthMm(), "widthMm"), required(m.gussetMm(), "gussetMm"),
+                    required(m.heightMm(), "heightMm"), orZero(m.topFoldMm()), m.handle(), m.material());
             default -> throw PrintConfigRules.invalid("model.kind", "OneOf",
                     "The model kind is parametric-cup or parametric-bag");
         };
@@ -74,23 +71,21 @@ class CustomizationTemplateWebMapper {
     private static CustomizationTemplateResponse.Model toResponse(ProductModel model) {
         return switch (model) {
             case CupModel cup -> new CustomizationTemplateResponse.Model(cup.kind(), cup.topDiameterMm(),
-                    cup.bottomDiameterMm(), cup.heightMm(), cup.rimMm(), cup.seamMm(), cup.bandTopOffsetMm(),
-                    cup.bandBottomOffsetMm(), null, null, null, null, null, null, cup.material());
+                    cup.bottomDiameterMm(), cup.heightMm(), cup.rimMm(), cup.bandTopOffsetMm(),
+                    cup.bandBottomOffsetMm(), null, null, null, null, cup.material());
             case BagModel bag -> new CustomizationTemplateResponse.Model(bag.kind(), null, null, bag.heightMm(), null,
-                    null, null, null, bag.widthMm(), bag.gussetMm(), bag.topFoldMm(), bag.glueFlapMm(),
-                    bag.bottomFoldMm(), bag.handle(), bag.material());
+                    null, null, bag.widthMm(), bag.gussetMm(), bag.topFoldMm(), bag.handle(), bag.material());
         };
     }
 
     private static CustomizationTemplateResponse.Area toResponse(PrintArea area) {
         CustomizationTemplateResponse.Shape shape = switch (area.shape()) {
-            case PrintAreaShape.Rect rect -> new CustomizationTemplateResponse.Shape(rect.type(), null, null, null,
-                    null);
+            case PrintAreaShape.Rect rect -> new CustomizationTemplateResponse.Shape(rect.type(), null, null, null);
             case PrintAreaShape.AnnularSector s -> new CustomizationTemplateResponse.Shape(s.type(),
-                    s.innerRadiusMm(), s.outerRadiusMm(), s.sweepRad(), s.seamMm());
+                    s.innerRadiusMm(), s.outerRadiusMm(), s.sweepRad());
         };
         return new CustomizationTemplateResponse.Area(area.code(), area.name(), area.xMm(), area.yMm(),
-                area.widthMm(), area.heightMm(), area.safeMarginMm(), area.bleedMm(), shape,
+                area.widthMm(), area.heightMm(), shape,
                 new CustomizationTemplateResponse.UvMapping(area.meshPart()));
     }
 

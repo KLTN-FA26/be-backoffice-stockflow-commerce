@@ -30,6 +30,14 @@ interface StockPackageJpaRepository extends JpaRepository<StockPackageJpaEntity,
 
     List<StockPackageJpaEntity> findByGoodsReceiptLineIdIn(Collection<UUID> goodsReceiptLineIds);
 
+    /** Per goods receipt line, its cartons that are not voided: {@code [lineId, count]}. */
+    @Query("""
+            select p.goodsReceiptLineId, count(p) from StockPackageJpaEntity p
+             where p.goodsReceiptLineId in :lineIds
+               and p.status <> com.stockflow.inventory.internal.domain.StockPackageStatus.VOID
+             group by p.goodsReceiptLineId""")
+    List<Object[]> countLiveByGoodsReceiptLineIdIn(@Param("lineIds") Collection<UUID> goodsReceiptLineIds);
+
     /**
      * One carton with its allocations in a single query: the shape every write loads. Without the fetch join, locking
      * N cartons costs N extra SELECTs for their reservations.

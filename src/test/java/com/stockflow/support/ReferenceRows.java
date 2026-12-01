@@ -2,7 +2,9 @@ package com.stockflow.support;
 
 import com.stockflow.common.id.Identifiers;
 import jakarta.persistence.EntityManager;
+import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -29,6 +31,45 @@ public final class ReferenceRows {
     public static String warehousePrefix(String lead) {
         String hex = UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
         return lead + hex.substring(0, 10 - lead.length());
+    }
+
+    /**
+     * The design project a test's design rows of {@code customerId} go into, made on first use; returns its id. Every
+     * design is in a project of its own customer (kltn-docs 12 BR-23.1, {@code V20270203000100}), so a test that writes
+     * a design row with native SQL names this one. Owned by the customer's account, else by the first user of the
+     * database: a project needs an owner, and a test that inserts designs does not care whose it is.
+     */
+    public static UUID designProject(JdbcTemplate jdbc, UUID customerId) {
+        UUID id = UUID.nameUUIDFromBytes(("test:design-project:" + customerId).getBytes(StandardCharsets.UTF_8));
+        jdbc.update("""
+                INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+                SELECT ?, c.id, COALESCE(c.user_id, (SELECT u.id FROM identity.app_user u ORDER BY u.id LIMIT 1)),
+                       'Test project', 'ACTIVE', NOW()
+                  FROM customer.customer c WHERE c.id = ?
+                ON CONFLICT (id) DO NOTHING""", id, customerId);
+        return id;
+    }
+
+    /**
+     * {@link #designProject(JdbcTemplate, UUID)} for a persistence test, on a database that may hold no user yet: one is
+     * made to own the project when the customer has no account and nobody else could.
+     */
+    public static UUID designProject(EntityManager em, UUID customerId) {
+        UUID id = UUID.nameUUIDFromBytes(("test:design-project:" + customerId).getBytes(StandardCharsets.UTF_8));
+        Number users = (Number) em.createNativeQuery("SELECT count(*) FROM identity.app_user").getSingleResult();
+        if (users.longValue() == 0) {
+            user(em);
+        }
+        em.createNativeQuery("""
+                        INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+                        SELECT ?1, c.id, COALESCE(c.user_id, (SELECT u.id FROM identity.app_user u ORDER BY u.id
+                               LIMIT 1)), 'Test project', 'ACTIVE', NOW()
+                          FROM customer.customer c WHERE c.id = ?2
+                        ON CONFLICT (id) DO NOTHING""")
+                .setParameter(1, id)
+                .setParameter(2, customerId)
+                .executeUpdate();
+        return id;
     }
 
     /** An {@code identity.app_user} row; returns its id. */

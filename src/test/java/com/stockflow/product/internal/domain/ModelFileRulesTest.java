@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class ModelFileRulesTest {
 
-    private static final CupModel CUP = new CupModel(90, 60, 110, 3, 8, 6, 8, "paper-white");
+    private static final CupModel CUP = new CupModel(90, 60, 110, 3, 6, 8, "paper-white");
     private static final BagModel BAG = new BagModel(260, 120, 320, 40, "twisted", "kraft-brown");
     private static final List<TemplateModel3d.Surface> BODY = List.of(surface("BODY", "print:BODY"));
 
@@ -30,18 +30,18 @@ class ModelFileRulesTest {
 
     @Test
     void everyCupMeasurementTheFileDeterminesCountsAndTheFreeOnesDoNot() {
-        assertThat(ModelFileRules.changedMeasurements(CUP, new CupModel(91, 61, 111, 3, 8, 7, 9, "paper-white")))
+        assertThat(ModelFileRules.changedMeasurements(CUP, new CupModel(91, 61, 111, 3, 7, 9, "paper-white")))
                 .containsExactly("model.topDiameterMm", "model.bottomDiameterMm", "model.heightMm",
                         "model.bandTopOffsetMm", "model.bandBottomOffsetMm");
-        assertThat(ModelFileRules.changedMeasurements(CUP, new CupModel(90, 60, 110, 5, 12, 6, 8, "kraft")))
+        assertThat(ModelFileRules.changedMeasurements(CUP, new CupModel(90, 60, 110, 5, 6, 8, "kraft")))
                 .isEmpty();
     }
 
     @Test
     void numbersAreComparedToTheHundredthAsStored() {
-        assertThat(ModelFileRules.changedMeasurements(CUP, new CupModel(90.001, 59.996, 110.004, 3, 8, 6, 8,
+        assertThat(ModelFileRules.changedMeasurements(CUP, new CupModel(90.001, 59.996, 110.004, 3, 6, 8,
                 "paper-white"))).isEmpty();
-        assertThat(ModelFileRules.changedMeasurements(CUP, new CupModel(90.01, 60, 110, 3, 8, 6, 8, "paper-white")))
+        assertThat(ModelFileRules.changedMeasurements(CUP, new CupModel(90.01, 60, 110, 3, 6, 8, "paper-white")))
                 .containsExactly("model.topDiameterMm");
     }
 
@@ -79,7 +79,7 @@ class ModelFileRulesTest {
                     assertThat(ex.getMessage()).contains("model3d.surfaces");
                 });
         assertThatThrownBy(() -> ModelFileRules.requireUnchangedWithoutFile(CUP, BODY,
-                new CupModel(95, 60, 110, 3, 8, 6, 8, "paper-white"), null))
+                new CupModel(95, 60, 110, 3, 6, 8, "paper-white"), null))
                 .isInstanceOfSatisfying(BusinessException.class, ex -> {
                     assertThat(ex.errorCode()).isEqualTo(ErrorCode.PRINT_CONFIG_MODEL_FILE_REQUIRED);
                     assertThat(ex.getMessage()).contains("model.topDiameterMm");

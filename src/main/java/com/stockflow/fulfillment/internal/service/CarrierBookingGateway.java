@@ -1,7 +1,9 @@
 package com.stockflow.fulfillment.internal.service;
 
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.fulfillment.internal.domain.CarrierApiEnvironment;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -36,7 +38,15 @@ public interface CarrierBookingGateway {
      *
      * @param trackingNumber our reference for the point (a shipment's code), echoed back in the carrier's events
      */
-    record Stop(String address, String name, String phone, String trackingNumber) { }
+    /**
+     * @param geo where the point is on the map, or null: the carrier then places it by its address (09 BR-29)
+     */
+    record Stop(String address, String name, String phone, String trackingNumber, GeoPoint geo) {
+        /** A point the carrier places by its address alone. */
+        Stop(String address, String name, String phone, String trackingNumber) {
+            this(address, name, phone, trackingNumber, null);
+        }
+    }
 
     /**
      * @param pickupAt null: as soon as possible
@@ -49,6 +59,41 @@ public interface CarrierBookingGateway {
 
     /** A truck service the carrier sells in a city. */
     record ServiceOption(String id, String name, String cityId) { }
+
+    /**
+     * What a price estimate is asked for (kltn-docs 09 BR-30): the points the booking would send, every service code
+     * to price, and the pickup time.
+     *
+     * @param orderTime null: as soon as possible
+     */
+    record EstimateRequest(Instant orderTime, List<Stop> route, List<String> serviceCodes) {
+        public EstimateRequest {
+            route = List.copyOf(route);
+            serviceCodes = List.copyOf(serviceCodes);
+        }
+    }
+
+    /**
+     * The carrier's estimate for one service code: a price, or why there is none. A reference only - the carrier
+     * keeps no quote, and the price is never stored as a booking or customer price (BR-30, 14 BR-20).
+     *
+     * @param distance      as the carrier answers it; its unit is not documented (see {@link AhamoveGateway})
+     * @param duration      as the carrier answers it; its unit is not documented
+     * @param refusalCode   the carrier's error code when this code got no price (null when priced)
+     * @param refusalReason the carrier's own words, or ours when it gave none
+     */
+    record ServiceEstimate(String serviceCode, BigDecimal totalPrice, BigDecimal distanceFee, BigDecimal requestFee,
+                           BigDecimal stopFee, BigDecimal vatFee, BigDecimal discount, BigDecimal distance,
+                           BigDecimal duration, String refusalCode, String refusalReason) {
+
+        public static ServiceEstimate refused(String serviceCode, String code, String reason) {
+            return new ServiceEstimate(serviceCode, null, null, null, null, null, null, null, null, code, reason);
+        }
+
+        public boolean priced() {
+            return totalPrice != null;
+        }
+    }
 
     /**
      * @throws CarrierCallFailed when the carrier refused (with its reason) or did not answer
@@ -84,6 +129,14 @@ public interface CarrierBookingGateway {
             return stop < 1 || stop > stopStatuses.size() ? null : stopStatuses.get(stop - 1);
         }
     }
+
+    /**
+     * Prices every service code of {@code request} in one call (09 BR-30): one entry per code asked, in the same order;
+     * a code the carrier did not price comes back {@link ServiceEstimate#refused}. Creates nothing at the carrier.
+     *
+     * @throws CarrierCallFailed when the carrier refused the whole call, or did not answer
+     */
+    List<ServiceEstimate> estimate(Caller caller, EstimateRequest request);
 
     /**
      * The order as the carrier gives it now; empty only when the carrier says it knows no such order. Asked before a

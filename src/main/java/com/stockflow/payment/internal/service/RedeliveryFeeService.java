@@ -53,7 +53,8 @@ public class RedeliveryFeeService implements RedeliveryFees {
     /**
      * @throws IllegalArgumentException a fee not above zero, or a fee or VAT not a whole, non-negative amount: the
      *                                  caller fixed them at the decision, a wrong one is a defect, not a refusal
-     * @throws IllegalStateException    an order without a signed contract's installments, or a contract with no room
+     * @throws IllegalStateException    an order without a signed contract's installments
+     * @throws com.stockflow.common.error.BusinessException {@code CONTRACT_FEE_ITEMS_EXHAUSTED}: a contract with no room
      *                                  for another fee item
      */
     @Override

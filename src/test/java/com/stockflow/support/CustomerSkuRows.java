@@ -118,8 +118,9 @@ public final class CustomerSkuRows {
             if (approvedBy == null) {
                 jdbc.update("""
                         INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at,
-                            current_artifacts)
-                        VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb)""", draft, customerId, product.productId());
+                            current_artifacts, project_id)
+                        VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)""",
+                                draft, customerId, product.productId(), ReferenceRows.designProject(jdbc, customerId));
                 jdbc.update("""
                         INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at,
                             created_at, artifact_manifest)
@@ -129,9 +130,9 @@ public final class CustomerSkuRows {
                 UUID art = Identifiers.newId();
                 jdbc.update("""
                         INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at,
-                            current_artifacts, name, reviewed_by, reviewed_at)
-                        VALUES (?, ?, ?, 'APPROVED', NOW(), '{}'::jsonb, 'Ly in logo khach', ?, NOW())""", draft,
-                        customerId, product.productId(), approvedBy);
+                            current_artifacts, name, reviewed_by, reviewed_at, project_id)
+                        VALUES (?, ?, ?, 'APPROVED', NOW(), '{}'::jsonb, 'Ly in logo khach', ?, NOW(), ?)""", draft,
+                        customerId, product.productId(), approvedBy, ReferenceRows.designProject(jdbc, customerId));
                 jdbc.update("""
                         INSERT INTO design.design_artifact (id, draft_id, storage_key, original_name, content_type,
                             size_bytes, stored_at, checksum, created_at, artifact_role)

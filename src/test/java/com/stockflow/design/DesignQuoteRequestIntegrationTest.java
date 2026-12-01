@@ -61,11 +61,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * A customer asks the sales staff for a quote on their design, over HTTP (kltn-docs 12 §4.8; 16 §4.2 step 5; BR-15;
- * B40; plan D7): with a draft's submission - nothing sent if the preflight fails - or on an approved design; one open
- * request per design, which asking again changes; the sales staff list the requests, read a design one is open on while
- * it waits or once it is approved, and close the ones they answered; a returned design keeps its request, and deleting
- * the draft closes it.
+ * A customer asks the sales staff for a quote on their approved design, over HTTP (kltn-docs 12 §4.8; 16 §4.2 step 5;
+ * BR-15; B40; plan D7): one open request per design, which asking again changes; the sales staff list the requests,
+ * read a design one is open on, and close the ones they answered. A quote asked with a submission goes to the project's
+ * request (BR-25.1) - a design is submitted only through its project since 2026-12-01 (BR-19) - and is covered by
+ * {@code DesignProjectIntegrationTest}.
  */
 @IntegrationTest
 @Import({PostgresContainer.class, RecordedEvents.class})
@@ -96,6 +96,7 @@ class DesignQuoteRequestIntegrationTest {
     private UUID sales;
     private String sku;
     private String design;
+    private String project;
     private String logo;
     private PrintSurface surface;
 
@@ -119,9 +120,9 @@ class DesignQuoteRequestIntegrationTest {
         JsonNode template = data(mvc.perform(TemplateModelFiles.create(base,
                 "{\"code\":\"CUP12-BODY\",\"name\":\"Ly 12oz\",\"allowedFileFormats\":[\"image/png\"],"
                         + "\"maxFileSizeMb\":20,\"model\":{\"kind\":\"parametric-cup\",\"topDiameterMm\":90,"
-                        + "\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,\"seamMm\":8,\"bandTopOffsetMm\":6,"
+                        + "\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,\"bandTopOffsetMm\":6,"
                         + "\"bandBottomOffsetMm\":8,\"material\":\"paper-white\"},\"printAreas\":[{\"code\":\"BODY\","
-                        + "\"name\":\"Thân ly\",\"safeMarginMm\":3,\"bleedMm\":2}]}")).andExpect(status().isCreated()));
+                        + "\"name\":\"Thân ly\"}]}")).andExpect(status().isCreated()));
         String templateId = template.get("templateId").asText();
         mvc.perform(post(base + "/" + templateId + "/activation").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + template.get("version") + "}")).andExpect(status().isOk());
@@ -142,11 +143,11 @@ class DesignQuoteRequestIntegrationTest {
         customerId = account[1];
         as(owner, Set.of());
         // Every design is started in one of its customer's projects (BR-23.2).
-        String startedIn = data(mvc.perform(post("/api/v1/design-projects").contentType(MediaType.APPLICATION_JSON)
+        project = data(mvc.perform(post("/api/v1/design-projects").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"name\":\"Quán A\"}")).andExpect(status().isCreated())).get("id").asText();
         design = data(mvc.perform(post("/api/v1/designs/mine").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"productId\":\"" + productId + "\",\"sku\":\"" + sku
-                        + "\",\"templateCode\":\"CUP12-BODY\",\"name\":\"Ly quán A\",\"projectId\":\"" + startedIn
+                        + "\",\"templateCode\":\"CUP12-BODY\",\"name\":\"Ly quán A\",\"projectId\":\"" + project
                         + "\"}"))
                 .andExpect(status().isCreated())).get("id").asText();
         logo = data(mvc.perform(multipart("/api/v1/designs/" + design + "/assets")
@@ -207,10 +208,11 @@ class DesignQuoteRequestIntegrationTest {
                 .andExpect(status().isCreated());
     }
 
-    private ResultActions submit(String quoteRequest) throws Exception {
-        return mvc.perform(post("/api/v1/designs/" + design + "/technical-review-requests")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version()
-                        + (quoteRequest == null ? "" : ",\"quoteRequest\":" + quoteRequest) + "}"));
+    /** The design sent for review through its project, asking nothing (BR-19, 2026-12-01). */
+    private ResultActions submit() throws Exception {
+        return mvc.perform(post("/api/v1/design-projects/" + project + "/review-rounds")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"designs\":[{\"id\":\"" + design + "\",\"version\":" + version() + "}]}"));
     }
 
     private ResultActions decide(boolean approved, String notes) throws Exception {
@@ -239,123 +241,9 @@ class DesignQuoteRequestIntegrationTest {
     }
 
     @Test
-    void aDraftSubmittedWithARequestReachesTheSalesStaffAtOnceAndIsQuotedOnceApproved() throws Exception {
-        LocalDate wanted = today().plusDays(30);
-        submit("{\"cartons\":20,\"desiredDeliveryDate\":\"" + wanted + "\"}")
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"));
-
-        assertThat(decisions()).containsSubsequence("SUBMITTED_FOR_REVIEW", "QUOTE_REQUESTED");
-        DesignQuoteRequested asked = recorded.matching(DesignQuoteRequested.class,
-                e -> e.designId().toString().equals(design)).getFirst();
-        assertThat(asked.designStatus()).isEqualTo("PENDING_REVIEW");
-        assertThat(asked.customerSku()).isNull();
-        assertThat(asked.cartons()).isEqualTo(20);
-        assertThat(asked.desiredDeliveryDate()).isEqualTo(wanted);
-
-        // The sales staff have it at once, with the design's status: not quotable yet (BR-15).
-        as(sales, SALES);
-        JsonNode listed = data(mvc.perform(get("/api/v1/design-quote-requests").param("customerId",
-                customerId.toString()).param("status", "OPEN")).andExpect(status().isOk())).get("items");
-        assertThat(listed).hasSize(1);
-        assertThat(listed.get(0).get("id").asText()).isEqualTo(asked.requestId().toString());
-        assertThat(listed.get(0).get("designStatus").asText()).isEqualTo("PENDING_REVIEW");
-        assertThat(listed.get(0).get("cartons").asInt()).isEqualTo(20);
-        assertThat(listed.get(0).get("desiredDeliveryDate").asText()).isEqualTo(wanted.toString());
-        assertThat(listed.get(0).has("customerSku")).isFalse();
-        // And they read the design it is on, read-only (plan D7).
-        mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isOk());
-        mvc.perform(get("/api/v1/designs/" + design + "/artifacts")).andExpect(status().isOk());
-        mvc.perform(get("/api/v1/designs/" + design + "/quote-requests")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(1));
-        // Without the right to read requests, nobody but the owner and a reviewer.
-        as(sales, Set.of(PermissionCode.of("design-designs", Action.READ)));
-        mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isNotFound());
-        // And the whole list, every customer, with no filter at all (no parameter PostgreSQL must type).
-        as(sales, SALES);
-        mvc.perform(get("/api/v1/design-quote-requests")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.items[?(@.id == '" + asked.requestId() + "')]").isNotEmpty());
-
-        // Approved: the sales staff are told, and the request now carries the customer's SKU.
-        as(manager, REVIEWER);
-        decide(true, null).andExpect(status().isOk());
-        DesignReviewed decided = recorded.matching(DesignReviewed.class,
-                e -> e.designId().toString().equals(design)).getFirst();
-        assertThat(decided.openQuoteRequestId()).isEqualTo(asked.requestId());
-        as(sales, SALES);
-        JsonNode quotable = data(mvc.perform(get("/api/v1/design-quote-requests").param("customerId",
-                customerId.toString())).andExpect(status().isOk())).get("items").get(0);
-        assertThat(quotable.get("designStatus").asText()).isEqualTo("APPROVED");
-        assertThat(quotable.get("customerSku").asText()).isEqualTo(decided.sku());
-        mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isOk());
-    }
-
-    @Test
-    void nothingIsSentWhenThePreflightFailsOrTheRequestIsMalformed() throws Exception {
-        submit("{\"cartons\":0}").andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.fieldErrors[0].field").value("quoteRequest.cartons"));
-        submit("{\"cartons\":1000001}").andExpect(status().isBadRequest());
-        submit("{\"cartons\":5,\"desiredDeliveryDate\":\"" + today().minusDays(1) + "\"}")
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.fieldErrors[0].field").value("quoteRequest.desiredDeliveryDate"));
-        // The logo far off the wall: the preflight refuses, and the request goes nowhere (§4.8 step 24).
-        saveLayout(surface.uTo() + 500);
-        submit("{\"cartons\":5}")
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.errorCode").value("DESIGN_PREFLIGHT_FAILED"));
-
-        assertThat(requests()).isZero();
-        assertThat(decisions()).doesNotContain("QUOTE_REQUESTED");
-        assertThat(recorded.matching(DesignQuoteRequested.class, e -> e.designId().toString().equals(design)))
-                .isEmpty();
-    }
-
-    @Test
-    void aReturnedDesignKeepsItsRequestAndDeletingTheDraftClosesIt() throws Exception {
-        submit("{\"cartons\":10}").andExpect(status().isOk());
-        UUID request = jdbc.queryForObject("SELECT id FROM design.design_quote_request WHERE draft_id = ?::uuid",
-                UUID.class, design);
-
-        as(manager, REVIEWER);
-        decide(false, "Logo quá sát mép").andExpect(status().isOk());
-        assertThat(recorded.matching(DesignReviewed.class, e -> e.designId().toString().equals(design)))
-                .singleElement().satisfies(e -> assertThat(e.openQuoteRequestId()).isEqualTo(request));
-
-        // The request stays open and shows the design as a draft with its reason (B40)...
-        as(sales, SALES);
-        JsonNode card = data(mvc.perform(get("/api/v1/design-quote-requests").param("customerId",
-                customerId.toString())).andExpect(status().isOk())).get("items").get(0);
-        assertThat(card.get("status").asText()).isEqualTo("OPEN");
-        assertThat(card.get("designStatus").asText()).isEqualTo("DRAFT");
-        assertThat(card.get("returnReason").asText()).isEqualTo("Logo quá sát mép");
-        // ...but the draft is the customer's alone again.
-        mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isNotFound());
-
-        // Submitted again with new numbers, the request follows the design and asks them: no second request.
-        as(owner, Set.of());
-        submit("{\"cartons\":30}").andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"));
-        assertThat(requests()).isEqualTo(1);
-        assertThat(jdbc.queryForObject("SELECT cartons FROM design.design_quote_request WHERE id = ?", Integer.class,
-                request)).isEqualTo(30);
-        assertThat(decisions()).last().isEqualTo("QUOTE_REQUESTED");
-
-        // Returned once more and deleted: the request closes with the draft.
-        as(manager, REVIEWER);
-        decide(false, "Vẫn sát mép").andExpect(status().isOk());
-        as(owner, Set.of());
-        mvc.perform(post("/api/v1/designs/" + design + "/archive").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"version\":" + version() + "}")).andExpect(status().isOk());
-        assertThat(jdbc.queryForObject("SELECT status || ':' || (closed_at IS NOT NULL) FROM "
-                + "design.design_quote_request WHERE id = ?", String.class, request)).isEqualTo("CLOSED:true");
-        as(sales, SALES);
-        mvc.perform(get("/api/v1/design-quote-requests").param("customerId", customerId.toString())
-                .param("status", "OPEN")).andExpect(jsonPath("$.data.items").isEmpty());
-    }
-
-    @Test
     void anApprovedDesignIsAskedOnItsOwnAgainWhileOpenAndAnewOnceAnswered() throws Exception {
-        submit(null).andExpect(status().isOk());
-        // Waiting for review, a quote is asked with the submission, not on its own.
+        submit().andExpect(status().isCreated());
+        // Waiting for review, a quote is asked with the project's submission (BR-25.1), not on the design.
         ask("{\"cartons\":5}").andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_NOT_APPROVED"));
         as(manager, REVIEWER);
@@ -407,7 +295,7 @@ class DesignQuoteRequestIntegrationTest {
 
     @Test
     void theSalesStaffDoNotReadADesignWaitingForReviewThatAsksNothing() throws Exception {
-        submit(null).andExpect(status().isOk());
+        submit().andExpect(status().isCreated());
         as(sales, SALES);
         mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isNotFound());
         mvc.perform(get("/api/v1/designs/" + design + "/quote-requests")).andExpect(status().isNotFound());
@@ -415,7 +303,7 @@ class DesignQuoteRequestIntegrationTest {
 
     @Test
     void aCustomerNoLongerActiveAsksNothing() throws Exception {
-        submit(null).andExpect(status().isOk());
+        submit().andExpect(status().isCreated());
         as(manager, REVIEWER);
         decide(true, null).andExpect(status().isOk());
         tx.executeWithoutResult(s -> jdbc.update("UPDATE customer.customer SET status = 'INACTIVE' WHERE id = ?",
@@ -429,7 +317,7 @@ class DesignQuoteRequestIntegrationTest {
 
     @Test
     void twoAsksAtOnceMakeOneRequest() throws Exception {
-        submit(null).andExpect(status().isOk());
+        submit().andExpect(status().isCreated());
         as(manager, REVIEWER);
         decide(true, null).andExpect(status().isOk());
         as(owner, Set.of());

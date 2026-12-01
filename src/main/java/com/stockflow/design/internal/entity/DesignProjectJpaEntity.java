@@ -32,6 +32,9 @@ public class DesignProjectJpaEntity extends BaseEntity {
     private ProjectStatus status;
     @Column(name = "archived_at")
     private Instant archivedAt;
+    /** The customer's default project (kltn-docs 12 BR-23.2): where a design started without a project goes. */
+    @Column(name = "is_default", nullable = false)
+    private boolean defaultProject;
 
     protected DesignProjectJpaEntity() {
     }
@@ -50,6 +53,16 @@ public class DesignProjectJpaEntity extends BaseEntity {
         description = nextDescription;
     }
 
+    /** Made the customer's default project; at most one is ({@code uk_design_project_default}). */
+    public void makeDefault() {
+        defaultProject = true;
+    }
+
+    /** No longer the customer's default: it is full or closed, and a new default takes its place (B50). */
+    public void retireAsDefault() {
+        defaultProject = false;
+    }
+
     /** Closed for good (BR-22, B42). */
     public void archive(Instant at) {
         status = ProjectStatus.ARCHIVED;
@@ -62,4 +75,5 @@ public class DesignProjectJpaEntity extends BaseEntity {
     public String getDescription() { return description; }
     public ProjectStatus getStatus() { return status; }
     public Instant getArchivedAt() { return archivedAt; }
+    public boolean isDefaultProject() { return defaultProject; }
 }

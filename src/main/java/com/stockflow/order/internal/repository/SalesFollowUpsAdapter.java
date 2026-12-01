@@ -137,13 +137,14 @@ class SalesFollowUpsAdapter implements SalesFollowUps {
                      AT TIME ZONE 'Asia/Ho_Chi_Minh' <= CAST(:overdueAt AS TIMESTAMPTZ)""";
         var query = entityManager.createNativeQuery("""
                         SELECT c.id, c.order_id, o.order_number, o.customer_id, c.receipt_number, c.opened_at,
-                               """ + DeliveryFailureCasesAdapter.REPLY_PERIOD_FROM + " AS goods_back_at," + """
+                               """ + DeliveryFailureCasesAdapter.REPLY_PERIOD_FROM + " AS reply_period_from," + """
+                               CASE WHEN c.last_missed_ride_at > c.goods_back_at THEN c.last_missed_ride_at END,
                                COALESCE(sc.failed_delivery_reply_days, CAST(:defaultDays AS INTEGER)) AS reply_days
                           FROM ordering.delivery_failure_case c
                           JOIN ordering.customer_order o ON o.id = c.order_id
                           LEFT JOIN ordering.sales_contract sc ON sc.order_id = c.order_id AND sc.status <> 'CANCELLED'
                          WHERE """ + DeliveryFailureCasesAdapter.AWAITING_DECISION + overdue
-                        + (overdueAt == null ? " ORDER BY c.opened_at DESC, c.id" : " ORDER BY goods_back_at, c.id")
+                        + (overdueAt == null ? " ORDER BY c.opened_at DESC, c.id" : " ORDER BY reply_period_from, c.id")
                         + " LIMIT :limit")
                 .setParameter("defaultDays", defaultReplyDays)
                 .setParameter("limit", limit);
@@ -152,7 +153,8 @@ class SalesFollowUpsAdapter implements SalesFollowUps {
         }
         List<Object[]> rows = query.getResultList();
         return rows.stream().map(r -> new AwaitingDecision((UUID) r[0], (UUID) r[1], (String) r[2], (UUID) r[3],
-                (String) r[4], instant(r[5]), r[6] == null ? null : instant(r[6]), ((Number) r[7]).intValue()))
+                (String) r[4], instant(r[5]), r[6] == null ? null : instant(r[6]), r[7] == null ? null : instant(r[7]),
+                ((Number) r[8]).intValue()))
                 .toList();
     }
 
