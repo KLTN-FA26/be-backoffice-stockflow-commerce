@@ -13,7 +13,7 @@
 --      never the carrier's failure_reason).
 --   3b. ordering.delivery_failure_fee_suggestion: the stored suggestion (vehicles x the reference rental price of the
 --      cheapest priced vehicle type, spec §3.9), append-only; the case names the one Sales chose.
---   4. check_delivery_failure_case (from PR 1's body in V20270201000100, as revised: a case opened at the carrier's
+--   4. check_delivery_failure_case (from PR 1's body in V20270202000100, as revised: a case opened at the carrier's
 --      report, its receipt attached once): the decision columns are written once; the batch ridden with is a later
 --      batch of the order's contract; the suggestion is the case's own, of the same mode and batch, and its amount is
 --      what the case copied. A redelivery needs the receipt already - ck_delivery_failure_case_receipt (PR 1) allows
@@ -147,7 +147,7 @@ COMMENT ON COLUMN ordering.order_shipment.redelivered_at IS
 COMMENT ON COLUMN ordering.delivery_failure_case.failed_trip_fee IS
     'Redelivery spec PR 2: the redelivery fee with VAT (redelivery_fee_net + redelivery_fee_tax) owed on the fee item '
     'fee_installment_id (payment.installment, milestone FAILED_TRIP_FEE), written when the redelivery is handed over '
-    'and only for a fee above 0. On rows decided before V20270201000200 (redelivery_mode NULL): the failed trip fee of '
+    'and only for a fee above 0. On rows decided before V20270202000200 (redelivery_mode NULL): the failed trip fee of '
     'the removed flow, charged at the decision.';
 COMMENT ON COLUMN ordering.delivery_failure_case.redelivery_mode IS
     'Redelivery spec R2: OWN_TRIP (a trip of its own; the next batch waits for its handover) or WITH_NEXT_BATCH (released '

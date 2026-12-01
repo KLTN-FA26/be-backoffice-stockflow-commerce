@@ -7,7 +7,7 @@
 --      cause is not the customer's (review money M4, decision 6b). Rows decided before keep their fee as charged.
 --   2. ck_delivery_failure_case_fee: the PR 2 branch allows a REDELIVERED case whose fee waits for the outcome, or
 --      was dropped; the branch of rows decided before PR 2 is kept verbatim.
---   3. check_delivery_failure_case (V20270201000200's body, revised):
+--   3. check_delivery_failure_case (V20270202000200's body, revised):
 --      - a decision to deliver again not released yet may be withdrawn (REDELIVERY -> OPEN, its decision cleared;
 --        review C1, decision 1);
 --      - the fee is charged or dropped once, on the REDELIVERED case;
@@ -26,7 +26,7 @@ COMMENT ON COLUMN ordering.delivery_failure_case.failed_trip_fee IS
     'Redelivery spec PR 2: the redelivery fee with VAT (redelivery_fee_net + redelivery_fee_tax) owed on the fee item '
     'fee_installment_id (payment.installment, milestone FAILED_TRIP_FEE), written once the trip that delivered the goods '
     'again has its outcome - delivered, or back again for a cause of the customer''s - and only for a fee above 0. On '
-    'rows decided before V20270201000200 (redelivery_mode NULL): the failed trip fee of the removed flow, charged at the '
+    'rows decided before V20270202000200 (redelivery_mode NULL): the failed trip fee of the removed flow, charged at the '
     'decision.';
 
 -- 2. ---------------------------------------------------------------------------------------------------------------

@@ -1,43 +1,34 @@
 -- =============================================================================
--- WF-05 redelivery, review round 2 of PR #540 + #541 (owner decisions 2026-12-01):
+-- WF-05 redelivery, review round 3 of PR #540 + #541 (owner, 2026-12-01):
 --
---   1. N4: a redelivery fee charged at a delivery later corrected to a failure that is not the customer's is dropped.
---      ck_delivery_failure_case_fee lets a REDELIVERED case carry the figure charged and its drop together;
---      check_delivery_failure_case (V20270201000500's body) allows that one change after REDELIVERED, once.
---   2. ck_installment_fee_item: a FAILED_TRIP_FEE item may be CANCELLED - only while nothing was paid on it, the one
---      way it stops being owed (RedeliveryFeeService.cancelUnpaid). Every other fee item keeps its rule.
---   3. einvoice_redelivery_fee_once (V20270201000400's body): a dropped fee is never invoiced.
--- Additive: every row written before passes as it is.
+--   1. The redelivery fee is one explicit lifecycle per case, re-evaluated from the facts of its trip
+--      (DeliveryFailureCase.FeeState, OrderServiceImpl.reevaluateTripFees): redelivery_fee_state PENDING / CHARGED /
+--      DROPPED, set from the handover on for a fee above 0. CHARGED names the item in force (failed_trip_fee,
+--      fee_installment_id); a charge undone cancels that item and owes back what was paid on it
+--      (redelivery_fee_refund_owed, never falling); a charge made again opens a new item. Decisions and withdrawals
+--      never settle a fee; the trip's outcome and the follow-up case's final cause do.
+--   2. check_delivery_failure_case (V20270202000600's body): the fee columns move on a REDELIVERED case as often as
+--      the facts change; a WITH_NEXT_BATCH case released and missed by its batch is withdrawn to OPEN (R3-4).
+--   3. ck_installment_fee_item: a FAILED_TRIP_FEE item may be CANCELLED whatever was paid on it - the case records
+--      the part to refund.
+-- Rows of V20270202000500/600 are moved to the states (unmerged branch: test databases only).
 -- =============================================================================
 
 -- 1. ---------------------------------------------------------------------------------------------------------------
+ALTER TABLE ordering.delivery_failure_case
+    ADD COLUMN redelivery_fee_state       VARCHAR(16),
+    ADD COLUMN redelivery_fee_refund_owed NUMERIC(19,4) NOT NULL DEFAULT 0;
 ALTER TABLE ordering.delivery_failure_case DROP CONSTRAINT ck_delivery_failure_case_fee;
-ALTER TABLE ordering.delivery_failure_case ADD CONSTRAINT ck_delivery_failure_case_fee CHECK (
-    -- Decided before PR 2 (or not decided to deliver again): the rule of V20261121000300, verbatim.
-    (redelivery_mode IS NULL
-     AND redelivery_fee_cancelled_at IS NULL
-     AND (failed_trip_fee IS NULL) = (fee_installment_id IS NULL)
-     AND (failed_trip_fee IS NULL OR (failed_trip_fee > 0 AND failed_trip_fee = TRUNC(failed_trip_fee)
-                                      AND failure_reason IN ('REFUSED', 'WRONG_ADDRESS') AND status <> 'OPEN'))
-     AND (NOT carrier_claim OR (failure_reason NOT IN ('REFUSED', 'WRONG_ADDRESS') AND status <> 'OPEN'
-                                AND failed_trip_fee IS NULL))
-     AND (status NOT IN ('REDELIVERY', 'REDELIVERED')
-          OR (failure_reason IN ('REFUSED', 'WRONG_ADDRESS')) = (failed_trip_fee IS NOT NULL))
-     AND (status NOT IN ('REDELIVERY', 'REDELIVERED')
-          OR (failure_reason NOT IN ('REFUSED', 'WRONG_ADDRESS')) = carrier_claim))
-    OR
-    -- Redelivery spec PR 2: the fee item is opened at the trip's outcome, for the fee with its VAT, and only for a fee
-    -- above 0 - which needs a cause Sales found to be the customer's; or the fee is dropped, before or after it was
-    -- charged (N4: a delivery corrected to a failure).
-    (redelivery_mode IS NOT NULL
-     AND NOT carrier_claim
-     AND decided_cause IS NOT NULL
-     AND (failed_trip_fee IS NULL) = (fee_installment_id IS NULL)
-     AND (failed_trip_fee IS NULL OR (status = 'REDELIVERED' AND redelivery_fee_net > 0
-                                      AND failed_trip_fee = redelivery_fee_net + redelivery_fee_tax))
-     AND (redelivery_fee_cancelled_at IS NULL OR (status = 'REDELIVERED' AND redelivery_fee_net > 0))
-     AND (redelivery_fee_net = 0 OR decided_cause IN ('CUSTOMER_ABSENT', 'REFUSED', 'WRONG_ADDRESS'))));
+COMMENT ON COLUMN ordering.delivery_failure_case.redelivery_fee_state IS
+    'Round 3: where the redelivery fee stands, re-evaluated from the trip''s facts - PENDING (the trip''s outcome or the '
+    'final cause on its follow-up case not known), CHARGED (failed_trip_fee owed on fee_installment_id), DROPPED (LOST, '
+    'DAMAGED, a cause not the customer''s, or the order closed with it pending). NULL: no fee above 0, not handed over '
+    'yet, or decided before PR 2.';
+COMMENT ON COLUMN ordering.delivery_failure_case.redelivery_fee_refund_owed IS
+    'Round 3: what was paid on redelivery fee items cancelled since (a charge undone) - owed back to the customer. '
+    'Only grows.';
 
+-- 2. ---------------------------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ordering.check_delivery_failure_case() RETURNS TRIGGER
     LANGUAGE plpgsql AS
 $$
@@ -96,9 +87,11 @@ BEGIN
     -- warehouse the goods came back to.
     attaching := OLD.receipt_id IS NULL AND NEW.receipt_id IS NOT NULL;
     -- Review C1 (owner decision 1): a decision to deliver again withdrawn before its release - back to OPEN, every
-    -- column of the decision cleared, nothing charged.
+    -- column of the decision cleared, nothing charged. Round 3 R3-4: goods riding with the next batch whose batch left
+    -- without them are withdrawn the same way after their release (the release cleared too).
     withdrawing := OLD.status = 'REDELIVERY' AND NEW.status = 'OPEN';
-    IF withdrawing AND (OLD.released_at IS NOT NULL OR NEW.released_at IS NOT NULL OR NEW.decided_at IS NOT NULL
+    IF withdrawing AND ((OLD.released_at IS NOT NULL AND OLD.redelivery_mode IS DISTINCT FROM 'WITH_NEXT_BATCH')
+            OR NEW.released_at IS NOT NULL OR NEW.released_by IS NOT NULL OR NEW.decided_at IS NOT NULL
             OR NEW.decided_by IS NOT NULL OR NEW.decision_note IS NOT NULL OR NEW.decided_cause IS NOT NULL
             OR NEW.termination_basis IS NOT NULL OR NEW.redelivery_mode IS NOT NULL
             OR NEW.travels_with_batch_id IS NOT NULL OR NEW.fee_suggestion_id IS NOT NULL
@@ -107,22 +100,22 @@ BEGIN
         RAISE EXCEPTION 'delivery failure case % of order %: only a redelivery not released is withdrawn, its whole '
             'decision cleared', OLD.id, OLD.order_id USING ERRCODE = 'check_violation';
     END IF;
-    -- Review lifecycle m1 / money M4 (owner decision 6): the fee of a redelivery falls due at its trip's outcome - after
-    -- REDELIVERED, once: charged (failed_trip_fee, fee_installment_id) or dropped (redelivery_fee_cancelled_at).
+    -- Round 3 R3-1/2/3 (owner): the fee of a redelivery is re-evaluated from the facts of its trip after REDELIVERED -
+    -- PENDING, CHARGED (failed_trip_fee, fee_installment_id: the item in force) or DROPPED (redelivery_fee_cancelled_at)
+    -- - as often as the facts change; only those columns move then, and the refund owed for a paid part never falls.
     settling := OLD.status = 'REDELIVERED' AND NEW.status = 'REDELIVERED' AND OLD.redelivery_mode IS NOT NULL
-        AND OLD.redelivery_fee_cancelled_at IS NULL
-        AND ((OLD.failed_trip_fee IS NULL
-              AND (NEW.failed_trip_fee IS NOT NULL OR NEW.redelivery_fee_cancelled_at IS NOT NULL))
-             -- Review round 2 N4: a fee charged at a delivery later corrected to a failure that is not the customer's
-             -- is dropped, the figure charged and its item kept as written (the item itself is cancelled by payment).
-             OR (OLD.failed_trip_fee IS NOT NULL AND NEW.redelivery_fee_cancelled_at IS NOT NULL
-                 AND NEW.failed_trip_fee = OLD.failed_trip_fee
-                 AND NEW.fee_installment_id IS NOT DISTINCT FROM OLD.fee_installment_id));
-    IF (OLD.redelivery_fee_cancelled_at IS NOT NULL
-            AND NEW.redelivery_fee_cancelled_at IS DISTINCT FROM OLD.redelivery_fee_cancelled_at)
-        OR (OLD.redelivery_fee_cancelled_at IS NULL AND NEW.redelivery_fee_cancelled_at IS NOT NULL AND NOT settling) THEN
-        RAISE EXCEPTION 'delivery failure case % of order %: a redelivery fee is dropped once, at its trip''s outcome',
-            OLD.id, OLD.order_id USING ERRCODE = 'check_violation';
+        AND (NEW.redelivery_fee_state IS DISTINCT FROM OLD.redelivery_fee_state
+             OR NEW.failed_trip_fee IS DISTINCT FROM OLD.failed_trip_fee
+             OR NEW.fee_installment_id IS DISTINCT FROM OLD.fee_installment_id
+             OR NEW.redelivery_fee_cancelled_at IS DISTINCT FROM OLD.redelivery_fee_cancelled_at
+             OR NEW.redelivery_fee_refund_owed IS DISTINCT FROM OLD.redelivery_fee_refund_owed);
+    IF NEW.redelivery_fee_refund_owed < OLD.redelivery_fee_refund_owed
+        OR (NOT settling AND (NEW.redelivery_fee_state IS DISTINCT FROM OLD.redelivery_fee_state
+                              AND NOT (OLD.status = 'REDELIVERY' AND NEW.status = 'REDELIVERED')
+                              OR NEW.redelivery_fee_cancelled_at IS DISTINCT FROM OLD.redelivery_fee_cancelled_at
+                              OR NEW.redelivery_fee_refund_owed IS DISTINCT FROM OLD.redelivery_fee_refund_owed)) THEN
+        RAISE EXCEPTION 'delivery failure case % of order %: a redelivery fee moves only on a REDELIVERED case, and '
+            'the refund owed for it never falls', OLD.id, OLD.order_id USING ERRCODE = 'check_violation';
     END IF;
     IF OLD.receipt_id IS NOT NULL AND (NEW.receipt_id IS DISTINCT FROM OLD.receipt_id
             OR NEW.receipt_number IS DISTINCT FROM OLD.receipt_number
@@ -247,12 +240,12 @@ BEGIN
                 USING ERRCODE = 'check_violation';
         END IF;
     END IF;
-    IF OLD.failed_trip_fee IS NOT NULL AND (NEW.failed_trip_fee IS DISTINCT FROM OLD.failed_trip_fee
+    IF OLD.failed_trip_fee IS NOT NULL AND NOT settling AND (NEW.failed_trip_fee IS DISTINCT FROM OLD.failed_trip_fee
             OR NEW.fee_installment_id IS DISTINCT FROM OLD.fee_installment_id) THEN
         RAISE EXCEPTION 'delivery failure case % of order %: the fee of the failed trip does not change', OLD.id,
             OLD.order_id USING ERRCODE = 'check_violation';
     END IF;
-    IF OLD.released_at IS NOT NULL AND (NEW.released_at IS DISTINCT FROM OLD.released_at
+    IF OLD.released_at IS NOT NULL AND NOT withdrawing AND (NEW.released_at IS DISTINCT FROM OLD.released_at
             OR NEW.released_by IS DISTINCT FROM OLD.released_by) THEN
         RAISE EXCEPTION 'delivery failure case % of order %: it was released on %; that does not change', OLD.id,
             OLD.order_id, OLD.released_at USING ERRCODE = 'check_violation';
@@ -267,66 +260,49 @@ BEGIN
 END;
 $$;
 
--- 2. ---------------------------------------------------------------------------------------------------------------
+-- 2b. Rows written under V20270202000500/600 take their state (test databases only).
+UPDATE ordering.delivery_failure_case
+   SET redelivery_fee_state = CASE WHEN redelivery_fee_cancelled_at IS NOT NULL THEN 'DROPPED'
+                                   WHEN failed_trip_fee IS NOT NULL THEN 'CHARGED' ELSE 'PENDING' END,
+       failed_trip_fee = CASE WHEN redelivery_fee_cancelled_at IS NOT NULL THEN NULL ELSE failed_trip_fee END,
+       fee_installment_id = CASE WHEN redelivery_fee_cancelled_at IS NOT NULL THEN NULL ELSE fee_installment_id END
+ WHERE redelivery_mode IS NOT NULL AND status = 'REDELIVERED' AND redelivery_fee_net > 0;
+
+ALTER TABLE ordering.delivery_failure_case ADD CONSTRAINT ck_delivery_failure_case_fee CHECK (
+    -- Decided before PR 2 (or not decided to deliver again): the rule of V20261121000300, verbatim.
+    (redelivery_mode IS NULL
+     AND redelivery_fee_state IS NULL AND redelivery_fee_refund_owed = 0
+     AND redelivery_fee_cancelled_at IS NULL
+     AND (failed_trip_fee IS NULL) = (fee_installment_id IS NULL)
+     AND (failed_trip_fee IS NULL OR (failed_trip_fee > 0 AND failed_trip_fee = TRUNC(failed_trip_fee)
+                                      AND failure_reason IN ('REFUSED', 'WRONG_ADDRESS') AND status <> 'OPEN'))
+     AND (NOT carrier_claim OR (failure_reason NOT IN ('REFUSED', 'WRONG_ADDRESS') AND status <> 'OPEN'
+                                AND failed_trip_fee IS NULL))
+     AND (status NOT IN ('REDELIVERY', 'REDELIVERED')
+          OR (failure_reason IN ('REFUSED', 'WRONG_ADDRESS')) = (failed_trip_fee IS NOT NULL))
+     AND (status NOT IN ('REDELIVERY', 'REDELIVERED')
+          OR (failure_reason NOT IN ('REFUSED', 'WRONG_ADDRESS')) = carrier_claim))
+    OR
+    -- Redelivery spec PR 2, round 3: the fee's state from the handover on, for a fee above 0 only; CHARGED exactly when
+    -- an item is in force, for the fee with its VAT; DROPPED exactly when dropped. A fee above 0 needs a cause Sales
+    -- found to be the customer's.
+    (redelivery_mode IS NOT NULL
+     AND NOT carrier_claim
+     AND decided_cause IS NOT NULL
+     AND redelivery_fee_refund_owed >= 0
+     AND (redelivery_fee_state IS NULL OR redelivery_fee_state IN ('PENDING', 'CHARGED', 'DROPPED'))
+     AND (redelivery_fee_state IS NOT NULL) = (status = 'REDELIVERED' AND redelivery_fee_net > 0)
+     AND (failed_trip_fee IS NULL) = (fee_installment_id IS NULL)
+     AND (failed_trip_fee IS NOT NULL) = (redelivery_fee_state IS NOT DISTINCT FROM 'CHARGED')
+     AND (failed_trip_fee IS NULL OR failed_trip_fee = redelivery_fee_net + redelivery_fee_tax)
+     AND (redelivery_fee_cancelled_at IS NOT NULL) = (redelivery_fee_state IS NOT DISTINCT FROM 'DROPPED')
+     AND (redelivery_fee_net = 0 OR decided_cause IN ('CUSTOMER_ABSENT', 'REFUSED', 'WRONG_ADDRESS'))));
+
+-- 3. ---------------------------------------------------------------------------------------------------------------
 ALTER TABLE payment.installment DROP CONSTRAINT ck_installment_fee_item;
 ALTER TABLE payment.installment
     ADD CONSTRAINT ck_installment_fee_item CHECK (
         (milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE', 'ADDRESS_CHANGE_FEE')) = (contract_installment_id IS NULL)
         AND (milestone NOT IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE', 'ADDRESS_CHANGE_FEE')
              OR (due_days = 0 AND reached_at IS NOT NULL AND delivery_batch_id IS NULL AND reduced_amount = 0
-                 AND (status <> 'CANCELLED' OR milestone = 'ADDRESS_CHANGE_FEE'
-                      OR (milestone = 'FAILED_TRIP_FEE' AND paid_amount = 0)))));
-
--- 3. ---------------------------------------------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION invoicing.einvoice_redelivery_fee_once() RETURNS trigger
-    LANGUAGE plpgsql AS
-$$
-DECLARE
-    invoice    invoicing.einvoice%ROWTYPE;
-    failure    RECORD;
-    trip_status TEXT;
-    trip_closed TIMESTAMPTZ;
-    carried    BIGINT;
-BEGIN
-    IF NEW.fee_kind IS DISTINCT FROM 'REDELIVERY_FEE' THEN
-        RETURN NEW;
-    END IF;
-    SELECT * INTO invoice FROM invoicing.einvoice WHERE id = NEW.einvoice_id;
-    IF invoice.type IS DISTINCT FROM 'ORIGINAL' THEN
-        -- A replacement restates its original and an adjustment corrects one: neither invoices the fee anew.
-        RETURN NEW;
-    END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('einvoice-order:' || invoice.order_id, 0));
-    SELECT c.order_id, c.failed_trip_fee, c.redelivery_fee_net, c.redelivery_shipment_id,
-           c.redelivery_fee_cancelled_at INTO failure
-      FROM ordering.delivery_failure_case c WHERE c.id = NEW.delivery_failure_case_id;
-    IF FOUND THEN
-        SELECT s.status, s.units_closed_at INTO trip_status, trip_closed FROM ordering.order_shipment s
-         WHERE s.id = failure.redelivery_shipment_id;
-    END IF;
-    IF NOT FOUND OR failure.order_id <> invoice.order_id OR failure.failed_trip_fee IS NULL
-        OR failure.redelivery_fee_cancelled_at IS NOT NULL
-        OR failure.redelivery_fee_net IS NULL OR failure.redelivery_fee_net <> NEW.amount
-        OR NOT (invoice.shipment_id IS NOT DISTINCT FROM failure.redelivery_shipment_id
-                OR (trip_status IS DISTINCT FROM 'DELIVERED'
-                    AND (trip_status = 'RETURNED' OR trip_closed IS NOT NULL))) THEN
-        RAISE EXCEPTION 'e-invoice % of order %: a redelivery fee line is the fee of a case of its order, charged at its '
-                        'handover, at the fee before VAT, on the original of the shipment that carried the goods again '
-                        '- or, that trip having ended undelivered, on another original of its order', invoice.id,
-            invoice.order_number
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_einvoice_redelivery_fee_once';
-    END IF;
-    SELECT count(*) INTO carried
-      FROM invoicing.einvoice i
-      JOIN invoicing.einvoice_line l ON l.einvoice_id = i.id
-     WHERE i.order_id = invoice.order_id AND i.type IN ('ORIGINAL', 'REPLACEMENT')
-       AND i.status NOT IN ('VOIDED_DRAFT', 'REPLACED') AND i.reversed_at IS NULL
-       AND l.delivery_failure_case_id = NEW.delivery_failure_case_id AND l.id <> NEW.id;
-    IF carried > 0 THEN
-        RAISE EXCEPTION 'order %: the redelivery fee of case % is on an invoice in force already; it is invoiced once',
-            invoice.order_number, NEW.delivery_failure_case_id
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_einvoice_redelivery_fee_once';
-    END IF;
-    RETURN NEW;
-END
-$$;
+                 AND (status <> 'CANCELLED' OR milestone IN ('ADDRESS_CHANGE_FEE', 'FAILED_TRIP_FEE')))));

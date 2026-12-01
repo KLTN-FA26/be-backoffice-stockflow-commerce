@@ -8,7 +8,7 @@
 --
 --   1. invoicing.einvoice_line_guard() from V20270131000320 (its latest body): an original naming no shipment may carry
 --      REDELIVERY_FEE too; goods still never.
---   2. invoicing.einvoice_redelivery_fee_once() from V20270201000300: besides the original of the case's redelivery
+--   2. invoicing.einvoice_redelivery_fee_once() from V20270202000300: besides the original of the case's redelivery
 --      shipment, any other original of the order - another delivery's, or the fee rest's - may carry the case's fee
 --      once that trip ended undelivered (RETURNED, or its units closed as lost). Still once in force, by case, under
 --      the order's invoicing lock.
