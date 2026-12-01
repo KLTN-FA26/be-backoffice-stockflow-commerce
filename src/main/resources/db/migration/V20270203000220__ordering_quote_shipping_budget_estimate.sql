@@ -66,7 +66,7 @@ ALTER TABLE ordering.quote_shipping_estimate ADD CONSTRAINT ck_quote_shipping_es
 CREATE INDEX ix_quote_shipping_estimate_fingerprint
     ON ordering.quote_shipping_estimate (quote_id, kind, method, lines_fingerprint, computed_at DESC);
 
-COMMENT ON COLUMN ordering.quote_shipping_estimate.method IS 'VEHICLES: the vehicle estimate of role screens wave 2 (rows before V20270203000220). BUDGET: the per-batch budget estimate of VC-4/VC-5, what a quote is sent with.';
+COMMENT ON COLUMN ordering.quote_shipping_estimate.method IS 'VEHICLES: the vehicle estimate of role screens wave 2 (every row written before the budget). BUDGET: the per-batch budget estimate of VC-4/VC-5, what a quote is sent with.';
 COMMENT ON COLUMN ordering.quote_shipping_estimate.contingency_percent IS 'VC-4, VC-14: the contingency in force when the budget was estimated, snapshotted.';
 COMMENT ON COLUMN ordering.quote_shipping_estimate.budget IS 'VC-4: sum of the batches (vehicles x price excl. VAT) x (1 + contingency), whole VND; NULL when NOT_PRICED.';
 COMMENT ON COLUMN ordering.quote_shipping_estimate.shipping_fee IS 'VC-2, KE-HOACH A.4: the SHIPPING_FEE amount the revision was sent with (SENT BUDGET rows only), beside surcharges.';

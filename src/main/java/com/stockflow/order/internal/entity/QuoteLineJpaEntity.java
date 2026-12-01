@@ -102,16 +102,16 @@ public class QuoteLineJpaEntity {
     @Column(name = "accepted_unit_price", precision = 19, scale = 4)
     private BigDecimal acceptedUnitPrice;
 
-    /** V20270203000210 (VC-10): the line's cartons per planned delivery batch ({@code ck_quote_line_batch_cartons}). */
+    /** Migration ordering_quote_line_batches_and_surcharge (VC-10): the line's cartons per planned delivery batch ({@code ck_quote_line_batch_cartons}). */
     @JdbcTypeCode(SqlTypes.ARRAY)
     @Column(name = "batch_cartons", columnDefinition = "integer[]")
     private Integer[] batchCartons;
 
-    /** V20270203000210 (VC-2): the shipping surcharge per carton, whole VND. */
+    /** Migration ordering_quote_line_batches_and_surcharge (VC-2): the shipping surcharge per carton, whole VND. */
     @Column(name = "shipping_surcharge_per_carton", precision = 19, scale = 4)
     private BigDecimal shippingSurchargePerCarton;
 
-    /** V20270203000210 (VC-11): the budget of one carton as the revision was sent. */
+    /** Migration ordering_quote_line_batches_and_surcharge (VC-11): the budget of one carton as the revision was sent. */
     @Column(name = "freight_budget_per_carton", precision = 19, scale = 4)
     private BigDecimal freightBudgetPerCarton;
 

@@ -35,9 +35,9 @@ public class QuoteShippingEstimateJpaEntity implements Persistable<UUID> {
 
     public static final String ON_DEMAND = "ON_DEMAND";
     public static final String SENT = "SENT";
-    /** V20270203000220: the vehicle estimate of role screens wave 2 (every row before), whole quote and even batch. */
+    /** Migration ordering_quote_shipping_budget_estimate: the vehicle estimate of role screens wave 2 (every row before), whole quote and even batch. */
     public static final String VEHICLES = "VEHICLES";
-    /** V20270203000220 (VC-4, VC-5): the per-batch budget estimate a quote is sent with. */
+    /** Migration ordering_quote_shipping_budget_estimate (VC-4, VC-5): the per-batch budget estimate a quote is sent with. */
     public static final String BUDGET = "BUDGET";
 
     @Id

@@ -91,7 +91,7 @@ public class QuoteJpaEntity extends BaseEntity {
     private String deliveryProvinceName;
 
     /**
-     * V20270203000200 (VC-7, VC-8): the book entry the delivery address was taken from (NULL once deleted), and the
+     * Migration ordering_quote_delivery_address_and_origin (VC-7, VC-8): the book entry the delivery address was taken from (NULL once deleted), and the
      * snapshot of it - all or nothing ({@code ck_quote_delivery_address}).
      */
     @Column(name = "delivery_address_id")
@@ -108,7 +108,7 @@ public class QuoteJpaEntity extends BaseEntity {
     @Column(name = "delivery_longitude", precision = 9, scale = 6) private java.math.BigDecimal deliveryLongitude;
     @Column(name = "delivery_geo_source", length = 16) private String deliveryGeoSource;
 
-    /** V20270203000200 (VC-9): the warehouse the goods are expected to leave from, for the route only. */
+    /** Migration ordering_quote_delivery_address_and_origin (VC-9): the warehouse the goods are expected to leave from, for the route only. */
     @Column(name = "origin_warehouse_id")
     private UUID originWarehouseId;
 
