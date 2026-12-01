@@ -507,6 +507,19 @@ class RedeliveryIntegrationTest {
             + "plan is finished by dropping its second vehicle (another order's goods) - the ride is missed all the "
             + "same: the case is OPEN again (MISSED_RIDE) for Sales")
     void aPlanFinishedByADropWithdrawsAMissedRide() throws Exception {
+        // The plan carries two customers' orders on its two vehicles: it is created with consolidation allowed (VC-13;
+        // the switch is off by default), and the switch is put back after the plan exists - the plan keeps its own.
+        tx.executeWithoutResult(st -> jdbc.update(
+                "UPDATE fulfillment.consolidation_setting SET consolidation_allowed = TRUE WHERE id = 1"));
+        try {
+            missedRideOfAPlanFinishedByADrop();
+        } finally {
+            tx.executeWithoutResult(st -> jdbc.update(
+                    "UPDATE fulfillment.consolidation_setting SET consolidation_allowed = FALSE WHERE id = 1"));
+        }
+    }
+
+    private void missedRideOfAPlanFinishedByADrop() throws Exception {
         UUID customer = invoicedCustomer();
         UUID orderId = batchedOrder(customer);
         List<UUID> batches = batchIds(orderId);
@@ -1407,7 +1420,7 @@ class RedeliveryIntegrationTest {
     }
 
     private void loadAll(String loadId, UUID carrier) throws Exception {
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier + "\",\"vehiclePlate\":"
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier + "\",\"vehiclePlate\":"
                 + "\"51C-" + loadId.substring(0, 6) + "\",\"driverName\":\"Tai\",\"waybillNo\":\"WB-" + loadId + "\"}"))
                 .andExpect(status().isOk());
         dispatch(post(LOADS + "/" + loadId + "/loading-start")).andExpect(status().isOk());

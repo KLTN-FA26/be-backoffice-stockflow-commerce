@@ -289,7 +289,7 @@ public final class LoadPlan {
                 throw new BusinessException(ErrorCode.LOAD_PLAN_CONSOLIDATION_OFF, ("Load plan %s was created with "
                         + "consolidation off: shipment %s goes to another customer or address than the rest")
                         .formatted(code, entry.getKey()), List.of(new FieldError("shipmentIds",
-                        entry.getKey().toString(), "LOAD_PLAN_CONSOLIDATION_OFF")))
+                        entry.getKey().toString(), "SECOND_DELIVERY_KEY")))
                         .localized("refusal.loadPlan.consolidationOff", entry.getKey().toString());
             }
         }
