@@ -4,6 +4,18 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+
+-- Every design is in a design project (kltn-docs 12 BR-23.1, V20270203000100): a design row below is written into
+-- its customer's QA project, made here once per customer.
+CREATE FUNCTION pg_temp.qa_design_project(p_customer UUID) RETURNS UUID LANGUAGE sql AS $f$
+    INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+    SELECT md5('qa:design-project:' || c.id)::uuid, c.id,
+           COALESCE(c.user_id, (SELECT u.id FROM identity.app_user u ORDER BY u.id LIMIT 1)), 'QA project', 'ACTIVE',
+           NOW()
+      FROM customer.customer c WHERE c.id = p_customer
+    ON CONFLICT (id) DO NOTHING;
+    SELECT md5('qa:design-project:' || p_customer)::uuid;
+$f$;
 CREATE FUNCTION pg_temp.expect_fail(label TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     BEGIN
@@ -53,8 +65,8 @@ SELECT pg_temp.expect_fail('order line naming a variant in lower case', $q$
     INSERT INTO ordering.order_line (id, order_id, sku, quantity, unit_price, currency)
     VALUES (gen_random_uuid(), md5('qa:contract:order')::uuid, 'ly-giay-demo-12oz-xanh', 1, 1, 'VND') $q$);
 SELECT pg_temp.expect_fail('design draft of no product', $q$
-    INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts)
-    SELECT gen_random_uuid(), id, gen_random_uuid(), 'DRAFT', NOW(), '{}'::jsonb FROM customer.customer LIMIT 1 $q$);
+    INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, project_id)
+    SELECT gen_random_uuid(), id, gen_random_uuid(), 'DRAFT', NOW(), '{}'::jsonb, pg_temp.qa_design_project(id) FROM customer.customer LIMIT 1 $q$);
 
 \echo '--- C2: the map is the only location model'
 SELECT pg_temp.expect_fail('stock at a location the map does not have', $q$

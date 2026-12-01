@@ -9,6 +9,18 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+
+-- Every design is in a design project (kltn-docs 12 BR-23.1, V20270203000100): a design row below is written into
+-- its customer's QA project, made here once per customer.
+CREATE FUNCTION pg_temp.qa_design_project(p_customer UUID) RETURNS UUID LANGUAGE sql AS $f$
+    INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+    SELECT md5('qa:design-project:' || c.id)::uuid, c.id,
+           COALESCE(c.user_id, (SELECT u.id FROM identity.app_user u ORDER BY u.id LIMIT 1)), 'QA project', 'ACTIVE',
+           NOW()
+      FROM customer.customer c WHERE c.id = p_customer
+    ON CONFLICT (id) DO NOTHING;
+    SELECT md5('qa:design-project:' || p_customer)::uuid;
+$f$;
 CREATE FUNCTION pg_temp.expect_fail(label TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     BEGIN
@@ -162,8 +174,8 @@ SET LOCAL session_replication_role = origin;
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version, created_at)
 VALUES (md5('qa61:variant')::uuid, md5('qa61:product')::uuid, 'QA-61-BLANK', 'QA 61', 'DRAFT', TRUE, 'DEFAULT', 0, 0, NOW());
 -- Since V20270105000100 an item is a customer's SKU's, made when its order is: a customer's SKU of the cup, with it.
-INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts)
-SELECT md5('qa61:draft')::uuid, c.id, md5('qa61:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb
+INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, project_id)
+SELECT md5('qa61:draft')::uuid, c.id, md5('qa61:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb, pg_temp.qa_design_project(c.id)
   FROM customer.customer c ORDER BY c.id LIMIT 1;
 INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest)
 VALUES (md5('qa61:snap:own')::uuid, md5('qa61:draft')::uuid, repeat('d', 64), 'https://example.com/d.pdf', NOW(), NOW(),

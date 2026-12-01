@@ -206,7 +206,7 @@ class DesignProjectController {
             @RequestParam(required = false) Integer size) {
         return ApiResponse.ok(Pages.toResponse(projects.list(actor(user), status, pageOf(page, size))
                 .map(p -> new DesignProjectSummaryResponse(p.id(), p.name(), p.description(), p.status().name(),
-                        p.version(), p.designCount(), p.createdAt(), p.archivedAt()))));
+                        p.version(), p.designCount(), p.createdAt(), p.archivedAt(), p.isDefault()))));
     }
 
     @GetMapping("/design-projects/{id}")
@@ -456,7 +456,8 @@ class DesignProjectController {
 
     private DesignProjectResponse toResponse(DesignProjectService.ProjectView p) {
         return new DesignProjectResponse(p.id(), p.name(), p.description(), p.status().name(), p.version(),
-                p.createdAt(), p.archivedAt(), p.designs().stream().map(drafts::toResponse).toList(), p.assetCount());
+                p.createdAt(), p.archivedAt(), p.designs().stream().map(drafts::toResponse).toList(), p.assetCount(),
+                p.isDefault());
     }
 
     private static DesignProjectAssetResponse toResponse(DesignProjectAssetService.LibraryAssetView a) {

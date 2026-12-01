@@ -110,8 +110,8 @@ public class CustomerDesignService {
 
     /**
      * What a customer starts a design from: a product, one of its variants and that variant's template, a name, and the
-     * design project to start it in, if any (§4.1 step 3). A project is optional (kltn-docs 12 BR-17): a design
-     * started without one is a stand-alone design and goes through the whole flow all the same.
+     * design project to start it in, if the customer picks one (§4.1 step 3). Every new design belongs to a project:
+     * without one it goes into the customer's default project (BR-23.2, owner decision 2026-12-01).
      */
     public record StartDesign(UUID productId, String sku, String templateCode, String name, UUID projectId) {
     }
@@ -125,9 +125,9 @@ public class CustomerDesignService {
      * CUSTOMIZABLE product, drawn on the variant's active template, owned by them and stored with the empty layout
      * the studio starts from. A customer holds at most {@value CustomerDesignRules#MAX_DRAFTS} drafts (B37).
      *
-     * <p>With a {@code projectId} it is started in that project, which must be one of the caller's open projects with
-     * room: the project is checked and locked before the draft limit and before anything is written, so a refused
-     * start leaves nothing behind. Without one the design stands alone (BR-17).</p>
+     * <p>It is started in the project named, one of the caller's open projects with room, or else in the customer's
+     * default project, made if needed (BR-23.2): either is checked and locked before the draft limit and before anything
+     * is written, so a refused start leaves nothing behind.</p>
      */
     @Auditable(action = AuditAction.CREATE, resourceType = "design")
     public DesignWorkflowService.DraftView start(UUID actor, StartDesign command) {
@@ -138,7 +138,8 @@ public class CustomerDesignService {
                 .findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND,
                         "This variant has no active template " + command.templateCode()));
-        DesignProjectJpaEntity project = command.projectId() == null ? null
+        DesignProjectJpaEntity project = command.projectId() == null
+                ? projects.lockDefaultForNewDesign(actor, customer.customerId())
                 : projects.lockForNewDesign(command.projectId(), actor, customer.customerId());
         requireRoomForDraft(customer.customerId());
 
@@ -314,7 +315,6 @@ public class CustomerDesignService {
                         "The variant or its template can no longer be designed on; start a new design"));
         DesignProjectJpaEntity project = projects.lockForCopy(sourceId, projectId, actor, customer.customerId());
         requireRoomForDraft(customer.customerId());
-        projects.requireStillInNoProject(sourceId, project);
 
         var draft = new DesignDraftJpaEntity(Identifiers.newId(), source.getCustomerId(), source.getProductId(),
                 source.getName(), source.getSpec(), DesignStatus.DRAFT);
@@ -386,7 +386,6 @@ public class CustomerDesignService {
         PrintConfig template = cloneTarget(source.getProductId(), targetSku, templateCode);
         DesignProjectJpaEntity project = projects.lockForCopy(sourceId, projectId, actor, customer.customerId());
         requireRoomForDraft(customer.customerId());
-        projects.requireStillInNoProject(sourceId, project);
 
         String problem = DesignDocumentRules.problem(document,
                 frame(template, assets.idsOf(sourceId).stream().map(UUID::toString).toList()));

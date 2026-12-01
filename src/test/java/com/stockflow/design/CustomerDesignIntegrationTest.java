@@ -389,8 +389,10 @@ class CustomerDesignIntegrationTest {
         tx.executeWithoutResult(s -> {
             for (int i = 0; i < 49; i++) {
                 jdbc.update("INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, "
-                        + "current_artifacts, owner_user_id) VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)",
-                        Identifiers.newId(), customerId, productId, owner);
+                        + "current_artifacts, owner_user_id, project_id) "
+                        + "VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?, ?)",
+                        Identifiers.newId(), customerId, productId, owner,
+                        ReferenceRows.designProject(jdbc, customerId));
             }
         });
         start("Bản thứ 51").andExpect(status().isConflict())
@@ -407,8 +409,10 @@ class CustomerDesignIntegrationTest {
         tx.executeWithoutResult(s -> {
             for (int i = 0; i < 49; i++) {
                 jdbc.update("INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, "
-                        + "current_artifacts, owner_user_id) VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)",
-                        Identifiers.newId(), customerId, productId, owner);
+                        + "current_artifacts, owner_user_id, project_id) "
+                        + "VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?, ?)",
+                        Identifiers.newId(), customerId, productId, owner,
+                        ReferenceRows.designProject(jdbc, customerId));
             }
         });
         var command = new CustomerDesignService.StartDesign(productId, sku, "CUP12-BODY", "Cùng lúc",
@@ -610,8 +614,10 @@ class CustomerDesignIntegrationTest {
                     approved, "a".repeat(64), preview, staff, staff);
             for (int i = 0; i < 50; i++) {
                 jdbc.update("INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, "
-                        + "current_artifacts, owner_user_id) VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)",
-                        Identifiers.newId(), customerId, productId, owner);
+                        + "current_artifacts, owner_user_id, project_id) "
+                        + "VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?, ?)",
+                        Identifiers.newId(), customerId, productId, owner,
+                        ReferenceRows.designProject(jdbc, customerId));
             }
         });
 

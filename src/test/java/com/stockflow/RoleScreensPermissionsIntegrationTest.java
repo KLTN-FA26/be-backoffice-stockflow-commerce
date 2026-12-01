@@ -136,7 +136,8 @@ class RoleScreensPermissionsIntegrationTest {
             + "request (403)")
     void theSalesManagerNoLongerWritesDesigns() throws Exception {
         as("SALES_MANAGER", json(post("/api/v1/designs/mine"), "{\"productId\":\"" + DemoData.PRODUCT_CUP
-                + "\",\"sku\":\"" + DemoData.BLANK_CUP + "\",\"templateCode\":\"T1\",\"name\":\"Role screens\"}"))
+                + "\",\"sku\":\"" + DemoData.BLANK_CUP + "\",\"templateCode\":\"T1\",\"name\":\"Role screens\","
+                + "\"projectId\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isForbidden());
         as("SALES_MANAGER", json(put("/api/v1/designs/" + UUID.randomUUID() + "/name"),
                 "{\"version\":0,\"name\":\"Role screens\"}")).andExpect(status().isForbidden());
