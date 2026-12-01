@@ -80,6 +80,10 @@ class PermissionMatrixTest {
      * checks that the answer contains none of another customer's ids.
      */
     private static final Map<String, String> OWN_DATA_ONLY = Map.ofEntries(
+            Map.entry("GET /api/v1/geo/address-suggestions", "kltn-docs 18 BR-13: Goong's suggestions for the text the "
+                    + "caller typed - no customer data, no id taken from the request"),
+            Map.entry("GET /api/v1/geo/address-suggestions/place", "18 BR-13: the address and point of a Goong place "
+                    + "the caller picked - no customer data, no id of ours taken from the request"),
             Map.entry("GET /api/v1/customers/me", "the caller's own profile (resolved from the token, no id taken from the request)"),
             Map.entry("PUT /api/v1/customers/me", "edits the caller's own profile (resolved from the token)"),
             Map.entry("GET /api/v1/customers/me/addresses", "the caller's own addresses (customer resolved from the "
