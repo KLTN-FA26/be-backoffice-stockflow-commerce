@@ -32,8 +32,7 @@ import com.stockflow.fulfillment.internal.repository.VehicleTypeJpaRepository;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.order.api.FreightBudgetSettings;
-import com.stockflow.order.api.OrderService;
-import com.stockflow.order.api.OrderSummary;
+import com.stockflow.order.api.FreightCharges;
 import com.stockflow.warehouse.api.WarehouseService;
 import com.stockflow.warehouse.api.WarehouseView;
 import jakarta.persistence.criteria.Root;
@@ -89,7 +88,7 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
     private final LoadFreightBudgets budgets;
     private final FreightBudgetSettings settings;
     private final CarrierEstimatePreview estimates;
-    private final OrderService orders;
+    private final FreightCharges orders;
     private final CustomerService customers;
     private final IdentityService identities;
     private final WarehouseService warehouses;
@@ -102,7 +101,7 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
                                 DispatchLoadShipmentJpaRepository loadMembers, ShipmentJpaRepository shipments,
                                 LoadPlanVehicleJpaRepository planVehicles, VehicleTypeJpaRepository vehicleTypes,
                                 CarrierJpaRepository carriers, LoadFreightBudgets budgets,
-                                FreightBudgetSettings settings, CarrierEstimatePreview estimates, OrderService orders,
+                                FreightBudgetSettings settings, CarrierEstimatePreview estimates, FreightCharges orders,
                                 CustomerService customers, IdentityService identities, WarehouseService warehouses,
                                 ApplicationEventPublisher events, TransactionOperations tx, Clock clock) {
         this.reviews = reviews;
@@ -138,7 +137,10 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
                 throw new BusinessException(ErrorCode.FREIGHT_PRICE_UNAVAILABLE, ("Trip %s: the carrier gave no "
                         + "price for the planned vehicle just now").formatted(loadCode));
             }
-            return null;   // coordinator 2026-12-01: a trip with no budget books as before, its price unknown
+            // Coordinator 2026-12-01: a trip that is not checked books as before, its price unknown - recorded as such
+            // (UNAVAILABLE), so the P&L tells it from a booking of before the change (review fix 2026-12-01).
+            return new DispatchLoad.BookedPrice(null, null, FreightOverrunRule.PriceSource.UNAVAILABLE, at,
+                    budget.budget(), budget.status(), threshold, null);
         }
         UUID reviewId = null;
         if (FreightOverrunRule.needsApproval(budget.status(), budget.budget(), threshold, price.exclVat())) {
@@ -215,16 +217,17 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
         List<ReviewView> usable = views.stream().filter(ReviewView::usable).toList();
         ReviewView rejected = ofLoad.stream().filter(r -> r.getStatus() == FreightOverrunReview.Status.REJECTED)
                 .findFirst().map(r -> byId.get(r.getId())).orElse(null);
-        Map<UUID, OrderSummary> sold = ordersOf(budget.orders().stream().map(LoadFreightBudget.OrderBudget::orderId)
-                .toList());
+        Map<UUID, FreightCharges.Charge> sold = ordersOf(budget.orders().stream()
+                .map(LoadFreightBudget.OrderBudget::orderId).toList());
         Map<UUID, String> names = customerNames(sold.values());
         List<OrderBudget> ofOrders = budget.orders().stream().map(o -> {
-            OrderSummary order = sold.get(o.orderId());
+            FreightCharges.Charge order = sold.get(o.orderId());
             return new OrderBudget(o.orderId(), order == null ? null : order.orderNumber(),
                     order == null ? null : names.get(order.customerId()), o.cartons(), o.budget());
         }).toList();
         return new BudgetView(loadId, load.getCode(), budget.budget(), budget.status().name(), threshold,
-                FreightOverrunRule.approvalLimit(budget.budget(), threshold), budget.cartons(),
+                budget.checked() ? FreightOverrunRule.approvalLimit(budget.budget(), threshold) : null,
+                budget.cartons(),
                 budget.cartonsWithoutBudget(), ofOrders, pending, usable, rejected);
     }
 
@@ -290,6 +293,15 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
         FreightOverrunReview review = FreightOverrunReview.request(Identifiers.newId(), request.requestId(), loadId,
                 load.getCode(), carrier.getId(), price.exclVat(), price.source(), price.serviceCode(),
                 request.pickupAt(), budget, threshold, request.note(), actor.userId(), now);
+        // Review fix 2026-12-01: an approval of this load, carrier and budget at this price or above already lets the
+        // booking through (the covering rule a booking runs): a second one would only queue work for the approver.
+        List<FreightOverrunRule.Approval> approved = reviews.findUsable(loadId, carrier.getId(), budget.budget())
+                .stream().map(r -> r.toDomain().approval().orElseThrow()).toList();
+        FreightOverrunRule.covering(approved, carrier.getId(), budget.budget(), price.exclVat()).ifPresent(a -> {
+            throw new BusinessException(ErrorCode.FREIGHT_OVERRUN_NOT_NEEDED, ("Trip %s: an approval already covers "
+                    + "%s at carrier %s").formatted(load.getCode(), plain(price.exclVat()), carrier.getCode()))
+                    .localized("refusal.freight.overrunAlreadyApproved", load.getCode());
+        });
         if (reviews.findPending(loadId).isPresent()) {
             throw pending(loadId);
         }
@@ -350,7 +362,6 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
     @Transactional
     public ReviewView withdraw(UUID reviewId, long version, CurrentUser actor) {
         FreightOverrunReviewJpaEntity row = lockReview(reviewId, version);
-        loads.findById(row.getLoadId()).ifPresent(l -> WarehouseScope.requireWarehouse(l.getWarehouseId()));
         FreightOverrunReview review = row.toDomain();
         review.withdraw(actor.userId(), clock.instant());
         row.apply(review.snapshot());
@@ -358,9 +369,16 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
         return views(List.of(row), Map.of()).getFirst();
     }
 
+    /**
+     * The review row {@code FOR UPDATE}, once the caller may see it: a review whose load is of a warehouse outside the
+     * caller's scope is answered as unknown, as {@link #get} answers it (BR-SEC-002; review fix 2026-12-01 - approve and
+     * reject used to decide any warehouse's request). The load is read without a lock, after the review's: no path
+     * takes a load's lock while holding a review's.
+     */
     private FreightOverrunReviewJpaEntity lockReview(UUID reviewId, long version) {
         FreightOverrunReviewJpaEntity row = reviews.lockById(reviewId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.FREIGHT_OVERRUN_REVIEW_NOT_FOUND));
+        requireInScope(row);
         if (row.getVersion() != version) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, "The request changed since it was read");
         }
@@ -406,12 +424,16 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
     public ReviewView get(UUID reviewId) {
         FreightOverrunReviewJpaEntity row = reviews.findById(reviewId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.FREIGHT_OVERRUN_REVIEW_NOT_FOUND));
+        requireInScope(row);
+        return views(List.of(row), Map.of()).getFirst();
+    }
+
+    /** BR-SEC-002: a request of a load of another warehouse than the caller's is answered as unknown (404). */
+    private void requireInScope(FreightOverrunReviewJpaEntity row) {
         DispatchLoadJpaEntity load = loads.findById(row.getLoadId()).orElseThrow();
         if (WarehouseScope.restriction().map(a -> !a.ids().contains(load.getWarehouseId())).orElse(false)) {
-            // BR-SEC-002: a request of another warehouse is answered as unknown.
             throw new BusinessException(ErrorCode.FREIGHT_OVERRUN_REVIEW_NOT_FOUND);
         }
-        return views(List.of(row), Map.of()).getFirst();
     }
 
     /** The reviews whose load is of the caller's warehouses (and of {@code warehouseId} when named). */
@@ -483,9 +505,11 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
         Map<UUID, String> names = identities.displayNames(people);
         Map<UUID, List<OrderRef>> ordersByLoad = ordersOnLoads(loadIds);
         Map<UUID, LoadFreightBudget> budgetByLoad = new HashMap<>(known);
-        rows.stream().filter(r -> r.getStatus() == FreightOverrunReview.Status.APPROVED)
-                .map(FreightOverrunReviewJpaEntity::getLoadId).distinct()
-                .forEach(id -> budgetByLoad.computeIfAbsent(id, budgets::of));
+        // The budgets of the approved reviews' loads not known yet, in one batch (review fix 2026-12-01: was per load).
+        Set<UUID> unknown = rows.stream().filter(r -> r.getStatus() == FreightOverrunReview.Status.APPROVED)
+                .map(FreightOverrunReviewJpaEntity::getLoadId).filter(id -> !budgetByLoad.containsKey(id))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        budgetByLoad.putAll(budgets.ofLoads(unknown));
         List<ReviewView> out = new ArrayList<>(rows.size());
         for (FreightOverrunReviewJpaEntity r : rows) {
             DispatchLoadJpaEntity load = loadById.get(r.getLoadId());
@@ -520,8 +544,8 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
         Map<UUID, ShipmentJpaEntity> shipmentById = shipments.findByIdIn(members.stream()
                 .map(DispatchLoadShipmentJpaEntity::getShipmentId).collect(Collectors.toSet())).stream()
                 .collect(Collectors.toMap(ShipmentJpaEntity::getId, Function.identity()));
-        Map<UUID, OrderSummary> sold = ordersOf(shipmentById.values().stream().map(ShipmentJpaEntity::getOrderId)
-                .toList());
+        Map<UUID, FreightCharges.Charge> sold = ordersOf(shipmentById.values().stream()
+                .map(ShipmentJpaEntity::getOrderId).toList());
         Map<UUID, String> customerNames = customerNames(sold.values());
         Map<UUID, LinkedHashMap<UUID, OrderRef>> out = new LinkedHashMap<>();
         for (DispatchLoadShipmentJpaEntity m : members) {
@@ -529,7 +553,7 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
             if (shipment == null) {
                 continue;
             }
-            OrderSummary order = sold.get(shipment.getOrderId());
+            FreightCharges.Charge order = sold.get(shipment.getOrderId());
             out.computeIfAbsent(m.getLoadId(), k -> new LinkedHashMap<>()).putIfAbsent(shipment.getOrderId(),
                     new OrderRef(shipment.getOrderId(), order == null ? null : order.orderNumber(),
                             order == null ? null : customerNames.get(order.customerId())));
@@ -539,14 +563,17 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
         return lists;
     }
 
-    private Map<UUID, OrderSummary> ordersOf(java.util.Collection<UUID> orderIds) {
-        Map<UUID, OrderSummary> out = new HashMap<>();
-        new LinkedHashSet<>(orderIds).forEach(id -> orders.findById(id).ifPresent(o -> out.put(id, o)));
-        return out;
+    /**
+     * The orders' numbers and customers in one batch call of a fixed number of statements (review fix 2026-12-01: was
+     * one {@code findById} per order, an N+1 on the queue). {@link FreightCharges} answers both, set-based.
+     */
+    private Map<UUID, FreightCharges.Charge> ordersOf(java.util.Collection<UUID> orderIds) {
+        Set<UUID> ids = new LinkedHashSet<>(orderIds);
+        return ids.isEmpty() ? Map.of() : orders.of(ids);
     }
 
-    private Map<UUID, String> customerNames(java.util.Collection<OrderSummary> sold) {
-        Set<UUID> ids = sold.stream().map(OrderSummary::customerId).filter(Objects::nonNull)
+    private Map<UUID, String> customerNames(java.util.Collection<FreightCharges.Charge> sold) {
+        Set<UUID> ids = sold.stream().map(FreightCharges.Charge::customerId).filter(Objects::nonNull)
                 .collect(Collectors.toSet());
         return ids.isEmpty() ? Map.of() : customers.fullNames(ids);
     }

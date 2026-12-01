@@ -5,6 +5,9 @@ import com.stockflow.fulfillment.internal.repository.FreightCostQueries;
 import com.stockflow.order.api.FreightBudgets;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -32,12 +35,29 @@ class LoadFreightBudgets {
     }
 
     LoadFreightBudget of(UUID loadId) {
-        List<FreightCostQueries.VehicleCarton> onVehicle = queries.cartonsOnVehicle(loadId);
+        return ofLoads(List.of(loadId)).get(loadId);
+    }
+
+    /**
+     * The budgets of several loads in the same few statements as one (review fix 2026-12-01: the review queue asked
+     * per load): every load's cartons in one read, every line's budget in one batch call. A load not found has no carton:
+     * its budget is NONE.
+     */
+    Map<UUID, LoadFreightBudget> ofLoads(Collection<UUID> loadIds) {
+        if (loadIds.isEmpty()) {
+            return Map.of();
+        }
+        List<FreightCostQueries.VehicleCarton> onVehicles = queries.cartonsOnVehicles(loadIds);
         Set<UUID> lines = new LinkedHashSet<>();
-        onVehicle.stream().map(FreightCostQueries.VehicleCarton::orderLineId).filter(Objects::nonNull)
+        onVehicles.stream().map(FreightCostQueries.VehicleCarton::orderLineId).filter(Objects::nonNull)
                 .forEach(lines::add);
         Map<UUID, java.math.BigDecimal> perCarton = lines.isEmpty() ? Map.of() : budgets.perCartonBudgets(lines);
-        return LoadFreightBudget.of(onVehicle.stream()
-                .map(c -> new LoadFreightBudget.Carton(c.orderId(), c.orderLineId())).toList(), perCarton);
+        Map<UUID, List<LoadFreightBudget.Carton>> byLoad = new LinkedHashMap<>();
+        loadIds.forEach(id -> byLoad.put(id, new ArrayList<>()));
+        onVehicles.forEach(c -> byLoad.computeIfAbsent(c.loadId(), k -> new ArrayList<>())
+                .add(new LoadFreightBudget.Carton(c.orderId(), c.orderLineId())));
+        Map<UUID, LoadFreightBudget> out = new LinkedHashMap<>();
+        byLoad.forEach((id, cartons) -> out.put(id, LoadFreightBudget.of(cartons, perCarton)));
+        return out;
     }
 }

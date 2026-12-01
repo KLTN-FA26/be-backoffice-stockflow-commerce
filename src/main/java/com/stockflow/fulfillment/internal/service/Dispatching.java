@@ -109,9 +109,10 @@ public interface Dispatching {
      * What the load's booking cost and what it was checked against (VC-11, VC-12; HOP-DONG-API F4); null while not
      * booked, or booked before the price was recorded.
      *
-     * @param price           excluding VAT
+     * @param price           excluding VAT; null with source UNAVAILABLE
      * @param vat             an API carrier's VAT of its estimate; null for a typed price
-     * @param source          CARRIER_ESTIMATE or DISPATCHER
+     * @param source          CARRIER_ESTIMATE, DISPATCHER or UNAVAILABLE (no price: an API carrier gave none for a
+     *                        trip that is not checked)
      * @param freightBudget   the trip's budget; null when it had none (NONE: not checked)
      * @param budgetStatus    FULL, PARTIAL or NONE
      * @param overrunReviewId the approved review that let a price at or above the threshold through

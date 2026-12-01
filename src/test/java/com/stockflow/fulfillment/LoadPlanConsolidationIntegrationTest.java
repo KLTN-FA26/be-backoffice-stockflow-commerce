@@ -6,6 +6,7 @@ import com.stockflow.support.DemoData;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
+import com.stockflow.support.ThreadStatements;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -39,7 +40,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "stockflow.fulfillment.ahamove.mode=fake",
         "stockflow.security.secrets.key=",
         "stockflow.upload-inspection.enabled=false",
-        "stockflow.fulfillment.carrier-booking-sweep-interval=PT24H"})
+        "stockflow.fulfillment.carrier-booking-sweep-interval=PT24H", ThreadStatements.PROPERTY})
 class LoadPlanConsolidationIntegrationTest extends FreightBookingSupport {
 
     /** A shipment of an order going to {@code line1} in Bến Nghé, Hồ Chí Minh. */

@@ -119,7 +119,8 @@ public class DispatchLoadJpaEntity extends BaseEntity {
 
     /** VC-11: the booking's price as recorded, or null. */
     public DispatchLoad.BookedPrice bookedPrice() {
-        return bookedPrice == null ? null : new DispatchLoad.BookedPrice(bookedPrice, bookedPriceVat, bookedPriceSource,
+        // The source says whether a booking was recorded: an UNAVAILABLE one has no price (V20270204000430).
+        return bookedPriceSource == null ? null : new DispatchLoad.BookedPrice(bookedPrice, bookedPriceVat, bookedPriceSource,
                 bookedPriceAt, freightBudget, freightBudgetStatus, overrunThresholdPercent, overrunReviewId);
     }
 

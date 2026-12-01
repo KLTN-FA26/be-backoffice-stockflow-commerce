@@ -17,7 +17,6 @@ import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.ResourceBundle;
 import java.util.UUID;
 
@@ -30,8 +29,9 @@ import java.util.UUID;
  * <p>After commit ({@link ApplicationModuleListener}): a request or decision rolled back tells nobody, and a notice the
  * inbox failed to take is retried by the event publication registry. The inbox is idempotent per recipient and key
  * ({@code freight-overrun:<reviewId>:requested|decided}), so a retry posts nothing twice. Titles and bodies are the
- * system's words from the Vietnamese bundle; a rejection carries its reason because the plan asks that the dispatcher
- * be told it (HOP-DONG-API §1.10) - a staff member's words to a staff member, never a customer's.</p>
+ * system's words from the Vietnamese bundle, never text a user typed ({@code notification/api/Inbox}): a rejection's
+ * reason stays on the request, and the notice says to read it there (review fix 2026-12-01; the precedent is
+ * {@code inbox.sales.contract.termsReview.rejected.body}).</p>
  */
 @Component
 public class FreightOverrunNotices {
@@ -79,7 +79,9 @@ public class FreightOverrunNotices {
         ResourceBundle m = bundle();
         boolean approved = "APPROVED".equals(event.outcome());
         String key = approved ? "inbox.freight.overrun.approved" : "inbox.freight.overrun.rejected";
-        String second = approved ? money(event.priceExclVat()) : Objects.requireNonNullElse(event.decisionNote(), "-");
+        // The approved price is a system figure; a rejection's reason is text the approver typed, which the inbox
+        // never carries (notification/api/Inbox): the body says where to read it (review fix 2026-12-01).
+        String second = approved ? money(event.priceExclVat()) : "";
         inbox.post(List.of(event.requestedBy()), new InboxMessage(CATEGORY,
                 approved ? InboxSeverity.INFO : InboxSeverity.WARN,
                 m.getString(key + ".title").formatted(event.loadCode()),

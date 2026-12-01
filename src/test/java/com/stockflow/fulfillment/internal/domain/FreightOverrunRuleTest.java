@@ -37,9 +37,12 @@ class FreightOverrunRuleTest {
     }
 
     @Test
-    @DisplayName("PARTIAL is checked; NONE never is (no budget: delivery not blocked); a price of 0 never needs one")
+    @DisplayName("review fix 2026-12-01: only FULL is checked - PARTIAL (an incomplete budget) is skipped like NONE "
+            + "(no budget: delivery not blocked); a price of 0 never needs one")
     void whatIsChecked() {
-        assertThat(FreightOverrunRule.needsApproval(PARTIAL, BUDGET, TEN, vnd("1936000"))).isTrue();
+        assertThat(FreightOverrunRule.needsApproval(FULL, BUDGET, TEN, vnd("1936000"))).isTrue();
+        assertThat(FreightOverrunRule.needsApproval(PARTIAL, BUDGET, TEN, vnd("1936000"))).isFalse();
+        assertThat(FreightOverrunRule.needsApproval(PARTIAL, BUDGET, TEN, vnd("99000000"))).isFalse();
         assertThat(FreightOverrunRule.needsApproval(NONE, null, TEN, vnd("99000000"))).isFalse();
         assertThat(FreightOverrunRule.needsApproval(FULL, BUDGET, TEN, BigDecimal.ZERO)).isFalse();
         assertThat(FreightOverrunRule.needsApproval(FULL, BUDGET, TEN, null)).isFalse();
@@ -48,7 +51,7 @@ class FreightOverrunRuleTest {
     @Test
     @DisplayName("a budget of 0: any price above 0 needs approval, its overrun percent is null; threshold 0: from the budget")
     void edges() {
-        assertThat(FreightOverrunRule.needsApproval(PARTIAL, BigDecimal.ZERO, TEN, vnd("1"))).isTrue();
+        assertThat(FreightOverrunRule.needsApproval(FULL, BigDecimal.ZERO, TEN, vnd("1"))).isTrue();
         assertThat(FreightOverrunRule.overrunPercent(vnd("1"), BigDecimal.ZERO)).isNull();
         assertThat(FreightOverrunRule.needsApproval(FULL, BUDGET, BigDecimal.ZERO, BUDGET)).isTrue();
         assertThat(FreightOverrunRule.needsApproval(FULL, BUDGET, BigDecimal.ZERO, vnd("1759999"))).isFalse();

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
+import com.stockflow.support.ThreadStatements;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -43,7 +44,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "stockflow.fulfillment.ahamove.mode=fake",
         "stockflow.security.secrets.key=",
         "stockflow.upload-inspection.enabled=false",
-        "stockflow.fulfillment.carrier-booking-sweep-interval=PT24H"})
+        "stockflow.fulfillment.carrier-booking-sweep-interval=PT24H", ThreadStatements.PROPERTY})
 class FreightBookingIntegrationTest extends FreightBookingSupport {
 
     private static final String PER_CARTON = "1760000";
@@ -173,7 +174,8 @@ class FreightBookingIntegrationTest extends FreightBookingSupport {
     }
 
     @Test
-    @DisplayName("rejected with the reason the requester is told; the booking stays refused; asking again is a new review")
+    @DisplayName("rejected with its reason on the request; the requester is told by a system notice that never copies "
+            + "the typed reason (review fix 2026-12-01); the booking stays refused; asking again is a new review")
     void rejectThenAskAgain() throws Exception {
         String loadId = trip();
         JsonNode review = data(ask(loadId, manual, "2300000", "Mưa").andExpect(status().isCreated()));
@@ -187,9 +189,11 @@ class FreightBookingIntegrationTest extends FreightBookingSupport {
         assertThat(rejected.path("decisionNote").asText()).isEqualTo("Đặt hãng khác rẻ hơn");
         String decided = "freight-overrun:" + review.path("id").asText() + ":decided";
         org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(20))
-                .untilAsserted(() -> assertThat(jdbc.queryForObject("SELECT body FROM notification.user_notification "
-                        + "WHERE recipient_id = ? AND dedupe_key = ?", String.class, dispatcher, decided))
-                        .contains("Đặt hãng khác rẻ hơn"));
+                .untilAsserted(() -> assertThat(notices(dispatcher, decided)).isEqualTo(1));
+        String notice = jdbc.queryForObject("SELECT body FROM notification.user_notification WHERE recipient_id = ? "
+                + "AND dedupe_key = ?", String.class, dispatcher, decided);
+        assertThat(notice).as("Inbox contract: no text a user typed").doesNotContain("Đặt hãng khác rẻ hơn")
+                .contains("Lý do xem trên yêu cầu");
 
         bookByHand(loadId, "2300000").andExpect(status().isConflict());
         JsonNode budget = data(dispatch(get(LOADS + "/" + loadId + "/freight-budget")).andExpect(status().isOk()));
@@ -351,6 +355,105 @@ class FreightBookingIntegrationTest extends FreightBookingSupport {
         assertThat(both).containsExactly(201, 200);
         assertThat(number(bookedPrice(other).get("booked_price"))).isEqualByComparingTo("1900000");
         assertThat(bookedPrice(other).get("overrun_review_id")).isNull();
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: an approval already covering the price refuses a new request (409 "
+            + "FREIGHT_OVERRUN_NOT_NEEDED) - the booking goes through on it; a price above it may still be asked")
+    void anApprovalAlreadyCoversThePrice() throws Exception {
+        String loadId = trip();
+        approve(data(ask(loadId, manual, "2300000", "Mưa").andExpect(status().isCreated())));
+
+        ask(loadId, manual, "2300000", "lại").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("FREIGHT_OVERRUN_NOT_NEEDED"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.anyOf(
+                        org.hamcrest.Matchers.containsString("đã có duyệt"),
+                        org.hamcrest.Matchers.containsString("already covers"))));
+        ask(loadId, manual, "2200000", "thấp hơn").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("FREIGHT_OVERRUN_NOT_NEEDED"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.freight_overrun_review WHERE load_id = ?::uuid",
+                Long.class, loadId)).isEqualTo(1);
+        ask(loadId, manual, "2500000", "cao hơn").andExpect(status().isCreated());
+        bookByHand(loadId, "2300000").andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: a trip whose cartons only partly carry a budget (an order of before the change "
+            + "on the same vehicle) is not checked - booked at any price, recorded PARTIAL with its budget, the response "
+            + "saying the check was skipped; no approval may be asked")
+    void aPartialBudgetSkipsTheCheck() throws Exception {
+        OrderSummaryPair pair = new OrderSummaryPair(order(1), order(1));
+        budget(pair.budgeted().orderId(), PER_CARTON);
+        UUID first = packed(pair.budgeted());
+        UUID second = packed(pair.legacy());
+        // A 5 t truck takes both cartons (a 1.25 t truck takes one): one vehicle, one budgeted carton of two.
+        UUID truck5 = jdbc.queryForObject("SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-5T'", UUID.class);
+        JsonNode plan = data(dispatch(body(post(PLANS), "{\"requestId\":\"" + UUID.randomUUID() + "\",\"warehouseId\":\""
+                + HCM + "\",\"shipmentIds\":" + ids(List.of(first, second)) + ",\"vehicleTypeIds\":[\"" + truck5
+                + "\"],\"selectionMode\":\"SINGLE_TYPE\"}")).andExpect(status().isCreated()));
+        plan = step(plan, "/calculation", version(plan));
+        plan = step(plan, "/confirmation", version(plan));
+        assertThat(plan.path("vehicles")).hasSize(1);
+        String loadId = plan.path("vehicles").get(0).path("load").path("loadId").asText();
+
+        JsonNode budget = data(dispatch(get(LOADS + "/" + loadId + "/freight-budget")).andExpect(status().isOk()));
+        assertThat(budget.path("budgetStatus").asText()).isEqualTo("PARTIAL");
+        assertThat(budget.path("freightCheck").asText()).isEqualTo("SKIPPED_INCOMPLETE_BUDGET");
+        assertThat(budget.path("approvalLimit").isNull() || budget.path("approvalLimit").isMissingNode())
+                .as("no approval limit unless FULL").isTrue();
+        ask(loadId, manual, "9000000", "x").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("FREIGHT_OVERRUN_NOT_NEEDED"));
+
+        bookByHand(loadId, "9000000").andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.freightBudgetStatus").value("PARTIAL"))
+                .andExpect(jsonPath("$.data.freightBudget").value(1760000))
+                .andExpect(jsonPath("$.data.freightCheck").value("SKIPPED_INCOMPLETE_BUDGET"))
+                .andExpect(jsonPath("$.data.overrunReviewId").doesNotExist());
+        assertThat(bookedPrice(loadId).get("freight_budget_status")).isEqualTo("PARTIAL");
+    }
+
+    private record OrderSummaryPair(com.stockflow.order.api.OrderSummary budgeted,
+                                    com.stockflow.order.api.OrderSummary legacy) {
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: the same booking made again is no change - the budget read back from the "
+            + "database (four decimals) equals the one just worked out - so the load is not written again")
+    void theSameBookingAgainIsNoChange() throws Exception {
+        String loadId = trip();
+        bookByHand(loadId, "1900000").andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.freightCheck").value("CHECKED"));
+        Map<String, Object> before = jdbc.queryForMap("SELECT version, booked_at FROM fulfillment.dispatch_load "
+                + "WHERE id = ?::uuid", loadId);
+
+        bookByHand(loadId, "1900000").andExpect(status().isOk());
+
+        Map<String, Object> after = jdbc.queryForMap("SELECT version, booked_at FROM fulfillment.dispatch_load "
+                + "WHERE id = ?::uuid", loadId);
+        assertThat(after).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01 (jpa-orm-review): the queue reads in a fixed number of statements - a page of "
+            + "three approved requests on three trips costs what a page of one does")
+    void theQueueReadsFlat() throws Exception {
+        for (int i = 0; i < 3; i++) {
+            approve(data(ask(trip(), manual, "2300000", "hàng " + i).andExpect(status().isCreated())));
+        }
+        queuePage(1);   // warm the caches the first read fills
+        long one = queuePage(1);
+        long three = queuePage(3);
+        assertThat(three).as("statements for a page of 3 against a page of 1").isEqualTo(one);
+    }
+
+    /** The statements this thread runs for a page of {@code size} approved requests. */
+    private long queuePage(int size) throws Exception {
+        String auth = token(salesManager, "SALES_MANAGER");
+        ThreadStatements.reset();
+        mvc.perform(get(REVIEWS).param("status", "APPROVED").param("size", String.valueOf(size))
+                .header("Authorization", auth)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(size));
+        return ThreadStatements.count();
     }
 
     private static List<Integer> race(Callable<Integer> first, Callable<Integer> second) throws Exception {

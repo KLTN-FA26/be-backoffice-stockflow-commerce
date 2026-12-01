@@ -89,7 +89,23 @@ class DispatchWebMapper {
                 price == null ? null : price.source(), price == null ? null : price.at(),
                 price == null ? null : price.freightBudget(),
                 price == null ? null : price.budgetStatus(), price == null ? null : price.thresholdPercent(),
-                price == null ? null : price.overrunReviewId());
+                price == null ? null : price.overrunReviewId(), price == null ? null : freightCheck(price.budgetStatus()));
+    }
+
+    /**
+     * Whether the trip's price was checked against its budget (review fix 2026-12-01): CHECKED (FULL), or skipped -
+     * SKIPPED_NO_BUDGET (NONE: orders of before the change) or SKIPPED_INCOMPLETE_BUDGET (PARTIAL: some cartons have no
+     * budget, so the budget would undercount the goods). Null for a status that is null.
+     */
+    static String freightCheck(String budgetStatus) {
+        if (budgetStatus == null) {
+            return null;
+        }
+        return switch (budgetStatus) {
+            case "FULL" -> "CHECKED";
+            case "PARTIAL" -> "SKIPPED_INCOMPLETE_BUDGET";
+            default -> "SKIPPED_NO_BUDGET";
+        };
     }
 
     /** F5's {@code FreightOverrunReviewResponse}; null in, null out. */
@@ -110,7 +126,8 @@ class DispatchWebMapper {
                 b.thresholdPercent(), b.approvalLimit(), b.cartons(), b.cartonsWithoutBudget(),
                 b.orders().stream().map(o -> new FreightBudgetResponse.Order(o.orderId(), o.orderNumber(),
                         o.customerName(), o.cartons(), o.budget())).toList(), toResponse(b.pendingReview()),
-                b.approvedReviews().stream().map(this::toResponse).toList(), toResponse(b.lastRejected()));
+                b.approvedReviews().stream().map(this::toResponse).toList(), toResponse(b.lastRejected()),
+                freightCheck(b.budgetStatus()));
     }
 
     ControlledCancelResponse toResponse(Dispatching.ControlledCancelResult r) {

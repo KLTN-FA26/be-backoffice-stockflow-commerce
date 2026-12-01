@@ -98,6 +98,57 @@ class DispatchLoadBookedPriceTest {
     }
 
     @Test
+    @DisplayName("review fix 2026-12-01: no price only as UNAVAILABLE, for a trip that is not checked, with no VAT and "
+            + "no approval; UNAVAILABLE never carries a price")
+    void unavailable() {
+        DispatchLoad.BookedPrice none = new DispatchLoad.BookedPrice(null, null,
+                FreightOverrunRule.PriceSource.UNAVAILABLE, NOW, null, LoadFreightBudget.Status.NONE, BigDecimal.TEN,
+                null);
+        assertThat(none.price()).isNull();
+        assertThat(new DispatchLoad.BookedPrice(null, null, FreightOverrunRule.PriceSource.UNAVAILABLE, NOW,
+                new BigDecimal("880000"), LoadFreightBudget.Status.PARTIAL, BigDecimal.TEN, null).freightBudget())
+                .isEqualByComparingTo("880000");
+        assertThatThrownBy(() -> new DispatchLoad.BookedPrice(null, null, FreightOverrunRule.PriceSource.DISPATCHER,
+                NOW, null, LoadFreightBudget.Status.NONE, BigDecimal.TEN, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DispatchLoad.BookedPrice(BigDecimal.TEN, null,
+                FreightOverrunRule.PriceSource.UNAVAILABLE, NOW, null, LoadFreightBudget.Status.NONE, BigDecimal.TEN,
+                null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DispatchLoad.BookedPrice(null, null, FreightOverrunRule.PriceSource.UNAVAILABLE,
+                NOW, new BigDecimal("1760000"), LoadFreightBudget.Status.FULL, BigDecimal.TEN, null))
+                .as("a checked trip is never booked unpriced").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DispatchLoad.BookedPrice(null, null, FreightOverrunRule.PriceSource.UNAVAILABLE,
+                NOW, null, LoadFreightBudget.Status.NONE, BigDecimal.TEN, UUID.randomUUID()))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        DispatchLoad load = planned();
+        assertThat(load.book(CARRIER, null, null, null, "AHA-9", DISPATCHER, NOW, none)).isTrue();
+        assertThat(DispatchLoad.restore(load.snapshot()).bookedPrice()).isEqualTo(none);
+        assertThat(load.book(CARRIER, null, null, null, "AHA-9", DISPATCHER, NOW.plusSeconds(5),
+                new DispatchLoad.BookedPrice(null, null, FreightOverrunRule.PriceSource.UNAVAILABLE, NOW.plusSeconds(5),
+                        null, LoadFreightBudget.Status.NONE, new BigDecimal("10.00"), null)))
+                .as("the same unpriced booking again").isFalse();
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: the same price read back with four decimals (NUMERIC(19,4)) is the same booking "
+            + "- amounts compared by value, not by scale")
+    void samePriceIgnoresScale() {
+        DispatchLoad.BookedPrice fresh = new DispatchLoad.BookedPrice(new BigDecimal("1500000"),
+                new BigDecimal("120000"), FreightOverrunRule.PriceSource.CARRIER_ESTIMATE, NOW,
+                new BigDecimal("1760000"), LoadFreightBudget.Status.FULL, new BigDecimal("10"), null);
+        DispatchLoad.BookedPrice reloaded = new DispatchLoad.BookedPrice(new BigDecimal("1500000.0000"),
+                new BigDecimal("120000.0000"), FreightOverrunRule.PriceSource.CARRIER_ESTIMATE, NOW.plusSeconds(1),
+                new BigDecimal("1760000.0000"), LoadFreightBudget.Status.FULL, new BigDecimal("10.00"), null);
+        assertThat(DispatchLoad.samePrice(fresh, reloaded)).isTrue();
+        assertThat(DispatchLoad.samePrice(fresh, new DispatchLoad.BookedPrice(new BigDecimal("1500000"),
+                new BigDecimal("120000"), FreightOverrunRule.PriceSource.CARRIER_ESTIMATE, NOW,
+                new BigDecimal("1760001"), LoadFreightBudget.Status.FULL, new BigDecimal("10"), null))).isFalse();
+        assertThat(DispatchLoad.samePrice(fresh, null)).isFalse();
+        assertThat(DispatchLoad.samePrice(null, null)).isTrue();
+    }
+
+    @Test
     @DisplayName("a load that cannot be booked says so before its price is looked at")
     void requireBookable() {
         DispatchLoad load = planned();

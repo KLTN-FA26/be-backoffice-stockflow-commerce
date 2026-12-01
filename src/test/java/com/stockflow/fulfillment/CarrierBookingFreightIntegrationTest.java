@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
+import com.stockflow.support.ThreadStatements;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -35,7 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "stockflow.fulfillment.ahamove.mode=fake",
         "stockflow.security.secrets.key=",
         "stockflow.upload-inspection.enabled=false",
-        "stockflow.fulfillment.carrier-booking-sweep-interval=PT24H"})
+        "stockflow.fulfillment.carrier-booking-sweep-interval=PT24H", ThreadStatements.PROPERTY})
 class CarrierBookingFreightIntegrationTest extends FreightBookingSupport {
 
     /** The dialog's price table: the planned row's price excluding VAT. */
@@ -113,8 +114,8 @@ class CarrierBookingFreightIntegrationTest extends FreightBookingSupport {
 
     @Test
     @DisplayName("no estimate for the planned vehicle: a trip with a budget is refused (409 FREIGHT_PRICE_UNAVAILABLE, "
-            + "nothing claimed); a trip with none books as before, with no price; a typed price is refused for an API "
-            + "carrier")
+            + "nothing claimed); a trip with none books as before with no price, recorded UNAVAILABLE; a typed price is "
+            + "refused for an API carrier")
     void noEstimate() throws Exception {
         String budgeted = budgetedLoad(1, "500000");
         String legacy = plannedLoad(packed(order(1)));
@@ -133,11 +134,18 @@ class CarrierBookingFreightIntegrationTest extends FreightBookingSupport {
                     .andExpect(jsonPath("$.errorCode").value("FREIGHT_PRICE_UNAVAILABLE"));
             assertThat(claims(budgeted)).isZero();
 
-            bookAtAhamove(legacy).andExpect(status().isOk());
+            // Review fix 2026-12-01: booked with no price, recorded as such (UNAVAILABLE) - not as a booking of before.
+            bookAtAhamove(legacy).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.bookedPriceSource").value("UNAVAILABLE"))
+                    .andExpect(jsonPath("$.data.bookedPrice").doesNotExist())
+                    .andExpect(jsonPath("$.data.freightCheck").value("SKIPPED_NO_BUDGET"));
             Map<String, Object> row = bookedPrice(legacy);
             assertThat(row.get("status")).isEqualTo("VEHICLE_BOOKED");
             assertThat(row.get("booked_price")).isNull();
-            assertThat(row.get("booked_price_source")).isNull();
+            assertThat(row.get("booked_price_vat")).isNull();
+            assertThat(row.get("booked_price_source")).isEqualTo("UNAVAILABLE");
+            assertThat(row.get("freight_budget_status")).isEqualTo("NONE");
+            assertThat(row.get("overrun_threshold_percent")).isNotNull();
         } finally {
             tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.carrier_service_code SET service_code = ? "
                     + "WHERE carrier_id = ? AND vehicle_type_id = ? AND province_code = '79'", code, ahamove, truck));

@@ -5,7 +5,10 @@
 --   - a load's booked price (V20270204000420) comes with its source, its time, the budget status and the threshold,
 --     VAT only with a carrier's estimate, a budget exactly when the status is not NONE, a review only with a price,
 --     and no price while PLANNED; a cancelled booking keeps a price only with its source;
---   - a load plan says which consolidation rule it was created under (V20270204000400, no default).
+--   - a load plan says which consolidation rule it was created under (V20270204000400, no default);
+--   - review fix 2026-12-01 (V20270204000430): a booking with source UNAVAILABLE has no price, no VAT and no approval,
+--     and only for a trip that is not checked (NONE or PARTIAL); a PLANNED load holds no booking record at all; a
+--     cancelled UNAVAILABLE booking keeps its source without a price.
 -- Each rule is attacked by the statement that breaks only it (expect_fail_by names the rule). Needs the demo seed's
 -- editor, warehouse HCM and carrier GHN. Rolled back at the end.
 -- =============================================================================
@@ -148,6 +151,39 @@ SELECT pg_temp.expect_fail_by('L10 back to PLANNED keeping the price', 'ck_dispa
     UPDATE fulfillment.dispatch_load SET status = 'PLANNED', carrier_id = NULL, booked_at = NULL, booked_by = NULL
      WHERE id = md5('qa99f:load')::uuid $q$);
 
+\echo '--- a booking with no price: source UNAVAILABLE (review fix 2026-12-01)'
+SELECT pg_temp.expect_fail_by('U1 UNAVAILABLE with a price', 'ck_dispatch_load_booked_price', $q$
+    UPDATE fulfillment.dispatch_load SET booked_price = 1900000, booked_price_vat = NULL,
+           booked_price_source = 'UNAVAILABLE', booked_price_at = NOW(), freight_budget = NULL,
+           freight_budget_status = 'NONE', overrun_threshold_percent = 10, overrun_review_id = NULL
+     WHERE id = md5('qa99f:load')::uuid $q$);
+SELECT pg_temp.expect_fail_by('U2 UNAVAILABLE on a checked (FULL) trip', 'ck_dispatch_load_booked_price', $q$
+    UPDATE fulfillment.dispatch_load SET booked_price = NULL, booked_price_vat = NULL,
+           booked_price_source = 'UNAVAILABLE', booked_price_at = NOW(), freight_budget = 1760000,
+           freight_budget_status = 'FULL', overrun_threshold_percent = 10, overrun_review_id = NULL
+     WHERE id = md5('qa99f:load')::uuid $q$);
+SELECT pg_temp.expect_fail_by('U3 UNAVAILABLE with VAT', 'ck_dispatch_load_booked_price', $q$
+    UPDATE fulfillment.dispatch_load SET booked_price = NULL, booked_price_vat = 1000,
+           booked_price_source = 'UNAVAILABLE', booked_price_at = NOW(), freight_budget = NULL,
+           freight_budget_status = 'NONE', overrun_threshold_percent = 10, overrun_review_id = NULL
+     WHERE id = md5('qa99f:load')::uuid $q$);
+SELECT pg_temp.expect_fail_by('U4 a price missing with a source that is not UNAVAILABLE', 'ck_dispatch_load_booked_price', $q$
+    UPDATE fulfillment.dispatch_load SET booked_price = NULL, booked_price_vat = NULL,
+           booked_price_source = 'DISPATCHER', booked_price_at = NOW(), freight_budget = NULL,
+           freight_budget_status = 'NONE', overrun_threshold_percent = 10, overrun_review_id = NULL
+     WHERE id = md5('qa99f:load')::uuid $q$);
+SELECT pg_temp.expect_ok('U5 UNAVAILABLE on a PARTIAL trip, its budget kept', $q$
+    UPDATE fulfillment.dispatch_load SET booked_price = NULL, booked_price_vat = NULL,
+           booked_price_source = 'UNAVAILABLE', booked_price_at = NOW(), freight_budget = 880000,
+           freight_budget_status = 'PARTIAL', overrun_threshold_percent = 10, overrun_review_id = NULL
+     WHERE id = md5('qa99f:load')::uuid $q$);
+SELECT pg_temp.expect_ok('U6 UNAVAILABLE on a trip with no budget', $q$
+    UPDATE fulfillment.dispatch_load SET freight_budget = NULL, freight_budget_status = 'NONE'
+     WHERE id = md5('qa99f:load')::uuid $q$);
+SELECT pg_temp.expect_fail_by('U7 back to PLANNED keeping an UNAVAILABLE booking', 'ck_dispatch_load_price_planned', $q$
+    UPDATE fulfillment.dispatch_load SET status = 'PLANNED', carrier_id = NULL, booked_at = NULL, booked_by = NULL
+     WHERE id = md5('qa99f:load')::uuid $q$);
+
 \echo '--- load_booking_cancellation price'
 SELECT pg_temp.expect_fail_by('C1 a cancelled booking''s price without its source',
     'ck_load_booking_cancellation_price', $q$
@@ -158,6 +194,21 @@ SELECT pg_temp.expect_ok('C2 a cancelled booking keeps its price, source and bud
                                                        booked_price_source, freight_budget)
     VALUES (gen_random_uuid(), md5('qa99f:load')::uuid, md5('carrier:GHN')::uuid, NOW(), 'Xe không tới', 1900000,
             'DISPATCHER', 1760000) $q$);
+SELECT pg_temp.expect_ok('C3 a cancelled booking that had no price keeps its source UNAVAILABLE', $q$
+    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, carrier_id, cancelled_at, reason,
+                                                       booked_price_source)
+    VALUES (gen_random_uuid(), md5('qa99f:load')::uuid, md5('carrier:GHN')::uuid, NOW(), 'Xe không tới',
+            'UNAVAILABLE') $q$);
+SELECT pg_temp.expect_fail_by('C4 a cancelled UNAVAILABLE booking with a price', 'ck_load_booking_cancellation_price', $q$
+    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, carrier_id, cancelled_at, reason, booked_price,
+                                                       booked_price_source)
+    VALUES (gen_random_uuid(), md5('qa99f:load')::uuid, md5('carrier:GHN')::uuid, NOW(), 'Xe không tới', 1900000,
+            'UNAVAILABLE') $q$);
+SELECT pg_temp.expect_fail_by('C5 a cancelled booking''s source outside the list', 'ck_load_booking_cancellation_price', $q$
+    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, carrier_id, cancelled_at, reason, booked_price,
+                                                       booked_price_source)
+    VALUES (gen_random_uuid(), md5('qa99f:load')::uuid, md5('carrier:GHN')::uuid, NOW(), 'Xe không tới', 1900000,
+            'QUOTE') $q$);
 
 \echo '--- load_plan.consolidation_allowed'
 SELECT pg_temp.expect_fail_by('P1 a plan that does not say which rule it was created under', 'consolidation_allowed', $q$

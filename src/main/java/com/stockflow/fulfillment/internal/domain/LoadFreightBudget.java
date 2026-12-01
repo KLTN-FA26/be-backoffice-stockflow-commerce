@@ -19,8 +19,10 @@ import java.util.UUID;
  *
  * <p>Rounded once, to whole VND, here ({@code HALF_UP}); nothing in between. A carton whose line has no budget (an
  * order converted before budgets existed, a carton that could not be measured) counts 0 and makes the budget
- * {@link Status#PARTIAL} (O-9): the check still runs on what is known. With no budget at all ({@link Status#NONE}) there
- * is nothing to compare with, so the booking is not checked: delivery is never blocked for want of a budget.</p>
+ * {@link Status#PARTIAL}. Only a {@link Status#FULL} budget is checked (review fix 2026-12-01, replacing O-9's "the
+ * check still runs"): a PARTIAL one leaves part of the goods out, so any mixed trip would look over budget; it is
+ * recorded, not enforced. With no budget at all ({@link Status#NONE}) there is nothing to compare with. Either way the
+ * booking goes through: delivery is never blocked for want of a budget.</p>
  *
  * <p>Pure Java; the service reads the cartons on the vehicle and the per-carton budgets and passes them in.</p>
  *
@@ -87,9 +89,9 @@ public record LoadFreightBudget(BigDecimal budget, Status status, int cartons, i
         return new LoadFreightBudget(status == Status.NONE ? null : whole(sum), status, total, without, orders);
     }
 
-    /** Whether the trip has a budget to check a price against. */
+    /** Whether the trip's price is checked against its budget: every carton on it has one (FULL). */
     public boolean checked() {
-        return status != Status.NONE;
+        return status == Status.FULL;
     }
 
     private static BigDecimal whole(BigDecimal amount) {

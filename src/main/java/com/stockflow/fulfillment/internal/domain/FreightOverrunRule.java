@@ -12,8 +12,11 @@ import java.util.UUID;
  * <b>When a vehicle's price needs the Sales Manager</b> (VC-12; HOP-DONG-API §1.10): a booking whose price, excluding
  * VAT, reaches the trip's budget plus the threshold waits for an approval - "từ ngưỡng trở lên", so equality blocks:
  * {@code P × 100 ≥ B_L × (100 + t)}, an exact decimal comparison with nothing rounded. There is one level only: 21 % or
- * 80 % over needs the same single approval, there being no director in the system. A trip with no budget
- * ({@link LoadFreightBudget.Status#NONE}) and a price of 0 are never checked.
+ * 80 % over needs the same single approval, there being no director in the system. Only a trip whose every carton has
+ * a budget ({@link LoadFreightBudget.Status#FULL}) is checked: one with no budget (NONE) has nothing to compare with,
+ * and one whose budget is incomplete (PARTIAL: orders of before the change ride along, their cartons counting 0) would
+ * be compared with a budget that leaves part of the goods out - a false overrun on every mixed trip (review fix
+ * 2026-12-01, coordinator). A price of 0 is never checked either.
  *
  * <p>An approval is tied to what was approved (O-11): the load, the carrier and the trip budget - which changes when the
  * goods on the vehicle change - and covers any price up to the one approved. Another carrier, other goods or a higher
@@ -30,9 +33,10 @@ public final class FreightOverrunRule {
     /**
      * Where a booking's price came from: the API carrier's estimate of the planned vehicle at booking time
      * ({@code totalPrice − vatFee}), or the price the dispatcher agreed with a carrier booked by hand (O-8, excluding
-     * VAT).
+     * VAT); UNAVAILABLE when an API carrier gave no price for a trip that is not checked (review fix 2026-12-01: the
+     * booking still records that it was made after the change, with no price, unlike a booking of before it).
      */
-    public enum PriceSource { CARRIER_ESTIMATE, DISPATCHER }
+    public enum PriceSource { CARRIER_ESTIMATE, DISPATCHER, UNAVAILABLE }
 
     /**
      * An approved review, as far as covering a booking goes.
@@ -54,13 +58,13 @@ public final class FreightOverrunRule {
     /**
      * Whether booking at {@code price} needs an approval.
      *
-     * @param budget           the trip's budget, {@code B_L}; ignored (may be null) when {@code status} is NONE
+     * @param budget           the trip's budget, {@code B_L}; ignored (may be null) unless {@code status} is FULL
      * @param thresholdPercent {@code t}, 0..100
      * @param price            excluding VAT
      */
     public static boolean needsApproval(LoadFreightBudget.Status status, BigDecimal budget,
                                         BigDecimal thresholdPercent, BigDecimal price) {
-        if (status == LoadFreightBudget.Status.NONE || price == null || price.signum() <= 0) {
+        if (status != LoadFreightBudget.Status.FULL || price == null || price.signum() <= 0) {
             return false;
         }
         Objects.requireNonNull(budget, "a checked trip has a budget");

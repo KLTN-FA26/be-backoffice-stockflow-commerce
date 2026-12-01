@@ -240,8 +240,13 @@ public final class DispatchLoad {
      * booking's: a booking taken off takes it along into its history, and a booking made again replaces it. The
      * estimate of a quote is never a customer price; this is a cost, never shown to the customer.
      *
-     * <p>Stated again as {@code ck_dispatch_load_booked_price} (V20270204000420).</p>
+     * <p>A trip that is not checked (budget NONE or PARTIAL) booked through an API carrier that gave no price records
+     * {@code source} UNAVAILABLE with no price (review fix 2026-12-01): the P&L tells it from a booking of before the
+     * change, which has no record at all.</p>
      *
+     * <p>Stated again as {@code ck_dispatch_load_booked_price} (V20270204000420, V20270204000430).</p>
+     *
+     * @param price           excluding VAT; null exactly when {@code source} is UNAVAILABLE
      * @param freightBudget   {@code B_L}; null exactly when {@code budgetStatus} is NONE
      * @param overrunReviewId the approved review covering a price at or above the threshold; null otherwise
      */
@@ -251,12 +256,18 @@ public final class DispatchLoad {
                               UUID overrunReviewId) {
 
         public BookedPrice {
-            Objects.requireNonNull(price, "price");
             Objects.requireNonNull(source, "source");
             Objects.requireNonNull(at, "at");
             Objects.requireNonNull(budgetStatus, "budgetStatus");
             Objects.requireNonNull(thresholdPercent, "thresholdPercent");
-            if (price.signum() < 0 || vat != null && vat.signum() < 0) {
+            if ((price == null) != (source == FreightOverrunRule.PriceSource.UNAVAILABLE)) {
+                throw new IllegalArgumentException("a price exactly when its source is not UNAVAILABLE");
+            }
+            if (price == null && (vat != null || overrunReviewId != null
+                    || budgetStatus == LoadFreightBudget.Status.FULL)) {
+                throw new IllegalArgumentException("no price only for an unchecked trip, with no VAT and no approval");
+            }
+            if (price != null && price.signum() < 0 || vat != null && vat.signum() < 0) {
                 throw new IllegalArgumentException("a price and its VAT are not negative");
             }
             if (vat != null && source != FreightOverrunRule.PriceSource.CARRIER_ESTIMATE) {
@@ -630,15 +641,23 @@ public final class DispatchLoad {
         }
     }
 
-    /** The same price, budget and approval - the time it was recorded aside, which a booking made again moves. */
-    private static boolean samePrice(BookedPrice a, BookedPrice b) {
+    /**
+     * The same price, budget and approval - the time it was recorded aside, which a booking made again moves. Amounts
+     * by value, never by {@code equals}: a price read back from NUMERIC(19,4) has four decimals, the one just worked
+     * out none, and {@code equals} would call the same booking a change (review fix 2026-12-01).
+     */
+    static boolean samePrice(BookedPrice a, BookedPrice b) {
         if (a == null || b == null) {
             return a == b;
         }
-        return a.price().compareTo(b.price()) == 0 && Objects.equals(a.vat(), b.vat()) && a.source() == b.source()
-                && Objects.equals(a.freightBudget(), b.freightBudget()) && a.budgetStatus() == b.budgetStatus()
-                && a.thresholdPercent().compareTo(b.thresholdPercent()) == 0
+        return sameAmount(a.price(), b.price()) && sameAmount(a.vat(), b.vat()) && a.source() == b.source()
+                && sameAmount(a.freightBudget(), b.freightBudget()) && a.budgetStatus() == b.budgetStatus()
+                && sameAmount(a.thresholdPercent(), b.thresholdPercent())
                 && Objects.equals(a.overrunReviewId(), b.overrunReviewId());
+    }
+
+    private static boolean sameAmount(java.math.BigDecimal a, java.math.BigDecimal b) {
+        return a == null || b == null ? a == b : a.compareTo(b) == 0;
     }
 
     /** {@code raw}, trimmed, when it is a waybill number; otherwise {@code VALIDATION_FAILED}. */

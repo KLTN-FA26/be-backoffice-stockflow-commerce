@@ -55,7 +55,8 @@ class LoadFreightBudgetTest {
     }
 
     @Test
-    @DisplayName("O-9: cartons without a budget count 0 and make it PARTIAL; the check still runs")
+    @DisplayName("cartons without a budget count 0 and make it PARTIAL - recorded, but not checked (review fix "
+            + "2026-12-01, replacing O-9's 'the check still runs')")
     void partial() {
         List<LoadFreightBudget.Carton> onVehicle = new ArrayList<>(cartons(ORDER, LINE_B, 10));
         onVehicle.addAll(cartons(OTHER_ORDER, LINE_LEGACY, 5));
@@ -66,7 +67,7 @@ class LoadFreightBudgetTest {
         assertThat(budget.budget()).isEqualByComparingTo("110000");
         assertThat(budget.status()).isEqualTo(LoadFreightBudget.Status.PARTIAL);
         assertThat(budget.cartonsWithoutBudget()).isEqualTo(6);
-        assertThat(budget.checked()).isTrue();
+        assertThat(budget.checked()).isFalse();
         assertThat(budget.orders()).hasSize(2);
         assertThat(budget.orders().get(1).budget()).as("an order none of whose cartons has a budget").isNull();
     }
