@@ -16,8 +16,11 @@ public final class DesignProjectRules {
     public static final int MAX_ASSETS = 30;
     /** Texts a project's library holds, counted apart from its files (FE request 2026-11-13 E-1, beyond kltn-docs). */
     public static final int MAX_TEXTS = 30;
-    /** A batch is at least two drafts (BR-19); a single one is submitted on its own. */
-    public static final int MIN_BATCH = 2;
+    /**
+     * A batch is at least one draft (BR-19): a design is submitted only through its project, alone or with others
+     * (owner decision 2026-12-01; before, two at least, and a single one went on its own).
+     */
+    public static final int MIN_BATCH = 1;
 
     private DesignProjectRules() {
     }

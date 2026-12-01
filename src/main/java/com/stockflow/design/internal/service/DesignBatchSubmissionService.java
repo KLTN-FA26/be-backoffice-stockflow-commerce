@@ -34,14 +34,14 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionOperations;
 
 /**
- * Submits several drafts of a design project together (kltn-docs 12 §4.10; BR-05, BR-19): all of them or none. Each is
- * checked as a design submitted alone is ({@link DesignSubmissionService}: the preflight, its files, its print file); if
+ * Submits one or more drafts of a design project together (kltn-docs 12 §4.10; BR-05, BR-19): all of them or none - the
+ * only way a design is submitted for review (owner decision 2026-12-01). Each is checked by
+ * {@link DesignSubmissionService} (the preflight, its files, its print file); if
  * any does not pass, none goes, each failing design's history says why ({@code PREFLIGHT_FAILED}) and so does the
  * project's ({@code BATCH_PREFLIGHT_FAILED}). If all pass, they wait for review together in one round - one item of the
  * Production Coordinator's queue, announced once ({@link DesignBatchSubmittedForReview}).
  *
- * <p>The same three steps as a design alone: short reads, the print files with no transaction held, and one short
- * transaction that locks the project, then each design in id order, and submits them only if nothing moved.</p>
+ * <p>Three steps: short reads, the print files with no transaction held, and one short transaction that locks the project, then each design in id order, and submits them only if nothing moved.</p>
  *
  * <p>A batch may ask a quote over its designs too (BR-25.1): the quote request is checked before anything else - every
  * fault at once, under {@code quoteRequest.} -, and asked in the transaction that submits the designs, so both happen
@@ -136,7 +136,7 @@ public class DesignBatchSubmissionService {
     public Submitted submit(UUID projectId, UUID actor, List<DesignAtVersion> designs, QuoteAsk quote) {
         if (designs == null || designs.size() < DesignProjectRules.MIN_BATCH) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    "A batch is at least " + DesignProjectRules.MIN_BATCH + " drafts; submit one alone instead");
+                    "Choose at least " + DesignProjectRules.MIN_BATCH + " draft to submit");
         }
         if (new HashSet<>(designs.stream().map(DesignAtVersion::id).toList()).size() != designs.size()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A design is named twice in the batch");
@@ -159,7 +159,7 @@ public class DesignBatchSubmissionService {
             for (DesignAtVersion design : designs) {
                 try {
                     requireInProject(design.id(), projectId);
-                    found.put(design.id(), submissions.plan(design.id(), actor, design.version(), null));
+                    found.put(design.id(), submissions.plan(design.id(), actor, design.version()));
                 } catch (BusinessException e) {
                     if (!NAMED_REFUSALS.contains(e.errorCode())) {
                         throw e;

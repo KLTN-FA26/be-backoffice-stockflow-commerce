@@ -1,12 +1,9 @@
 package com.stockflow.design.internal.service;
 
-import com.stockflow.common.audit.AuditAction;
-import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.json.CanonicalJson;
 import com.stockflow.common.storage.FileStorage;
-import com.stockflow.contracts.DesignSubmittedForReview;
 import com.stockflow.design.api.DesignArtifactRole;
 import com.stockflow.design.internal.domain.CustomerDesignRules;
 import com.stockflow.design.internal.domain.DesignDecisionType;
@@ -23,7 +20,6 @@ import com.stockflow.design.internal.repository.DesignDocumentJpaRepository;
 import com.stockflow.design.internal.repository.DesignDraftJpaRepository;
 import com.stockflow.product.api.PrintConfig;
 import com.stockflow.product.api.PrintConfigs;
-import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -34,21 +30,19 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionOperations;
 
 /**
- * A customer submits their design for review (kltn-docs 12 §4.3): the server's preflight runs on the layout as it is
- * saved (BR-05; {@link LayoutPreflight}), and the three files the studio rendered from it must name that layout's
- * checksum (BR-10; plan D2). Passing, the design is locked (BR-07), waits for the coordinator, and they are told
- * through {@link DesignSubmittedForReview}. Failing, it stays a draft and the failure is written to its history
- * ({@code PREFLIGHT_FAILED}), without moving its version.
+ * How one design is checked and submitted for review (kltn-docs 12 §4.3): the server's preflight runs on the layout as
+ * it is saved (BR-05; {@link LayoutPreflight}), and the three files the studio rendered from it must name that layout's
+ * checksum (BR-10; plan D2). Passing, the design is locked (BR-07) and waits for the coordinator. Failing, it stays a
+ * draft and the failure is written to its history ({@code PREFLIGHT_FAILED}), without moving its version.
  *
- * <p>A submission may carry a quote request (§4.8 step 24, "Gửi duyệt và yêu cầu báo giá"): checked first, opened only
- * once the design is submitted - a failing preflight sends nothing - and quoted once approved (BR-15).</p>
+ * <p>A design is submitted only through its project, one or more at a time ({@link DesignBatchSubmissionService};
+ * BR-19, owner decision 2026-12-01: no single submission any more). This class holds the per-design steps the batch
+ * runs.</p>
  *
  * <h2>Three steps</h2>
  * <ol>
@@ -85,20 +79,13 @@ public class DesignSubmissionService {
     private final DesignDecisionJpaRepository decisions;
     private final PrintConfigs printConfigs;
     private final TemplateAvailability availability;
-    private final ApplicationEventPublisher events;
-    private final DraftViews views;
-    private final DesignQuoteRequestService quoteRequests;
-    private final EntityManager entityManager;
-    private final TransactionOperations tx;
     private final Clock clock;
     private final FileStorage storage;
 
     public DesignSubmissionService(DesignDraftJpaRepository drafts, DesignDocumentJpaRepository documents,
                                    DesignAssetJpaRepository assets, DesignArtifactJpaRepository artifacts,
                                    DesignDecisionJpaRepository decisions, PrintConfigs printConfigs,
-                                   TemplateAvailability availability, ApplicationEventPublisher events,
-                                   DraftViews views, DesignQuoteRequestService quoteRequests, EntityManager entityManager,
-                                   TransactionOperations tx, Clock clock, FileStorage storage) {
+                                   TemplateAvailability availability, Clock clock, FileStorage storage) {
         this.drafts = drafts;
         this.documents = documents;
         this.assets = assets;
@@ -106,11 +93,6 @@ public class DesignSubmissionService {
         this.decisions = decisions;
         this.printConfigs = printConfigs;
         this.availability = availability;
-        this.events = events;
-        this.views = views;
-        this.quoteRequests = quoteRequests;
-        this.entityManager = entityManager;
-        this.tx = tx;
         this.clock = clock;
         this.storage = storage;
     }
@@ -131,52 +113,15 @@ public class DesignSubmissionService {
     }
 
     /**
-     * Submits the design at {@code version}.
-     *
-     * @param quote a quote request to open with the submission, or null
-     * @throws BusinessException 422 {@code DESIGN_PREFLIGHT_FAILED} with {@code details.issues} - each
-     *         {@code {rule, surfaceCode?, elementId?, message, values?}} - when the layout fails preflight or the print
-     *         file is not the template's ({@code PRINT_FILE_INVALID}); 409
-     *         {@code DESIGN_FILES_OUTDATED} with {@code details.roles} when a submitted file is missing or was rendered
-     *         from another layout; 409 {@code DESIGN_NOT_DRAFT}; 409 on a stale version; 404 for anyone but the owner
-     */
-    @Auditable(action = AuditAction.UPDATE, resourceType = "design", resourceId = "#id")
-    @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public DesignWorkflowService.DraftView submit(UUID id, UUID actor, long version,
-                                                  DesignQuoteRequestService.QuoteRequestInput quote) {
-        Plan plan = tx.execute(status -> plan(id, actor, version, quote));
-        List<LayoutPreflight.Issue> issues = new ArrayList<>(plan.issues());
-        if (issues.isEmpty() && plan.outdatedFiles().isEmpty()) {
-            issues.addAll(printFileIssues(plan));
-        }
-        if (!issues.isEmpty()) {
-            tx.executeWithoutResult(status -> recordFailure(id, actor, issues));
-            throw new BusinessException(ErrorCode.DESIGN_PREFLIGHT_FAILED,
-                    "The design did not pass preflight: " + issues.size() + " problem(s)", List.of(),
-                    Map.of("issues", LayoutPreflight.asMaps(issues)), "refusal.design.preflightFailed", issues.size());
-        }
-        if (!plan.outdatedFiles().isEmpty()) {
-            throw new BusinessException(ErrorCode.DESIGN_FILES_OUTDATED,
-                    "Render the files again from the layout as it is now: " + plan.outdatedFiles(), List.of(),
-                    Map.of("roles", plan.outdatedFiles()), "refusal.design.filesOutdated");
-        }
-        return tx.execute(status -> submitLocked(id, actor, version, plan, quote));
-    }
-
-    /**
-     * The first, read-only step (see the class javadoc), in the caller's transaction: also how a batch checks each of its
+     * The first, read-only step (see the class javadoc), in the caller's transaction: how a batch checks each of its
      * designs.
      */
-    Plan plan(UUID id, UUID actor, long version, DesignQuoteRequestService.QuoteRequestInput quote) {
+    Plan plan(UUID id, UUID actor, long version) {
         DesignDraftJpaEntity draft = drafts.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         CustomerDesignRules.requireOwner(actor, draft.getOwnerUserId(), draft.getStatus());
         requireSubmittable(draft, version);
         if (draft.getTemplateId() == null) {
             throw new BusinessException(ErrorCode.CONFLICT, "This design was not started on a template").localized("refusal.design.noTemplate");
-        }
-        if (quote != null) {
-            // Before the preflight: a request that could not be opened refuses the submission, not half of it.
-            quoteRequests.requireAttachable(draft, actor, quote);
         }
         PrintConfig template = printConfigs.byId(draft.getTemplateId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND));
@@ -286,20 +231,6 @@ public class DesignSubmissionService {
         return value == null || value.isBlank() ? null : value.strip();
     }
 
-    /** Under the design's lock: submitted, if nothing moved since it was checked. */
-    private DesignWorkflowService.DraftView submitLocked(UUID id, UUID actor, long version, Plan plan,
-                                                         DesignQuoteRequestService.QuoteRequestInput quote) {
-        DesignDraftJpaEntity draft = drafts.lockById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        // The lock read may hand back a copy loaded before: read the row as it is now.
-        entityManager.refresh(draft);
-        Instant now = submitOne(draft, actor, version, plan, null);
-        events.publishEvent(new DesignSubmittedForReview(id, draft.getCustomerId(), draft.getSku(), now));
-        if (quote != null) {
-            quoteRequests.attach(draft, actor, quote);
-        }
-        return views.of(draft);
-    }
-
     /**
      * The print file checked against the template (plan D2), read from storage with no transaction held - also when a
      * batch calls it through the proxy: a finding when it is not the studio's for this template, none when it is.
@@ -316,10 +247,9 @@ public class DesignSubmissionService {
 
     /**
      * Submits a design already locked and read as it is now, if nothing it was checked on moved: its owner, its version,
-     * its status, its template. No event: a design submitted alone announces itself, a batch announces the batch
-     * ({@link DesignBatchSubmissionService}).
+     * its status, its template. No event: the batch announces the round ({@link DesignBatchSubmissionService}).
      *
-     * @param roundId the project's review round it is submitted in, or null when it goes alone
+     * @param roundId the project's review round it is submitted in
      * @return when it was submitted
      */
     Instant submitOne(DesignDraftJpaEntity draft, UUID actor, long version, Plan plan, UUID roundId) {
@@ -338,7 +268,7 @@ public class DesignSubmissionService {
         drafts.saveAndFlush(draft);
         decide(draft, actor, DesignDecisionType.SUBMITTED_FOR_REVIEW, "Layout " + documents.findById(draft.getId())
                 .map(DesignDocumentJpaEntity::getChecksum).orElse("-")
-                + (roundId == null ? "" : ", review round " + roundId));
+                + ", review round " + roundId);
         return now;
     }
 
