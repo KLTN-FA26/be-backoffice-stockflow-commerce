@@ -22,6 +22,9 @@ public interface ProductionOrderRepository {
     /** Every production order of a sales order, oldest first. */
     List<ProductionOrder> ofSalesOrder(UUID salesOrderId);
 
+    /** {@link #ofSalesOrder} for several sales orders in one read, by sales order; one with none is absent. */
+    Map<UUID, List<ProductionOrder>> ofSalesOrders(Collection<UUID> salesOrderIds);
+
     /**
      * Of these write-offs, those a live replacement production order - any but a CANCELLED one - already makes up, with
      * that replacement's code (17 BR-31: a damaged carton is made up once).
