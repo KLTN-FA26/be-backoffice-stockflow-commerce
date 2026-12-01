@@ -156,7 +156,7 @@ class AssistantCapabilitiesIntegrationTest {
                 "getOrderPicking", "getSalesSummary", "getStockLevels", "getStockLots", "investigateCarton",
                 "lookupScan", "searchCatalog", "searchKnowledge", "traceLot"));
         // Floor staff read stock and their own tasks, never orders (V20270120000500); they read the production orders
-        // coming to their warehouses, which they receive against (V20270201000100).
+        // coming to their warehouses, which they receive against (V20270131000800).
         granted.put(new Persona(Role.WAREHOUSE_STAFF, true), Set.of("findFulfillmentTasks", "findGoodsReceipts",
                 "findPendingAdjustments", "findProductionOrders", "findShipments", "getOrderPicking", "getStockLevels",
                 "getStockLots",
