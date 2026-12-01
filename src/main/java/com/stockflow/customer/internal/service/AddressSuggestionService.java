@@ -48,7 +48,7 @@ public class AddressSuggestionService {
             return List.of();
         }
         try {
-            return goong.autocomplete(query.toLowerCase(VIETNAMESE), query);
+            return goong.autocomplete(query.toLowerCase(VIETNAMESE), query).items();
         } catch (RuntimeException unavailable) {
             log.warn("Goong address suggestions unavailable: {}", describe(unavailable));
             return List.of();
@@ -62,7 +62,7 @@ public class AddressSuggestionService {
             return Optional.empty();
         }
         try {
-            return Optional.ofNullable(goong.detail(id));
+            return Optional.ofNullable(goong.detail(id)).map(GoongClient.Place::place);
         } catch (RuntimeException unavailable) {
             log.warn("Goong place detail unavailable: {}", describe(unavailable));
             return Optional.empty();

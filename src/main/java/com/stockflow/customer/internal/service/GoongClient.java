@@ -1,5 +1,7 @@
 package com.stockflow.customer.internal.service;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.cache.CacheNames;
@@ -35,6 +37,14 @@ import java.util.List;
  * status, a 4xx/5xx, a timeout, a body that is not JSON - throws {@link GoongUnavailable}, which the cache does not
  * keep, so an outage is not remembered for ten minutes. The key travels in the query string as Goong requires; the
  * outbound log writes the path only, and nothing here writes an exception's message, which carries the full URL.</p>
+ *
+ * <h2>Why the cached values are {@link Suggestions} and {@link Place}, not a list and a record</h2>
+ *
+ * <p>The cache's mapper writes a type id only for a non-final type ({@code CacheConfig.cacheObjectMapper},
+ * {@code DefaultTyping.NON_FINAL}). A record is final and {@code List.copyOf} is a final JDK class, so either, cached
+ * as such, is written with no {@code @class}; read back against {@code Object} it is a map or a list of maps, the
+ * proxy's cast fails, and every call goes to Goong again. A plain class does get its type id, and its fields are typed,
+ * so the records inside are read back as records. {@code GoongClientCacheIntegrationTest} asks twice against Redis.</p>
  */
 @Component
 class GoongClient {
@@ -77,7 +87,7 @@ class GoongClient {
      * @param input the text as Goong is asked it (as typed, spaces tidied)
      */
     @Cacheable(cacheNames = CacheNames.ADDRESS_SUGGESTIONS, key = "#key")
-    public List<AddressSuggestion> autocomplete(String key, String input) {
+    public Suggestions autocomplete(String key, String input) {
         JsonNode body = get("/Place/AutoComplete", "input", input);
         List<AddressSuggestion> found = new ArrayList<>();
         JsonNode predictions = body.path("predictions");
@@ -90,21 +100,54 @@ class GoongClient {
                 }
             }
         }
-        return List.copyOf(found);
+        return new Suggestions(found);
     }
 
     /** @return null when Goong knows no such place, or names one without a point */
     @Cacheable(cacheNames = CacheNames.ADDRESS_SUGGESTION_PLACES, key = "#placeId", unless = "#result == null")
-    public AddressSuggestionPlace detail(String placeId) {
+    public Place detail(String placeId) {
         JsonNode result = get("/Place/Detail", "place_id", placeId).path("result");
         JsonNode location = result.path("geometry").path("location");
         if (!location.path("lat").isNumber() || !location.path("lng").isNumber()) {
             return null;
         }
         JsonNode compound = result.path("compound");
-        return new AddressSuggestionPlace(text(result, "formatted_address"),
+        return new Place(new AddressSuggestionPlace(text(result, "formatted_address"),
                 new BigDecimal(location.get("lat").asText()), new BigDecimal(location.get("lng").asText()),
-                text(compound, "province"), text(compound, "commune"));
+                text(compound, "province"), text(compound, "commune")));
+    }
+
+    /** Goong's suggestions for one text, as the cache keeps them: a class, so the cache writes its type (above). */
+    static class Suggestions {
+
+        /** An {@code ArrayList}, which the cache can read back; {@code List.copyOf}'s class it cannot build. */
+        @JsonProperty("items")
+        private final ArrayList<AddressSuggestion> items;
+
+        @JsonCreator
+        Suggestions(@JsonProperty("items") List<AddressSuggestion> items) {
+            this.items = items == null ? new ArrayList<>() : new ArrayList<>(items);
+        }
+
+        List<AddressSuggestion> items() {
+            return List.copyOf(items);
+        }
+    }
+
+    /** A picked suggestion's place, as the cache keeps it: a class, so the cache writes its type (above). */
+    static class Place {
+
+        @JsonProperty("place")
+        private final AddressSuggestionPlace place;
+
+        @JsonCreator
+        Place(@JsonProperty("place") AddressSuggestionPlace place) {
+            this.place = place;
+        }
+
+        AddressSuggestionPlace place() {
+            return place;
+        }
     }
 
     /** One call; the answer's {@code status} must be OK or ZERO_RESULTS (an empty answer). */
