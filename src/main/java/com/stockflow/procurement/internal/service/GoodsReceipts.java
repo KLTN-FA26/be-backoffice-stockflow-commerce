@@ -117,12 +117,15 @@ public interface GoodsReceipts {
                        String productionOrderStatus, UUID producerId, String producerName) {
     }
 
-    /** {@code receiptType}, {@code productionOrder*}, {@code producerName}: 4A-5. */
+    /**
+     * {@code receiptType}, {@code productionOrder*}, {@code producerName}: 4A-5. {@code cartons}: the cartons labelled on
+     * it, voided ones left out (#526).
+     */
     record Row(UUID id, String number, UUID warehouseId, String warehouseCode, String warehouseName,
                GoodsReceiptStatus status, String deliveryNote, Instant receivedAt, UUID receivedBy,
                String receivedByName, Instant confirmedAt, UUID confirmedBy, String confirmedByName,
                Instant closedAt, GoodsReceiptType receiptType, UUID productionOrderId, String productionOrderCode,
-               String producerName) {
+               String producerName, int cartons) {
     }
 
     /**

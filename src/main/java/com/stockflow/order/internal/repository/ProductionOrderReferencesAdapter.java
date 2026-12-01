@@ -1,6 +1,8 @@
 package com.stockflow.order.internal.repository;
 
 import com.stockflow.order.internal.domain.DeliveryBatchRecords;
+import com.stockflow.order.internal.domain.Producer;
+import com.stockflow.order.internal.domain.ProductionOrder;
 
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -28,8 +30,65 @@ class ProductionOrderReferencesAdapter implements ProductionOrderReferences {
     }
 
     @Override
-    public Map<UUID, String> producerNames(Collection<UUID> producerIds) {
-        return labels("SELECT id, name AS label FROM ordering.producer WHERE id IN (:ids)", producerIds);
+    public Map<UUID, Producer.Contact> producers(Collection<UUID> producerIds) {
+        List<UUID> wanted = distinct(producerIds);
+        if (wanted.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Producer.Contact> producers = new HashMap<>();
+        jdbc.query("""
+                        SELECT id, code, name, channel, email, contact_name, contact_phone
+                          FROM ordering.producer WHERE id IN (:ids)""", Map.of("ids", wanted),
+                rs -> {
+                    producers.put(rs.getObject("id", UUID.class), new Producer.Contact(rs.getString("code"),
+                            rs.getString("name"), rs.getString("channel"), rs.getString("email"),
+                            rs.getString("contact_name"), rs.getString("contact_phone")));
+                });
+        return producers;
+    }
+
+    @Override
+    public Map<UUID, String> productionOrderCodes(Collection<UUID> productionOrderIds) {
+        return labels("SELECT id, code AS label FROM ordering.production_order WHERE id IN (:ids)",
+                productionOrderIds);
+    }
+
+    @Override
+    public Map<UUID, List<ProductionOrder.ReplacementRef>> replacementsOf(Collection<UUID> productionOrderIds) {
+        List<UUID> wanted = distinct(productionOrderIds);
+        if (wanted.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, List<ProductionOrder.ReplacementRef>> replacements = new HashMap<>();
+        jdbc.query("""
+                        SELECT replaces_production_order_id, id, code, status FROM ordering.production_order
+                         WHERE replaces_production_order_id IN (:ids) AND status <> 'CANCELLED'
+                         ORDER BY created_at, id""", Map.of("ids", wanted),
+                rs -> {
+                    replacements.computeIfAbsent(rs.getObject("replaces_production_order_id", UUID.class),
+                            id -> new java.util.ArrayList<>()).add(new ProductionOrder.ReplacementRef(rs.getObject("id", UUID.class),
+                            rs.getString("code"), rs.getString("status")));
+                });
+        return replacements;
+    }
+
+    @Override
+    public Map<UUID, java.time.Instant> acceptedAt(Collection<UUID> productionOrderIds) {
+        List<UUID> wanted = distinct(productionOrderIds);
+        if (wanted.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, java.time.Instant> accepted = new HashMap<>();
+        jdbc.query("""
+                        SELECT production_order_id, max(changed_at) AS at
+                          FROM ordering.production_order_status_history
+                         WHERE production_order_id IN (:ids) AND to_status = 'ACCEPTED'
+                         GROUP BY production_order_id""", Map.of("ids", wanted),
+                rs -> {
+                    accepted.put(rs.getObject("production_order_id", UUID.class),
+                            rs.getTimestamp("at").toInstant());
+                });
+        return accepted;
     }
 
     @Override

@@ -22,6 +22,11 @@ public final class Producer {
     /** 17 §4.3: a sheet (PDF) the coordinator hands over, or an e-mail the system sends; an API is for later. */
     public enum Channel { EMAIL, PDF }
 
+    /** A producer as a production order shows it: its code, name and how to reach it (#526). */
+    public record Contact(String code, String name, String channel, String email, String contactName,
+                          String contactPhone) {
+    }
+
     public enum Status { ACTIVE, INACTIVE }
 
     /** The default standard lead time (open question B44). */

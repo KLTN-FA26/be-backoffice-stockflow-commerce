@@ -240,6 +240,12 @@ class InventoryServiceImpl implements InventoryService {
 
     @Override
     @Transactional(readOnly = true)
+    public Map<UUID, Integer> receivingCartonCounts(Collection<UUID> receiptLineIds) {
+        return stockPackages.countByReceiptLines(receiptLineIds);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public java.util.Set<UUID> receiptLinesWithStockPackages(java.util.Collection<UUID> receiptLineIds) {
         return stockPackages.findByReceiptLines(receiptLineIds).stream()
                 .map(com.stockflow.inventory.internal.domain.StockPackage::goodsReceiptLineId)
