@@ -469,10 +469,29 @@ VARIANT_CARTON = {}   # blank -> its one carton: every customer SKU drawn on it 
 REVIEW_NOTE = "Đạt: 300 DPI, CMYK, chừa lề an toàn 3 mm"
 
 
+DEFAULT_PROJECT = {}   # customer -> their default design project
+
+
+def default_project(cust, when):
+    """The customer's default design project, "Thiết kế của tôi" (kltn-docs 12 BR-23.2): where a design started without
+    a project goes, made the first time one is - every design is in a project (BR-23.1, V20270203000100)."""
+    if cust not in DEFAULT_PROJECT:
+        c = CUST[cust]
+        pid = uid("project:default:" + cust)
+        ins("design.design_project", when, id=pid, customer_id=c["id"], owner_user_id=c["user"],
+            name="Thiết kế của tôi", status="ACTIVE", is_default=True)
+        ins("design.design_project_event", when, id=uid("pev:default:" + cust), project_id=pid, actor_id=c["user"],
+            event="PROJECT_CREATED", notes="Thiết kế của tôi")
+        DEFAULT_PROJECT[cust] = pid
+    return DEFAULT_PROJECT[cust]
+
+
 def design(key, cust, blank, name, status, when, project=None):
     """A design of the customer on a blank's print template, as the design studio leaves it. APPROVED: two files, the
-    review decisions and the confirmed snapshot; PENDING_REVIEW: files, submitted; DRAFT: nothing uploaded yet."""
+    review decisions and the confirmed snapshot; PENDING_REVIEW: files, submitted; DRAFT: nothing uploaded yet. Started
+    without a project, it is in the customer's default one."""
     c, v = CUST[cust], VARIANT[blank]
+    project = project or default_project(cust, when)
     did = uid("design:" + key)
     arts = []
     if status in ("APPROVED", "PENDING_REVIEW", "ARCHIVED"):

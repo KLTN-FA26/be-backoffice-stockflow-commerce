@@ -721,15 +721,25 @@ SELECT c.code AS cust, p.code AS product, p.short || '-' || c.code AS sku, p.*, 
 
 ALTER TABLE s_sku DROP COLUMN code;
 
+-- Every design is in a design project (kltn-docs 12 BR-23.1, V20270203000100): a customer's designs go into their
+-- default project, "Thiết kế của tôi", owned by their account.
+INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, is_default, version, created_at,
+                                   created_by)
+SELECT DISTINCT ON (customer_id) pg_temp.sid('design-project:' || customer_id), customer_id,
+       pg_temp.sid('user:' || username), 'Thiết kế của tôi', 'ACTIVE', TRUE, 0, pg_temp.at(since - 1, '08:00'),
+       pg_temp.sid('user:' || username)::text
+  FROM s_sku
+ ORDER BY customer_id, since DESC;
+
 INSERT INTO design.design_draft (id, customer_id, product_id, name, spec, status, owner_user_id, reviewed_by,
                                  review_notes, current_artifacts, variant_id, sku, template_id, template_code,
-                                 review_requested_at, reviewed_at, version, created_at, created_by)
+                                 review_requested_at, reviewed_at, version, created_at, created_by, project_id)
 SELECT pg_temp.sid('design:' || sku), customer_id, pg_temp.sid('product:' || product),
        name || ' - logo ' || cust, 'Logo giữa thân, 2 màu Pantone', 'APPROVED', pg_temp.sid('user:' || username),
        pg_temp.staff(sales), 'Đạt: 300 DPI, CMYK, chừa lề an toàn 3 mm', '{}'::jsonb,
        pg_temp.sid('variant:' || variant_sku), variant_sku, pg_temp.sid('template:' || variant_sku), 'STD',
        pg_temp.at(since - 1, '10:00'), pg_temp.at(since - 2, '14:00'), 0, pg_temp.at(since - 1, '09:00'),
-       pg_temp.sid('user:' || username)::text
+       pg_temp.sid('user:' || username)::text, pg_temp.sid('design-project:' || customer_id)
   FROM s_sku;
 
 INSERT INTO design.design_decision (id, draft_id, actor_id, decision, notes, draft_version, version, created_at,
