@@ -36,22 +36,21 @@ class CatalogCustomizationWebMapper {
     private static CatalogCustomizationResponse.Model toModel(ProductModel model) {
         return switch (model) {
             case CupModel cup -> new CatalogCustomizationResponse.Model(cup.kind(), cup.topDiameterMm(),
-                    cup.bottomDiameterMm(), cup.heightMm(), cup.rimMm(), cup.seamMm(), cup.bandTopOffsetMm(),
-                    cup.bandBottomOffsetMm(), null, null, null, null, null, null, cup.material());
+                    cup.bottomDiameterMm(), cup.heightMm(), cup.rimMm(), cup.bandTopOffsetMm(),
+                    cup.bandBottomOffsetMm(), null, null, null, null, cup.material());
             case BagModel bag -> new CatalogCustomizationResponse.Model(bag.kind(), null, null, bag.heightMm(), null,
-                    null, null, null, bag.widthMm(), bag.gussetMm(), bag.topFoldMm(), bag.glueFlapMm(),
-                    bag.bottomFoldMm(), bag.handle(), bag.material());
+                    null, null, bag.widthMm(), bag.gussetMm(), bag.topFoldMm(), bag.handle(), bag.material());
         };
     }
 
     private static CatalogCustomizationResponse.Area toArea(PrintArea area) {
         CatalogCustomizationResponse.Shape shape = switch (area.shape()) {
-            case PrintAreaShape.Rect rect -> new CatalogCustomizationResponse.Shape(rect.type(), null, null, null, null);
+            case PrintAreaShape.Rect rect -> new CatalogCustomizationResponse.Shape(rect.type(), null, null, null);
             case PrintAreaShape.AnnularSector s -> new CatalogCustomizationResponse.Shape(s.type(), s.innerRadiusMm(),
-                    s.outerRadiusMm(), s.sweepRad(), s.seamMm());
+                    s.outerRadiusMm(), s.sweepRad());
         };
         return new CatalogCustomizationResponse.Area(area.code(), area.name(), area.xMm(), area.yMm(), area.widthMm(),
-                area.heightMm(), area.safeMarginMm(), area.bleedMm(), shape,
+                area.heightMm(), shape,
                 new CatalogCustomizationResponse.UvMapping(area.meshPart()));
     }
 }

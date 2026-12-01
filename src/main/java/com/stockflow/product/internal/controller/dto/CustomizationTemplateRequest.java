@@ -12,9 +12,9 @@ import java.util.List;
 /**
  * Body of {@code POST} and {@code PUT /api/v1/products/{productId}/variants/{variantId}/customization-templates}
  * (kltn-docs 01 §4.10), or their multipart part {@code template}. The print areas' position and shape are computed
- * from {@code model}; each area entry only names the area and sets its margins.
+ * from {@code model}; each area entry only names the area.
  */
-@Schema(description = "A customization template: the product model, the upload limits, and each print area's margins")
+@Schema(description = "A customization template: the product model, the upload limits, and each print area's name")
 public record CustomizationTemplateRequest(
 
         @Schema(example = "CUP12-BODY", description = "Create only: 1-50 capital letters, digits or hyphens, unique per "

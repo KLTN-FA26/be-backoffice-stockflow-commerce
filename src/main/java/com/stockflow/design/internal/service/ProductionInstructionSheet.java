@@ -19,9 +19,7 @@ import com.stockflow.common.document.DocumentFormats;
 import com.stockflow.common.document.DocumentParts;
 import com.stockflow.common.document.Letterhead;
 import com.stockflow.common.document.SellerLetterhead;
-import com.stockflow.design.internal.domain.BagSheet;
 import com.stockflow.inventory.api.UomConversion;
-import com.stockflow.product.api.BagModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintConfig;
 import org.springframework.stereotype.Component;
@@ -63,8 +61,7 @@ class ProductionInstructionSheet {
 
     /**
      * What the sheet states. {@code carton} is null when the variant has none (preflight refuses that already).
-     * {@code printPages} is how many pages the stamped print file has: a bag's flat sheet is stated only when the file
-     * is that one sheet - a bag submitted side by side before the sheet (four pages) is printed as it was drawn.
+     * {@code printPages} is how many pages the stamped print file has: one per print area.
      * {@code approvedBy} is the approver's account: the design module does not read staff names, and the account is
      * what the audit trail is searched by.
      */
@@ -94,14 +91,6 @@ class ProductionInstructionSheet {
                     .formatted(carton.unitOfMeasure(), carton.factor(), plain(carton.lengthCm()),
                             plain(carton.widthCm()), plain(carton.heightCm()), plain(carton.weightKg()))));
         }
-        // A bag is printed as one flat sheet (FE request 2026-11-18 BE-10): the producer reads its die-cut size and the
-        // folds the sides do not show - the glue flap, the top fold, the bottom fold.
-        if (template.model() instanceof BagModel bag && facts.printPages() == 1) {
-            BagSheet sheet = BagSheet.of(bag, template.printAreas());
-            product.add(field(t, "design.instruction.sheet", t.getString("design.instruction.sheetValue")
-                    .formatted(sheet.trimWidth(), sheet.trimHeight(), sheet.bleedMm(), sheet.glueFlapMm(),
-                            sheet.topFoldMm(), sheet.bottomFoldMm())));
-        }
         blocks.add(new Fields(product, 0));
 
         blocks.add(new Heading(t.getString("design.instruction.areas")));
@@ -109,15 +98,12 @@ class ProductionInstructionSheet {
         int no = 0;
         for (PrintArea area : template.printAreas()) {
             rows.add(List.of(Cell.of(String.valueOf(++no)), Cell.of(area.code()), Cell.bold(area.name()),
-                    Cell.of(mm(area.widthMm()) + " x " + mm(area.heightMm())), Cell.of(mm(area.bleedMm())),
-                    Cell.of(mm(area.safeMarginMm()))));
+                    Cell.of(mm(area.widthMm()) + " x " + mm(area.heightMm()))));
         }
         blocks.add(new Table(List.of(new Column(t.getString("document.goods.no"), 30, Align.CENTRE),
                 new Column(t.getString("design.instruction.area.code"), 80, Align.LEFT),
-                new Column(t.getString("design.instruction.area.name"), 150, Align.LEFT),
-                new Column(t.getString("design.instruction.area.size"), 100, Align.CENTRE),
-                new Column(t.getString("design.instruction.area.bleed"), 70, Align.CENTRE),
-                new Column(t.getString("design.instruction.area.safe"), 70, Align.CENTRE)), rows));
+                new Column(t.getString("design.instruction.area.name"), 220, Align.LEFT),
+                new Column(t.getString("design.instruction.area.size"), 170, Align.CENTRE)), rows));
 
         blocks.add(new Heading(t.getString("design.instruction.files")));
         blocks.add(new Fields(List.of(

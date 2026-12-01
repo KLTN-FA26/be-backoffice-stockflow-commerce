@@ -223,7 +223,7 @@ public class PrintConfigService implements PrintConfigs {
         if (prepared != null || current.hasFile()) {
             requireComplete(surfaces, codes(computed));
         }
-        // The areas' names and margins live in their own rows: an edit of only those leaves the template row as it
+        // The areas' names live in their own rows: an edit of only those leaves the template row as it
         // was, and its version would not move - a second editor holding the same version would then overwrite it.
         entityManager.lock(template, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
         describe(template, draft);

@@ -62,12 +62,13 @@ All need a signed-in customer. A design is its owner's; anyone else gets 404, so
 Each template is `{templateId, code, name, sku, minDpi, colorMode, allowedFileFormats, maxFileSizeMb, maxColors?,
 allowedFontCodes?, model, printAreas, hasCartonSpec, model3d?}`. Filter `templates[]` by `sku`.
 - `model` is the cup or bag geometry:
-  - `{kind: "parametric-cup", topDiameterMm, bottomDiameterMm, heightMm, rimMm, seamMm, bandTopOffsetMm,
-    bandBottomOffsetMm, material}`;
-  - or `{kind: "parametric-bag", widthMm, gussetMm, heightMm, topFoldMm, glueFlapMm, bottomFoldMm, handle,
-    material}`. `glueFlapMm` is the vertical glue flap and `bottomFoldMm` the depth of the bottom fold of the flat
-    sheet the bag is printed on (see "The print file"). A template saved before they existed reads with the defaults:
-    `glueFlapMm` 20, `bottomFoldMm` = round2(0.6 × `gussetMm`) (assumed, pending the workshop's confirmation).
+  - `{kind: "parametric-cup", topDiameterMm, bottomDiameterMm, heightMm, rimMm, bandTopOffsetMm, bandBottomOffsetMm,
+    material}`;
+  - or `{kind: "parametric-bag", widthMm, gussetMm, heightMm, topFoldMm, handle, material}`.
+  - No glue flap, no bottom fold, no bleed, no safe margin (owner decision 2026-12-01, kltn-docs 01 §4.10): the shop
+    describes where the artwork sits, the producer builds the press's file. A print area is
+    `{code, name, xMm, yMm, widthMm, heightMm, shape, uvMapping}`; a cup's `shape` is `rect` or
+    `{type: "annular-sector", innerRadiusMm, outerRadiusMm, sweepRad}`, closing exactly once round the cup.
 - The cup's sector is computed by the server.
 - `hasCartonSpec`: the variant has an active packing unit of more than one piece. Without it a design cannot be
   submitted (`CARTON_SPEC_MISSING`), so the studio can say so before the customer starts.
@@ -133,47 +134,18 @@ allowedFontCodes?, model, printAreas, hasCartonSpec, model3d?}`. Filter `templat
 - **Upload:** `POST /api/v1/designs/{id}/artifacts?role=&documentChecksum=` (multipart `file`), or the slot path
   (`/artifacts/uploads`, then `/artifacts` with `{uploadId, role, documentChecksum}`).
 - **Roles the studio renders:** `CUSTOMER_PREVIEW` (an image), `PRINT_READY` (PDF) and `TECHNICAL_SPEC` (PDF).
-- **The print file (`PRINT_READY`):** PDF/X-4, vector where it can be, one optional content group (layer) per
-  element, the guide layer "Hướng dẫn kỹ thuật (không in)" switched off in `/OCProperties /D /OFF`, and an output
-  intent (the server puts its own in its place when it stamps the file, see §11).
-  - **Pages.** A cup: one page per print area, in the template's order. A bag: **one page, the flat sheet** the four
-    sides are laid out on (below). A 4-page bag file, one page per side as before, is still accepted so that bags
-    submitted before the change can be approved; any other page count is refused (`PRINT_FILE_INVALID`).
-  - **Page boxes** (PDF points, origin the bottom-left corner of the bleed box; `W × H` = the print area's bleed box,
-    for a cup the flattened sector's bounding box including bleed):
-
-    | Box | Value | Checked |
-    |---|---|---|
-    | MediaBox | `[-5 mm, -14 mm, W + 5 mm, H + 5 mm]`: a 5 mm white margin left, right and top, a 14 mm slug below | must contain the BleedBox |
-    | BleedBox | `[0, 0, W, H]` | read as declared (not clipped to the MediaBox), its size ±0.5 mm; a page with none falls back to its MediaBox, so older files still pass |
-    | TrimBox | the bounding box of the trim outline, same origin | position and size ±0.5 mm, only when declared |
-    | CropBox | not set (= MediaBox) | |
-
-    Example, a 12 oz cup (`CUP12-BODY`): BleedBox 286.54 × 125.53 mm, TrimBox 279.67 × 120.85 mm, MediaBox 296.54 ×
-    144.53 mm. When the design is approved the server stamps the TrimBox from the BleedBox's origin, keeps a declared
-    BleedBox and sets the CropBox to the MediaBox, so the press sees the slug.
-  - **Bag: the flat sheet.** `W` = `widthMm`, `g` = `gussetMm`, `T` = `topFoldMm`, `G` = `glueFlapMm`, `B` =
-    `bottomFoldMm`, `P` = round2(`heightMm`) − round2(`T`) (a side's printable height, as the print areas are
-    computed), `b` = the largest `bleedMm` of the four print areas.
-    - Trim: `Wt = G + 2W + 2g`, `Ht = T + P + B`. BleedBox `(Wt + 2b) × (Ht + 2b)`, TrimBox `Wt × Ht` at `(b, b)`, each
-      ±0.5 mm.
-    - Sides (top-left corner of each side's trim, in the sheet's trim coordinates, y downwards): FRONT `(G, T)`, RIGHT
-      `(G + W, T)`, BACK `(G + W + g, T)`, LEFT `(G + 2W + g, T)`, each the size of its print area (`W × P` or
-      `g × P`).
-    - Die line: the trim rectangle `(0, 0, Wt, Ht)`. Vertical folds at `G`, `G+W`, `G+W+g/2`, `G+W+g`, `G+2W+g`,
-      `G+2W+1.5g`; horizontal folds at `T` and `T + P`.
-    - Pinned by both sides' tests: `W 260, g 120, H 320, T 40, G 20, B 72, b 3` → `P 280`, `Wt 780`, `Ht 392`, bleed
-      box `786 × 398` mm.
-    - The template keeps its four print areas and the customer still designs each side; only the print file is one
-      sheet.
-  - **Cut line.** A paper cup and a bag carry the die line as the spot colour `CutContour`, overprinting. A clear PET
-    cup (`material = "pet-clear"`) has **no** `CutContour` (it is printed once formed, not die-cut) and an extra layer
-    "Lót trắng (mực White)", switched **on**, under the artwork: the separation `White` (alternate CMYK `0 0 0 0`), the
-    artwork above it overprinting (`OP true`) so that the white plate stays.
-  - **What the stamp keeps.** Every layer and its state, the `White` separation and the overprint; the XMP the studio
-    wrote (`xmpMM:DocumentID`, `InstanceID`, `VersionID`, `RenditionClass`, `xmp:CreateDate`, `xmp:CreatorTool`, ...)
-    and the trailer `/ID`. The server sets again only `dc:title`, `pdfxid:GTS_PDFXVersion`, `pdf:Trapped` (`False`),
-    `xmp:ModifyDate` and `xmp:MetadataDate`; a file with no XMP gets a packet of those fields alone.
+- **The design file (`PRINT_READY`, kltn-docs 12 §3):** a PDF that describes the design - where every element sits
+  on each print area, at real size - for the producer, who builds the press's file from it (bleed, die line, glue flap,
+  a bag's flat sheet, white underlay, colour separation). Vector where it can be, one optional content group (layer)
+  per element.
+  - **Pages.** One page per print area, in the template's order: a cup one page, a bag four (FRONT, BACK, LEFT, RIGHT,
+    in the order the template lists them). Any other page count is refused (`PRINT_FILE_INVALID`).
+  - **Page size.** The MediaBox is the print area's flat bounding box, ±0.5 mm (`widthMm × heightMm` of the area; for
+    a cup the flattened sector's bounding box). No bleed and no blank margin around it. Example, a 12 oz cup
+    (`CUP12-BODY`, the cup below): 269.39 × 117.43 mm.
+  - **What the server does at approval.** It checks the page sizes again and sets each page's TrimBox, BleedBox and
+    CropBox to the whole page (removing an ArtBox); everything else the studio wrote - layers, XMP, trailer `/ID` - is
+    kept, and the identification fields it sets are listed in §11.
 - **The technical spec (`TECHNICAL_SPEC`):** the multi-page A4 landscape design description (positions, sizes and
   colours of each element, the proof sign-off box). It is stored and handed over as it is; the server reads nothing
   in it.
@@ -294,14 +266,11 @@ would leave the measurements of the file before.
   So a multipart `POST` with an invalid model on a product that is not customizable is 400, not 409. The order is
   kept on purpose: checking the product first would cost a virus scan and an upload for a request the model alone
   already refuses.
-- **Bag fields `glueFlapMm`, `bottomFoldMm`:** `0 ≤ glueFlapMm ≤ 100`, `0 ≤ bottomFoldMm ≤ gussetMm`. Free to change
-  without a file, like `topFoldMm`: the `.glb` does not determine them. Omitted on a save, each takes its default
-  (`glueFlapMm` 20, `bottomFoldMm` = round2(0.6 × `gussetMm`)): a `PUT` replaces the whole model, so send back the
-  values you read to keep them.
+- **No bleed, safe margin, glue flap or bottom fold** (owner decision 2026-12-01): a print area takes only `code` and
+  `name`; the model has none of them. Sent anyway, they are ignored.
 - **`PRINT_CONFIG_INVALID` (400)** carries `fieldErrors: [{field, message, code}]`: `field` is the path in the request
-  (`model.seamMm`, `model.rimMm`, `model.topFoldMm`, `model.glueFlapMm`, `model.bottomFoldMm`,
-  `printAreas[i].safeMarginMm`, `printAreas[i].bleedMm`, ... - `i` the area's index in the request), `message` the
-  English reason, `code` the rule (`Range`, `OneOf`, `NoSafeArea`, ...). Map `field` to the form; show `message` only
+  (`model.rimMm`, `model.topFoldMm`, `model.heightMm`, `printAreas[i].name`, ... - `i` the area's index in the
+  request), `message` the English reason, `code` the rule (`Range`, `OneOf`, `NoBand`, ...). Map `field` to the form; show `message` only
   as a fallback.
 - **Values only a new file may change** (409 `PRINT_CONFIG_MODEL_FILE_REQUIRED`, the message names them). Checked on
   **every** save without a file, whether or not the template has one. Values are stored as sent and compared after
@@ -313,7 +282,8 @@ would leave the measurements of the file before.
     print area the new model still has, and drops the others.
 
   Free to change without a file: `name`, `minDpi`, `colorMode`, `allowedFileFormats`, `maxFileSizeMb`, `maxColors`,
-  `allowedFontCodes`, `seamMm`, `rimMm`, `material`, `handle`, and each print area's name and margins. A template
+  `allowedFontCodes`, `rimMm`, `topFoldMm` (with the height, as above), `material`, `handle`, and each print area's
+  name. A template
   written before files were required, with none, is read as before and takes only these edits until a file is
   uploaded with it. One written before models were stored (no `model` at all) is refused (409) on any save without
   a file, since any `model` sent differs in `kind`: it needs the file with its measurements.
@@ -407,14 +377,13 @@ Every finding blocks; there is no warning level (B18). Each finding has a `rule`
 |---|---|---|
 | `EMPTY_DESIGN` | nothing on any surface | |
 | `ELEMENT_INVALID` | an element the rules cannot read | |
-| `OUTSIDE_PRINT_AREA` | an image or drawing past the bleed, or text anchored off the trim | |
-| `CROSSES_SAFE_AREA` | an image or drawing over the safe line (the cup's glue flap included), or text anchored outside it. An element covering the whole trim is a background and may reach into the bleed | |
+| `OUTSIDE_PRINT_AREA` | an image or drawing reaching past the print area or covering none of it, or text anchored off it. An element covering the whole area is a background, cut to the area. (`CROSSES_SAFE_AREA` is gone with the safe line, 2026-12-01) | |
 | `DPI_BELOW_MIN` | effective resolution below the template's `minDpi` (default 300) | `dpi`, `minDpi` |
 | `ASSET_INVALID` | not this design's image, or a type or size the template no longer takes | |
 | `FONT_NOT_ALLOWED` | a font outside `allowedFontCodes` | |
 | `VARIANT_UNAVAILABLE` | the variant or product can no longer be designed on | |
 | `CARTON_SPEC_MISSING` | the variant has no carton specification (B25) | |
-| `PRINT_FILE_INVALID` | the print file or spec is not a PDF, or the print file is not one page per print area of its bleed size | |
+| `PRINT_FILE_INVALID` | the design file or spec is not a PDF, or the design file is not one page per print area of its size | |
 
 The server has no font metrics, so it checks text by its anchor only. How far text reaches is the studio's to check.
 
@@ -459,8 +428,8 @@ Every message has Vietnamese text in the `_vi` bundle. Show `errorCode`-specific
 
 Show `DESIGN_PREFLIGHT_FAILED` issues per element, and select the element when its issue is clicked.
 
-**The studio's own preflight:** `CROSSES_SAFE_AREA` blocks, except for a background covering the trim. There is no DPI
-warning level, and the minimum is the template's `minDpi` (300).
+**The studio's own preflight:** `OUTSIDE_PRINT_AREA` blocks, except for a background covering the whole area. There is
+no DPI warning level, and the minimum is the template's `minDpi` (300).
 
 **Add:**
 - deleting a draft, renaming;
@@ -486,14 +455,15 @@ warning level, and the minimum is the template's `minDpi` (300).
 
 ## 11. Known limits
 
-- **PDF/X:** the stamped print file is identified as PDF/X-4 (TrimBox, BleedBox, `GTS_PDFXVersion`, `Trapped`) and
+- **PDF/X:** the stamped design file is still identified as PDF/X-4 (`GTS_PDFXVersion`, `Trapped`) and
   carries one `GTS_PDFX` output intent from `stockflow.design.print.output-intent`, in place of the studio's: by
   default ISO Coated v2 (ECI), condition `FOGRA39`, info "ISO Coated v2 (ECI)", registry `http://www.color.org` - the
   file `ISOcoated_v2_eci.icc` bundled with the server, byte for byte the one the storefront embeds from
   `public/print/icc/`. A printer's own profile replaces it by configuration (`DESIGN_PRINT_ICC_PROFILE`,
   `DESIGN_PRINT_OUTPUT_CONDITION`, `DESIGN_PRINT_OUTPUT_INFO`); the production instruction says which intent is
-  embedded. Clear PET cups (dry offset, white underlay) will need a printing condition of their own. Colours are never
-  converted to the profile, and nothing in the build checks conformance (no veraPDF).
+  embedded. Colours are never converted to the profile, and nothing in the build checks conformance (no veraPDF). The
+  file is a description for the producer (kltn-docs 12 §3, 2026-12-01), who prints from a file of their own; dropping
+  the PDF/X identification is a later change.
 - **Quotes:** writing a quote from a request, with the customer's SKU filled in, is plan D5 and belongs to the order
   module. Quotes, orders and production orders still use the blank SKU and snapshot until then.
 - **Library formats:** the library takes the image types a design takes (PNG, JPEG, WebP). B43's SVG and PDF are
@@ -502,5 +472,5 @@ warning level, and the minimum is the template's `minDpi` (300).
 - **One formula in three places.** The print areas are computed from the model by the server
   (`CupGeometry`, `PrintConfigRules`), the storefront and the back office alike. `PrintConfigRulesTest` pins the
   server's with literal numbers, the same as the frontends' test: a 90 / 60 / 110 mm cup, band 6 mm below the rim
-  and 8 mm above the base, 8 mm seam → inner radius 230.04 mm, outer 327.05 mm, sweep 0.84894 rad, box 279.67 ×
-  120.85 mm. Whichever side changes the formula fails its own test. The server rounds to 0.01 mm when it stores.
+  and 8 mm above the base → inner radius 230.04 mm, outer 327.05 mm, sweep 0.84894 rad, box 269.39 × 117.43 mm (no
+  glue flap since 2026-12-01). Whichever side changes the formula fails its own test. The server rounds to 0.01 mm when it stores.

@@ -211,9 +211,9 @@ SELECT pg_temp.expect_ok('P16a an active template with a model on a CUSTOMIZABLE
                                                  model_params_json, is_active)
     VALUES (md5('qa:template:CUP')::uuid, md5('qa:variant:CUP')::uuid, 'CUP-BODY', 'x', ARRAY['image/png'], 20,
             '{"kind": "parametric-cup"}', TRUE);
-    INSERT INTO product.print_areas (id, template_id, code, name, x_mm, y_mm, width_mm, height_mm, safe_margin_mm,
-                                     bleed_mm, shape_json, uv_mapping_json)
-    VALUES (gen_random_uuid(), md5('qa:template:CUP')::uuid, 'BODY', 'x', 0, 0, 250, 100, 3, 2,
+    INSERT INTO product.print_areas (id, template_id, code, name, x_mm, y_mm, width_mm, height_mm, shape_json,
+                                     uv_mapping_json)
+    VALUES (gen_random_uuid(), md5('qa:template:CUP')::uuid, 'BODY', 'x', 0, 0, 250, 100,
             '{"type": "annular-sector"}', '{"meshPart": "body"}') $q$);
 SELECT pg_temp.expect_fail('P16b an active template without a model', $q$
     UPDATE product.customization_templates SET model_params_json = NULL WHERE id = md5('qa:template:CUP')::uuid $q$);

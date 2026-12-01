@@ -61,11 +61,12 @@ class DesignPreflightTest {
     }
 
     @Test
-    void aBlankPagePassesWithOnlyTheBleedWarning() throws Exception {
+    void aBlankPageWithoutBleedPassesCleanly() throws Exception {
+        // No bleed is asked of a design file (owner decision 2026-12-01): the producer adds it.
         var report = inspect(pdf(document -> document.addPage(new PDPage(PDRectangle.A4))), "application/pdf");
 
         assertThat(report.passed()).isTrue();
-        assertThat(report.findings()).extracting(DesignPreflight.Finding::code).containsExactly("NO_BLEED");
+        assertThat(report.findings()).isEmpty();
     }
 
     @Test

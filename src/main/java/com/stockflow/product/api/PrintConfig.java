@@ -28,7 +28,7 @@ import java.util.UUID;
  * @param model3d            the {@code .glb} the model was measured from and its print-area-to-mesh map; never null
  * @param printVersion       the print version: moves only when what a customer's exported files are drawn on
  *                           changes (product owner, 2026-11-20, decision 1) - the model and its print areas'
- *                           geometry, margins and bleed; the resolution, colour mode, file formats and size, colour
+ *                           geometry; the resolution, colour mode, file formats and size, colour
  *                           count and fonts; the {@code .glb} and its mesh map. Not the name, an area's name, being
  *                           active or not, nor the reference die-line, which only sits beside the design for comparison
  *                           and goes into no exported file. A design's files are current while the print version they

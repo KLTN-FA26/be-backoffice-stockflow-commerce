@@ -90,9 +90,9 @@ class DesignReviewIntegrationTest {
     /** The cup template the design is drawn on; {@code CUP12-OTHER} names a second one on the same variant. */
     private static final String TEMPLATE = "{\"code\":\"CUP12-BODY\",\"name\":\"Ly 12oz\","
             + "\"allowedFileFormats\":[\"image/png\"],\"maxFileSizeMb\":20,\"model\":{\"kind\":\"parametric-cup\","
-            + "\"topDiameterMm\":90,\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,\"seamMm\":8,"
+            + "\"topDiameterMm\":90,\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,"
             + "\"bandTopOffsetMm\":6,\"bandBottomOffsetMm\":8,\"material\":\"paper-white\"},\"printAreas\":[{"
-            + "\"code\":\"BODY\",\"name\":\"Thân ly\",\"safeMarginMm\":3,\"bleedMm\":2}]}";
+            + "\"code\":\"BODY\",\"name\":\"Thân ly\"}]}";
 
     private UUID staff;
     private UUID coordinator;
@@ -306,7 +306,7 @@ class DesignReviewIntegrationTest {
         assertThat(designs.verifySnapshot(snapshotId, customerId).checksum()).isEqualTo(snapshot.get("checksum").asText());
         assertThat(designs.verifyForPrinting(snapshotId, snapshot.get("checksum").asText()).matching()).isTrue();
 
-        // The print file the press gets carries its boxes and the PDF/X-4 identification.
+        // The design file carries its boxes - the whole page, one print area - and the PDF/X-4 identification.
         String printKey = jdbc.queryForObject("SELECT storage_key FROM design.design_artifact WHERE id = ?::uuid",
                 String.class, snapshot.get("artifacts").findParents("role").stream()
                         .filter(a -> a.get("role").asText().equals("PRINT_READY")).findFirst().orElseThrow()
@@ -316,7 +316,7 @@ class DesignReviewIntegrationTest {
                     .isEqualTo("PDF/X-4");
             assertThat(stamped.getDocumentInformation().getTrapped()).isEqualTo("False");
             PDRectangle trim = stamped.getPage(0).getTrimBox();
-            assertThat((double) trim.getWidth()).isCloseTo(surface.trimBounds().width() * 72 / 25.4, within(0.01));
+            assertThat((double) trim.getWidth()).isCloseTo(surface.flatWidth() * 72 / 25.4, within(0.01));
             assertThat(stamped.getDocumentCatalog().getMetadata()).isNotNull();
             // Named by its template and design: the variant's SKU is not the customer's.
             assertThat(stamped.getDocumentInformation().getTitle()).isEqualTo("Print file CUP12-BODY, design " + design)
@@ -526,15 +526,19 @@ class DesignReviewIntegrationTest {
         assertThat(decisions()).doesNotContain("APPROVED");
     }
 
-    /** Decision 1: the print area's bleed is geometry the print file is stamped with. */
+    /** Decision 1: the band's offsets place the print area the design file is drawn on. */
     @Test
     void aChangeOfThePrintAreaOutdatesTheFiles() throws Exception {
         long printVersion = template(templateId).get("printVersion").asLong();
-        edit(TEMPLATE.replace("\"bleedMm\":2", "\"bleedMm\":3"))
+        // A measurement comes with the .glb it was taken from (ModelFileRules).
+        String moved = TEMPLATE.replace("\"bandTopOffsetMm\":6", "\"bandTopOffsetMm\":7");
+        mvc.perform(TemplateModelFiles.updateWithFile(templatesBase + "/" + templateId,
+                        moved.substring(0, moved.length() - 1) + ",\"version\":" + template(templateId).get("version")
+                                + "}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.printVersion").value(printVersion + 1));
         // Its name is a label: no file depends on it.
-        edit(TEMPLATE.replace("\"bleedMm\":2", "\"bleedMm\":3").replace("Thân ly", "Thân"))
+        edit(moved.replace("Thân ly", "Thân"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.printVersion").value(printVersion + 1));
 

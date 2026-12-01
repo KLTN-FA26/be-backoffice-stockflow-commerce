@@ -371,8 +371,8 @@ for pcode, pname, cat, taxc, model, axis, variants in PRODUCTS:
             max_colors=4, is_active=True, model_params_json={"kind": model})
         cup = model == "parametric-cup"
         ins("product.print_areas", id=uid("printarea:" + sku), template_id=tid, code="BODY" if cup else "FRONT",
-            name="Thân ly" if cup else "Mặt trước", x_mm=10, y_mm=10, width_mm=200, height_mm=80, safe_margin_mm=3,
-            bleed_mm=2, shape_json={"type": "annular-sector" if cup else "rect"}, uv_mapping_json={"meshPart": "body"})
+            name="Thân ly" if cup else "Mặt trước", x_mm=10, y_mm=10, width_mm=200, height_mm=80,
+            shape_json={"type": "annular-sector" if cup else "rect"}, uv_mapping_json={"meshPart": "body"})
         VARIANT[sku] = dict(id=vid, product=pcode, product_id=pid, label=label, kg=kg, tax=taxc, name=pname,
                             template=tid)
         # kg is one cup's weight, used only to work out the full carton's weight below: the item has no weight or
