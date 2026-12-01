@@ -346,9 +346,10 @@ class RedeliveryIntegrationTest {
     }
 
     @Test
-    @DisplayName("Round 3 R3-4: the batch's vehicle leaves without the goods riding with it (Sales allowed partial "
-            + "shipment) - the ride is missed: the case is OPEN again, released no more, nothing charged, the order "
-            + "held for Sales, the rider's task cancelled; Sales then decide a trip of its own with its fee")
+    @DisplayName("Round 3 R3-4, round 4: the batch's plan leaves without the goods riding with it (Sales allowed "
+            + "partial shipment) - the ride is missed: the case is OPEN again (MISSED_RIDE), released no more, nothing "
+            + "charged, Sales told and the order not put on hold, the rider's task cancelled; Sales then decide a "
+            + "trip of its own with its fee")
     void aMissedRideGoesBackToSales() throws Exception {
         UUID customer = invoicedCustomer();
         UUID orderId = batchedOrder(customer);
@@ -388,7 +389,13 @@ class RedeliveryIntegrationTest {
         assertThat(missed).containsEntry("status", "OPEN").containsEntry("released_at", null)
                 .containsEntry("decided_cause", null).containsEntry("redelivery_fee_net", null);
         assertThat(feeItems(orderId)).as("nothing charged").isEmpty();
-        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
+        JsonNode open = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
+        assertThat(open.path("redeliveryWithdrawnReason").asText()).isEqualTo("MISSED_RIDE");
+        assertThat(open.path("awaitingDecision").asBoolean()).as("in Sales' work queue").isTrue();
+        assertThat(orders.findById(orderId).orElseThrow().status()).as("round 4 R4-3: never on hold mid-dispatch")
+                .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notification.user_notification WHERE source_id = ?",
+                Long.class, caseId.toString())).as("Sales told").isPositive();
         Await.until("the rider's task cancelled", ASYNC, () -> "CANCELLED".equals(jdbc.queryForObject(
                 "SELECT status FROM fulfillment.pick WHERE id = ?", String.class, rider[1])));
 
@@ -396,6 +403,96 @@ class RedeliveryIntegrationTest {
                 redeliver("OWN_TRIP", null, "WRONG_ADDRESS", "450000", null))).andExpect(status().isOk()));
         assertThat(again.path("redeliveryMode").asText()).isEqualTo("OWN_TRIP");
         assertThat(again.path("redeliveryFeeNet").decimalValue()).isEqualByComparingTo("450000");
+    }
+
+    @Test
+    @DisplayName("Round 4 R4-1: an order without partial shipments, its batch and the goods riding with it spread over "
+            + "two vehicles, the rider on each - the first vehicle leaving withdraws nothing; the second hands it all "
+            + "over and the redelivery is REDELIVERED")
+    void aRiderOnTheFirstOfTwoVehiclesIsNotWithdrawn() throws Exception {
+        UUID customer = invoicedCustomer();
+        UUID orderId = batchedOrder(customer);
+        List<UUID> batches = batchIds(orderId);
+        OrderSummary order = confirmedOrders.release(orderId, HCM, coordinator);
+        payBeforeDelivery(customer, orderId, batches.get(0));
+        UUID[] first = handedOver(order, ghn);
+        failedAndCameBack(first[0], "WRONG_ADDRESS");
+        UUID caseId = receivedBack(first[0]);
+        releasedFromQuarantine(first[0]);
+        Await.until("the goods that came back held for their order again", ASYNC, () -> heldForCase(caseId) == 4);
+        sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"), redeliver("WITH_NEXT_BATCH",
+                batches.get(1), "WRONG_ADDRESS", "0", null))).andExpect(status().isOk());
+        LocalDate today = LocalDate.now(ConfirmedOrders.VIETNAM);
+        UUID consent = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
+        WithCurrentUser.call(confirmedOrders.sales(), DataScope.ALL, () -> context.getBean(DeliveryBatchService.class)
+                .changeWindow(confirmedOrders.sales(), orderId, batches.get(1), new DeliveryBatchService.WindowChange(
+                        today, today.plusDays(2), WindowChangeReason.CUSTOMER_REQUEST, "With the returned goods", null,
+                        consent)));
+        OrderSummary released = release(orderId);
+        Await.until("batch 2's BEFORE_DELIVERY reached by its release", ASYNC,
+                () -> beforeDelivery(orderId, batches.get(1)).get("reached_at") != null);
+        payBeforeDelivery(customer, orderId, batches.get(1));
+        UUID[] rider = packed(released);
+        UUID[] next = packed(released);
+        List<Map<String, Object>> riderBoxes = boxesOf(rider[0]);
+        List<Map<String, Object>> nextBoxes = boxesOf(next[0]);
+        assertThat(riderBoxes).hasSize(2);
+        assertThat(nextBoxes).hasSize(2);
+        int l = mm(riderBoxes.get(0).get("length_cm"));
+        int w = mm(riderBoxes.get(0).get("width_cm"));
+        int h = mm(riderBoxes.get(0).get("height_cm"));
+        // A vehicle that takes exactly two cartons side by side: the four need two vehicles.
+        UUID twoCartons = UUID.randomUUID();
+        tx.executeWithoutResult(st -> jdbc.update("""
+                INSERT INTO fulfillment.vehicle_type (id, code, name, kind, inner_length_mm, inner_width_mm,
+                    inner_height_mm, max_payload_kg, available_count, status)
+                VALUES (?, ?, 'Two cartons', 'TRUCK', ?, ?, ?, 5000, 5, 'ACTIVE')""", twoCartons,
+                "TWO-" + twoCartons.toString().substring(0, 8).toUpperCase(), l + 20, 2 * w + 20, h + 20));
+        JsonNode plan = data(dispatch(body(post(PLANS), "{\"requestId\":\"" + UUID.randomUUID()
+                + "\",\"warehouseId\":\"" + HCM + "\",\"shipmentIds\":" + ids(List.of(rider[0], next[0]))
+                + ",\"vehicleTypeIds\":[\"" + twoCartons + "\"],\"selectionMode\":\"SINGLE_TYPE\"}"))
+                .andExpect(status().isCreated()));
+        plan = step(plan, "/calculation", version(plan));
+        assertThat(plan.path("vehicles")).hasSize(2);
+        // The rider and the batch on both vehicles: each vehicle carries a carton of each.
+        plan = data(dispatch(body(put(PLANS + "/" + plan.path("loadPlanId").asText() + "/placements"),
+                "{\"expectedVersion\":" + plan.path("version").asLong() + ",\"vehicles\":["
+                        + vehicle(1, riderBoxes.get(0), nextBoxes.get(0), w, h, l) + ","
+                        + vehicle(2, riderBoxes.get(1), nextBoxes.get(1), w, h, l) + "],\"tray\":[]}"))
+                .andExpect(status().isOk()));
+        plan = step(plan, "/confirmation", version(plan));
+        String v1 = loadOf(plan, 1);
+        String v2 = loadOf(plan, 2);
+
+        loadAll(v1, ghtk);
+        handOver(v1).andExpect(status().isOk());
+        assertThat(caseRow(caseId)).as("the rider left on vehicle 1: never a missed ride")
+                .containsEntry("status", "REDELIVERY").containsEntry("redelivery_withdrawn_reason", null);
+        assertThat(orders.findById(orderId).orElseThrow().status()).isNotEqualTo(OrderStatus.ON_HOLD);
+
+        loadAll(v2, ghtk);
+        handOver(v2).andExpect(status().isOk());
+        assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERED");
+        assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.pick WHERE id = ?", String.class, rider[1]))
+                .isNotEqualTo("CANCELLED");
+    }
+
+    private List<Map<String, Object>> boxesOf(UUID shipment) {
+        return jdbc.queryForList("SELECT id, length_cm, width_cm, height_cm FROM fulfillment.package "
+                + "WHERE shipment_id = ? AND status = 'LABELED' ORDER BY id", shipment);
+    }
+
+    private static int mm(Object cm) {
+        return ((BigDecimal) cm).multiply(BigDecimal.TEN).intValue();
+    }
+
+    private static String vehicle(int seq, Map<String, Object> a, Map<String, Object> b, int w, int h, int l) {
+        return "{\"seq\":" + seq + ",\"boxes\":[" + box(a, 0, w, h, l) + "," + box(b, w, w, h, l) + "]}";
+    }
+
+    private static String box(Map<String, Object> box, int x, int w, int h, int l) {
+        return "{\"ref\":\"" + box.get("id") + "\",\"xMm\":" + x + ",\"yMm\":0,\"zMm\":0,\"wMm\":" + w
+                + ",\"hMm\":" + h + ",\"dMm\":" + l + ",\"orientation\":\"LWH\"}";
     }
 
     @Test
@@ -420,10 +517,60 @@ class RedeliveryIntegrationTest {
         assertThat(feeItems(orderId)).singleElement()
                 .satisfies(fee -> assertThat(fee.get("status")).isEqualTo("CANCELLED"));
         assertThat((BigDecimal) caseRow(caseId).get("redelivery_fee_refund_owed")).isEqualByComparingTo("100000");
-        JsonNode owed = data(as(confirmedOrders.accountant(), "ACCOUNTANT",
+        JsonNode owed = data(as(accountant, "ACCOUNTANT",
                 get(ORDERS + "/delivery-failures/refunds-owed")).andExpect(status().isOk()));
         assertThat(owed.findValuesAsText("caseId")).contains(caseId.toString());
         assertThat(owed.get(0).path("redeliveryFeeRefundOwed").decimalValue()).isEqualByComparingTo("100000");
+
+        // Round 4 R4-4: the carrier was right after all - charged again on the same item, the 100,000 paid on it
+        // counting again: nothing is owed back any more, and no second item is opened.
+        oc(body(post(BASE + "/shipments/" + trip[0] + "/delivery-outcome-correction"),
+                "{\"outcome\":\"DELIVERED\",\"reason\":\"found\"}")).andExpect(status().isOk());
+        assertThat(feeItems(orderId)).singleElement().satisfies(fee -> {
+            assertThat(fee.get("id")).isEqualTo(item);
+            assertThat(fee.get("status")).isEqualTo("PARTIALLY_PAID");
+        });
+        assertThat((BigDecimal) caseRow(caseId).get("redelivery_fee_refund_owed")).isEqualByComparingTo("0");
+    }
+
+    @Test
+    @DisplayName("Round 4 R4-2 / R4-4: a fee paid in full, then dropped - the item is cancelled all the same, the whole "
+            + "of it owed back and listed; Accounting record the refund (the whole figure, never more) and the case "
+            + "leaves the worklist")
+    void aFullyPaidFeeDroppedIsRefundedAndRecorded() throws Exception {
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        OrderSummary order = ftlOrder(2, customer);
+        UUID orderId = order.orderId();
+        UUID caseId = decidedOwnTrip(order, "300000");
+        UUID[] trip = handedOver(release(orderId), ghtk);
+        oc(body(post(BASE + "/shipments/" + trip[0] + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
+                .andExpect(status().isOk());
+        Map<String, Object> item = feeItems(orderId).get(0);
+        BigDecimal gross = (BigDecimal) item.get("amount");
+        confirmedOrders.pay(customer, (UUID) item.get("id"), gross);
+        assertThat(feeItems(orderId).get(0)).containsEntry("status", "PAID");
+
+        oc(body(post(BASE + "/shipments/" + trip[0] + "/delivery-outcome-correction"),
+                "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"OTHER\",\"note\":\"driver no-show\","
+                        + "\"reason\":\"the driver never came\"}")).andExpect(status().isOk());
+        assertThat(feeItems(orderId).get(0)).containsEntry("status", "CANCELLED");
+        assertThat((BigDecimal) caseRow(caseId).get("redelivery_fee_refund_owed")).isEqualByComparingTo(gross);
+
+        String refunds = failures(orderId) + "/" + caseId + "/redelivery-fee-refunds";
+        as(accountant, "ACCOUNTANT", body(post(refunds), "{\"amount\":1000,\"refundedOn\":\""
+                + LocalDate.now(ConfirmedOrders.VIETNAM) + "\",\"reference\":\"FT-1\"}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.fieldErrors[0].field").value("amount"));
+        sales(body(post(refunds), "{\"amount\":" + gross.toPlainString() + ",\"refundedOn\":\""
+                + LocalDate.now(ConfirmedOrders.VIETNAM) + "\",\"reference\":\"FT-1\"}"))
+                .andExpect(status().isForbidden());
+        JsonNode refunded = data(as(accountant, "ACCOUNTANT", body(post(refunds), "{\"amount\":"
+                + gross.toPlainString() + ",\"refundedOn\":\"" + LocalDate.now(ConfirmedOrders.VIETNAM)
+                + "\",\"reference\":\"FT-1\",\"note\":\"bank transfer\"}")).andExpect(status().isOk()));
+        assertThat(refunded.path("redeliveryFeeRefundOwed").decimalValue()).isEqualByComparingTo("0");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.delivery_failure_fee_refund WHERE case_id = ?",
+                Long.class, caseId)).isEqualTo(1);
+        assertThat(data(as(accountant, "ACCOUNTANT", get(ORDERS + "/delivery-failures/refunds-owed"))
+                .andExpect(status().isOk())).findValuesAsText("caseId")).doesNotContain(caseId.toString());
     }
 
     // ---- withdrawn, or not -----------------------------------------------------------------------------------------
@@ -698,7 +845,8 @@ class RedeliveryIntegrationTest {
         oc(body(post(BASE + "/shipments/" + trip[0] + "/delivery-outcome-correction"),
                 "{\"outcome\":\"DELIVERED\",\"reason\":\"the customer found the goods\"}")).andExpect(status().isOk());
         assertThat(caseRow(caseId)).containsEntry("redelivery_fee_state", "CHARGED");
-        assertThat(feeItems(orderId)).extracting(fee -> fee.get("status")).containsExactlyInAnyOrder("CANCELLED", "DUE");
+        assertThat(feeItems(orderId)).as("round 4: the same item revived, never a second one").singleElement()
+                .satisfies(fee -> assertThat(fee.get("status")).isEqualTo("DUE"));
     }
 
     @Test
@@ -1199,7 +1347,8 @@ class RedeliveryIntegrationTest {
     private Map<String, Object> caseRow(UUID caseId) {
         return jdbc.queryForMap("SELECT status, failure_reason, failed_trip_fee, fee_installment_id, carrier_claim, "
                 + "released_at, redelivery_shipment_id, delivery_batch_id, closed_at, decided_cause, "
-                + "redelivery_fee_net, redelivery_fee_cancelled_at, redelivery_fee_state, redelivery_fee_refund_owed "
+                + "redelivery_fee_net, redelivery_fee_cancelled_at, redelivery_fee_state, redelivery_fee_refund_owed, "
+                + "redelivery_withdrawn_reason "
                 + "FROM ordering.delivery_failure_case "
                 + "WHERE id = ?", caseId);
     }

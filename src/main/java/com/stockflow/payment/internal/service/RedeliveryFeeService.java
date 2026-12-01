@@ -101,6 +101,21 @@ public class RedeliveryFeeService implements RedeliveryFees {
         return fee.paidAmount();
     }
 
+    @Override
+    public java.util.Optional<BigDecimal> revive(UUID orderId, UUID feeInstallmentId, BigDecimal stillOwedBack,
+                                                 java.time.Instant at) {
+        Installment fee = installments.lockOfOrder(Objects.requireNonNull(orderId, "orderId")).stream()
+                .filter(i -> i.id().equals(feeInstallmentId)).findFirst().orElse(null);
+        if (fee == null || fee.paidAmount().compareTo(stillOwedBack == null ? BigDecimal.ZERO : stillOwedBack) > 0
+                || !fee.reviveFailedTripFee(at)) {
+            return java.util.Optional.empty();
+        }
+        installments.save(fee);
+        log.info("Order {}: redelivery fee item {} charged again, {} paid on it counting again", fee.orderNumber(),
+                fee.seq(), fee.paidAmount().toPlainString());
+        return java.util.Optional.of(fee.paidAmount());
+    }
+
     private static boolean whole(BigDecimal amount) {
         return amount.stripTrailingZeros().scale() <= 0;
     }

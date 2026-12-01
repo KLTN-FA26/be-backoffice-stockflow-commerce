@@ -1085,6 +1085,15 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      * order's rows are written (the case names shipments), in the caller's transaction: the order, then payment's
      * installments.
      */
+    /**
+     * Round 4 m4-2: what drops a fee left pending - the order's rest closed, or the order itself ended. A customer's
+     * claim owning the order for a while is not that: the fee waits for the facts it already waited for.
+     */
+    private static boolean orderClosed(Order order) {
+        return order.remainderClosedAt() != null || order.status() == OrderStatus.CANCELLED
+                || order.status() == OrderStatus.COMPLETED || order.status() == OrderStatus.CLOSED;
+    }
+
     void reevaluateTripFees(Order order, UUID by, Instant at) {
         UUID orderId = order.id().value();
         java.util.List<com.stockflow.order.internal.domain.DeliveryFailureCase> cases = deliveryFailures.ofOrder(orderId);
@@ -1102,15 +1111,23 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                     .orElse(null);
             var target = com.stockflow.order.internal.domain.TripFee.decide(
                     new com.stockflow.order.internal.domain.TripFee.Facts(trip.status(), trip.failureReason(),
-                            followUp, !order.canAwaitDecision()));
+                            followUp, orderClosed(order)));
             if (target == failure.feeState()) {
                 continue;
             }
             var terms = failure.redelivery();
             if (target == com.stockflow.order.internal.domain.DeliveryFailureCase.FeeState.CHARGED) {
-                UUID feeItem = redeliveryFees.charge(new com.stockflow.payment.api.RedeliveryFees.ChargeRedelivery(
-                        orderId, failure.id(), terms.feeNet(), terms.feeTax(), by, at));
-                failure.chargeRedeliveryFee(terms.feeGross(), feeItem);
+                // Round 4 (R4-4, m4-3): the item cancelled before comes back while what was paid on it is still owed
+                // back - that money counts again and nothing is listed to refund; otherwise a new item.
+                java.util.Optional<BigDecimal> revived = failure.cancelledFeeItemId() == null ? java.util.Optional.empty()
+                        : redeliveryFees.revive(orderId, failure.cancelledFeeItemId(), failure.feeRefundOwed(), at);
+                if (revived.isPresent()) {
+                    failure.chargeRedeliveryFee(terms.feeGross(), failure.cancelledFeeItemId(), revived.get());
+                } else {
+                    UUID feeItem = redeliveryFees.charge(new com.stockflow.payment.api.RedeliveryFees.ChargeRedelivery(
+                            orderId, failure.id(), terms.feeNet(), terms.feeTax(), by, at));
+                    failure.chargeRedeliveryFee(terms.feeGross(), feeItem);
+                }
             } else {
                 BigDecimal paid = failure.redeliveryFeeCharged()
                         ? redeliveryFees.cancel(orderId, failure.feeInstallmentId(), at) : BigDecimal.ZERO;
@@ -1172,6 +1189,8 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             failure.followShipmentReason(reason, shipment.failureNote());
             deliveryFailures.save(failure);
         });
+        // Round 4 m4-1: a redelivery trip's reason is one of its fee's facts.
+        reevaluateTripFees(order, null, clock.instant());
         return summary;
     }
 
@@ -1353,16 +1372,25 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     /**
      * {@inheritDoc}
      *
-     * <p>WF-05 redelivery review round 3 R3-4 (owner): "with the next batch" means no trip of their own. Each case of
-     * the order released to ride with a batch, not handed over and not in {@code stillRiding}, missed its ride: its
-     * decision is withdrawn ({@code DeliveryFailureCase.missedTheRide}: OPEN, nothing charged), its allocations not
-     * picked are released and the goods held for the case again as an OPEN case wants them, the order waits for Sales
-     * on its DELIVERY_FAILED hold, and {@code RedeliveryWithdrawn} has fulfillment cancel the task (picked goods to the
-     * put-back queue). Sales decide again: a trip of its own with its fee, or termination.</p>
+     * <p>WF-05 redelivery review round 3 R3-4, round 4 R4-1 / R4-3 (owner): "with the next batch" means no trip of their
+     * own. Called once a load plan finished leaving; decided only when the batch the goods ride with was handed over in
+     * full - every vehicle carrying it gone ({@code DeliveryBatchService.onItsWayOut} empty). Each case of the order
+     * released to ride with a batch, not handed over and not in {@code stillRiding}, then missed its ride: its decision
+     * is withdrawn ({@code DeliveryFailureCase.missedTheRide}: OPEN, reason MISSED_RIDE, nothing charged), its holds on
+     * stock not picked are released and the goods held for the case again as an OPEN case wants them,
+     * {@code RedeliveryWithdrawn} has fulfillment cancel its task (goods never handed over: still in the warehouse) and
+     * Sales are told in their inbox; the case is in their work queue as any OPEN case. The order is not put on hold -
+     * nothing of the batch waits at the dock any more, and the next release refuses while a case waits for Sales
+     * (OrderReleaseService). Sales decide again: a trip of its own with its fee, or termination.</p>
      */
     @Override
+    @com.stockflow.common.audit.Auditable(action = com.stockflow.common.audit.AuditAction.TRANSITION,
+            resourceType = "order", resourceId = "#orderId", details = "{withdrawn: 'MISSED_RIDE'}")
     public void withdrawMissedRides(UUID orderId, java.util.Set<UUID> stillRiding, UUID by, Instant at) {
         Order order = lockOrder(orderId);
+        if (!order.paidByContract() || batches.onItsWayOut(order).isPresent()) {
+            return;
+        }
         java.util.List<com.stockflow.order.internal.domain.DeliveryFailureCase> missed = deliveryFailures.ofOrder(orderId).stream()
                 .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released)
                 .filter(c -> c.redeliveryMode() == com.stockflow.order.internal.domain.RedeliveryMode.WITH_NEXT_BATCH)
@@ -1379,11 +1407,9 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                         .filter(hold -> hold.status() == com.stockflow.inventory.api.HoldView.Status.HELD)
                         .forEach(hold -> inventory.release(hold.reservationId(), "MANUAL_OVERRIDE"));
             }
-            failure.missedTheRide();
+            failure.missedTheRide(at);
             deliveryFailures.save(failure);
-            if (order.status() == OrderStatus.PARTIALLY_FULFILLED || order.status() == OrderStatus.ON_HOLD) {
-                recordDeliveryFailureHold(order, order.holdAgainForDecision(failure.shipmentId(), at, by), by, at);
-            }
+            tellSalesOfMissedRide(order, failure);
             log.warn("Order {}: delivery batch left without the goods of return receipt {} riding with it; the decision "
                     + "to deliver them again is withdrawn for Sales to decide again", order.orderNumber(),
                     failure.receiptNumber());
@@ -1396,6 +1422,36 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             missed.forEach(failure -> publisher.publishEvent(new com.stockflow.contracts.RedeliveryWithdrawn(orderId,
                     order.orderNumber().value(), failure.id(), by, at)));
         }
+    }
+
+    private com.stockflow.notification.api.Inbox inbox;
+    private SalesRecipients salesRecipients;
+
+    /** Round 4: Sales are told of a missed ride in their inbox - set by setter, as {@link #redeliveryFees}. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void salesInbox(com.stockflow.notification.api.Inbox inbox, SalesRecipients salesRecipients) {
+        this.inbox = inbox;
+        this.salesRecipients = salesRecipients;
+    }
+
+    /** The customer's Sales (or a Sales Manager when none) hear that a decision was withdrawn for a missed ride. */
+    private void tellSalesOfMissedRide(Order order, com.stockflow.order.internal.domain.DeliveryFailureCase failure) {
+        if (inbox == null || salesRecipients == null) {
+            return;
+        }
+        java.util.List<UUID> told = salesRecipients.chooser().of(order.customerId()).userIds();
+        if (told.isEmpty()) {
+            log.warn("Order {}: nobody to tell of the missed ride", order.orderNumber());
+            return;
+        }
+        java.util.ResourceBundle texts = VIETNAMESE;
+        inbox.post(told, new com.stockflow.notification.api.InboxMessage("SALES_DELIVERY_FAILURE",
+                com.stockflow.notification.api.InboxSeverity.WARN,
+                texts.getString("inbox.sales.deliveryFailure.missedRide.title").formatted(order.orderNumber().value()),
+                texts.getString("inbox.sales.deliveryFailure.missedRide.body").formatted(failure.receiptNumber(),
+                        order.orderNumber().value()),
+                "/admin/orders/" + order.id().value(), "DELIVERY_FAILURE_CASE", failure.id().toString(),
+                "missed-ride:" + failure.id() + ":" + failure.withdrawnAt()));
     }
 
     /**

@@ -176,8 +176,21 @@ public final class DeliveryFailureCase {
     private Instant redeliveryFeeCancelledAt;
     /** Round 3: where the redelivery fee stands from the handover on; null without a fee above 0 handed over. */
     private FeeState feeState;
-    /** Round 3: what was paid on fee items cancelled since - owed back to the customer; never falls. */
+    /** What was paid on the fee item cancelled since and not refunded yet - owed back to the customer. */
     private BigDecimal feeRefundOwed = BigDecimal.ZERO;
+    /** Round 4: the fee item cancelled when the fee last left CHARGED - revived if it is charged again. */
+    private UUID cancelledFeeItemId;
+    /** Round 4: why the last decision to deliver again was withdrawn, and when; null when none was. */
+    private WithdrawnReason withdrawnReason;
+    private Instant withdrawnAt;
+
+    /** Round 4: why a decision to deliver again was withdrawn. */
+    public enum WithdrawnReason {
+        /** Sales withdrew it before its release. */
+        SALES,
+        /** Its batch left without the goods riding with it (R4-1): no trip of their own at the ride-along fee. */
+        MISSED_RIDE
+    }
     private final long version;
 
     /** Restores one as stored, decided before the cause was recorded. */
@@ -287,10 +300,19 @@ public final class DeliveryFailureCase {
     }
 
     /** Rehydration of the redelivery fee's state, when it was dropped, and the refund it owes. */
-    public DeliveryFailureCase restoreFee(FeeState state, Instant cancelledAt, BigDecimal refundOwed) {
+    public DeliveryFailureCase restoreFee(FeeState state, Instant cancelledAt, BigDecimal refundOwed,
+                                          UUID cancelledItemId) {
         this.feeState = state;
         this.redeliveryFeeCancelledAt = cancelledAt;
         this.feeRefundOwed = refundOwed == null ? BigDecimal.ZERO : refundOwed;
+        this.cancelledFeeItemId = cancelledItemId;
+        return this;
+    }
+
+    /** Rehydration of the last withdrawal of a decision to deliver again. */
+    public DeliveryFailureCase restoreWithdrawal(WithdrawnReason reason, Instant at) {
+        this.withdrawnReason = reason;
+        this.withdrawnAt = at;
         return this;
     }
 
@@ -476,10 +498,10 @@ public final class DeliveryFailureCase {
     }
 
     /**
-     * What was paid on fee items cancelled since, owed back to the customer. A recorded figure only: no settlement
-     * makes it refundable on the order's refund ({@code GET /api/v1/refunds}), so Accounting refunds it by hand, from
-     * the worklist {@code GET /api/v1/orders/delivery-failures/refunds-owed} (the cancelled item also shows its
-     * {@code paidAmount} in {@code GET /api/v1/installments}).
+     * What was paid on the fee item cancelled since and not refunded yet, owed back to the customer. Not part of the
+     * order's refund ({@code GET /api/v1/refunds}): Accounting refunds it by hand from the worklist
+     * {@code GET /api/v1/orders/delivery-failures/refunds-owed} and records it there ({@link #recordFeeRefund}); a
+     * charge made again first revives the cancelled item, so the money paid on it counts again.
      */
     public BigDecimal feeRefundOwed() {
         return feeRefundOwed;
@@ -492,6 +514,15 @@ public final class DeliveryFailureCase {
      * @throws IllegalStateException when charged already; IllegalArgumentException for another figure
      */
     public void chargeRedeliveryFee(BigDecimal feeGross, UUID feeInstallmentId) {
+        chargeRedeliveryFee(feeGross, feeInstallmentId, BigDecimal.ZERO);
+    }
+
+    /**
+     * The same, on the item cancelled before and revived ({@code creditedBack}: what was paid on it, which counts again
+     * - owed back no more) or on a new one (zero). Round 4 R4-4: never billed in full while a refund of the same money
+     * is listed.
+     */
+    public void chargeRedeliveryFee(BigDecimal feeGross, UUID feeInstallmentId, BigDecimal creditedBack) {
         if (feeState == null || feeState == FeeState.CHARGED) {
             throw new IllegalStateException("Delivery failure case of receipt " + receiptNumber
                     + ": no redelivery fee to charge");
@@ -504,6 +535,11 @@ public final class DeliveryFailureCase {
         this.failedTripFee = feeGross;
         this.feeInstallmentId = Objects.requireNonNull(feeInstallmentId, "feeInstallmentId");
         this.redeliveryFeeCancelledAt = null;
+        if (feeInstallmentId.equals(cancelledFeeItemId)) {
+            this.cancelledFeeItemId = null;
+        }
+        this.feeRefundOwed = feeRefundOwed.subtract(creditedBack == null ? BigDecimal.ZERO : creditedBack)
+                .max(BigDecimal.ZERO);
     }
 
     /**
@@ -518,6 +554,7 @@ public final class DeliveryFailureCase {
         }
         if (feeState == FeeState.CHARGED) {
             this.feeRefundOwed = feeRefundOwed.add(paidOnItem == null ? BigDecimal.ZERO : paidOnItem);
+            this.cancelledFeeItemId = feeInstallmentId;
             this.failedTripFee = null;
             this.feeInstallmentId = null;
         }
@@ -534,7 +571,7 @@ public final class DeliveryFailureCase {
      * @throws BusinessException {@code DELIVERY_FAILURE_INVALID_TRANSITION} for a case not decided to deliver again, or
      *         released to the warehouse already (terminate it instead: its pick is withdrawn with the rest)
      */
-    public void withdrawRedelivery() {
+    public void withdrawRedelivery(Instant at) {
         if (!awaitingRelease() || redelivery == null) {
             throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case of "
                     + "receipt %s is %s%s: only a decision to deliver again not yet released is withdrawn").formatted(
@@ -546,7 +583,30 @@ public final class DeliveryFailureCase {
         this.decisionNote = null;
         this.decidedCause = null;
         this.redelivery = null;
+        this.withdrawnReason = WithdrawnReason.SALES;
+        this.withdrawnAt = Objects.requireNonNull(at, "at");
     }
+
+    /**
+     * Round 4 R4-4: Accounting refunded the customer what is owed back, outside the system - the whole figure at once,
+     * so a case is either owed something or settled, and nothing is refunded twice.
+     *
+     * @throws BusinessException {@code VALIDATION_FAILED} (field {@code amount}) when nothing is owed, or for another
+     *         amount than what is owed
+     */
+    public void recordFeeRefund(BigDecimal amount) {
+        if (feeRefundOwed.signum() <= 0 || amount == null || amount.compareTo(feeRefundOwed) != 0) {
+            throw fieldError("amount", ("Delivery failure case of receipt %s owes %s back; a refund is recorded for "
+                    + "that whole amount").formatted(receiptNumber, feeRefundOwed.toPlainString()), "RefundOwed");
+        }
+        this.feeRefundOwed = BigDecimal.ZERO;
+    }
+
+    /** The fee item cancelled when the fee last left CHARGED; null when none waits to be revived. */
+    public UUID cancelledFeeItemId() { return cancelledFeeItemId; }
+    /** Why the last decision to deliver again was withdrawn; null when none was. */
+    public WithdrawnReason withdrawnReason() { return withdrawnReason; }
+    public Instant withdrawnAt() { return withdrawnAt; }
 
     /**
      * Round 3 R3-4 (owner): goods riding with the next batch whose batch left without them - a short pick, or partial
@@ -555,7 +615,7 @@ public final class DeliveryFailureCase {
      *
      * @throws IllegalStateException for a case not released to ride with a batch
      */
-    public void missedTheRide() {
+    public void missedTheRide(Instant at) {
         if (!released() || redelivery == null || redelivery.mode() != RedeliveryMode.WITH_NEXT_BATCH) {
             throw new IllegalStateException("Delivery failure case of receipt " + receiptNumber
                     + " does not ride with a batch released");
@@ -568,6 +628,8 @@ public final class DeliveryFailureCase {
         this.redelivery = null;
         this.releasedAt = null;
         this.releasedBy = null;
+        this.withdrawnReason = WithdrawnReason.MISSED_RIDE;
+        this.withdrawnAt = Objects.requireNonNull(at, "at");
     }
 
     /** Whether it is delivered again on a trip of its own (decided since PR 2). */

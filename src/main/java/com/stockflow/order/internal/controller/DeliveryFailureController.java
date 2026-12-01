@@ -109,19 +109,36 @@ class DeliveryFailureController {
     }
 
     @GetMapping("/delivery-failures/refunds-owed")
-    @Operation(summary = "Round 3: the delivery failure cases owing the customer back what was paid on a redelivery "
-            + "fee item cancelled since (redeliveryFeeRefundOwed above 0), newest first - Accounting's worklist: they "
-            + "refund it by hand; it is not part of the order's refund (GET /api/v1/refunds). The cancelled item shows "
-            + "its paidAmount in GET /api/v1/installments too. responsibleToMe as for the list")
-    @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.ALL)
+    @Operation(summary = "Round 3/4: the delivery failure cases still owing the customer back what was paid on a "
+            + "redelivery fee item cancelled since (redeliveryFeeRefundOwed above 0), newest first - Accounting's "
+            + "worklist: they refund it by hand and record it (POST .../redelivery-fee-refunds), which takes the case "
+            + "off this list. Not part of the order's refund (GET /api/v1/refunds). A warehouse-bound caller sees the "
+            + "cases of their warehouses only; responsibleToMe as for the list")
+    @RequiresPermission(resource = OrderResources.PAYMENT_REFUNDS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<List<DeliveryFailureCaseResponse>> refundsOwed(
             @RequestParam(defaultValue = "50") int limit,
             @Parameter(description = RESPONSIBLE_TO_ME)
             @RequestParam(defaultValue = "false") boolean responsibleToMe,
             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(toResponses(failures.withRefundOwed(responsibleCustomers(user, responsibleToMe),
-                limit)));
+        return ApiResponse.ok(toResponses(failures.withRefundOwed(OrderWarehouseVisibility.limitOf(user),
+                responsibleCustomers(user, responsibleToMe), limit)));
+    }
+
+    @PostMapping("/{orderId}/delivery-failures/{caseId}/redelivery-fee-refunds")
+    @Operation(summary = "Round 4: Accounting record that they refunded the customer what the case owes back "
+            + "(redeliveryFeeRefundOwed) - the whole figure, the day it was made and its bank reference or voucher, "
+            + "with a note. The case then owes nothing and leaves the worklist. 404 DELIVERY_FAILURE_CASE_NOT_FOUND, "
+            + "NOT_FOUND; 400 VALIDATION_FAILED on amount (not the whole figure owed, or nothing owed), refundedOn (in "
+            + "the future), reference")
+    @RequiresPermission(resource = OrderResources.PAYMENT_REFUNDS, action = Action.CREATE, scope = DataScope.ALL)
+    public ApiResponse<DeliveryFailureCaseResponse> recordFeeRefund(@PathVariable UUID orderId,
+            @PathVariable UUID caseId, @Valid @RequestBody DeliveryFailureCaseRequests.FeeRefund request,
+            @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(toResponses(List.of(failures.recordFeeRefund(orderId, caseId,
+                new DeliveryFailureService.FeeRefund(request.amount(), request.refundedOn(), request.reference(),
+                        request.note()), user.userId()))).getFirst());
     }
 
     @GetMapping("/delivery-failures/count")
@@ -360,6 +377,7 @@ class DeliveryFailureController {
                         view.nextBatch().seq(), view.nextBatch().windowStart(), view.nextBatch().windowEnd()),
                 view.decisionOptions(), view.noticeAllowed(), view.terminationFee(),
                 view.terminationFeeBearer(),
-                c.redeliveryFeeCancelledAt(), c.feeState() == null ? null : c.feeState().name(), c.feeRefundOwed());
+                c.redeliveryFeeCancelledAt(), c.feeState() == null ? null : c.feeState().name(), c.feeRefundOwed(),
+                c.withdrawnReason() == null ? null : c.withdrawnReason().name(), c.withdrawnAt());
     }
 }

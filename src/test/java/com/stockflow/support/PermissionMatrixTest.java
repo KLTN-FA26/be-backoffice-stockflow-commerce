@@ -1134,8 +1134,10 @@ class PermissionMatrixTest {
                 // Owner decision 1: withdrawing a decision not released puts the order back on its hold.
                 "POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-withdrawal",
                 "sales-order-holds:UPDATE",
-                // Round 3: Accounting's worklist of redelivery fees paid and then dropped, read as orders are.
-                "GET /api/v1/orders/delivery-failures/refunds-owed", "sales-orders:READ");
+                // Round 3/4: Accounting's worklist and record of redelivery fees paid and dropped, as every refund.
+                "GET /api/v1/orders/delivery-failures/refunds-owed", "payment-refunds:READ",
+                "POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-fee-refunds",
+                "payment-refunds:CREATE");
         expected.forEach((key, code) -> {
             assertThat(byKey).as(key).containsKey(key);
             RequiresPermission rp = byKey.get(key).rp();

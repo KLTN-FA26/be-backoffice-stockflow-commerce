@@ -145,8 +145,13 @@ public record DeliveryFailureCaseResponse(
                 + "known yet), CHARGED (owed: failedTripFee on feeInstallmentId), DROPPED; null without a fee above 0 "
                 + "handed over", nullable = true, allowableValues = {"PENDING", "CHARGED", "DROPPED"})
         String redeliveryFeeState,
-        @Schema(description = "Round 3: what was paid on redelivery fee items cancelled since - owed back to the "
-                + "customer, VND; 0 when none") BigDecimal redeliveryFeeRefundOwed) {
+        @Schema(description = "What was paid on the redelivery fee item cancelled since and not refunded yet - owed "
+                + "back to the customer, VND; 0 when none (Accounting records the refund, or a charge made again counts "
+                + "that money again)") BigDecimal redeliveryFeeRefundOwed,
+        @Schema(description = "Round 4: why the last decision to deliver again was withdrawn - SALES (before its "
+                + "release) or MISSED_RIDE (its batch left without the goods riding with it); null when none was",
+                nullable = true, allowableValues = {"SALES", "MISSED_RIDE"}) String redeliveryWithdrawnReason,
+        @Schema(description = "When it was withdrawn", nullable = true) Instant redeliveryWithdrawnAt) {
 
     /** A later delivery batch of the order. */
     public record NextBatch(UUID id, int seq, @Schema(nullable = true) java.time.LocalDate windowStart,

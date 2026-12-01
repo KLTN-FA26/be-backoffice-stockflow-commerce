@@ -95,9 +95,9 @@ class OrderReleaseService implements OrderReleases {
         // The DELIVERY_FAILED hold refuses a release after the receipt (Order.release / releaseLaterBatch); this closes
         // the time between the carrier's report and the receipt, when the order is not held yet - a later batch let go
         // then would leave before Sales decided whether the customer still wants the order.
-        if (order.returnAwaitingDecision()) {
-            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_DECISION_PENDING, ("Order %s has goods on their way "
-                    + "back that will wait for Sales' decision; nothing more of it is released until then")
+        if (order.returnAwaitingDecision() || caseAwaitsSales(order, cases)) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_DECISION_PENDING, ("Order %s has goods that came back "
+                    + "waiting for Sales' decision; nothing more of it is released until then")
                     .formatted(order.orderNumber()));
         }
         // WF-05 fix plan, section 2: goods of a shipment that came back, which Sales decided to deliver again, are
@@ -267,6 +267,17 @@ class OrderReleaseService implements OrderReleases {
                 });
     }
 
+    /**
+     * Round 4 R4-3: a case OPEN with its goods back and owed - after a missed ride the order is not on hold (that would
+     * have stopped the batch's other vehicles), so the release asks the case itself.
+     */
+    private static boolean caseAwaitsSales(Order order, List<DeliveryFailureCase> cases) {
+        return !order.heldForDeliveryFailure() && cases.stream()
+                .anyMatch(c -> c.status() == DeliveryFailureCase.Status.OPEN && !c.awaitingReceipt()
+                && order.shipments().stream().anyMatch(s -> s.id().equals(c.shipmentId()))
+                && order.owesUnitsOf(c.shipmentId()));
+    }
+
     /** The cases decided to be delivered again and not released, in the order they were decided. */
     private static List<DeliveryFailureCase> awaitingRelease(List<DeliveryFailureCase> cases) {
         return cases.stream().filter(DeliveryFailureCase::awaitingRelease)
@@ -326,7 +337,8 @@ class OrderReleaseService implements OrderReleases {
         List<DeliveryFailureCase> cases = deliveryFailures.ofOrder(order.id().value());
         String blocked = cases.stream().anyMatch(c -> c.released() && c.redelivery() != null)
                 ? ErrorCode.DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT.name()
-                : order.returnAwaitingDecision() ? ErrorCode.DELIVERY_FAILURE_DECISION_PENDING.name() : null;
+                : order.returnAwaitingDecision() || caseAwaitsSales(order, cases)
+                        ? ErrorCode.DELIVERY_FAILURE_DECISION_PENDING.name() : null;
         List<DeliveryFailureCase> awaiting = awaitingRelease(cases);
         java.util.Optional<DeliveryFailureCase> trip = awaiting.stream()
                 .filter(c -> c.redelivery() == null || c.ownTrip()).findFirst();

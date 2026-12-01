@@ -1171,10 +1171,6 @@ class DispatchService implements Dispatching {
         requireEveryOrderMayLeave(onManifest.stream().map(rows::get).filter(Objects::nonNull)
                 .map(ShipmentJpaEntity::getOrderId).collect(Collectors.toCollection(java.util.TreeSet::new)), now);
         requireRidersWithTheirBatch(onManifest, rows, vehiclesOfShipment);
-        // Round 3 R3-4: who rides with whom, read before anything is handed over (a shipment handed over waits no more).
-        Map<UUID, RidingTogether.Flight> flights = ridingTogether == null || onManifest.isEmpty() ? Map.of()
-                : ridingTogether.flightsOf(onManifest.stream().map(rows::get).filter(Objects::nonNull)
-                        .map(ShipmentJpaEntity::getOrderId).collect(Collectors.toSet()));
         // The parcels the plan placed on this vehicle - only those are checked against the scans (LP-3).
         Set<UUID> placedHere = ctx.placedHere();
         List<PackageJpaEntity> here = placedHere.isEmpty() ? List.of() : packages.findAllById(placedHere).stream()
@@ -1263,12 +1259,14 @@ class DispatchService implements Dispatching {
                 handedOver++;
             }
         }
-        // Round 3 R3-4: riders handed over above are REDELIVERED; any other left behind missed its ride. Vehicles still
-        // to leave are "not gone" here: this one has left.
-        withdrawMissedRides(flights, vehiclesOfShipment, v -> v.equals(thisVehicle)
-                || live.get(v) != null && live.get(v).getStatus() == LoadStatus.DISPATCHED, thisVehicle, by, now);
         header = store.save(load, header);
         boolean planDone = planVehicles.completeIfDispatched(ctx.header(), plan, now);
+        if (planDone) {
+            // Round 4 R4-1 / R4-3: only once the whole plan has left - every rider on a vehicle of it was handed over
+            // with it - can goods riding with its batch have missed their ride; never during one vehicle's departure.
+            withdrawMissedRides(rows.values().stream().map(ShipmentJpaEntity::getOrderId)
+                    .collect(Collectors.toSet()), vehiclesOfShipment, by, now);
+        }
         log.info("Load {} (vehicle {} of plan {}) dispatched: {} parcel(s), {} shipment(s) handed over{}", load.code(),
                 ctx.vehicle().seq(), plan.code(), load.activeParcels().size(), handedOver,
                 planDone ? "; plan dispatched" : "");
@@ -1292,26 +1290,23 @@ class DispatchService implements Dispatching {
     }
 
     /**
-     * Round 3 R3-4 (owner): a vehicle carrying a batch's shipments left. Returned goods riding with that batch that are
-     * not on it nor on a vehicle of the same plan still to leave missed their ride - the order withdraws their decision
-     * for Sales to decide again ({@code OrderService.withdrawMissedRides}); they never take a trip of their own at the
-     * ride-along fee.
+     * Round 3 R3-4, round 4 R4-1 (owner): the plan carrying a batch has left. Returned goods riding with it that were
+     * not on any of its vehicles missed their ride - the order withdraws their decision for Sales to decide again
+     * ({@code OrderService.withdrawMissedRides}, which also checks the batch was handed over in full); they never take a
+     * trip of their own at the ride-along fee. A rider placed on a vehicle of this plan is never withdrawn.
      */
-    private void withdrawMissedRides(Map<UUID, RidingTogether.Flight> flights, Map<UUID, Set<UUID>> vehiclesOfShipment,
-                                     java.util.function.Predicate<UUID> gone, UUID thisVehicle, UUID by, Instant at) {
-        for (RidingTogether.Flight flight : flights.values()) {
-            boolean batchLeft = flight.partners().stream().anyMatch(id -> vehiclesOfShipment.getOrDefault(id, Set.of())
-                    .contains(thisVehicle));
-            if (!batchLeft) {
+    private void withdrawMissedRides(Collection<UUID> orderIds, Map<UUID, Set<UUID>> vehiclesOfShipment, UUID by,
+                                     Instant at) {
+        if (ridingTogether == null || orderIds.isEmpty()) {
+            return;
+        }
+        for (RidingTogether.Flight flight : ridingTogether.flightsOf(orderIds).values()) {
+            if (!flight.partners().isEmpty()) {
                 continue;
             }
             Set<UUID> stillRiding = new HashSet<>();
-            flight.riders().forEach(rider -> {
-                Set<UUID> carrying = vehiclesOfShipment.getOrDefault(rider, Set.of());
-                if (!carrying.isEmpty() && carrying.stream().anyMatch(v -> !gone.test(v))) {
-                    stillRiding.add(flight.riderCases().get(rider));
-                }
-            });
+            flight.riders().stream().filter(vehiclesOfShipment::containsKey)
+                    .forEach(rider -> stillRiding.add(flight.riderCases().get(rider)));
             orders.withdrawMissedRides(flight.orderId(), stillRiding, by, at);
         }
     }

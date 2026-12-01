@@ -11,6 +11,19 @@ public final class DeliveryFailureCaseRequests {
     private DeliveryFailureCaseRequests() {
     }
 
+    /** Round 4 R4-4: Accounting record the refund of what a case owes back. */
+    @Schema(name = "DeliveryFailureFeeRefundRequest", description = "A refund made outside the system of what the "
+            + "case owes back: the whole figure, when, and its reference")
+    public record FeeRefund(
+            @Schema(description = "VND, the case's whole redeliveryFeeRefundOwed")
+            @jakarta.validation.constraints.NotNull(message = "amount is required") java.math.BigDecimal amount,
+            @Schema(description = "The day the refund was made, today or before")
+            @jakarta.validation.constraints.NotNull(message = "refundedOn is required") java.time.LocalDate refundedOn,
+            @Schema(description = "Bank reference or voucher number")
+            @NotBlank(message = "reference is required") @Size(max = 100) String reference,
+            @Schema(nullable = true) @Size(max = 1000) String note) {
+    }
+
     /** Owner decision 1: withdraw a decision to deliver again before its release. */
     @Schema(name = "DeliveryFailureRedeliveryWithdrawalRequest", description = "Withdraw a decision to deliver again "
             + "that the warehouse has not released: the case is OPEN again for a new decision")

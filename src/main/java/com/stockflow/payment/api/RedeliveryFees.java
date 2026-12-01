@@ -26,6 +26,16 @@ public interface RedeliveryFees {
     java.math.BigDecimal cancel(UUID orderId, UUID feeInstallmentId, java.time.Instant at);
 
     /**
+     * Review round 4 (R4-4, m4-3): the fee is charged again - the item cancelled before is revived with what was paid
+     * on it, when that payment is still owed back ({@code paid <= stillOwedBack}; nothing paid always qualifies), so the
+     * customer is never billed in full while a refund of the same money is listed, and no new fee item number is used.
+     *
+     * @return what was paid on the item, now counting again; empty when it cannot be revived (its money was refunded)
+     */
+    java.util.Optional<java.math.BigDecimal> revive(UUID orderId, UUID feeInstallmentId,
+                                                    java.math.BigDecimal stillOwedBack, java.time.Instant at);
+
+    /**
      * Opens the FAILED_TRIP_FEE item of the order's contract, due at once, for {@code net + taxAmount}; returns its id.
      * The case must name the item and that amount in the same transaction
      * ({@code payment.check_delivery_failure_fee_item}, checked at commit).

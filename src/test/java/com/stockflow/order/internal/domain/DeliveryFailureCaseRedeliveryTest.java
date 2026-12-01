@@ -189,10 +189,13 @@ class DeliveryFailureCaseRedeliveryTest {
         failure.redeliver(new DeliveryFailureCase.Redelivery(RedeliveryMode.WITH_NEXT_BATCH, nextBatch,
                 BigDecimal.ZERO, BigDecimal.TEN, BigDecimal.ZERO, null, null), DeliveryFailureReason.REFUSED, "ride",
                 SALES, DECIDED);
-        assertThatThrownBy(failure::missedTheRide).as("not released").isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> failure.missedTheRide(DECIDED)).as("not released")
+                .isInstanceOf(IllegalStateException.class);
         failure.release(SALES, DECIDED.plusSeconds(60));
-        failure.missedTheRide();
+        failure.missedTheRide(DECIDED.plusSeconds(600));
         assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.OPEN);
+        assertThat(failure.withdrawnReason()).isEqualTo(DeliveryFailureCase.WithdrawnReason.MISSED_RIDE);
+        assertThat(failure.withdrawnAt()).isEqualTo(DECIDED.plusSeconds(600));
         assertThat(failure.releasedAt()).isNull();
         assertThat(failure.redelivery()).isNull();
         assertThat(failure.feeState()).isNull();
@@ -203,16 +206,44 @@ class DeliveryFailureCaseRedeliveryTest {
     void aDecisionNotReleasedIsWithdrawn() {
         var failure = open(batch);
         failure.redeliver(ownTrip(500_000, 40_000), DeliveryFailureReason.REFUSED, "deliver", SALES, DECIDED);
-        failure.withdrawRedelivery();
+        failure.withdrawRedelivery(DECIDED.plusSeconds(30));
         assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.OPEN);
         assertThat(failure.redelivery()).isNull();
         assertThat(failure.decidedCause()).isNull();
         assertThat(failure.decidedAt()).isNull();
-        assertThatThrownBy(failure::withdrawRedelivery).isInstanceOf(BusinessException.class);
+        assertThat(failure.withdrawnReason()).isEqualTo(DeliveryFailureCase.WithdrawnReason.SALES);
+        assertThatThrownBy(() -> failure.withdrawRedelivery(DECIDED)).isInstanceOf(BusinessException.class);
 
         failure.redeliver(ownTrip(0, 0), DeliveryFailureReason.OTHER, "again", SALES, DECIDED.plusSeconds(60));
         failure.release(SALES, DECIDED.plusSeconds(120));
-        assertThatThrownBy(failure::withdrawRedelivery).as("released: terminate it instead")
+        assertThatThrownBy(() -> failure.withdrawRedelivery(DECIDED)).as("released: terminate it instead")
+                .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    @DisplayName("Round 4 R4-4: a charge undone owes back what was paid; reviving the item counts it again; a refund is "
+            + "recorded for the whole figure only")
+    void aRefundOwedIsCreditedOrRecorded() {
+        var failure = open(batch);
+        failure.redeliver(ownTrip(500_000, 40_000), DeliveryFailureReason.REFUSED, "note", SALES, DECIDED);
+        failure.release(SALES, DECIDED.plusSeconds(60));
+        failure.redelivered(UUID.randomUUID(), SALES, DECIDED.plusSeconds(120));
+        UUID item = UUID.randomUUID();
+        failure.chargeRedeliveryFee(new BigDecimal("540000"), item);
+        failure.unchargeRedeliveryFee(DeliveryFailureCase.FeeState.DROPPED, new BigDecimal("540000"), DECIDED);
+        assertThat(failure.cancelledFeeItemId()).isEqualTo(item);
+        assertThat(failure.feeRefundOwed()).isEqualByComparingTo("540000");
+
+        failure.chargeRedeliveryFee(new BigDecimal("540000"), item, new BigDecimal("540000"));
+        assertThat(failure.feeRefundOwed()).as("the money paid counts again").isEqualByComparingTo("0");
+        assertThat(failure.cancelledFeeItemId()).isNull();
+
+        failure.unchargeRedeliveryFee(DeliveryFailureCase.FeeState.DROPPED, new BigDecimal("540000"), DECIDED);
+        assertThatThrownBy(() -> failure.recordFeeRefund(new BigDecimal("100000"))).as("the whole figure only")
+                .isInstanceOf(BusinessException.class);
+        failure.recordFeeRefund(new BigDecimal("540000"));
+        assertThat(failure.feeRefundOwed()).isEqualByComparingTo("0");
+        assertThatThrownBy(() -> failure.recordFeeRefund(new BigDecimal("540000"))).as("never twice")
                 .isInstanceOf(BusinessException.class);
     }
 

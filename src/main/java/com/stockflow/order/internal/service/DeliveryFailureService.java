@@ -566,7 +566,7 @@ public class DeliveryFailureService {
         }
         Order order = lock(orderId);
         DeliveryFailureCase failure = load(orderId, caseId);
-        failure.withdrawRedelivery();
+        failure.withdrawRedelivery(now());
         cases.save(failure);
         // Review round 2 N6: as OPEN the case wants only its own cartons put away - stock held beyond that for the
         // decision (substitutes first) goes back to the other orders.
@@ -1065,11 +1065,54 @@ public class DeliveryFailureService {
      * hand (no settlement makes it refundable on the order's refund) and reads this list to do so.
      */
     @Transactional(readOnly = true)
-    public List<CaseView> withRefundOwed(Set<UUID> customers, int limit) {
+    public List<CaseView> withRefundOwed(Set<UUID> warehouses, Set<UUID> customers, int limit) {
+        if (customers != null && customers.isEmpty() || warehouses != null && warehouses.isEmpty()) {
+            return List.of();
+        }
         Reads reads = new Reads();
-        return cases.withRefundOwed(customers, Math.max(1, Math.min(limit, 200))).stream()
+        return cases.withRefundOwed(warehouses, customers, Math.max(1, Math.min(limit, 200))).stream()
                 .map(failure -> view(failure, reads)).toList();
     }
+
+    /** Round 4 R4-4: what Accounting send when they refunded what a case owed back. */
+    public record FeeRefund(java.math.BigDecimal amount, java.time.LocalDate refundedOn, String reference, String note) {
+    }
+
+    /**
+     * Round 4 R4-4: Accounting refunded the customer what a case owed back (the redelivery fee paid and then dropped),
+     * outside the system - recorded once, for the whole figure, and the case owes nothing more
+     * ({@code DeliveryFailureCase.recordFeeRefund}); the worklist no longer lists it. Under the order's lock, so a fee
+     * charged again at the same moment either revives the item first (nothing owed any more: refused here) or comes
+     * after (a new item, the money having gone back).
+     *
+     * @throws BusinessException {@code DELIVERY_FAILURE_CASE_NOT_FOUND}; {@code VALIDATION_FAILED} on amount (not the
+     *         whole figure owed, or nothing owed), refundedOn (in the future) or reference (blank)
+     */
+    @Auditable(action = AuditAction.UPDATE, resourceType = "delivery-failure-case", resourceId = "#caseId",
+            details = "{feeRefund: #refund.amount()}")
+    public CaseView recordFeeRefund(UUID orderId, UUID caseId, FeeRefund refund, UUID by) {
+        java.util.Objects.requireNonNull(refund, "refund");
+        if (refund.reference() == null || refund.reference().isBlank() || refund.reference().strip().length() > 100) {
+            throw fieldError("reference", "The refund names its bank reference or voucher, in at most 100 characters");
+        }
+        if (refund.refundedOn() == null
+                || refund.refundedOn().isAfter(java.time.LocalDate.ofInstant(clock.instant(), BUSINESS_ZONE))) {
+            throw fieldError("refundedOn", "The day the refund was made, today or before");
+        }
+        lock(orderId);
+        DeliveryFailureCase failure = load(orderId, caseId);
+        failure.recordFeeRefund(refund.amount());
+        Instant now = now();
+        cases.save(failure);
+        cases.recordFeeRefund(new DeliveryFailureCases.FeeRefund(Identifiers.newId(), caseId, refund.amount(),
+                refund.refundedOn(), refund.reference().strip(), refund.note() == null || refund.note().isBlank()
+                        ? null : refund.note().strip(), by, now));
+        log.info("Delivery failure case {}: redelivery fee refund {} recorded ({})", caseId,
+                refund.amount().toPlainString(), refund.reference().strip());
+        return view(cases.find(caseId).orElseThrow());
+    }
+
+    private static final java.time.ZoneId BUSINESS_ZONE = java.time.ZoneId.of("Asia/Ho_Chi_Minh");
 
     /** The same, kept to the cases past their answer day when {@code overdue}, as the list keeps them. */
     @Transactional(readOnly = true)

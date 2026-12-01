@@ -487,8 +487,9 @@ Sales deliver again (POST .../{caseId}/redelivery, PR 2): mode OWN_TRIP | WITH_N
     now and ships from the warehouse holding the goods) releases every case riding with it and the batch in one step,
     and the returned goods leave in the batch's load plan, on a vehicle carrying the batch - the batch itself may use
     several (DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER at plan confirmation and departure; ridesWithShipmentIds on the
-    plan and load views); a batch vehicle leaving without them withdraws their decision (missed ride: OPEN again,
-    nothing charged, Sales decide again)
+    plan and load views); once the batch's plan has left in full without them, their decision is withdrawn (missed
+    ride: OPEN again, reason MISSED_RIDE, nothing charged, Sales told in their inbox, the order not put on hold - the
+    next release waits for the case instead)
     → a second pick (pick.redelivery_case_id), carton check, vehicle → handover: case REDELIVERED, fee PENDING →
     re-evaluated from the trip's facts (TripFee) at every change: delivered → CHARGED (FAILED_TRIP_FEE item, fee + VAT);
     LOST/DAMAGED, a follow-up case closed with a cause not the customer's or by the system, or the order closed while
@@ -561,15 +562,18 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   handover on, set only by `OrderServiceImpl.reevaluateTripFees` from `TripFee.decide` - the trip's status and reason,
   the follow-up case's status and recorded cause, whether the order can still wait - after every event that changes
   them; a decision or a withdrawal never settles a fee. CHARGED opens an item through `payment :: api RedeliveryFees`;
-  leaving CHARGED cancels it (`RedeliveryFees.cancel`, paid or not) and adds what was paid to
-  `redelivery_fee_refund_owed` - a recorded figure, not part of the order's refund: Accounting refunds it by hand from
-  `GET /api/v1/orders/delivery-failures/refunds-owed` (the cancelled item keeps its paidAmount in
-  `GET /api/v1/installments`); no settlement kind makes it refundable. The flight a
+  leaving CHARGED cancels it (`RedeliveryFees.cancel`, paid in part or in full) and adds what was paid to
+  `redelivery_fee_refund_owed`; charging again revives that same item (`RedeliveryFees.revive`) while its money is still
+  owed back, so it counts again and nothing is owed - one item per case, never billed in full while a refund is listed.
+  Not part of the order's refund: Accounting refund it by hand from `GET /api/v1/orders/delivery-failures/refunds-owed`
+  and record it - the whole figure - with `POST .../{caseId}/redelivery-fee-refunds` (`payment-refunds:READ/CREATE`,
+  `delivery_failure_fee_refund`, append-only); the case then leaves the list. The flight a
   shipment leaves on is `OrderServiceImpl.flight`:
   an own trip alone (never released while a batch is on its way out, `DeliveryBatchService.onItsWayOut`), else the
   latest batch with every case riding with it (`BatchInFlight.together`: the riders leave in the batch's plan on a
   vehicle carrying it, `RidingTogether.requireRidersWithTheirBatch` at plan confirmation and departure, never alone; a
-  batch vehicle leaving without them withdraws them, `OrderService.withdrawMissedRides`); units owed again by returns
+  plan carrying the batch having left in full without them withdraws them, `OrderService.withdrawMissedRides`, never
+  during one vehicle's departure); units owed again by returns
   not on the flight are not due
   on it (`Order.unitsOwedAgainExcept`), so an undecided return never makes a batch a partial shipment. WITH_NEXT_BATCH
   is offered only while `DeliveryBatchService.rideableAfter` names the batch (releasable now, same warehouse); several
