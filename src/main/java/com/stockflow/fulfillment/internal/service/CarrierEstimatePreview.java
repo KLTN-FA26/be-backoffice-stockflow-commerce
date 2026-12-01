@@ -39,6 +39,10 @@ import java.util.stream.Collectors;
  * fail (no pickup point, a drop-off out of area, the load not PLANNED, no key), a refused call or no answer at all comes
  * back as "not available" with its reason, in the reader's language and saying who fixes it, so the dispatcher sees it
  * before pressing "Tạo đơn ở hãng". A carrier booked outside the system has no estimate.</p>
+ *
+ * <p>The booking through the API reads its price here too, with the same arguments (VC-11, HOP-DONG-API §1.10;
+ * {@link FreightOverrunReviews#carrierPrice}): the estimate's cache then answers the figure the dispatcher saw, and that
+ * is the price checked against the trip's budget and recorded.</p>
  */
 @Service
 public class CarrierEstimatePreview {
@@ -131,6 +135,11 @@ public class CarrierEstimatePreview {
         }
         if (!result.available()) {
             CarrierBookingGateway.CarrierCallFailed failed = result.callFailed();
+            if (failed == null) {
+                // An answer with no estimate at all and no failure: nothing priced, said as such - the booking now
+                // reads its price here (VC-11), so this must answer rather than fail.
+                return unavailable(takenAt, NOT_PRICED, refusalReason(NOT_PRICED));
+            }
             String code = failed.answered() ? failed.code() : NO_ANSWER;
             return unavailable(takenAt, code == null ? NOT_PRICED : code, callReason(failed));
         }

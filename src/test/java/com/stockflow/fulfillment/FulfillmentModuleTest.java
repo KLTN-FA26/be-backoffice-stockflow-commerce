@@ -42,6 +42,9 @@ class FulfillmentModuleTest {
     com.stockflow.notification.api.SalesAudiences salesAudiencesMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.notification.api.ProductionOrderResends productionOrderResendsMock;
+    // VC-12: fulfillment reads notification :: api (the overrun notices), so notification boots as a direct
+    // dependency; its e-invoice mails ask invoicing, which is not booted.
+    @MockitoBean com.stockflow.notification.api.EInvoiceDirectory einvoiceDirectoryMock;
     // A dependency of a bootstrapped dependency, not of this module: explicit ports only, the slice must not boot more.
     @MockitoBean com.stockflow.payment.api.PaymentService paymentServiceMock;
     // Redelivery spec PR 2: order opens the redelivery fee item through payment :: api (OrderServiceImpl setter).

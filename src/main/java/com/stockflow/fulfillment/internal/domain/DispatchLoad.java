@@ -113,7 +113,24 @@ public final class DispatchLoad {
                            Instant cancelledAt, UUID cancelledBy, String cancelReason,
                            long version, List<Member> members, List<Loaded> loaded, Instant bookedAt, UUID bookedBy,
                            Instant bookingCancelledAt, UUID bookingCancelledBy, String bookingCancelReason,
-                           List<Unload> unloads, UnloadReasonCode cancelReasonCode, String waybillNo) {
+                           List<Unload> unloads, UnloadReasonCode cancelReasonCode, String waybillNo,
+                           BookedPrice bookedPrice) {
+
+        /** Without the booked price (VC-11): a load not booked, or booked before the price was recorded. */
+        public Snapshot(UUID id, String code, UUID requestId, UUID warehouseId, UUID carrierId,
+                        UUID loadPlanVehicleId, String vehiclePlate, String driverName, String driverPhone,
+                        LoadStatus status, Instant loadingStartedAt, UUID loadingStartedBy, Instant dispatchedAt,
+                        UUID dispatchedBy, String carrierRepresentative, String signatureRef, String handoverNote,
+                        Instant cancelledAt, UUID cancelledBy, String cancelReason,
+                        long version, List<Member> members, List<Loaded> loaded, Instant bookedAt, UUID bookedBy,
+                        Instant bookingCancelledAt, UUID bookingCancelledBy, String bookingCancelReason,
+                        List<Unload> unloads, UnloadReasonCode cancelReasonCode, String waybillNo) {
+            this(id, code, requestId, warehouseId, carrierId, loadPlanVehicleId, vehiclePlate, driverName,
+                    driverPhone, status, loadingStartedAt, loadingStartedBy, dispatchedAt, dispatchedBy,
+                    carrierRepresentative, signatureRef, handoverNote, cancelledAt, cancelledBy,
+                    cancelReason, version, members, loaded, bookedAt, bookedBy, bookingCancelledAt,
+                    bookingCancelledBy, bookingCancelReason, unloads, cancelReasonCode, waybillNo, null);
+        }
 
         /** Without the waybill number (callers written before 3-2). */
         public Snapshot(UUID id, String code, UUID requestId, UUID warehouseId, UUID carrierId,
@@ -188,6 +205,8 @@ public final class DispatchLoad {
     private String cancelReason;
     private UnloadReasonCode cancelReasonCode;
     private String waybillNo;
+    /** VC-11: what the booking cost and what it was checked against; null while not booked (or booked before). */
+    private BookedPrice bookedPrice;
     private final long version;
     private final Map<UUID, Member> members = new LinkedHashMap<>();
     private final Map<UUID, Loaded> loaded = new LinkedHashMap<>();
@@ -201,7 +220,53 @@ public final class DispatchLoad {
      */
     public record CancelledBooking(UUID carrierId, String waybillNo, String vehiclePlate, String driverName,
                                    String driverPhone, Instant bookedAt, UUID bookedBy, Instant cancelledAt,
-                                   UUID cancelledBy, String reason) { }
+                                   UUID cancelledBy, String reason, BookedPrice bookedPrice) {
+
+        /** A booking that had no recorded price. */
+        public CancelledBooking(UUID carrierId, String waybillNo, String vehiclePlate, String driverName,
+                                String driverPhone, Instant bookedAt, UUID bookedBy, Instant cancelledAt,
+                                UUID cancelledBy, String reason) {
+            this(carrierId, waybillNo, vehiclePlate, driverName, driverPhone, bookedAt, bookedBy, cancelledAt,
+                    cancelledBy, reason, null);
+        }
+    }
+
+    /**
+     * <b>What a booking cost</b> (VC-11, VC-12; HOP-DONG-API §1.9-§1.10): before this the price a vehicle was booked at
+     * was recorded nowhere, so a trip could not be set against its budget or the shipping fee. The price is excluding
+     * VAT - an API carrier's estimate of the planned vehicle at booking time less its VAT ({@code vat}), or the price
+     * the dispatcher agreed with a carrier booked by hand (O-8, no VAT recorded) - with the trip's budget, whether every
+     * carton had one, the threshold read and the approved review that let a price at or above it through. It is the
+     * booking's: a booking taken off takes it along into its history, and a booking made again replaces it. The
+     * estimate of a quote is never a customer price; this is a cost, never shown to the customer.
+     *
+     * <p>Stated again as {@code ck_dispatch_load_booked_price} (V20270203000420).</p>
+     *
+     * @param freightBudget   {@code B_L}; null exactly when {@code budgetStatus} is NONE
+     * @param overrunReviewId the approved review covering a price at or above the threshold; null otherwise
+     */
+    public record BookedPrice(java.math.BigDecimal price, java.math.BigDecimal vat,
+                              FreightOverrunRule.PriceSource source, Instant at, java.math.BigDecimal freightBudget,
+                              LoadFreightBudget.Status budgetStatus, java.math.BigDecimal thresholdPercent,
+                              UUID overrunReviewId) {
+
+        public BookedPrice {
+            Objects.requireNonNull(price, "price");
+            Objects.requireNonNull(source, "source");
+            Objects.requireNonNull(at, "at");
+            Objects.requireNonNull(budgetStatus, "budgetStatus");
+            Objects.requireNonNull(thresholdPercent, "thresholdPercent");
+            if (price.signum() < 0 || vat != null && vat.signum() < 0) {
+                throw new IllegalArgumentException("a price and its VAT are not negative");
+            }
+            if (vat != null && source != FreightOverrunRule.PriceSource.CARRIER_ESTIMATE) {
+                throw new IllegalArgumentException("only a carrier's estimate carries VAT: a typed price is without");
+            }
+            if ((budgetStatus == LoadFreightBudget.Status.NONE) != (freightBudget == null)) {
+                throw new IllegalArgumentException("a trip budget exactly when the status is not NONE");
+            }
+        }
+    }
 
     private DispatchLoad(Snapshot s) {
         this.id = Objects.requireNonNull(s.id(), "id");
@@ -231,6 +296,7 @@ public final class DispatchLoad {
         this.cancelReason = s.cancelReason();
         this.cancelReasonCode = s.cancelReasonCode();
         this.waybillNo = s.waybillNo();
+        this.bookedPrice = s.bookedPrice();
         this.version = s.version();
         if (s.members() != null) {
             s.members().forEach(m -> members.put(m.shipmentId(), m));
@@ -382,24 +448,27 @@ public final class DispatchLoad {
      */
     public boolean book(UUID carrier, String plate, String driver, String phone, String waybill, UUID by,
                         Instant at) {
-        Objects.requireNonNull(carrier, "the carrier the vehicle is booked with");
-        if (status != LoadStatus.PLANNED && status != LoadStatus.VEHICLE_BOOKED) {
-            throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION,
-                    "Load %s is %s; a vehicle is booked before loading starts".formatted(code, status));
-        }
-        requireNothingToUnload("be booked again");
-        if (status == LoadStatus.VEHICLE_BOOKED && !carrier.equals(carrierId)) {
-            // BR-16: the carrier is changed only by cancelling the booking, with its reason, and booking again.
-            throw new BusinessException(ErrorCode.LOAD_CARRIER_CHANGE_NEEDS_CANCEL, ("Load %s is booked with another "
-                    + "carrier: cancel that booking, saying why, then book the new one (09 BR-16)").formatted(code));
-        }
+        return book(carrier, plate, driver, phone, waybill, by, at, null);
+    }
+
+    /**
+     * {@link #book(UUID, String, String, String, String, UUID, Instant)} with what the booking cost (VC-11): booked again
+     * before loading, the price and the budget it was checked against are replaced with the new booking's - a booking
+     * with the same details at another price is a change. Null records no price (a trip with no budget whose carrier
+     * gave no estimate).
+     */
+    public boolean book(UUID carrier, String plate, String driver, String phone, String waybill, UUID by,
+                        Instant at, BookedPrice price) {
+        requireBookable(carrier);
         String number = waybill == null ? (carrier.equals(carrierId) ? waybillNo : null) : waybill(waybill);
         if (status == LoadStatus.VEHICLE_BOOKED && carrier.equals(carrierId)
                 && Objects.equals(trimmed(plate), vehiclePlate) && Objects.equals(trimmed(driver), driverName)
-                && Objects.equals(trimmed(phone), driverPhone) && Objects.equals(number, waybillNo)) {
+                && Objects.equals(trimmed(phone), driverPhone) && Objects.equals(number, waybillNo)
+                && samePrice(price, bookedPrice)) {
             return false;
         }
         carrierId = carrier;
+        bookedPrice = price;
         vehiclePlate = trimmed(plate);
         driverName = trimmed(driver);
         driverPhone = trimmed(phone);
@@ -539,6 +608,39 @@ public final class DispatchLoad {
         }
     }
 
+    /**
+     * The load can be booked with {@code carrier} now: before loading, nothing left to scan off, and the same carrier as
+     * a booking it holds (BR-16). What {@link #book} refuses first - the service asks it before it checks the price
+     * (VC-12), so a load that cannot be booked at all says so rather than talking of its budget.
+     *
+     * @throws BusinessException {@code INVALID_LOAD_TRANSITION}, {@code LOAD_UNLOAD_PENDING},
+     *         {@code LOAD_CARRIER_CHANGE_NEEDS_CANCEL}
+     */
+    public void requireBookable(UUID carrier) {
+        Objects.requireNonNull(carrier, "the carrier the vehicle is booked with");
+        if (status != LoadStatus.PLANNED && status != LoadStatus.VEHICLE_BOOKED) {
+            throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION,
+                    "Load %s is %s; a vehicle is booked before loading starts".formatted(code, status));
+        }
+        requireNothingToUnload("be booked again");
+        if (status == LoadStatus.VEHICLE_BOOKED && !carrier.equals(carrierId)) {
+            // BR-16: the carrier is changed only by cancelling the booking, with its reason, and booking again.
+            throw new BusinessException(ErrorCode.LOAD_CARRIER_CHANGE_NEEDS_CANCEL, ("Load %s is booked with another "
+                    + "carrier: cancel that booking, saying why, then book the new one (09 BR-16)").formatted(code));
+        }
+    }
+
+    /** The same price, budget and approval - the time it was recorded aside, which a booking made again moves. */
+    private static boolean samePrice(BookedPrice a, BookedPrice b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        return a.price().compareTo(b.price()) == 0 && Objects.equals(a.vat(), b.vat()) && a.source() == b.source()
+                && Objects.equals(a.freightBudget(), b.freightBudget()) && a.budgetStatus() == b.budgetStatus()
+                && a.thresholdPercent().compareTo(b.thresholdPercent()) == 0
+                && Objects.equals(a.overrunReviewId(), b.overrunReviewId());
+    }
+
     /** {@code raw}, trimmed, when it is a waybill number; otherwise {@code VALIDATION_FAILED}. */
     private static String waybill(String raw) {
         String number = trimmed(raw);
@@ -572,7 +674,9 @@ public final class DispatchLoad {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Cancelling a booking says why");
         }
         cancelledBookings.add(new CancelledBooking(carrierId, waybillNo, vehiclePlate, driverName, driverPhone,
-                bookedAt, bookedBy, at, by, why));
+                bookedAt, bookedBy, at, by, why, bookedPrice));
+        // VC-11: the price is the booking's and leaves with it (ck_dispatch_load_price_planned: none while PLANNED).
+        bookedPrice = null;
         carrierId = null;
         vehiclePlate = null;
         driverName = null;
@@ -990,7 +1094,7 @@ public final class DispatchLoad {
                 carrierRepresentative, signatureRef, handoverNote, cancelledAt, cancelledBy, cancelReason,
                 version, List.copyOf(members.values()), List.copyOf(loaded.values()), bookedAt, bookedBy,
                 bookingCancelledAt, bookingCancelledBy, bookingCancelReason, List.copyOf(unloads.values()),
-                cancelReasonCode, waybillNo);
+                cancelReasonCode, waybillNo, bookedPrice);
     }
 
     private void requireOpen(String what) {
@@ -1023,6 +1127,8 @@ public final class DispatchLoad {
     public UUID carrierId() { return carrierId; }
     public String waybillNo() { return waybillNo; }
     public Instant bookedAt() { return bookedAt; }
+    /** VC-11: what the booking cost, or null. */
+    public BookedPrice bookedPrice() { return bookedPrice; }
     /** The load-plan vehicle this load is (SCRUM-287 PR D); null only for a load of the parcel shipping removed. */
     public UUID loadPlanVehicleId() { return loadPlanVehicleId; }
     public LoadStatus status() { return status; }

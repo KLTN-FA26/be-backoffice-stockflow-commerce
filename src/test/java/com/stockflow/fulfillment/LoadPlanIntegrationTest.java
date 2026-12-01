@@ -573,7 +573,7 @@ class LoadPlanIntegrationTest {
         // A truck hirer of the test's own: the parcel carriers are retired (V20261108001300).
         UUID ghn = tx.execute(s -> ReferenceRows.truckCarrier(entityManager, "Xe tải Nhanh"));
         // PR E (SCRUM-392): booked, then loading.
-        dispatch(body(post(BASE + "/loads/" + loadId + "/booking"), "{\"carrierId\":\"" + ghn
+        dispatch(body(post(BASE + "/loads/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn
                 + "\",\"vehiclePlate\":\"51C-123.45\",\"waybillNo\":\"WB-" + loadId + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("VEHICLE_BOOKED"));
@@ -584,10 +584,14 @@ class LoadPlanIntegrationTest {
         dispatch(body(post(PLANS + "/" + id + "/cancellation"), reason(plan, "x"))).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_LOADING_STARTED"));
 
-        // Not loading after all: cancelled - the parcels are free, the load cancelled.
+        // Not loading after all: cancelled - the parcels are free, the load cancelled. Back to PLANNED by hand, the
+        // booking's price goes with the booking, as on every path back (VC-11, ck_dispatch_load_price_planned).
         tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.dispatch_load SET status = 'PLANNED', "
                 + "loading_started_at = NULL, loading_started_by = NULL, carrier_id = NULL, booked_at = NULL, "
-                + "booked_by = NULL, waybill_no = NULL WHERE id = ?", loadId));
+                + "booked_by = NULL, waybill_no = NULL, booked_price = NULL, booked_price_vat = NULL, "
+                + "booked_price_source = NULL, booked_price_at = NULL, freight_budget = NULL, "
+                + "freight_budget_status = NULL, overrun_threshold_percent = NULL, overrun_review_id = NULL "
+                + "WHERE id = ?", loadId));
         plan = step(plan, "/cancellation", reason(plan, "customer will collect"));
         assertThat(plan.path("status").asText()).isEqualTo("CANCELLED");
         assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.dispatch_load WHERE id = ?", String.class,

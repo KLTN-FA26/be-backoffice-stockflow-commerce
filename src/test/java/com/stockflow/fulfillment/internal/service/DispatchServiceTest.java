@@ -93,12 +93,15 @@ class DispatchServiceTest {
             Clock.fixed(NOW, ZoneOffset.UTC));
 
     private final CurrentUser actor = FulfillmentFixtures.user();
+    /** VC-12: the price check of a booking is FreightOverrunReviewService's (FreightBookingIntegrationTest). */
+    private final FreightOverrunReviews freight = mock(FreightOverrunReviews.class);
     private CarrierJpaEntity ghn;
     private DispatchLoad load;
     private DispatchLoadJpaEntity header;
 
     @BeforeEach
     void aCarrierAndAVehicleBeingLoaded() {
+        service.freightOverrunReviews(freight);
         ghn = new CarrierJpaEntity(UUID.randomUUID(), "GHN");
         ghn.apply("GHN", "GHN Express", null, null, "ACTIVE");
         when(carriers.findById(ghn.getId())).thenReturn(Optional.of(ghn));
@@ -467,11 +470,35 @@ class DispatchServiceTest {
             confirmedPlan();
             when(shipments.findByIdIn(any())).thenReturn(List.of());
 
-            var detail = service.book(vehicle.id(), new Dispatching.Booking(ghn.getId(), "51C-9", "An", "0900"), actor);
+            var price = new DispatchLoad.BookedPrice(new BigDecimal("1500000"), null,
+                    com.stockflow.fulfillment.internal.domain.FreightOverrunRule.PriceSource.DISPATCHER, NOW, null,
+                    com.stockflow.fulfillment.internal.domain.LoadFreightBudget.Status.NONE, BigDecimal.TEN, null);
+            when(freight.priceForBooking(org.mockito.ArgumentMatchers.eq(vehicle.id()), any(),
+                    org.mockito.ArgumentMatchers.eq(ghn.getId()), any(), any())).thenReturn(price);
+
+            var detail = service.book(vehicle.id(), new Dispatching.Booking(ghn.getId(), "51C-9", "An", "0900", null,
+                    new BigDecimal("1500000")), actor);
 
             assertThat(vehicle.status()).isEqualTo(LoadStatus.VEHICLE_BOOKED);
+            assertThat(vehicle.bookedPrice()).isEqualTo(price);
             assertThat(detail.carrierName()).isEqualTo("GHN Express");
+            assertThat(detail.bookedPrice().price()).isEqualByComparingTo("1500000");
             verify(store).save(vehicle, vehicleHeader);
+        }
+
+        @Test
+        @DisplayName("VC-11, O-8: a carrier booked by hand is booked at the price agreed with it, whole VND, or not at all")
+        void bookingByHandNeedsTheAgreedPrice() {
+            confirmedPlan();
+            for (BigDecimal agreed : java.util.Arrays.asList(null, new BigDecimal("-1"), new BigDecimal("1500000.5"))) {
+                var refused = refusal(() -> service.book(vehicle.id(), new Dispatching.Booking(ghn.getId(), "51C-9",
+                        "An", "0900", null, agreed), actor));
+                assertThat(refused.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+                assertThat(refused.fieldErrors()).extracting(com.stockflow.common.api.FieldError::field)
+                        .containsExactly("agreedPrice");
+            }
+            assertThat(vehicle.status()).isEqualTo(LoadStatus.PLANNED);
+            verify(store, never()).save(any(), any());
         }
 
         @Test

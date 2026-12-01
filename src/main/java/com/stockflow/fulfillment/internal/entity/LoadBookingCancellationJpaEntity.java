@@ -29,6 +29,11 @@ public class LoadBookingCancellationJpaEntity extends BaseEntity {
     @Column(name = "cancelled_at", nullable = false, updatable = false) private Instant cancelledAt;
     @Column(name = "cancelled_by", updatable = false) private UUID cancelledBy;
     @Column(name = "reason", nullable = false, length = 500, updatable = false) private String reason;
+    /** VC-11: the price of the booking taken off, its source and the trip budget, as the load had them. */
+    @Column(name = "booked_price", precision = 19, scale = 4, updatable = false) private java.math.BigDecimal bookedPrice;
+    @Column(name = "booked_price_source", length = 24, updatable = false) private String bookedPriceSource;
+    @Column(name = "freight_budget", precision = 19, scale = 4, updatable = false)
+    private java.math.BigDecimal freightBudget;
 
     protected LoadBookingCancellationJpaEntity() {
     }
@@ -46,7 +51,15 @@ public class LoadBookingCancellationJpaEntity extends BaseEntity {
         this.cancelledAt = b.cancelledAt();
         this.cancelledBy = b.cancelledBy();
         this.reason = b.reason();
+        if (b.bookedPrice() != null) {
+            this.bookedPrice = b.bookedPrice().price();
+            this.bookedPriceSource = b.bookedPrice().source().name();
+            this.freightBudget = b.bookedPrice().freightBudget();
+        }
     }
 
     public UUID getLoadId() { return loadId; }
+    public java.math.BigDecimal getBookedPrice() { return bookedPrice; }
+    public String getBookedPriceSource() { return bookedPriceSource; }
+    public java.math.BigDecimal getFreightBudget() { return freightBudget; }
 }

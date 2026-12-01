@@ -791,7 +791,7 @@ class CartonCheckStationIntegrationTest {
         }
         assertThat(planView.path("status").asText()).isEqualTo("CONFIRMED");
         String load = planView.path("vehicles").get(0).path("load").path("loadId").asText();
-        dispatch(body(post(BASE + "/loads/" + load + "/booking"), "{\"carrierId\":\"" + carrier
+        dispatch(body(post(BASE + "/loads/" + load + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
                 + "\",\"vehiclePlate\":\"51C-123.45\",\"driverName\":\"Tai\",\"waybillNo\":\"WB-" + load + "\"}"))
                 .andExpect(status().isOk());
         dispatch(post(BASE + "/loads/" + load + "/loading-start")).andExpect(status().isOk());
