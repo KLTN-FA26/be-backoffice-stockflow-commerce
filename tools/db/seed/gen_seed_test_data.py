@@ -603,9 +603,21 @@ design("d:comtamsg:review", "comtamsg", "TUI-GIAY-QUAI-M", "Túi Cơm Tấm", "P
 design("d:caphemoc:old", "caphemoc", "LY-GIAY-2L-8OZ", "Logo Cà Phê Mộc cũ", "ARCHIVED", at(date(2026, 8, 28), 9))
 ins("design.design_project_event", at(date(2026, 11, 5), 10), id=uid("pev:trasuamay:2"), project_id=PROJECT,
     actor_id=CUST["trasuamay"]["user"], event="ASSET_ADDED", notes="Thêm logo mùa đông")
-ins("design.design_quote_request", at(date(2026, 11, 7), 9), id=uid("dqr:kemtuoi"),
-    draft_id=uid("design:d:" + KTH_LY8), requested_by=CUST["kemtuoi"]["user"], cartons=20,
+# An open quote request for the Sales inbox: Kem Tươi asks one of the project its cup is in - its default one - over
+# that cup (a quote request is only ever a project's since V20270205000100). The design's history and the project's
+# say so, as DesignProjectQuoteRequestService writes them.
+KTH_REQUEST = uid("pqr:kemtuoi")
+ins("design.design_project_quote_request", at(date(2026, 11, 7), 9), id=KTH_REQUEST,
+    project_id=DEFAULT_PROJECT["kemtuoi"], requested_by=CUST["kemtuoi"]["user"],
     desired_delivery_date=date(2026, 12, 15), status="OPEN")
+ins("design.design_project_quote_request_line", request_id=KTH_REQUEST, draft_id=uid("design:d:" + KTH_LY8), cartons=20)
+ins("design.design_decision", at(date(2026, 11, 7), 9), id=uid("dec:d:" + KTH_LY8 + ":quote"),
+    draft_id=uid("design:d:" + KTH_LY8), artifact_id=uid(f"art:d:{KTH_LY8}:CUSTOMER_PREVIEW"),
+    actor_id=CUST["kemtuoi"]["user"], decision="QUOTE_REQUESTED",
+    notes=f"20 carton(s), delivery by 2026-12-15, project request {KTH_REQUEST}", draft_version=2)
+ins("design.design_project_event", at(date(2026, 11, 7), 9), id=uid("pev:kemtuoi:quote-requested"),
+    project_id=DEFAULT_PROJECT["kemtuoi"], actor_id=CUST["kemtuoi"]["user"], event="PROJECT_QUOTE_REQUESTED",
+    notes=f"Request {KTH_REQUEST}: {uid('design:d:' + KTH_LY8)} x20; delivery by 2026-12-15")
 
 # ============================================================================ 7. carriers
 section("7. carriers: a truck hirer typed by hand, and Ahamove booked through its API")
