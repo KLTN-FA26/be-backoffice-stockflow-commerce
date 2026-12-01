@@ -124,6 +124,7 @@ WITH reviewed(col, why) AS (
     ('chat.message.client_message_id', 'the sending client''s own id of the message: idempotency key of a retried send'),
     ('fulfillment.carrier_booking.carrier_order_id', 'the carrier''s own id'),
     ('fulfillment.dispatch_load.request_id', 'idempotency key'),
+    ('fulfillment.freight_overrun_review.request_id', 'idempotency key'),
     ('fulfillment.dispatch_load_package.scan_id', 'idempotency key of the scan'),
     ('fulfillment.load_plan.request_id', 'idempotency key'),
     ('fulfillment.shipment.request_id', 'idempotency key'),

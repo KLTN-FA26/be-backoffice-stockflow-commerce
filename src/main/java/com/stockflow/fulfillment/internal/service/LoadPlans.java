@@ -42,11 +42,16 @@ public interface LoadPlans {
      * shipment already shows, and null when the order or its address is not known. {@code ridesWithShipmentIds} (WF-05
      * redelivery review round 2 N2): the shipments this one must leave with - returned goods riding with the next batch
      * and that batch's own shipments - in the same plan, a rider on a vehicle carrying the batch; empty when none.
+     * {@code customerId}, {@code deliveryKey} and {@code deliveryAddressLine} (VC-13, HOP-DONG-API §1.11, F11): whose
+     * goods and to which address; with consolidation off a plan takes one key only, so the form greys out the other
+     * keys once one is picked, comparing the very string the backend compares. Null when the order or its address is
+     * not known.
      */
     record CandidateShipment(UUID shipmentId, String code, UUID orderId, String orderNumber,
                              boolean allowPartialShipment, Instant readyAt, int packageCount, int packagesInOtherPlans,
                              BigDecimal weightKg, long volumeMm3, List<ParcelView> packages, String sourceType,
-                             String customerName, String deliveryProvinceName, List<UUID> ridesWithShipmentIds) { }
+                             String customerName, String deliveryProvinceName, List<UUID> ridesWithShipmentIds,
+                             UUID customerId, String deliveryKey, String deliveryAddressLine) { }
 
     /**
      * {@code shipmentCount}: the shipments of the plan; {@code sourceType} is always ORDER. {@code warehouseCode} and
@@ -85,6 +90,8 @@ public interface LoadPlans {
      * UNLOAD-REOPEN): it counts as "loading started" for good - neither reopened nor cancelled the plain way.
      * {@code warehouseCode} and {@code warehouseName} name {@code warehouseId} (null only if the warehouse is unknown).
      * A plan has no destination warehouse: transfers between warehouses were removed by the rescope.
+     * {@code consolidationAllowed} (VC-13): the consolidation switch as it stood when the plan was created; false, the
+     * plan carries one customer's goods to one address.
      */
     record PlanDetail(UUID loadPlanId, String code, UUID warehouseId, String sourceType, String selectionMode,
                       String status, String note, List<VehicleTypeChoice> vehicleTypes,
@@ -94,7 +101,7 @@ public interface LoadPlans {
                       String reopenReason, Instant dispatchedAt, Instant cancelledAt, String cancelReason,
                       Instant createdAt, long version, String cancelReasonCode,
                       List<PendingUnload> pendingUnloads, boolean controlledCancelled, String warehouseCode,
-                      String warehouseName) { }
+                      String warehouseName, boolean consolidationAllowed) { }
 
     /**
      * A parcel still to be scanned off a vehicle of this plan that was called off after loading started (SCRUM-474
@@ -207,7 +214,11 @@ public interface LoadPlans {
 
     // ---- operations ------------------------------------------------------------------------------------------------
 
-    /** Full-truckload shipments of the warehouse waiting for dispatch, with the parcels free to plan. */
+    /**
+     * Full-truckload shipments of the warehouse waiting for dispatch, with the parcels free to plan. With
+     * {@code loadPlanId} naming a plan created while consolidation was off that already holds shipments, only the
+     * shipments of that plan's delivery key (VC-13).
+     */
     default List<CandidateShipment> candidates(UUID warehouseId, UUID loadPlanId) {
         return candidates(warehouseId, loadPlanId, null);
     }
@@ -215,14 +226,24 @@ public interface LoadPlans {
     /** As {@link #candidates(UUID, UUID)}; {@code sourceType} may only be ORDER (or absent). */
     List<CandidateShipment> candidates(UUID warehouseId, UUID loadPlanId, String sourceType);
 
-    /** A new DRAFT plan, idempotent by {@code requestId}; shipments and vehicle types may be given at once. */
+    /**
+     * A new DRAFT plan, idempotent by {@code requestId}; shipments and vehicle types may be given at once. The plan
+     * keeps the consolidation switch as it stands now (VC-13).
+     *
+     * @throws com.stockflow.common.error.BusinessException 409 {@code LOAD_PLAN_CONSOLIDATION_OFF} for shipments of
+     *         several customers or addresses while consolidation is off
+     */
     PlanDetail create(CreatePlan request, CurrentUser actor);
 
     PageResponse<PlanRow> list(UUID warehouseId, String status, String search, int page, int size);
 
     PlanDetail get(UUID loadPlanId);
 
-    /** The shipments (whole), vehicle types and mode; from PLANNED back to DRAFT (09 §5). */
+    /**
+     * The shipments (whole), vehicle types and mode; from PLANNED back to DRAFT (09 §5). 409
+     * {@code LOAD_PLAN_CONSOLIDATION_OFF} for shipments of several customers or addresses in a plan created while
+     * consolidation was off.
+     */
     PlanDetail setInputs(UUID loadPlanId, Inputs inputs, CurrentUser actor);
 
     /**

@@ -6,7 +6,8 @@
  * <p><b>May depend on:</b> order (the orders behind the rollups and the live status counts) and product (a SKU's
  * name, the customer who owns it); since the management reports (2026-11-14 plan, BE2) also payment (receivables
  * aged by due date), customer (who they are, their credit), inventory (the stock ledger's totals) and warehouse (the
- * warehouses' names). No module depends on reporting, so none of these can make a cycle. It listens to
+ * warehouses' names), and since the freight P&L (VC-15) fulfillment (what the dispatched vehicles cost and which
+ * orders' cartons they carried). No module depends on reporting, so none of these can make a cycle. It listens to
  * {@code OrderPlaced} and {@code OrderCancelled} from {@code contracts}. Plus {@code common} and {@code contracts},
  * which are available to every module.</p>
  *
@@ -19,5 +20,6 @@
  * </ul>
  */
 @org.springframework.modulith.ApplicationModule(allowedDependencies = {"order :: api", "product :: api",
-        "payment :: api", "customer :: api", "inventory :: api", "warehouse :: api"})
+        "payment :: api", "customer :: api", "inventory :: api", "warehouse :: api",
+        "fulfillment :: api"})
 package com.stockflow.reporting;

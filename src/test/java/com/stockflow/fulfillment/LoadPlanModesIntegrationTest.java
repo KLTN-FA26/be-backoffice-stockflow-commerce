@@ -421,7 +421,7 @@ class LoadPlanModesIntegrationTest {
         // A booking of its first load, then cancelled: the load is cleared, its history keeps the booking.
         String loadId = confirmed.path("vehicles").get(0).path("load").path("loadId").asText();
         UUID carrier = tx.execute(s -> ReferenceRows.truckCarrier(entityManager, "Xe tải Nhanh"));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
                 + "\",\"vehiclePlate\":\"51C-123.45\",\"driverName\":\"Lê Văn Lài\",\"driverPhone\":\"0901234567\""
                 + ",\"waybillNo\":\"WB-P4-0001\"}")).andExpect(status().isOk());
         dispatch(body(post(LOADS + "/" + loadId + "/booking-cancellation"), "{\"reason\":\"Xe không tới\"}"))

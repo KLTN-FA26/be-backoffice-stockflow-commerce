@@ -115,7 +115,24 @@ public final class LoadPlan {
                            Instant confirmedAt, UUID confirmedBy, Instant reopenedAt, UUID reopenedBy,
                            String reopenReason, Instant dispatchedAt, Instant cancelledAt, UUID cancelledBy,
                            String cancelReason, long version, List<UUID> vehicleTypeIds, List<Member> members,
-                           List<Vehicle> vehicles, UnloadReasonCode cancelReasonCode) {
+                           List<Vehicle> vehicles, UnloadReasonCode cancelReasonCode, boolean consolidationAllowed) {
+
+        /**
+         * Without the consolidation snapshot (VC-13): a plan of before the switch, which ran as consolidation allowed -
+         * what V20270203000400 gave every plan that existed.
+         */
+        public Snapshot(UUID id, String code, UUID requestId, UUID warehouseId, String sourceType,
+                        SelectionMode mode, LoadPlanStatus status, String note, Instant calculatedAt,
+                        UUID calculatedBy, Instant acknowledgedAt, UUID acknowledgedBy, String acknowledgeNote,
+                        Instant confirmedAt, UUID confirmedBy, Instant reopenedAt, UUID reopenedBy,
+                        String reopenReason, Instant dispatchedAt, Instant cancelledAt, UUID cancelledBy,
+                        String cancelReason, long version, List<UUID> vehicleTypeIds, List<Member> members,
+                        List<Vehicle> vehicles, UnloadReasonCode cancelReasonCode) {
+            this(id, code, requestId, warehouseId, sourceType, mode, status, note, calculatedAt, calculatedBy,
+                    acknowledgedAt, acknowledgedBy, acknowledgeNote, confirmedAt, confirmedBy, reopenedAt, reopenedBy,
+                    reopenReason, dispatchedAt, cancelledAt, cancelledBy, cancelReason, version, vehicleTypeIds,
+                    members, vehicles, cancelReasonCode, true);
+        }
 
         /** Without the code of a controlled cancel (every plan but one called off after loading started). */
         public Snapshot(UUID id, String code, UUID requestId, UUID warehouseId, String sourceType,
@@ -128,7 +145,7 @@ public final class LoadPlan {
             this(id, code, requestId, warehouseId, sourceType, mode, status, note, calculatedAt, calculatedBy,
                     acknowledgedAt, acknowledgedBy, acknowledgeNote, confirmedAt, confirmedBy, reopenedAt, reopenedBy,
                     reopenReason, dispatchedAt, cancelledAt, cancelledBy, cancelReason, version, vehicleTypeIds,
-                    members, vehicles, null);
+                    members, vehicles, null, true);
         }
     }
 
@@ -158,6 +175,12 @@ public final class LoadPlan {
     private UUID cancelledBy;
     private String cancelReason;
     private UnloadReasonCode cancelReasonCode;
+    /**
+     * The consolidation switch as it stood when the plan was created (VC-13): false, the plan carries one customer's
+     * goods to one address ({@link #requireOneDeliveryKey}). Fixed for the plan's life, so a later switch moves nothing
+     * already planned; stated again as the NOT NULL column without a default (V20270203000400).
+     */
+    private final boolean consolidationAllowed;
     private final long version;
     private final List<UUID> vehicleTypeIds = new ArrayList<>();
     private final Map<UUID, Member> members = new LinkedHashMap<>();
@@ -189,6 +212,7 @@ public final class LoadPlan {
         this.cancelledBy = s.cancelledBy();
         this.cancelReason = s.cancelReason();
         this.cancelReasonCode = s.cancelReasonCode();
+        this.consolidationAllowed = s.consolidationAllowed();
         this.version = s.version();
         if (s.vehicleTypeIds() != null) {
             vehicleTypeIds.addAll(s.vehicleTypeIds());
@@ -207,15 +231,30 @@ public final class LoadPlan {
         return draft(id, code, requestId, warehouseId, mode, note, SOURCE_ORDER);
     }
 
-    /** A new plan of {@code sourceType} ({@link #SOURCE_ORDER}): DRAFT, nothing chosen. */
+    /**
+     * A new plan of {@code sourceType} ({@link #SOURCE_ORDER}): DRAFT, nothing chosen, combining customers and addresses
+     * as plans did before the consolidation switch. The service passes the switch ({@link #draft(UUID, String, UUID,
+     * UUID, SelectionMode, String, String, boolean)}); this one is for the rules that do not depend on it.
+     */
     public static LoadPlan draft(UUID id, String code, UUID requestId, UUID warehouseId, SelectionMode mode,
                                  String note, String sourceType) {
+        return draft(id, code, requestId, warehouseId, mode, note, sourceType, true);
+    }
+
+    /**
+     * A new plan of {@code sourceType} ({@link #SOURCE_ORDER}): DRAFT, nothing chosen.
+     *
+     * @param consolidationAllowed the consolidation switch as it stands now (VC-13), kept for the plan's life
+     */
+    public static LoadPlan draft(UUID id, String code, UUID requestId, UUID warehouseId, SelectionMode mode,
+                                 String note, String sourceType, boolean consolidationAllowed) {
         if (!SOURCE_ORDER.equals(sourceType)) {
             throw new IllegalArgumentException("source type " + sourceType);
         }
         LoadPlan plan = new LoadPlan(new Snapshot(id, code, requestId, warehouseId, sourceType,
                 mode == null ? SelectionMode.SINGLE_TYPE : mode, LoadPlanStatus.DRAFT, trimmed(note), null, null, null,
-                null, null, null, null, null, null, null, null, null, null, null, 0, List.of(), List.of(), List.of()));
+                null, null, null, null, null, null, null, null, null, null, null, 0, List.of(), List.of(), List.of(),
+                null, consolidationAllowed));
         plan.changed = true;
         return plan;
     }
@@ -225,6 +264,36 @@ public final class LoadPlan {
     }
 
     // ---- inputs (09 §4.2 step 1, 3) --------------------------------------------------------------------------------
+
+    /**
+     * VC-13 (HOP-DONG-API §1.11): a plan created while consolidation was off carries the goods of one customer to one
+     * address - every shipment it is given shares one delivery key. A plan created while it was on takes any mix, as
+     * before the switch. Checked with the shipments the plan is about to hold, before it holds them: the backend's
+     * rule, not only the form's.
+     *
+     * @param keys each shipment the plan is to hold and its delivery key ({@link DeliveryKey}), in the order the
+     *             dispatcher chose them
+     * @throws BusinessException 409 {@code LOAD_PLAN_CONSOLIDATION_OFF}, field {@code shipmentIds} naming the first
+     *         shipment of a second key
+     */
+    public void requireOneDeliveryKey(Map<UUID, DeliveryKey> keys) {
+        if (consolidationAllowed || keys == null || keys.isEmpty()) {
+            return;
+        }
+        DeliveryKey first = null;
+        for (Map.Entry<UUID, DeliveryKey> entry : keys.entrySet()) {
+            DeliveryKey key = Objects.requireNonNull(entry.getValue(), "the delivery key of shipment " + entry.getKey());
+            if (first == null) {
+                first = key;
+            } else if (!first.equals(key)) {
+                throw new BusinessException(ErrorCode.LOAD_PLAN_CONSOLIDATION_OFF, ("Load plan %s was created with "
+                        + "consolidation off: shipment %s goes to another customer or address than the rest")
+                        .formatted(code, entry.getKey()), List.of(new FieldError("shipmentIds",
+                        entry.getKey().toString(), "SECOND_DELIVERY_KEY")))
+                        .localized("refusal.loadPlan.consolidationOff", entry.getKey().toString());
+            }
+        }
+    }
 
     /** {@link #setInputs(Map, List, SelectionMode, Set, UUID, Instant)} keeping the filler parcels it has. */
     public Set<UUID> setInputs(Map<UUID, UUID> parcels, List<UUID> types, SelectionMode newMode, UUID by,
@@ -949,7 +1018,8 @@ public final class LoadPlan {
         return new Snapshot(id, code, requestId, warehouseId, sourceType, mode, status, note, calculatedAt,
                 calculatedBy, acknowledgedAt, acknowledgedBy, acknowledgeNote, confirmedAt, confirmedBy, reopenedAt,
                 reopenedBy, reopenReason, dispatchedAt, cancelledAt, cancelledBy, cancelReason, version,
-                List.copyOf(vehicleTypeIds), List.copyOf(members.values()), List.copyOf(vehicles), cancelReasonCode);
+                List.copyOf(vehicleTypeIds), List.copyOf(members.values()), List.copyOf(vehicles), cancelReasonCode,
+                consolidationAllowed);
     }
 
     public UUID id() { return id; }
@@ -963,6 +1033,8 @@ public final class LoadPlan {
     public List<UUID> vehicleTypeIds() { return List.copyOf(vehicleTypeIds); }
     public Instant acknowledgedAt() { return acknowledgedAt; }
     public UnloadReasonCode cancelReasonCode() { return cancelReasonCode; }
+    /** VC-13: whether this plan may combine customers or addresses - the switch as it stood when it was created. */
+    public boolean consolidationAllowed() { return consolidationAllowed; }
     public boolean changed() { return changed; }
 
     // ---- internals -------------------------------------------------------------------------------------------------

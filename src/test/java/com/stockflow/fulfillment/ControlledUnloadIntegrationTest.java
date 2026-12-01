@@ -291,7 +291,7 @@ class ControlledUnloadIntegrationTest {
 
     /** Booked with the carrier's waybill number (3-2: required before the handover), one per load. */
     private JsonNode book(String loadId, UUID carrier, String plate) throws Exception {
-        return data(dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier + "\""
+        return data(dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier + "\""
                 + (plate == null ? "" : ",\"vehiclePlate\":\"" + plate + "\"") + ",\"driverName\":\"Tai\""
                 + ",\"waybillNo\":\"WB-" + loadId + "\"}"))
                 .andExpect(status().isOk()));

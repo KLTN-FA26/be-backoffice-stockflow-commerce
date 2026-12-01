@@ -11,10 +11,10 @@ import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
 import com.stockflow.fulfillment.internal.repository.CarrierServiceCodeJpaRepository;
 import com.stockflow.order.spi.QuoteFreightPricing;
 import com.stockflow.order.spi.QuoteShippingEstimator;
+import com.stockflow.order.spi.QuoteShippingEstimator.Carton;
 import com.stockflow.order.spi.QuoteShippingEstimator.VehicleOption;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -29,31 +29,36 @@ import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.stream.Collectors;
 
 /**
  * Fulfillment's answer to {@link QuoteFreightPricing} (shipping fee plan 2026-12-01, VC-5; HOP-DONG-API §1.3): for each
- * delivery batch of a quote, the vehicles the load planner would fill and the price of one, excluding VAT.
+ * delivery batch of a quote, the vehicles the load planner would fill and the price of one, excluding VAT, so that
+ * Sales can put a budget on the shipping before any order exists.
  *
  * <p><b>Vehicles</b> come from the same estimate Sales had ({@link QuoteShippingEstimator}): the few active types likely
- * to cost least, planned at once, cheapest first (QUYET-DINH B9). Batches of the same cartons are planned once; distinct
- * ones are planned side by side, each on the estimator's own bounded pool.</p>
+ * to cost least, cheapest complete by rental price first (QUYET-DINH B9, O-2). Only complete options that came back in
+ * time are candidates: a type that leaves cartons behind cannot carry the batch at any price.</p>
  *
- * <p><b>Price.</b> Walking a batch's complete options in order, a type is priced by the carrier (Ahamove) when the route
+ * <p><b>Price.</b> Walking a batch's candidates in order, a type is priced by the carrier (Ahamove) when the route
  * allows it - an address (not a province alone), an active API carrier with a pickup point at the origin warehouse, in
  * the delivery's province (Ahamove runs within one, E24), the type mapped to a service code there - and by its rental
- * price otherwise; the first type with a price is chosen, and why the carrier did not price it is recorded. A code the
+ * price otherwise, taken as excluding VAT (O-5); the first type with a price is chosen, and why the carrier did not
+ * price it is recorded, so that a budget built on a catalogue figure is never mistaken for a carrier's. A code the
  * carrier refused passes to the next type (O-2: another type may still have a carrier price); only when no type gets
  * one does the batch fall back to the rental price, with the refusal recorded. A carrier that does not answer, or a key
  * that cannot be opened, is not an error either (O-19): the rental price, with the reason. Sales are never blocked.</p>
@@ -62,16 +67,24 @@ import java.util.stream.Collectors;
  * the same in each. The call asks every mapped code of every candidate type of every batch at once, through
  * {@link CarrierEstimates} (the booking dialog's estimate and its cache). Ahamove's price includes VAT
  * ({@code vat_fee}), so the price kept is {@code total - vat} (VC-4); an answer without {@code vat_fee} counts it 0
- * (O-4). The order time asked is tomorrow 09:00 in Vietnam (O-3): Ahamove refuses a time more than about a month ahead,
- * the delivery day is usually unknown or later, and "now" would price night or rush-hour surcharges depending on when
- * Sales clicked - a fixed day-time slot gives a normal price, the same all day. Ahamove keeps no price: the contingency
- * covers what moves (VC-4).</p>
+ * (O-4, which can only raise the budget). The order time asked is tomorrow 09:00 in Vietnam (O-3): Ahamove refuses a
+ * time more than about a month ahead, the delivery day is usually unknown or later, and "now" would price night or
+ * rush-hour surcharges depending on when Sales clicked - a fixed day-time slot gives a normal price, the same all day.
+ * Ahamove keeps no price: the contingency covers what moves (VC-4).</p>
+ *
+ * <p><b>Planning</b> reuses {@link QuoteShippingEstimatorService} as is. Identical batches - the same cartons of the
+ * same SKUs, in any order - are planned once, as an even split mostly makes them. Distinct compositions run at most
+ * {@link #CONCURRENT_COMPOSITIONS} at a time: the estimator's own pool is sized for two sets of every vehicle type at
+ * once, and asking it for more only queues plans past their patience, to be answered cut off. The compositions wait on
+ * virtual threads, which do no planning; every plan still runs on the estimator's pool. A batch above
+ * {@link EstimateCartons#MAX_BOXES} cartons is not planned (O-20), and a batch with nothing to place has no price.</p>
  *
  * <p>No transaction is open while it plans or calls the carrier ({@link Propagation#NOT_SUPPORTED}): the carrier, its
- * pickup point and its codes are read first in a short read-only transaction.</p>
+ * pickup point and its codes are read first in a short read-only transaction, so neither a connection nor a lock is
+ * held while the planner works or the carrier answers.</p>
  */
 @Service
-class QuoteFreightPricingService implements QuoteFreightPricing, DisposableBean {
+class QuoteFreightPricingService implements QuoteFreightPricing {
 
     private static final Logger log = LoggerFactory.getLogger(QuoteFreightPricingService.class);
 
@@ -79,12 +92,17 @@ class QuoteFreightPricingService implements QuoteFreightPricing, DisposableBean 
     static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     static final LocalTime ORDER_TIME = LocalTime.of(9, 0);
 
+    /** How many distinct batch compositions are planned at once: the estimator's pool takes two sets at a time. */
+    static final int CONCURRENT_COMPOSITIONS = 2;
+
     /** What the estimate says of a fake carrier ({@code stockflow.fulfillment.ahamove.mode=fake}): its own formula. */
     static final String FAKE_ENVIRONMENT = "FAKE";
 
     static final String INTRA_PROVINCE = "INTRA_PROVINCE";
     static final String INTER_PROVINCE = "INTER_PROVINCE";
     static final String PROVINCE_ONLY = "PROVINCE_ONLY";
+
+    private static final int SCALE = 4;
 
     private final QuoteShippingEstimator estimator;
     private final CarrierJpaRepository carriers;
@@ -94,8 +112,6 @@ class QuoteFreightPricingService implements QuoteFreightPricing, DisposableBean 
     private final boolean fakeCarrier;
     private final Clock clock;
     private final TransactionTemplate reads;
-    /** Asks the estimator for each distinct batch side by side; it only waits on the estimator's own pool. */
-    private final ExecutorService beside = Executors.newVirtualThreadPerTaskExecutor();
 
     @Autowired
     QuoteFreightPricingService(QuoteShippingEstimator estimator, CarrierJpaRepository carriers,
@@ -122,11 +138,6 @@ class QuoteFreightPricingService implements QuoteFreightPricing, DisposableBean 
         this.reads.setReadOnly(true);
     }
 
-    @Override
-    public void destroy() {
-        beside.shutdownNow();
-    }
-
     /**
      * Who prices the route: the carrier, its pickup point and its service codes per vehicle type in the delivery's
      * province, or why nobody does ({@code missing}).
@@ -144,14 +155,20 @@ class QuoteFreightPricingService implements QuoteFreightPricing, DisposableBean 
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Answer price(Route route, List<Batch> batches) {
+        Objects.requireNonNull(route, "route");
+        Objects.requireNonNull(route.originWarehouseId(), "route.originWarehouseId");
+        Objects.requireNonNull(batches, "batches");
         Carrier carrier = reads.execute(s -> carrierOf(route));
         Map<String, Planned> plans = plan(batches);
         // One call for every batch: the codes of every candidate type of every batch that are mapped in the province.
         Asked asked = carrier.eligible() ? ask(carrier, route, plans.values()) : null;
         List<BatchPrice> priced = new ArrayList<>(batches.size());
         for (Batch batch : batches) {
-            priced.add(choose(batch.batchNo(), plans.get(key(batch)), carrier, asked));
+            priced.add(choose(batch.batchNo(), plans.get(key(composition(batch))), carrier, asked));
         }
+        log.info("Quote freight for {}: {} batch(es), {} distinct composition(s), route {}, carrier {}",
+                route.reference(), batches.size(), plans.size(), carrier.routeKind(),
+                asked == null ? "not asked" : carrier.carrier().getCode());
         return new Answer(carrier.routeKind(), carrier.pickupProvinceCode(), asked == null ? null : asked.orderTime(),
                 List.copyOf(priced));
     }
@@ -209,24 +226,69 @@ class QuoteFreightPricingService implements QuoteFreightPricing, DisposableBean 
     private record Planned(List<VehicleOption> options, NotPriced notPriced) {
     }
 
-    /** Each distinct composition of cartons planned once, side by side; keyed by {@link #key}. */
+    /**
+     * A batch's cartons as the planner gets them: those with a positive count, in SKU order, so two batches holding the
+     * same cartons are the same composition whatever order the caller listed them in - and are planned once.
+     */
+    static List<Carton> composition(Batch batch) {
+        return batch.cartons() == null ? List.of() : batch.cartons().stream().filter(c -> c.count() > 0)
+                .sorted(Comparator.comparing(Carton::ref, Comparator.nullsFirst(Comparator.<String>naturalOrder()))
+                        .thenComparingInt(Carton::count))
+                .toList();
+    }
+
+    /** The same cartons: each SKU's count and measures, in composition order. */
+    static String key(List<Carton> composition) {
+        return composition.stream()
+                .map(c -> c.ref() + "|" + c.count() + "|" + c.lengthMm() + "x" + c.widthMm() + "x" + c.heightMm()
+                        + "|" + (c.weightKg() == null ? "" : c.weightKg().stripTrailingZeros().toPlainString()))
+                .collect(Collectors.joining("\n"));
+    }
+
+    /**
+     * Each distinct composition planned once, keyed by {@link #key}; at most {@link #CONCURRENT_COMPOSITIONS} at a time,
+     * a single one on the caller's thread.
+     */
     private Map<String, Planned> plan(List<Batch> batches) {
-        Map<String, List<QuoteShippingEstimator.Carton>> distinct = new LinkedHashMap<>();
+        Map<String, List<Carton>> distinct = new LinkedHashMap<>();
         for (Batch batch : batches) {
-            if (batch.cartons() == null || batch.cartons().isEmpty()) {
-                throw new IllegalArgumentException("Batch " + batch.batchNo() + " has no carton to price");
-            }
-            distinct.putIfAbsent(key(batch), batch.cartons());
+            List<Carton> composition = composition(batch);
+            distinct.putIfAbsent(key(composition), composition);
         }
-        Map<String, CompletableFuture<Planned>> running = new LinkedHashMap<>();
-        distinct.forEach((key, cartons) -> running.put(key, CompletableFuture.supplyAsync(() -> planOne(cartons),
-                beside)));
         Map<String, Planned> plans = new LinkedHashMap<>();
-        running.forEach((key, future) -> plans.put(key, join(future)));
+        if (distinct.size() <= 1) {
+            distinct.forEach((key, cartons) -> plans.put(key, planOne(cartons)));
+            return plans;
+        }
+        Semaphore slots = new Semaphore(CONCURRENT_COMPOSITIONS);
+        Map<String, Future<Planned>> running = new LinkedHashMap<>();
+        try (ExecutorService waiters = Executors.newVirtualThreadPerTaskExecutor()) {
+            distinct.forEach((key, cartons) -> running.put(key, waiters.submit(() -> {
+                slots.acquire();
+                try {
+                    return planOne(cartons);
+                } finally {
+                    slots.release();
+                }
+            })));
+            running.forEach((key, future) -> plans.put(key, join(future)));
+        }
         return plans;
     }
 
-    private Planned planOne(List<QuoteShippingEstimator.Carton> cartons) {
+    /**
+     * Plans one composition. The planner's own refusals are a batch's reason, not the caller's error: the estimate of
+     * the other batches still comes back, and the caller decides what a batch with no price means for the budget.
+     */
+    private Planned planOne(List<Carton> cartons) {
+        long total = cartons.stream().mapToLong(Carton::count).sum();
+        if (total > EstimateCartons.MAX_BOXES) {
+            return new Planned(List.of(), NotPriced.TOO_MANY_CARTONS);
+        }
+        if (cartons.isEmpty()) {
+            // Nothing measurable to place: no option, so no price - never a vehicle type picked for nothing.
+            return new Planned(List.of(), NotPriced.NO_PRICED_VEHICLE);
+        }
         try {
             return new Planned(estimator.estimate(cartons), null);
         } catch (BusinessException refused) {
@@ -240,23 +302,18 @@ class QuoteFreightPricingService implements QuoteFreightPricing, DisposableBean 
         }
     }
 
-    private static Planned join(CompletableFuture<Planned> future) {
+    private static Planned join(Future<Planned> plan) {
         try {
-            return future.join();
-        } catch (CompletionException e) {
-            if (e.getCause() instanceof RuntimeException cause) {
-                throw cause;
+            return plan.get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while the quote's batches were planned", interrupted);
+        } catch (ExecutionException failed) {
+            if (failed.getCause() instanceof RuntimeException runtime) {
+                throw runtime;
             }
-            throw e;
+            throw new IllegalStateException("Planning a quote batch failed", failed.getCause());
         }
-    }
-
-    /** The same cartons in any order: each SKU's count and measures, sorted. */
-    static String key(Batch batch) {
-        return batch.cartons().stream()
-                .map(c -> c.ref() + "|" + c.count() + "|" + c.lengthMm() + "x" + c.widthMm() + "x" + c.heightMm()
-                        + "|" + c.weightKg().stripTrailingZeros().toPlainString())
-                .sorted().collect(Collectors.joining("\n"));
     }
 
     /** The options a batch may go on: planned in time, every carton placed. */
@@ -275,7 +332,12 @@ class QuoteFreightPricingService implements QuoteFreightPricing, DisposableBean 
                          boolean noAnswer, String refusalCode, String environment) {
     }
 
-    private Asked ask(Carrier carrier, Route route, java.util.Collection<Planned> plans) {
+    /**
+     * One call, no transaction open. Never throws: a carrier without its key, a sealed key that no longer opens, or
+     * anything else that keeps the call from being made is "no answer" for the budget (O-19); the booking, not the
+     * quote, is where such a carrier is fixed.
+     */
+    private Asked ask(Carrier carrier, Route route, Collection<Planned> plans) {
         Set<String> codes = new LinkedHashSet<>();
         for (Planned planned : plans) {
             if (planned.notPriced() == null) {
@@ -304,8 +366,8 @@ class QuoteFreightPricingService implements QuoteFreightPricing, DisposableBean 
             result = estimates.estimate(carrier.carrier(), stops, List.copyOf(codes), orderTime, null);
         } catch (RuntimeException unavailable) {
             // No key to call with (secrets unavailable, the settings gone): for Sales, the same as no answer (O-19).
-            log.warn("Quote freight estimate at carrier {} could not be asked: {}", carrier.carrier().getCode(),
-                    unavailable.getMessage());
+            log.warn("Quote freight for {}: carrier {} could not be asked ({}); rental prices are used",
+                    route.reference(), carrier.carrier().getCode(), unavailable.toString());
             return new Asked(orderTime, Map.of(), true, null, environment);
         }
         if (result == null || !result.available()) {
@@ -318,7 +380,8 @@ class QuoteFreightPricingService implements QuoteFreightPricing, DisposableBean 
         }
         Map<String, CarrierBookingGateway.ServiceEstimate> byCode = new LinkedHashMap<>();
         result.estimates().forEach(e -> byCode.putIfAbsent(e.serviceCode(), e));
-        return new Asked(orderTime, byCode, false, null, environment);
+        String wholeCall = result.callFailed() == null ? null : result.callFailed().code();
+        return new Asked(orderTime, byCode, false, wholeCall, environment);
     }
 
     /** O-3: tomorrow 09:00 in Vietnam. */
@@ -387,17 +450,18 @@ class QuoteFreightPricingService implements QuoteFreightPricing, DisposableBean 
                                             Asked asked, String code) {
         BigDecimal incl = estimate.totalPrice();
         BigDecimal vat = estimate.vatFee() == null ? BigDecimal.ZERO : estimate.vatFee();
-        BigDecimal excl = incl.subtract(vat).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal excl = incl.subtract(vat).setScale(SCALE, RoundingMode.HALF_UP);
         return new BatchPrice(batchNo, options, chosen(option), PriceSource.AHAMOVE_ESTIMATE, null,
-                carrier.carrier().getCode(), asked.environment(), null, code, incl, vat, excl, cost(option, excl),
-                null);
+                carrier.carrier().getCode(), asked.environment(), null, code,
+                incl.setScale(SCALE, RoundingMode.HALF_UP), vat.setScale(SCALE, RoundingMode.HALF_UP), excl,
+                cost(option, excl), null);
     }
 
     /** The type's rental price of one vehicle, taken as excluding VAT (O-5), with why the carrier did not price it. */
     private static BatchPrice rental(int batchNo, List<VehicleOption> options, VehicleOption option,
                                      CarrierPriceMissing missing, Carrier carrier, Asked asked, String code,
                                      String refusalCode) {
-        BigDecimal excl = option.rentalPrice().setScale(4, RoundingMode.HALF_UP);
+        BigDecimal excl = option.rentalPrice().setScale(SCALE, RoundingMode.HALF_UP);
         boolean called = asked != null && carrier.carrier() != null;
         // carrierEnvironment says whose price it is (PRODUCTION, STAGING, FAKE): a rental price is no carrier's, so null.
         return new BatchPrice(batchNo, options, chosen(option), PriceSource.RENTAL_PRICE, missing,
@@ -411,6 +475,6 @@ class QuoteFreightPricingService implements QuoteFreightPricing, DisposableBean 
     }
 
     private static BigDecimal cost(VehicleOption option, BigDecimal unitExclVat) {
-        return unitExclVat.multiply(BigDecimal.valueOf(option.vehicles())).setScale(4, RoundingMode.HALF_UP);
+        return unitExclVat.multiply(BigDecimal.valueOf(option.vehicles())).setScale(SCALE, RoundingMode.HALF_UP);
     }
 }

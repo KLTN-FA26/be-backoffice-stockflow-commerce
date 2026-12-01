@@ -4,6 +4,9 @@ import com.stockflow.fulfillment.internal.controller.dto.CarrierConnectionReques
 import com.stockflow.fulfillment.internal.controller.dto.CarrierResponse;
 import com.stockflow.fulfillment.internal.controller.dto.CarrierServiceCodeResponse;
 import com.stockflow.fulfillment.internal.controller.dto.ControlledCancelResponse;
+import com.stockflow.fulfillment.internal.controller.dto.FreightBudgetResponse;
+import com.stockflow.fulfillment.internal.controller.dto.FreightOverrunReviewResponse;
+import com.stockflow.fulfillment.internal.service.FreightOverrunReviews;
 import com.stockflow.fulfillment.internal.controller.dto.LoadResponse;
 import com.stockflow.fulfillment.internal.controller.dto.LoadRowResponse;
 import com.stockflow.fulfillment.internal.controller.dto.ManifestResponse;
@@ -57,6 +60,7 @@ class DispatchWebMapper {
     }
 
     LoadResponse toResponse(Dispatching.LoadDetail d) {
+        Dispatching.BookedPriceView price = d.bookedPrice();
         return new LoadResponse(d.loadId(), d.code(), d.warehouseId(), d.warehouseName(), d.status(), d.carrierId(),
                 d.carrierCode(), d.carrierName(), d.vehiclePlate(), d.driverName(), d.driverPhone(),
                 d.loadingStartedAt(), d.loadingStartedBy(), d.dispatchedAt(), d.dispatchedBy(), d.dispatchedByName(),
@@ -81,7 +85,32 @@ class DispatchWebMapper {
                 d.handoverWarnings().stream().map(w -> new LoadResponse.HandoverWarning(w.orderId(), w.orderNumber(),
                         w.reasonCode(), w.reasonCodes(), w.amountDue(), w.currency(), w.deliveryBatchSeq(),
                         w.windowStart())).toList(), d.loadingStartedByName(), d.bookedByName(), d.warehouseCode(),
-                d.driverReleasedAt());
+                d.driverReleasedAt(), price == null ? null : price.price(), price == null ? null : price.vat(),
+                price == null ? null : price.source(), price == null ? null : price.at(),
+                price == null ? null : price.freightBudget(),
+                price == null ? null : price.budgetStatus(), price == null ? null : price.thresholdPercent(),
+                price == null ? null : price.overrunReviewId());
+    }
+
+    /** F5's {@code FreightOverrunReviewResponse}; null in, null out. */
+    FreightOverrunReviewResponse toResponse(FreightOverrunReviews.ReviewView r) {
+        return r == null ? null : new FreightOverrunReviewResponse(r.id(), r.status(), r.loadId(), r.loadCode(),
+                r.loadStatus(), r.warehouseId(), r.warehouseName(), r.carrierId(), r.carrierName(), r.vehicleTypeCode(),
+                r.vehicleTypeName(), r.priceExclVat(), r.priceSource(), r.serviceCode(), r.pickupAt(),
+                r.freightBudget(), r.budgetStatus(), r.thresholdPercent(), r.overrunPercent(), r.approvalLimit(),
+                r.orders().stream().map(o -> new FreightOverrunReviewResponse.Order(o.orderId(), o.orderNumber(),
+                        o.customerName())).toList(), r.requestNote(), r.requestedAt(), r.requestedBy(),
+                r.requestedByName(), r.decidedAt(), r.decidedBy(), r.decidedByName(), r.decisionNote(), r.usable(),
+                r.version());
+    }
+
+    /** F3's {@code FreightBudgetResponse}. */
+    FreightBudgetResponse toResponse(FreightOverrunReviews.BudgetView b) {
+        return new FreightBudgetResponse(b.loadId(), b.loadCode(), b.freightBudget(), b.budgetStatus(),
+                b.thresholdPercent(), b.approvalLimit(), b.cartons(), b.cartonsWithoutBudget(),
+                b.orders().stream().map(o -> new FreightBudgetResponse.Order(o.orderId(), o.orderNumber(),
+                        o.customerName(), o.cartons(), o.budget())).toList(), toResponse(b.pendingReview()),
+                b.approvedReviews().stream().map(this::toResponse).toList(), toResponse(b.lastRejected()));
     }
 
     ControlledCancelResponse toResponse(Dispatching.ControlledCancelResult r) {

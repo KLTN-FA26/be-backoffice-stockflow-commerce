@@ -334,7 +334,7 @@ class FtlDispatchIntegrationTest {
 
     /** Booked with the carrier's waybill number (3-2: required before the handover), one per load. */
     private JsonNode book(String loadId, UUID carrier, String plate) throws Exception {
-        return data(dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier + "\""
+        return data(dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier + "\""
                 + (plate == null ? "" : ",\"vehiclePlate\":\"" + plate + "\"") + ",\"driverName\":\"Tai\""
                 + ",\"waybillNo\":\"WB-" + loadId + "\"}"))
                 .andExpect(status().isOk()));
@@ -526,7 +526,7 @@ class FtlDispatchIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.dispatch_load_shipment WHERE load_id = "
                 + "?::uuid AND active", Integer.class, loadId)).isZero();
         // The cancelled load stays cancelled: the dispatcher books the new one.
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + ghn + "\"}"))
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn + "\"}"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
 
         plan = step(plan, "/confirmation", version(plan));
@@ -567,7 +567,7 @@ class FtlDispatchIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
 
         // Booked without a number, loaded, signed: refused until the number is recorded (BR-23).
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + ghn
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn
                 + "\",\"vehiclePlate\":\"51C-777.77\"}")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.waybillNo").doesNotExist());
         dispatch(post(LOADS + "/" + loadId + "/loading-start")).andExpect(status().isOk());
@@ -640,7 +640,7 @@ class FtlDispatchIntegrationTest {
         assertThat(history.get(1).hasNonNull("newWaybillNo")).isFalse();
         assertThat(history.get(1).path("reason").asText()).contains("xe không tới");
         // Booked again, a blank number is no number; then given again.
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + ghn
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn
                 + "\",\"waybillNo\":\" \"}")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.waybillNo").doesNotExist());
         assertThat(book(loadId, ghn, "51C-888.88").path("waybillNo").asText()).isEqualTo(number);
@@ -714,7 +714,7 @@ class FtlDispatchIntegrationTest {
     /** A vehicle of its own plan, booked with {@code carrier} and no waybill number: its load. */
     private JsonNode bookedWithoutNumber(UUID carrier) throws Exception {
         String loadId = loadOf(confirmed(List.of(packed(ftlOrder(1), false)[0]), truck5t), 1);
-        return data(dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier
+        return data(dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
                 + "\",\"vehiclePlate\":\"51C-100.00\"}")).andExpect(status().isOk()));
     }
 
@@ -1074,7 +1074,7 @@ class FtlDispatchIntegrationTest {
         waybill(dispatcher, "WAREHOUSE_STAFF", loadId, "AHA-TYPED", null).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("WAYBILL_FROM_CARRIER_API"));
         // Nor rebooked by hand with another carrier: the order there would be held for no load.
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + ghn
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn
                 + "\",\"vehiclePlate\":\"51C-999.99\",\"waybillNo\":\"WB-OVER\"}"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CARRIER_BOOKING_IN_PROGRESS"));
         assertThat(load(loadId).path("waybillNo").asText()).isEqualTo("AHA-24ABCD");
@@ -1612,7 +1612,7 @@ class FtlDispatchIntegrationTest {
         UUID shipment = packed(ftlOrder(1), false)[0];
         String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
         String loadCode = load(loadId).path("code").asText();
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
                 + "\",\"vehiclePlate\":\"51C-WL.01\"}")).andExpect(status().isOk());
         java.util.function.Function<String, String> signed = content -> com.stockflow.fulfillment.internal.service
                 .CarrierWebhookTestSigner.sign(secret, content);
@@ -1962,7 +1962,7 @@ class FtlDispatchIntegrationTest {
         String secondCode = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,
                 second);
         String waybill = "WF-" + loadId;
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
                 + "\",\"vehiclePlate\":\"51C-WF.01\",\"waybillNo\":\"" + waybill + "\"}")).andExpect(status().isOk());
 
         // The vehicle has not left: its outcome is not a file's to give yet.
@@ -2116,7 +2116,7 @@ class FtlDispatchIntegrationTest {
         String loadId = loadOf(confirmed(List.of(first, second), truck5t), 1);
         String loadCode = load(loadId).path("code").asText();
         String waybill = "WG-" + loadId;
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
                 + "\",\"vehiclePlate\":\"51C-WG.01\",\"waybillNo\":\"" + waybill + "\"}")).andExpect(status().isOk());
         loadAndSign(loadId, "51C-WG.01");
         Instant at = leftAt(loadId).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusSeconds(2);
@@ -2236,7 +2236,7 @@ class FtlDispatchIntegrationTest {
         dispatch(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                 .multipart(LOADS + "/" + loadId + "/waybill-files").file(waybillFile)).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_NOT_BOOKED"));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
                 + "\",\"vehiclePlate\":\"51C-WP.01\",\"driverName\":\"Tai\",\"waybillNo\":\"WP-" + loadId
                 + "\"}")).andExpect(status().isOk());
         dispatch(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
@@ -2442,7 +2442,7 @@ class FtlDispatchIntegrationTest {
                 shipment);
         String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
         String loadCode = load(loadId).path("code").asText();
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
                 + "\",\"vehiclePlate\":\"51C-WC.01\",\"driverName\":\"Tai\",\"waybillNo\":\"WC-" + loadId
                 + "\"}")).andExpect(status().isOk());
         loadAndSign(loadId, "51C-WC.01");
@@ -2509,7 +2509,7 @@ class FtlDispatchIntegrationTest {
         JsonNode plan = confirmed(List.of(byHand, byCarrier), truck5t);
         String loadId = loadOf(plan, 1);
         String loadCode = load(loadId).path("code").asText();
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
                 + "\",\"vehiclePlate\":\"51C-WF.01\",\"driverName\":\"Tai\",\"waybillNo\":\"WF-" + loadId
                 + "\"}")).andExpect(status().isOk());
         loadAndSign(loadId, "51C-WF.01");
@@ -2554,7 +2554,7 @@ class FtlDispatchIntegrationTest {
         String loadCode = load(loadId).path("code").asText();
         String firstCode = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,
                 first);
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
                 + "\",\"vehiclePlate\":\"51C-WE.01\",\"driverName\":\"Tai\",\"waybillNo\":\"WE-" + loadId
                 + "\"}")).andExpect(status().isOk());
         loadAndSign(loadId, "51C-WE.01");
@@ -2587,7 +2587,7 @@ class FtlDispatchIntegrationTest {
         UUID shipment = packed(ftlOrder(1), false)[0];
         String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
         // Booked with its number and plate but no driver, loaded and every parcel scanned.
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + ghn
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn
                 + "\",\"vehiclePlate\":\"51C-DR.01\",\"waybillNo\":\"WB-" + loadId + "\"}")).andExpect(status().isOk());
         loadAndScan(loadId);
         sign(loadId, "51C-DR.01").andExpect(status().isConflict())
@@ -3971,7 +3971,7 @@ class FtlDispatchIntegrationTest {
         JsonNode plan = confirmed(List.of(shipment), truck5t);
         String loadId = loadOf(plan, 1);
         sales(get(LOADS + "/" + loadId)).andExpect(status().isForbidden());
-        sales(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + ghn + "\"}"))
+        sales(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn + "\"}"))
                 .andExpect(status().isForbidden());
         sales(post(LOADS + "/" + loadId + "/loading-start")).andExpect(status().isForbidden());
         sales(body(post(LOADS + "/" + loadId + "/booking-cancellation"), "{\"reason\":\"x\"}"))
@@ -3979,7 +3979,7 @@ class FtlDispatchIntegrationTest {
         sales(body(post(LOADS + "/" + loadId + "/unloads"), "{\"packageCode\":\"PKG-X\"}"))
                 .andExpect(status().isForbidden());
         as(dispatcherElsewhere, "WAREHOUSE_STAFF", body(post(LOADS + "/" + loadId + "/booking"),
-                "{\"carrierId\":\"" + ghn + "\"}")).andExpect(status().isForbidden())
+                "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn + "\"}")).andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.errorCode").value("OUT_OF_DATA_SCOPE"));
         as(dispatcherElsewhere, "WAREHOUSE_STAFF", post(LOADS + "/" + loadId + "/loading-start"))
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.errorCode").value("OUT_OF_DATA_SCOPE"));
@@ -4909,7 +4909,7 @@ class FtlDispatchIntegrationTest {
         UUID[] both = packedInTwo(order, false);
         String loadId = loadOf(confirmed(List.of(both[0]), truck5t), 1);
         String loadCode = load(loadId).path("code").asText();
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
                 + "\",\"vehiclePlate\":\"51C-WF.12\",\"waybillNo\":\"WF-" + loadId + "\"}")).andExpect(status().isOk());
         loadAndSign(loadId, "51C-WF.12");
         assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
@@ -5252,7 +5252,7 @@ class FtlDispatchIntegrationTest {
         UUID shipment = packed(order, false)[0];
         String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
         String loadCode = load(loadId).path("code").asText();
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
                 + "\",\"vehiclePlate\":\"51C-WR.12\",\"waybillNo\":\"WR-" + loadId + "\"}")).andExpect(status().isOk());
         loadAndSign(loadId, "51C-WR.12");
         String shipmentCode = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,

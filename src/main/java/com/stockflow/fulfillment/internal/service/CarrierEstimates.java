@@ -27,8 +27,10 @@ import java.util.List;
  * {@code preferred} code was among several, that code is asked alone, so the row that matters (the planned vehicle)
  * still gets a price or its own reason. A call that got no answer is not retried: the dispatcher would wait twice.</p>
  *
- * <p>The price is a reference: the carrier keeps no quote and its price moves (weather, peak hours, holidays). It is
- * returned and logged through the call log, never stored as a booking or customer price (14 BR-20).</p>
+ * <p>The carrier keeps no quote and its price moves (weather, peak hours, holidays). It is never a customer price
+ * (14 BR-20): a quote's shipping budget is built from it with a contingency (VC-4, VC-5), never shown to the customer.
+ * A booking through the API records the planned vehicle's estimate at booking time, less its VAT, as what the trip
+ * cost (VC-11) - read through the cache, so it is the figure the booking dialog showed; nothing else stores it.</p>
  */
 @Service
 public class CarrierEstimates {

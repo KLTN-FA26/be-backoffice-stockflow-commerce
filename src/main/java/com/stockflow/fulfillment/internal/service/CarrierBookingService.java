@@ -7,6 +7,7 @@ import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.fulfillment.internal.domain.CarrierConnectionType;
+import com.stockflow.fulfillment.internal.domain.DispatchLoad;
 import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.entity.CarrierBookingJpaEntity;
 import com.stockflow.fulfillment.internal.entity.CarrierJpaEntity;
@@ -47,6 +48,13 @@ import java.util.UUID;
  * changed), the order the carrier just created is cancelled there again, so no truck comes for a load that no longer
  * wants it.
  *
+ * <p><b>The price</b> (VC-11, VC-12; HOP-DONG-API §1.10). Before step 1, with nothing open, the carrier's estimate of
+ * the planned vehicle is read exactly as the booking dialog read it ({@link FreightOverrunReviews#carrierPrice}), so the
+ * estimate's three-minute cache answers the figure the dispatcher just saw. Step 1 checks it against the trip's budget
+ * before the claim is written: no price for a trip with a budget, or a price at or above the threshold that no approval
+ * covers, is refused there - nothing is claimed and nothing is sent to the carrier (O-7). Step 3 records it on the load
+ * with the booking. Ahamove's create-order answer is not read for a price.</p>
+ *
  * <p><b>A call that does not come back is not a refusal.</b> A timeout, a 5xx or a crash after the request left may
  * follow an order the carrier did create. Such a claim becomes {@code UNCONFIRMED} - at once, or after
  * {@link #ABANDONED_AFTER} for a claim whose process died - and keeps holding the load: a second order, a second truck,
@@ -69,6 +77,13 @@ class CarrierBookingService implements Bookings {
     private final Dispatching dispatching;
     private final TransactionOperations tx;
     private final Clock clock;
+    private FreightOverrunReviews freight;
+
+    /** VC-11, VC-12: setter-injected so the constructor stays the one the tests build; never absent in the application. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void freightOverrunReviews(FreightOverrunReviews freight) {
+        this.freight = freight;
+    }
 
     @SuppressWarnings("java:S107")
     CarrierBookingService(CarrierJpaRepository carriers, DispatchLoadJpaRepository loads, BookingRoutes routes,
@@ -94,12 +109,19 @@ class CarrierBookingService implements Bookings {
                 .orElseThrow(() -> new BusinessException(ErrorCode.CARRIER_NOT_FOUND)));
         if (!CarrierConnectionType.API_BOOKING.name().equals(carrier.getConnectionType())) {
             return tx.execute(s -> dispatching.book(loadId, new Dispatching.Booking(request.carrierId(),
-                    request.vehiclePlate(), request.driverName(), request.driverPhone(), request.waybillNo()), actor));
+                    request.vehiclePlate(), request.driverName(), request.driverPhone(), request.waybillNo(),
+                    request.agreedPrice()), actor));
         }
         if (present(request.vehiclePlate()) || present(request.driverName()) || present(request.driverPhone())
                 || present(request.waybillNo())) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Carrier %s gives the waybill number, the "
                     + "vehicle and the driver itself once a driver takes the order").formatted(carrier.getCode()));
+        }
+        if (request.agreedPrice() != null) {
+            // VC-11, O-7: an API carrier's price is its own estimate at booking time, never a typed figure.
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Carrier %s is booked at its own estimate: no "
+                    + "price is typed").formatted(carrier.getCode()), List.of(FieldError.of("agreedPrice",
+                    "not given for a carrier booked through its API")));
         }
         // BR-SEC-002 before anything is written: the claim below is the load's, so a caller limited to other
         // warehouses must not settle it. An unknown load is prepare's 404.
@@ -111,7 +133,10 @@ class CarrierBookingService implements Bookings {
                 CarrierBookingJpaEntity.REQUESTED.equals(b.getStatus())
                         && b.getRequestedAt().isBefore(clock.instant().minus(ABANDONED_AFTER)))
                 .ifPresent(b -> b.unconfirmed(unconfirmed("the call never came back", "the load's code"))));
-        Prepared prepared = tx.execute(s -> prepare(loadId, carrier, request, actor));
+        // Step 0, nothing open: the carrier's price of the planned vehicle, as the dialog showed it (§1.10).
+        FreightOverrunReviews.Price price = freight.carrierPrice(loadId, carrier.getId(), request.pickupAt(),
+                request.stopShipmentIds());
+        Prepared prepared = tx.execute(s -> prepare(loadId, carrier, request, price, actor));
         CarrierBookingGateway.Placed placed;
         try {
             placed = gateway.place(prepared.caller(), prepared.order());
@@ -133,7 +158,7 @@ class CarrierBookingService implements Bookings {
         }
         try {
             Dispatching.LoadDetail booked = tx.execute(s -> dispatching.applyCarrierBooking(loadId, carrier.getId(),
-                    prepared.bookingId(), placed.orderId(), placed.trackingLink(), actor));
+                    prepared.bookingId(), placed.orderId(), placed.trackingLink(), prepared.price(), actor));
             log.info("Load {} booked with carrier {} through its API: order {}", booked.code(), carrier.getCode(),
                     placed.orderId());
             return booked;
@@ -248,9 +273,12 @@ class CarrierBookingService implements Bookings {
 
     // ------------------------------------------------------------------ step 1
 
-    private record Prepared(UUID bookingId, CarrierBookingGateway.Caller caller, CarrierBookingGateway.Order order) { }
+    /** @param price what the booking records (VC-11), decided before the claim; null for none */
+    private record Prepared(UUID bookingId, CarrierBookingGateway.Caller caller, CarrierBookingGateway.Order order,
+                            DispatchLoad.BookedPrice price) { }
 
-    private Prepared prepare(UUID loadId, CarrierJpaEntity carrier, Request request, CurrentUser actor) {
+    private Prepared prepare(UUID loadId, CarrierJpaEntity carrier, Request request,
+                             FreightOverrunReviews.Price price, CurrentUser actor) {
         DispatchLoadJpaEntity header = loads.findById(loadId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.LOAD_NOT_FOUND));
         // One builder with the estimate preview (BookingRoutes, 09 BR-30): what is priced is what is booked.
@@ -269,6 +297,8 @@ class CarrierBookingService implements Bookings {
         if (live != null) {
             throw inProgress(header.getCode(), live);
         }
+        // VC-12, O-7: the price against the trip's budget before anything is claimed or sent to the carrier.
+        DispatchLoad.BookedPrice booked = freight.priceForBooking(loadId, header.getCode(), carrier.getId(), price, now);
         UUID bookingId = Identifiers.newId();
         try {
             bookings.saveAndFlush(new CarrierBookingJpaEntity(bookingId, loadId, carrier.getId(),
@@ -281,7 +311,7 @@ class CarrierBookingService implements Bookings {
                     "Load %s is being booked or is booked with a carrier already".formatted(header.getCode()));
         }
         return new Prepared(bookingId, secrets.caller(carrier, bookingId), new CarrierBookingGateway.Order(
-                service.getServiceCode(), request.pickupAt(), points, header.getCode()));
+                service.getServiceCode(), request.pickupAt(), points, header.getCode()), booked);
     }
 
     // ------------------------------------------------------------------ internals
