@@ -100,10 +100,24 @@ public record CustomerOrderDetailResponse(
     public record DeliveryFailure(
             @Schema(description = "The shipment that came back") UUID shipmentId,
             @Schema(example = "AWAITING_DECISION", description = "AWAITING_DECISION (the customer is asked to choose: "
-                    + "deliver again or cancel what was not delivered), REDELIVERY_SCHEDULED, REDELIVERED or CANCELLED. "
-                    + "Parse tolerantly: more may come") String state,
+                    + "deliver again or cancel what was not delivered), REDELIVERY_SCHEDULED, REDELIVERED, CANCELLED (the "
+                    + "undelivered rest terminated) or RETURNED (the goods came back and were settled as the carrier's "
+                    + "- nothing for the customer to decide). Parse tolerantly: more may come") String state,
             @Schema(description = "When the customer's answer period ends (the start of the day after its last day); "
-                    + "null unless AWAITING_DECISION", nullable = true) Instant decisionDueAt) {
+                    + "null unless AWAITING_DECISION", nullable = true) Instant decisionDueAt,
+            @Schema(description = "How the goods are delivered again: OWN_TRIP (a trip of their own) or "
+                    + "WITH_NEXT_BATCH (with the next delivery batch); null before Sales decided",
+                    allowableValues = {"OWN_TRIP", "WITH_NEXT_BATCH"}, nullable = true) String redeliveryMode,
+            @Schema(description = "WITH_NEXT_BATCH: the seq of the batch the goods ride with", nullable = true)
+            Integer travelsWithBatchSeq,
+            @Schema(description = "The redelivery fee, VND before VAT; 0 when free; null before a redelivery decision",
+                    nullable = true) BigDecimal redeliveryFeeNet,
+            @Schema(description = "Its VAT", nullable = true) BigDecimal redeliveryFeeTax,
+            @Schema(description = "redeliveryFeeNet + redeliveryFeeTax: invoiced on the redelivery shipment's "
+                    + "e-invoice and owed as an installment from its handover", nullable = true)
+            BigDecimal redeliveryFeeTotal,
+            @Schema(description = "The shipment that carried the goods again, once handed over", nullable = true)
+            UUID redeliveryShipmentId) {
     }
 
     @Schema(name = "CustomerOrderFee")

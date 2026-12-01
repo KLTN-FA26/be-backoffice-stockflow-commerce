@@ -250,10 +250,23 @@ public interface CustomerOrders {
      * and until when - never the internal note, the staff, or the cause Sales recorded.
      *
      * @param state         {@code AWAITING_DECISION} (the customer is asked to choose before {@code decisionDueAt}),
-     *                      {@code REDELIVERY_SCHEDULED}, {@code REDELIVERED} or {@code CANCELLED}
+     *                      {@code REDELIVERY_SCHEDULED}, {@code REDELIVERED}, {@code CANCELLED} (terminated) or
+     *                      {@code RETURNED} (settled as the carrier's at the receipt; review A5)
      * @param decisionDueAt when the customer's answer period ends; null unless {@code AWAITING_DECISION}
+     * @param redeliveryMode {@code OWN_TRIP} or {@code WITH_NEXT_BATCH} once Sales decided to deliver again; else null
+     * @param travelsWithBatchSeq the batch the goods ride with ({@code WITH_NEXT_BATCH}); null otherwise
+     * @param redeliveryFeeNet the redelivery fee agreed, before VAT; null without a redelivery decision
+     * @param redeliveryFeeTax its VAT, at the rate fixed at the decision
+     * @param redeliveryShipmentId the shipment that carried the goods again, once handed over
      */
-    record DeliveryFailure(UUID shipmentId, String state, Instant decisionDueAt) {
+    record DeliveryFailure(UUID shipmentId, String state, Instant decisionDueAt, String redeliveryMode,
+                           Integer travelsWithBatchSeq, java.math.BigDecimal redeliveryFeeNet,
+                           java.math.BigDecimal redeliveryFeeTax, UUID redeliveryShipmentId) {
+
+        /** Before a redelivery is decided. */
+        DeliveryFailure(UUID shipmentId, String state, Instant decisionDueAt) {
+            this(shipmentId, state, decisionDueAt, null, null, null, null, null);
+        }
     }
 
     /**

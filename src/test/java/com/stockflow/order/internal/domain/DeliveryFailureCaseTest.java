@@ -148,7 +148,7 @@ class DeliveryFailureCaseTest {
             + "NOT_STOCKED, nor goods still on their way")
     void anOpenCaseWantsOnlyWhatCameBackIntoStock() {
         var onItsWay = atReport(4);
-        assertThat(onItsWay.unitsWanted(line, "CUP")).isZero();
+        assertThat(onItsWay.unitsWanted(line, "CUP", java.util.Set.of("LPN-1"))).isZero();
 
         var back = DeliveryFailureCase.open(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), null,
                 UUID.randomUUID(), "RR-1", UUID.randomUUID(), DeliveryFailureReason.CUSTOMER_ABSENT, null,
@@ -157,7 +157,10 @@ class DeliveryFailureCaseTest {
                         new DeliveryFailureCase.Carton("LPN-3", "LID", "L1", 2, null)),
                 Instant.parse("2026-11-12T08:00:00Z"));
 
-        assertThat(back.unitsWanted(line, "CUP")).as("LPN-1 only").isEqualTo(2);
+        assertThat(back.unitsWanted(line, "CUP", java.util.Set.of("LPN-1", "LPN-2"))).as("LPN-1 only")
+                .isEqualTo(2);
+        // Review stock S3: a carton still in quarantine, not put away, is not held for yet.
+        assertThat(back.unitsWanted(line, "CUP", java.util.Set.of())).as("LPN-1 in quarantine").isZero();
     }
 
     @Test

@@ -150,11 +150,15 @@ class PlanVehicles {
     /**
      * BR-15: every vehicle of the plan that still carries something was loaded by its plan, signed for and left -
      * the plan is DISPATCHED. Vehicles whose load was cancelled (emptied by cancelled orders) do not count; at least
-     * one must have left. The plan's row must be locked by the caller.
+     * one must have left. The plan's row must be locked by the caller. Round 5 R5-1: the one place a plan turns
+     * DISPATCHED, so it is here that returned goods which were to ride with a batch of it and left on none of its
+     * vehicles are found to have missed their ride ({@link MissedRides}) - whether the last vehicle left, or was
+     * dropped, called off or cancelled.
      *
+     * @param by who finished the plan; null when the system did (an order's cancellation emptied a vehicle)
      * @return whether the plan turned DISPATCHED
      */
-    boolean completeIfDispatched(LoadPlanJpaEntity header, LoadPlan plan, Instant at) {
+    boolean completeIfDispatched(LoadPlanJpaEntity header, LoadPlan plan, Instant at, UUID by) {
         if (plan.status() != LoadPlanStatus.CONFIRMED) {
             return false;
         }
@@ -176,7 +180,22 @@ class PlanVehicles {
         plan.markDispatched(at);
         planStore.save(plan, header, at);
         log.info("Load plan {} dispatched: every vehicle left (BR-15)", plan.code());
+        if (missedRides != null) {
+            Set<UUID> carried = new HashSet<>();
+            plan.activeVehicles().stream().filter(v -> live.get(v.id()) != null
+                            && live.get(v.id()).getStatus() == LoadStatus.DISPATCHED)
+                    .forEach(v -> v.placements().forEach(p -> carried.add(p.packageId())));
+            missedRides.afterPlanFinished(carried, by, at);
+        }
         return true;
+    }
+
+    private MissedRides missedRides;
+
+    /** Round 5 R5-1: set by setter, as the order module's ports elsewhere - the constructor is the one tests build. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void missedRides(MissedRides missedRides) {
+        this.missedRides = missedRides;
     }
 
     /**
@@ -213,15 +232,16 @@ class PlanVehicles {
      * ({@code VEHICLE_DROPPED}: they wait for a new plan) and, as it counts for nothing any more (BR-15), the plan is
      * DISPATCHED. The plan's row is locked by the caller, which cancels the vehicle's load.
      *
+     * @param by who dropped it
      * @return whether the plan turned DISPATCHED
      */
-    boolean drop(PlanOfLoad ctx, Instant at) {
+    boolean drop(PlanOfLoad ctx, Instant at, UUID by) {
         LoadPlan plan = ctx.plan();
         Set<UUID> released = plan.dropVehicle(ctx.vehicle().seq(), at);
         planStore.save(plan, ctx.header(), at);
         log.info("Vehicle {} of load plan {} dropped from the plan: {} parcel(s) wait for a new plan",
                 ctx.vehicle().seq(), plan.code(), released.size());
-        return completeIfDispatched(ctx.header(), plan, at);
+        return completeIfDispatched(ctx.header(), plan, at, by);
     }
 
     /**
@@ -282,7 +302,7 @@ class PlanVehicles {
                                 + " parcel(s) to unload");
             });
         }
-        completePlansOf(touchedPlans, at);
+        completePlansOf(touchedPlans, at, null);
     }
 
     /** A booked load riding on a carrier order made for its old drop-offs goes back to PLANNED, its number with it. */
@@ -319,14 +339,18 @@ class PlanVehicles {
      */
     static final String AUTO_CANCELLED = "auto-cancelled: nothing to carry - the order(s) on it were cancelled";
 
-    /** BR-15 for the plans of these vehicles (their rows are locked first, in id order). */
-    void completePlansOf(Collection<UUID> vehicleIds, Instant at) {
+    /**
+     * BR-15 for the plans of these vehicles (their rows are locked first, in id order).
+     *
+     * @param by who emptied them; null for the system
+     */
+    void completePlansOf(Collection<UUID> vehicleIds, Instant at, UUID by) {
         if (vehicleIds.isEmpty()) {
             return;
         }
         vehicles.findAllById(vehicleIds).stream().map(LoadPlanVehicleJpaEntity::getLoadPlanId).distinct()
                 .sorted(Comparator.naturalOrder()).forEach(planId -> plans.lockById(planId).ifPresent(header ->
-                        completeIfDispatched(header, planStore.load(header), at)));
+                        completeIfDispatched(header, planStore.load(header), at, by)));
     }
 
     /** A load's vehicle in a plan, as lists show it. */

@@ -24,6 +24,12 @@ public interface DeliveryFailureCases {
     Optional<DeliveryFailureCase> findByShipment(UUID shipmentId);
 
     /**
+     * The cases whose goods {@code shipmentId} carried again (redelivery spec PR 2): at most one, the column is unique,
+     * but a list reads as "none" without a special case.
+     */
+    List<DeliveryFailureCase> findByRedeliveryShipment(UUID shipmentId);
+
+    /**
      * WF-05 BE-13: cartons of a later return receipt of the case's shipment, added to the case - whatever its status,
      * the cartons being a record of what came back (append-only). A carton the case lists already (an event seen again)
      * is left as it is.
@@ -75,6 +81,7 @@ public interface DeliveryFailureCases {
      * How many cases {@link #list(DeliveryFailureCase.Status, Collection, Collection, int)} keeps under the same
      * filters, with no limit (role screens Q-7: the tile's count, where the list is capped).
      */
+
     default long count(DeliveryFailureCase.Status status, Collection<UUID> warehouses, Collection<UUID> customers) {
         return count(status, warehouses, customers, null);
     }
@@ -113,4 +120,35 @@ public interface DeliveryFailureCases {
 
     /** The holds that replaced {@code replaced} (its allocations at release) stand for the same case and line. */
     void carry(UUID replaced, Collection<UUID> replacements);
+
+    /**
+     * WF-05 redelivery review round 3/4: the cases still owing a customer back what was paid on a redelivery fee item
+     * cancelled since ({@code redelivery_fee_refund_owed} above 0), newest first - Accounting's worklist. Null
+     * {@code warehouses} / {@code customers}: no limit; empty: none.
+     */
+    List<DeliveryFailureCase> withRefundOwed(Collection<UUID> warehouses, Collection<UUID> customers, int limit);
+
+    /**
+     * Round 4 R4-4: Accounting refunded what a case owed back, outside the system; round 5 m5-3: voided with why when
+     * recorded by mistake ({@code voidedAt} null otherwise).
+     */
+    record FeeRefund(UUID id, UUID caseId, java.math.BigDecimal amount, java.time.LocalDate refundedOn, String reference,
+                     String note, UUID recordedBy, java.time.Instant recordedAt, java.time.Instant voidedAt,
+                     UUID voidedBy, String voidReason) {
+
+        /** Recorded now, not voided. */
+        public FeeRefund(UUID id, UUID caseId, java.math.BigDecimal amount, java.time.LocalDate refundedOn,
+                         String reference, String note, UUID recordedBy, java.time.Instant recordedAt) {
+            this(id, caseId, amount, refundedOn, reference, note, recordedBy, recordedAt, null, null, null);
+        }
+    }
+
+    /** Round 5 m5-3: voids refund {@code refundId}, recorded by mistake - append-only. */
+    void voidFeeRefund(UUID refundId, String reason, UUID by, java.time.Instant at);
+
+    /** Records {@code refund} - append-only. */
+    void recordFeeRefund(FeeRefund refund);
+
+    /** The refunds recorded for a case, oldest first. */
+    List<FeeRefund> feeRefundsOf(UUID caseId);
 }

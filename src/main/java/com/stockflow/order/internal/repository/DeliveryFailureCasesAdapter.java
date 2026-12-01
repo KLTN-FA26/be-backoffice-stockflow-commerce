@@ -3,6 +3,7 @@ package com.stockflow.order.internal.repository;
 import com.stockflow.order.api.DeliveryFailureReason;
 import com.stockflow.order.internal.domain.DeliveryFailureCase;
 import com.stockflow.order.internal.domain.DeliveryFailureCases;
+import com.stockflow.order.internal.domain.RedeliveryMode;
 import jakarta.persistence.EntityManager;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Repository;
@@ -37,7 +38,11 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             c.failure_reason, c.failure_note, c.opened_at, c.status, c.decided_by, c.decided_at, c.decision_note,
             c.failed_trip_fee, c.fee_installment_id, c.carrier_claim, c.released_at, c.released_by,
             c.redelivery_shipment_id, c.redelivered_at, c.closed_at, c.closed_by, c.version, c.decided_cause,
-            c.goods_back_at, c.termination_basis""";
+            c.goods_back_at, c.termination_basis, c.redelivery_mode, c.travels_with_batch_id,
+            c.redelivery_fee_net, c.redelivery_fee_tax_rate, c.redelivery_fee_tax, c.fee_suggestion_id,
+            c.redelivery_fee_suggested, c.redelivery_fee_cancelled_at, c.redelivery_fee_state,
+            c.redelivery_fee_refund_owed, c.redelivery_fee_cancelled_item_id, c.redelivery_withdrawn_reason,
+            c.redelivery_withdrawn_at, c.last_missed_ride_at""";
 
     /**
      * Review lifecycle m3: the one SQL statement of "a case Sales must decide", as {@code DeliveryFailureService} reads
@@ -57,6 +62,13 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                        SELECT COALESCE(SUM(x.quantity), 0) FROM ordering.order_shipment_line x
                                          JOIN ordering.order_shipment y ON y.id = x.shipment_id
                                         WHERE x.order_line_id = ol.id AND y.units_closed_at IS NULL))))))""";
+
+    /**
+     * Round 5 R5-4, round 6 m6-1: from when the customer's answer period counts, in SQL as
+     * {@code DeliveryFailureCase.replyPeriodFrom} - the receipt, or the latest ride the warehouse missed when later
+     * ({@code GREATEST} skips a null). Alias {@code c} is the case.
+     */
+    static final String REPLY_PERIOD_FROM = "GREATEST(c.goods_back_at, c.last_missed_ride_at)";
 
     private final EntityManager entityManager;
 
@@ -120,8 +132,36 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                goods_back_at = CAST(:goodsBackAt AS TIMESTAMPTZ),
                                failure_reason = :reason,
                                failure_note = CAST(:note AS VARCHAR),
+                               redelivery_mode = CAST(:mode AS VARCHAR),
+                               travels_with_batch_id = CAST(:travelsWith AS UUID),
+                               redelivery_fee_net = CAST(:feeNet AS NUMERIC),
+                               redelivery_fee_tax_rate = CAST(:feeRate AS NUMERIC),
+                               redelivery_fee_tax = CAST(:feeTax AS NUMERIC),
+                               fee_suggestion_id = CAST(:suggestion AS UUID),
+                               redelivery_fee_suggested = CAST(:suggested AS NUMERIC),
+                               redelivery_fee_cancelled_at = CAST(:feeCancelledAt AS TIMESTAMPTZ),
+                               redelivery_fee_state = CAST(:feeState AS VARCHAR),
+                               redelivery_fee_refund_owed = :refundOwed,
+                               redelivery_fee_cancelled_item_id = CAST(:cancelledItem AS UUID),
+                               redelivery_withdrawn_reason = CAST(:withdrawnReason AS VARCHAR),
+                               redelivery_withdrawn_at = CAST(:withdrawnAt AS TIMESTAMPTZ),
+                               last_missed_ride_at = CAST(:lastMissedRideAt AS TIMESTAMPTZ),
                                version = version + 1
                          WHERE id = :id AND version = :version""")
+                .setParameter("mode", c.redelivery() == null ? null : c.redelivery().mode().name())
+                .setParameter("travelsWith", c.redelivery() == null ? null : c.redelivery().travelsWithBatchId())
+                .setParameter("feeNet", c.redelivery() == null ? null : c.redelivery().feeNet())
+                .setParameter("feeRate", c.redelivery() == null ? null : c.redelivery().feeTaxRate())
+                .setParameter("feeTax", c.redelivery() == null ? null : c.redelivery().feeTax())
+                .setParameter("suggestion", c.redelivery() == null ? null : c.redelivery().feeSuggestionId())
+                .setParameter("suggested", c.redelivery() == null ? null : c.redelivery().feeSuggested())
+                .setParameter("feeCancelledAt", timestamp(c.redeliveryFeeCancelledAt()))
+                .setParameter("feeState", c.feeState() == null ? null : c.feeState().name())
+                .setParameter("refundOwed", c.feeRefundOwed())
+                .setParameter("cancelledItem", c.cancelledFeeItemId())
+                .setParameter("withdrawnReason", c.withdrawnReason() == null ? null : c.withdrawnReason().name())
+                .setParameter("withdrawnAt", timestamp(c.withdrawnAt()))
+                .setParameter("lastMissedRideAt", timestamp(c.lastMissedRideAt()))
                 .setParameter("status", c.status().name())
                 .setParameter("decidedBy", c.decidedBy()).setParameter("decidedAt", timestamp(c.decidedAt()))
                 .setParameter("decisionNote", c.decisionNote()).setParameter("fee", c.failedTripFee())
@@ -173,6 +213,11 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
     }
 
     @Override
+    public List<DeliveryFailureCase> findByRedeliveryShipment(UUID shipmentId) {
+        return queryBy("WHERE c.redelivery_shipment_id = :value ORDER BY c.opened_at, c.id", shipmentId, 0);
+    }
+
+    @Override
     public List<DeliveryFailureCase> ofOrder(UUID orderId) {
         return queryBy("WHERE c.order_id = :value ORDER BY c.opened_at, c.id", orderId, 0);
     }
@@ -186,6 +231,63 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
         Map<String, Object> parameters = new LinkedHashMap<>();
         String where = where(status, warehouses, customers, overdue, parameters);
         return query(where + " ORDER BY c.opened_at DESC, c.id DESC", parameters, limit);
+    }
+
+    @Override
+    public List<DeliveryFailureCase> withRefundOwed(Collection<UUID> warehouses, Collection<UUID> customers,
+                                                    int limit) {
+        if (keepsNone(warehouses, customers)) {
+            return List.of();
+        }
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        StringBuilder where = new StringBuilder("WHERE c.redelivery_fee_refund_owed > 0");
+        if (warehouses != null) {
+            where.append(" AND c.warehouse_id IN (:warehouses)");
+            parameters.put("warehouses", warehouses);
+        }
+        if (customers != null) {
+            where.append(" AND c.order_id IN (SELECT o.id FROM ordering.customer_order o WHERE o.customer_id IN "
+                    + "(:customers))");
+            parameters.put("customers", customers);
+        }
+        return query(where + " ORDER BY c.redelivered_at DESC, c.id DESC", parameters, limit);
+    }
+
+    @Override
+    public void recordFeeRefund(FeeRefund refund) {
+        entityManager.createNativeQuery("""
+                        INSERT INTO ordering.delivery_failure_fee_refund (id, case_id, amount, refunded_on, reference,
+                                                                          note, recorded_by, recorded_at)
+                        VALUES (:id, :case, :amount, :on, :reference, CAST(:note AS VARCHAR), :by, :at)""")
+                .setParameter("id", refund.id()).setParameter("case", refund.caseId())
+                .setParameter("amount", refund.amount()).setParameter("on", java.sql.Date.valueOf(refund.refundedOn()))
+                .setParameter("reference", refund.reference()).setParameter("note", refund.note())
+                .setParameter("by", refund.recordedBy()).setParameter("at", Timestamp.from(refund.recordedAt()))
+                .executeUpdate();
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public List<FeeRefund> feeRefundsOf(UUID caseId) {
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT r.id, r.case_id, r.amount, r.refunded_on, r.reference, r.note, r.recorded_by, r.recorded_at,
+                               v.voided_at, v.voided_by, v.reason
+                          FROM ordering.delivery_failure_fee_refund r
+                          LEFT JOIN ordering.delivery_failure_fee_refund_void v ON v.refund_id = r.id
+                         WHERE r.case_id = :case ORDER BY r.recorded_at, r.id""")
+                .setParameter("case", caseId).getResultList();
+        return rows.stream().map(r -> new FeeRefund((UUID) r[0], (UUID) r[1], (BigDecimal) r[2],
+                ((java.sql.Date) r[3]).toLocalDate(), (String) r[4], (String) r[5], (UUID) r[6], instant(r[7]),
+                instant(r[8]), (UUID) r[9], (String) r[10])).toList();
+    }
+
+    @Override
+    public void voidFeeRefund(UUID refundId, String reason, UUID by, Instant at) {
+        entityManager.createNativeQuery("""
+                        INSERT INTO ordering.delivery_failure_fee_refund_void (refund_id, reason, voided_by, voided_at)
+                        VALUES (:refund, :reason, :by, :at)""")
+                .setParameter("refund", refundId).setParameter("reason", reason).setParameter("by", by)
+                .setParameter("at", Timestamp.from(at)).executeUpdate();
     }
 
     @Override
@@ -225,7 +327,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             // start of the day after the last day to answer reached - counted from the receipt, the days from the
             // order's live contract, or the default for a contract without the clause.
             where.append(" AND ").append(AWAITING_DECISION).append(" AND c.goods_back_at IS NOT NULL")
-                    .append(" AND (CAST(CAST(c.goods_back_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE)")
+                    .append(" AND (CAST(CAST(").append(REPLY_PERIOD_FROM)
+                    .append(" AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE)")
                     .append(" + COALESCE((SELECT sc.failed_delivery_reply_days FROM ordering.sales_contract sc")
                     .append(" WHERE sc.order_id = c.order_id AND sc.status <> 'CANCELLED' LIMIT 1),")
                     .append(" CAST(:defaultReplyDays AS INTEGER)) + 1 AS TIMESTAMP)")
@@ -386,9 +489,22 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                 instant(r[9]), DeliveryFailureCase.Status.valueOf((String) r[10]), (UUID) r[11], instant(r[12]),
                 (String) r[13], (BigDecimal) r[14], (UUID) r[15], Boolean.TRUE.equals(r[16]), instant(r[17]),
                 (UUID) r[18], (UUID) r[19], instant(r[20]), instant(r[21]), (UUID) r[22],
-                r[24] == null ? null : DeliveryFailureReason.valueOf((String) r[24]),
+                r[24] == null ? null : DeliveryFailureReason.valueOf((String) r[24]), redelivery(r),
                 ((Number) r[23]).longValue()).restoreReceiptAndBasis(instant(r[25]),
-                r[26] == null ? null : DeliveryFailureCase.TerminationBasis.valueOf((String) r[26]))).toList();
+                r[26] == null ? null : DeliveryFailureCase.TerminationBasis.valueOf((String) r[26]))
+                .restoreFee(r[35] == null ? null : DeliveryFailureCase.FeeState.valueOf((String) r[35]), instant(r[34]),
+                        (BigDecimal) r[36], (UUID) r[37])
+                .restoreWithdrawal(r[38] == null ? null : DeliveryFailureCase.WithdrawnReason.valueOf((String) r[38]),
+                        instant(r[39]), instant(r[40]))).toList();
+    }
+
+    /** Columns 27-33: a redelivery decided since PR 2, or null (OPEN, terminated, or decided before). */
+    private static DeliveryFailureCase.Redelivery redelivery(Object[] r) {
+        if (r[27] == null) {
+            return null;
+        }
+        return new DeliveryFailureCase.Redelivery(RedeliveryMode.valueOf((String) r[27]), (UUID) r[28],
+                (BigDecimal) r[29], (BigDecimal) r[30], (BigDecimal) r[31], (UUID) r[32], (BigDecimal) r[33]);
     }
 
     private static Timestamp timestamp(Instant at) {

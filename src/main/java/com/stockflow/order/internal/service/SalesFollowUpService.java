@@ -211,7 +211,7 @@ public class SalesFollowUpService {
         // Step 66: once the contract's days from the receipt are over, once more - the longest waiting first.
         for (SalesFollowUps.AwaitingDecision failure : late) {
             Instant due = new FailedDeliveryReplyDays.ReplyDays(failure.replyDays(), true)
-                    .dueAt(failure.goodsBackAt());
+                    .dueAt(failure.replyPeriodFrom());
             // The last day to answer, as a person reads it: the day before the period's end.
             String lastDay = DAY.format(BusinessCalendar.date(due).minusDays(1));
             told += post(sales.of(failure.customerId()), texts, InboxSeverity.WARN,
@@ -220,7 +220,9 @@ public class SalesFollowUpService {
                     texts.getString("inbox.sales.follow-up.delivery-failure-overdue.body").formatted(
                             failure.orderNumber(), failure.receiptNumber(), failure.replyDays(), lastDay),
                     "/admin/orders/" + failure.orderId(), "ORDER", failure.orderId(),
-                    "delivery-failure-overdue:" + failure.caseId());
+                    // Round 6 m6-3: once per answer period - a period restarted by a missed ride is a new one.
+                    "delivery-failure-overdue:" + failure.caseId() + (failure.lastMissedRideAt() == null ? ""
+                            : ":" + failure.lastMissedRideAt().toEpochMilli()));
         }
         int overdue = late.size();
         if (told > 0) {

@@ -66,12 +66,15 @@ public interface SalesFollowUps {
      *
      * @param openedAt     when the carrier reported the goods back (17 §4.15 step 62)
      * @param receiptNumber the return receipt; null while the goods are on their way back
-     * @param goodsBackAt  when the receipt was confirmed: the answer period counts from it (A5, step 66); null before
+     * @param replyPeriodFrom when the answer period counts from (A5, step 66): the receipt, or the latest ride the
+     *                     warehouse missed when later (round 5 R5-4); null before the receipt
+     * @param lastMissedRideAt the latest missed ride when it restarted the period, else null - the overdue reminder is
+     *                     posted again for each restart (round 6 m6-3)
      * @param replyDays    the days the order's contract gives the customer to answer, or the configured default for a
      *                     contract without the failed-delivery clause
      */
     record AwaitingDecision(UUID caseId, UUID orderId, String orderNumber, UUID customerId, String receiptNumber,
-                            Instant openedAt, Instant goodsBackAt, int replyDays) { }
+                            Instant openedAt, Instant replyPeriodFrom, Instant lastMissedRideAt, int replyDays) { }
 
     /**
      * Delivery failure cases Sales must decide, as a case reads it ({@code awaitingDecision}): the newest first; or,

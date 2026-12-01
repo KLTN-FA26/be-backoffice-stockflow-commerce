@@ -53,18 +53,27 @@ public final class FeeAllocation {
      * @param goodsValue    what their goods lines come to before tax (WF-05 Q-19: the fee is shared by value)
      * @param addressChangeLines the amounts, before tax, of their address-change surcharge lines - one line per change
      *                           (§C3.2, BE-2 review m2) - so a change is known as carried by the line of its amount
+     * @param redeliveryCases    the delivery failure cases whose redelivery fee line is on one of them (WF-05
+     *                           redelivery spec PR 2, 21 BR-16) - known by the case, never by the amount
      */
     public record Invoiced(long units, BigDecimal shippingFee, Set<String> plateFeeSkus, BigDecimal goodsValue,
-                           List<BigDecimal> addressChangeLines) {
+                           List<BigDecimal> addressChangeLines, Set<java.util.UUID> redeliveryCases) {
 
         public static final Invoiced NOTHING = new Invoiced(0, BigDecimal.ZERO, Set.of(), BigDecimal.ZERO,
-                List.of());
+                List.of(), Set.of());
 
         public Invoiced {
             shippingFee = shippingFee == null ? BigDecimal.ZERO : shippingFee;
             plateFeeSkus = plateFeeSkus == null ? Set.of() : Set.copyOf(plateFeeSkus);
             goodsValue = goodsValue == null ? BigDecimal.ZERO : goodsValue;
             addressChangeLines = addressChangeLines == null ? List.of() : List.copyOf(addressChangeLines);
+            redeliveryCases = redeliveryCases == null ? Set.of() : Set.copyOf(redeliveryCases);
+        }
+
+        /** Without redelivery fee lines. */
+        public Invoiced(long units, BigDecimal shippingFee, Set<String> plateFeeSkus, BigDecimal goodsValue,
+                        List<BigDecimal> addressChangeLines) {
+            this(units, shippingFee, plateFeeSkus, goodsValue, addressChangeLines, Set.of());
         }
 
         /** With the surcharges as one line of {@code addressChangeFee}, or none when it is 0. */
@@ -150,6 +159,26 @@ public final class FeeAllocation {
                 onInvoices.remove(carried);
             } else {
                 carry.add(change);
+            }
+        }
+        return List.copyOf(carry);
+    }
+
+    /**
+     * The redelivery fees this invoice carries (WF-05 redelivery spec PR 2, 21 BR-16): those of {@code fees} whose case
+     * no invoice of the order in force carries yet - each whole, once, on a line of its own. Keyed by the case, never
+     * by the amount: two cases of one order may well cost the same, and the address-change surcharges' "a line of this
+     * amount" (§C3.2) would then take one fee for the other. An invoice reversed after carrying one stops counting, so
+     * the shipment's next original carries it again - still once in force.
+     */
+    public static <T> List<T> redeliveriesToCarry(List<T> fees, Function<T, java.util.UUID> caseOf,
+                                                  Invoiced invoiced) {
+        List<T> carry = new ArrayList<>();
+        Set<java.util.UUID> taken = new java.util.HashSet<>(invoiced.redeliveryCases());
+        for (T fee : fees) {
+            java.util.UUID caseId = caseOf.apply(fee);
+            if (caseId != null && taken.add(caseId)) {
+                carry.add(fee);
             }
         }
         return List.copyOf(carry);

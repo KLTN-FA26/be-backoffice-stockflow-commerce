@@ -1722,6 +1722,42 @@ public final class Order extends AggregateRoot {
     }
 
     /**
+     * WF-05 redelivery review C1 (owner decision 1): Sales withdrew a decision to deliver again the units
+     * {@code shipmentId} left owed again, before its release - the order waits for their decision again, held
+     * DELIVERY_FAILED as at the receipt. A hold of another reason in force meanwhile is superseded (suspended, restored
+     * after the decision), as at the receipt; an order held for a failed delivery already stays so.
+     *
+     * @throws InvalidOrderTransitionException for an order neither partly fulfilled nor on hold
+     */
+    public HoldForDecision holdAgainForDecision(UUID shipmentId, Instant at, UUID by) {
+        OrderShipment shipment = requireShipment(shipmentId);
+        if (!shipment.awaitsDecision()) {
+            throw new IllegalStateException("Shipment %s of order %s does not wait for a decision".formatted(shipmentId,
+                    orderNumber));
+        }
+        DeliveryFailureReason reason = shipment.failureReason();
+        String heldFor = reason == null ? null : reason.name();
+        if (status == OrderStatus.ON_HOLD) {
+            if (holdReason == HoldReason.DELIVERY_FAILED) {
+                return new HoldForDecision(false, false, holdNote);
+            }
+            this.holdReason = HoldReason.DELIVERY_FAILED;
+            this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
+            this.holdNote = heldFor;
+            return new HoldForDecision(true, true, heldFor);
+        }
+        if (status != OrderStatus.PARTIALLY_FULFILLED) {
+            throw new InvalidOrderTransitionException(orderNumber, status, "wait for Sales' decision again");
+        }
+        transitionTo(OrderStatus.ON_HOLD, by, reason == null ? "DELIVERY_FAILED" : "DELIVERY_FAILED_" + reason.name(),
+                at);
+        this.holdReason = HoldReason.DELIVERY_FAILED;
+        this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
+        this.holdNote = heldFor;
+        return new HoldForDecision(true, false, heldFor);
+    }
+
+    /**
      * Whether a shipment of the order was reported back for a reason Sales decide and its return receipt is not
      * confirmed yet (redelivery spec G1): its goods will wait for a decision, so no later batch is released meanwhile
      * - the hold covers the time after the receipt, this the time between the report and the receipt.
@@ -2319,6 +2355,42 @@ public final class Order extends AggregateRoot {
         // same line is still to ship; a backfilled row keeps the old reading.
         return shipment.owedAgain() && (shipment.pathFixedAt() == null || shipment.awaitsDecision())
                 && shipment.quantities().keySet().stream().anyMatch(line -> unshippedUnits(line) > 0);
+    }
+
+    /**
+     * Redelivery spec PR 2: the units owed again by {@code returnedShipmentId} left on a new shipment - the redelivery
+     * was handed over - so their wait ends there (PR 1's {@code owed_again_ended_at}) and nothing reads it as waiting
+     * for Sales. Its batch counts those units through the redelivery shipment, when that is delivered (review M3). A row
+     * backfilled before PR 1, or one whose wait ended already, is left as it is.
+     *
+     * @return whether the wait ended now
+     */
+    public boolean redeliveredUnitsOf(UUID returnedShipmentId, Instant at) {
+        OrderShipment shipment = requireShipment(returnedShipmentId);
+        if (!shipment.awaitsDecision()) {
+            return false;
+        }
+        shipment.redelivered(at);
+        return true;
+    }
+
+    /**
+     * WF-05 redelivery review M1: the units owed again by returned shipments waiting on this order
+     * ({@link OrderShipment#awaitsDecision}) other than {@code riding} - goods undecided, or decided and not released,
+     * or on a trip of their own. They do not leave with a batch they do not ride with, so the batch in flight does not
+     * want them ({@link #unitsDueTogether}); counting them would refuse every batch as a partial shipment until they were
+     * decided, and deadlock a decision that waits for that batch to leave.
+     */
+    public int unitsOwedAgainExcept(java.util.Set<UUID> riding) {
+        return shipments.stream().filter(OrderShipment::awaitsDecision).filter(s -> !riding.contains(s.id()))
+                .mapToInt(s -> s.quantities().values().stream().mapToInt(Integer::intValue).sum()).sum();
+    }
+
+    /** The units {@code shipmentId} left owed again and still waiting; 0 when it does not wait. */
+    public int unitsOwedAgainBy(UUID shipmentId) {
+        OrderShipment shipment = requireShipment(shipmentId);
+        return shipment.awaitsDecision() ? shipment.quantities().values().stream().mapToInt(Integer::intValue).sum()
+                : 0;
     }
 
     /** Units neither closed nor in a shipment that is still with the carrier or the customer. */

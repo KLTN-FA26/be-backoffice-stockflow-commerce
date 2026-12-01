@@ -495,13 +495,19 @@ class FulfillmentServiceImpl implements FulfillmentService {
             log.warn("Fulfillment task {} (order {}) has no pack row; shown as packing not started", pick.getId(),
                     pick.getOrderNumber());
         }
+        // Redelivery spec §3.1.4: a redelivery's task says so, and which batch it rides with - read only for those
+        // (one case lookup per redelivery task, never per ordinary row).
+        Integer travelsWithSeq = pick.getRedeliveryCaseId() == null ? null : orders
+                .redelivery(pick.getRedeliveryCaseId()).map(com.stockflow.order.api.RedeliveryToPick::travelsWithBatchSeq)
+                .orElse(null);
         return new FulfillmentTask(pick.getId(), pick.getOrderId(), pick.getOrderNumber(), pick.getWarehouseId(),
                 pick.getAssignedUserId(), assignedUserName, pick.getStatus().name(),
                 (pack == null ? PackStatus.PENDING : pack.getStatus()).name(),
                 pick.getAssignedAt(), pick.getStartedAt(), pick.getPickedAt(), pack == null ? null : pack.getPackedAt(),
                 lines, null, null, pick.getDestination(), pick.getStagingLocationCode(), pick.getStagedAt(),
                 pick.getMovedToDispatchAt(), null, pick.getTaskNumber(),
-                warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name());
+                warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),
+                pick.getRedeliveryCaseId(), travelsWithSeq);
     }
 
     private String nameOf(UUID userId) {

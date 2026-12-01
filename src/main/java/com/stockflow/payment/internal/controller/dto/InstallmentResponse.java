@@ -31,8 +31,8 @@ public record InstallmentResponse(UUID installmentId, UUID contractId,
                                           + "ADDRESS_CHANGE_FEE: the shipping surcharge agreed when the delivery "
                                           + "address changed after signing, with its VAT, due at once; a whole "
                                           + "cancellation cancels what is unpaid of it. "
-                                          + "FAILED_TRIP_FEE: the trip of a delivery the customer refused or "
-                                          + "misaddressed, charged when it is delivered again (historical)",
+                                          + "FAILED_TRIP_FEE: the redelivery fee with its VAT, opened when goods "
+                                          + "that came back are handed over again, due at once",
                                           allowableValues = {"ON_SIGNING", "BEFORE_DELIVERY", "AFTER_DELIVERY",
                                                   "CANCELLATION_FEE", "FAILED_TRIP_FEE", "ADDRESS_CHANGE_FEE"})
                                   String milestone,

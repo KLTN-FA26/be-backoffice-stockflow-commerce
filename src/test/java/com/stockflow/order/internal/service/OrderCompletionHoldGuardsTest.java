@@ -222,6 +222,8 @@ class OrderCompletionHoldGuardsTest {
                 mock(OrderServiceImpl.class), mock(ShippingWarehouseService.class), payments, events,
                 mock(org.springframework.context.ApplicationEventPublisher.class), candidates,
                 new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
+                mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.domain.TaxRates.class),
+                mock(com.stockflow.order.internal.repository.DeliveryFailureFeeSuggestionJpaRepository.class),
                 Clock.fixed(day(4), ZoneOffset.UTC));
         when(candidates.completionHeld(id)).thenReturn(true);
         when(payments.refundProgress(id)).thenReturn(new RefundProgress(new java.math.BigDecimal("50000"),
@@ -309,6 +311,8 @@ class OrderCompletionHoldGuardsTest {
                 mock(ShippingWarehouseService.class), payments, events,
                 mock(org.springframework.context.ApplicationEventPublisher.class), candidates,
                 new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
+                mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.domain.TaxRates.class),
+                mock(com.stockflow.order.internal.repository.DeliveryFailureFeeSuggestionJpaRepository.class),
                 Clock.fixed(now, ZoneOffset.UTC));
     }
 
@@ -408,6 +412,8 @@ class OrderCompletionHoldGuardsTest {
                 mock(OrderServiceImpl.class), mock(ShippingWarehouseService.class), payments, events,
                 mock(org.springframework.context.ApplicationEventPublisher.class), candidates,
                 new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
+                mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.domain.TaxRates.class),
+                mock(com.stockflow.order.internal.repository.DeliveryFailureFeeSuggestionJpaRepository.class),
                 Clock.fixed(day(4), ZoneOffset.UTC));
 
         assertThat(failures.followRefunds(id, STAFF)).isFalse();

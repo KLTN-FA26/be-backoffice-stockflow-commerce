@@ -470,6 +470,33 @@ class CartonCheckService implements CartonChecks {
      * CANCELLED. Called by the cancellation listener under the pick's lock.
      */
     public void cancelForOrder(PickJpaEntity pick, PackJpaEntity pack) {
+        cancelForOrder(pick, pack, CartonCheck.RemovalReason.ORDER_CANCELLED, null);
+    }
+
+    /**
+     * WF-05 redelivery review round 2 N1: whether goods of {@code pack} left the warehouse - a shipment of it handed
+     * over (delivered, failed, returned since), or a vehicle of its load plan gone with some of its cartons. Such a
+     * task is never cancelled whole: its cartons are with the carrier or the customer, and a put-back of them would make
+     * stock that is not there.
+     */
+    public boolean goodsLeft(PackJpaEntity pack) {
+        for (ShipmentJpaEntity row : shipments.findByPackIdOrderByReadyAtAscIdAsc(pack.getId())) {
+            ShipmentStatus status = row.getStatus();
+            if (status == ShipmentStatus.HANDED_OVER || status == ShipmentStatus.DELIVERED
+                    || status == ShipmentStatus.DELIVERY_FAILED || status == ShipmentStatus.RETURNED
+                    || status == ShipmentStatus.READY_TO_DISPATCH && planVehicles.partlyGone(row.getId())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * As {@link #cancelForOrder(PickJpaEntity, PackJpaEntity)}, the cartons removed for {@code reason}: a termination of
+     * a task part of whose goods left (round 2 N1) removes the rest for {@code REMAINDER_CLOSED}, so they wait in the
+     * put-back queue on their own - the task, not cancelled, puts back nothing that left.
+     */
+    public void cancelForOrder(PickJpaEntity pick, PackJpaEntity pack, CartonCheck.RemovalReason reason, UUID actor) {
         Instant now = clock.instant();
         for (ShipmentJpaEntity row : shipments.findByPackIdOrderByReadyAtAscIdAsc(pack.getId())) {
             Shipment shipment = row.toDomain();
@@ -495,7 +522,7 @@ class CartonCheckService implements CartonChecks {
         Set<UUID> cancelled = shipments.findByPackIdOrderByReadyAtAscIdAsc(pack.getId()).stream()
                 .filter(row -> row.getStatus() == ShipmentStatus.CANCELLED).map(ShipmentJpaEntity::getId)
                 .collect(Collectors.toSet());
-        List<CartonCheck.Carton> removed = check.cancel(now, cancelled);
+        List<CartonCheck.Carton> removed = check.cancel(now, cancelled, reason, actor);
         store.save(check, pack);
         if (removed.stream().anyMatch(c -> c.labelVersion() > 0)) {
             // The order refuses a cancellation once a carton is labelled (08 BR-04): a labelled carton here means it

@@ -373,9 +373,9 @@ class SalesFollowUpServiceTest {
         // Reported 12/11 (VN), goods not back yet. Reported 31/10, received 01/11 with the contract's 3 days: over
         // since 05/11.
         SalesFollowUps.AwaitingDecision onItsWay = new SalesFollowUps.AwaitingDecision(fresh, order, "SO-1", customer,
-                null, Instant.parse("2026-11-12T03:00:00Z"), null, 7);
+                null, Instant.parse("2026-11-12T03:00:00Z"), null, null, 7);
         SalesFollowUps.AwaitingDecision overdue = new SalesFollowUps.AwaitingDecision(late, order, "SO-1", customer,
-                "RR-2", Instant.parse("2026-10-31T03:00:00Z"), Instant.parse("2026-11-01T03:00:00Z"), 3);
+                "RR-2", Instant.parse("2026-10-31T03:00:00Z"), Instant.parse("2026-11-01T03:00:00Z"), null, 3);
         when(followUps.deliveryFailuresAwaitingDecision(eq(7), org.mockito.ArgumentMatchers.isNull(), anyInt()))
                 .thenReturn(List.of(onItsWay, overdue));
         when(followUps.deliveryFailuresAwaitingDecision(eq(7), eq(NOW), anyInt())).thenReturn(List.of(overdue));
@@ -394,5 +394,27 @@ class SalesFollowUpServiceTest {
         assertThat(told.getAllValues().get(2).severity()).isEqualTo(InboxSeverity.WARN);
         assertThat(told.getAllValues().get(2).body()).as("three days from the receipt: the last is 04/11")
                 .contains("RR-2", "3", "04/11/2026");
+    }
+
+    @Test
+    @DisplayName("Round 6 m6-3: a period restarted by a missed ride is reminded of again when it runs out - its own key")
+    void aRestartedPeriodIsRemindedAgain() {
+        UUID late = UUID.randomUUID();
+        UUID order = UUID.randomUUID();
+        Instant missed = Instant.parse("2026-11-01T03:00:00Z");
+        SalesFollowUps.AwaitingDecision restarted = new SalesFollowUps.AwaitingDecision(late, order, "SO-1", customer,
+                "RR-2", Instant.parse("2026-10-01T03:00:00Z"), missed, missed, 3);
+        when(followUps.deliveryFailuresAwaitingDecision(eq(7), org.mockito.ArgumentMatchers.isNull(), anyInt()))
+                .thenReturn(List.of());
+        when(followUps.deliveryFailuresAwaitingDecision(eq(7), eq(NOW), anyInt())).thenReturn(List.of(restarted));
+
+        service(Duration.ofDays(3), Duration.ofDays(3)).remind();
+
+        ArgumentCaptor<InboxMessage> told = ArgumentCaptor.forClass(InboxMessage.class);
+        verify(inbox).post(any(), told.capture());
+        assertThat(told.getValue().dedupeKey()).isEqualTo("delivery-failure-overdue:" + late + ":"
+                + missed.toEpochMilli());
+        assertThat(told.getValue().body()).as("three days from the missed ride: the last is 04/11")
+                .contains("04/11/2026");
     }
 }

@@ -130,6 +130,13 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
     /** A labelled carton takes its SKU's corrected carton spec as it joins a plan (4C-6, 08 edge case). */
     private final CartonMeasures cartonMeasures;
     private final Clock clock;
+    private RidingTogether ridingTogether;
+
+    /** WF-05 redelivery review round 2 N2: setter-injected, so the constructor every test builds is unchanged. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void ridingTogether(RidingTogether ridingTogether) {
+        this.ridingTogether = ridingTogether;
+    }
     private final Duration budget;
     private final Duration wallLimit;
     /** The short read transaction before the search (SCRUM-496, SOLVER-TX). */
@@ -208,6 +215,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         Map<UUID, LoadPlanParcels.Parcel> described = parcels.describe(sealed);
         Map<UUID, OrderSummary> orders = parcels.ordersOf(waiting);
         Map<UUID, String> customerNames = parcels.customerNamesOf(orders.values());
+        Map<UUID, List<UUID>> together = ridingTogether == null ? Map.of() : ridingTogether.partnersOf(waiting);
         List<CandidateShipment> out = new ArrayList<>();
         for (ShipmentJpaEntity s : waiting) {
             List<LoadPlanParcels.Parcel> mine = described.values().stream()
@@ -231,7 +239,8 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                     mine.size() - free.size(), weight, volume,
                     free.stream().map(p -> parcelView(p, null, null)).toList(), LoadPlan.SOURCE_ORDER,
                     order == null ? null : customerNames.get(order.customerId()),
-                    order == null || order.shippingAddress() == null ? null : order.shippingAddress().provinceName()));
+                    order == null || order.shippingAddress() == null ? null : order.shippingAddress().provinceName(),
+                    together.getOrDefault(s.getId(), List.of())));
         }
         return out;
     }
@@ -748,6 +757,19 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                         "Load plan %s has no package placed: nothing to confirm".formatted(plan.code()));
             }
             requirePartialAllowed(plan, held);
+            // Round 3 m-2 / R3-4: returned goods riding with the next batch are placed on a vehicle carrying it - caught
+            // here, before anything is loaded, not at the dock.
+            if (ridingTogether != null) {
+                Map<UUID, Set<UUID>> vehiclesOfShipment = new HashMap<>();
+                plan.activeVehicles().forEach(v -> v.placements().forEach(placement -> {
+                    LoadPlanParcels.Parcel parcel = held.get(placement.packageId());
+                    UUID shipmentId = parcel == null ? null : parcel.row().getShipmentId();
+                    if (shipmentId != null) {
+                        vehiclesOfShipment.computeIfAbsent(shipmentId, k -> new HashSet<>()).add(v.id());
+                    }
+                }));
+                ridingTogether.requireRidersWithTheirBatch(vehiclesOfShipment);
+            }
             // 09 BR-01: what leaves still waits for dispatch (locked: nothing hands it over or cancels it meanwhile).
             Set<UUID> leaving = new HashSet<>();
             plan.placedPackageIds().forEach(id -> {
@@ -1235,11 +1257,14 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                 .collect(Collectors.toMap(ShipmentJpaEntity::getId, Function.identity()));
         Map<UUID, OrderSummary> orders = parcels.ordersOf(shipmentRows.values());
         List<ShipmentInPlan> shipmentViews = new ArrayList<>();
+        Map<UUID, List<UUID>> together = ridingTogether == null ? Map.of()
+                : ridingTogether.partnersOf(shipmentRows.values());
         perShipment.forEach((id, n) -> {
             ShipmentJpaEntity s = shipmentRows.get(id);
             OrderSummary order = s == null ? null : orders.get(s.getOrderId());
             shipmentViews.add(new ShipmentInPlan(id, s == null ? null : s.getCode(), s == null ? null : s.getOrderId(),
-                    order == null ? null : order.orderNumber(), allowsPartial(order), n[0]));
+                    order == null ? null : order.orderNumber(), allowsPartial(order), n[0],
+                    together.getOrDefault(id, List.of())));
         });
         Map<UUID, VehicleTypeJpaEntity> typeRows = vehicleTypes.findAllById(plan.vehicleTypeIds()).stream()
                 .collect(Collectors.toMap(VehicleTypeJpaEntity::getId, Function.identity()));

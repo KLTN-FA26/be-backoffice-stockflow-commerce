@@ -408,10 +408,14 @@ class PickListService implements PickLists {
                         .where(cb.equal(owner.get("id"), root.get("pickId")));
                 query.orderBy(cb.asc(cancelled), cb.asc(root.get("pickedAt")), cb.asc(root.get("id")));
             }
-            return cb.and(cb.gt(root.<Integer>get("pickedQty"), 0), cb.or(
+            // WF-05 redelivery review round 2 N1: never a line whose carton left in a shipment - it is with the carrier,
+            // the customer, or back through a return receipt; putting it back would book stock that is not there.
+            return cb.and(cb.gt(root.<Integer>get("pickedQty"), 0), cb.not(cb.exists(leftInAShipment(root, query, cb))),
+                    cb.or(
                     cb.and(root.get("status").in(PickLineStatus.PICKED, PickLineStatus.STAGED), cb.exists(task)),
-                    cb.and(cb.equal(root.get("status"), PickLineStatus.PICKED), cb.exists(removedToPutBack(root, query,
-                            cb)), cb.exists(live))));
+                    // Round 3 m-3: a STAGED carton removed too - it is moved back from the staging area.
+                    cb.and(root.get("status").in(PickLineStatus.PICKED, PickLineStatus.STAGED),
+                            cb.exists(removedToPutBack(root, query, cb)), cb.exists(live))));
         };
         // Unsorted on purpose: the specification orders the page (a sort here would replace its ordering).
         Page<PickLineJpaEntity> found = pickLines.findAll(waiting, Pages.of(page, size));
@@ -460,6 +464,10 @@ class PickListService implements PickLists {
                         view.areaType() == StorageLocationView.AreaType.OVERFLOW))
                 .orElse(null);
 
+        if (leftInAShipment(lineId)) {
+            throw new BusinessException(ErrorCode.PUT_BACK_GOODS_LEFT, ("Pick line %s of task %s left in a shipment "
+                    + "that was handed over; its goods are not in the warehouse to be put back").formatted(lineId, taskId));
+        }
         boolean damaged = removedDamaged(List.of(lineId)).contains(lineId);
         boolean toBin = removedFor(List.of(lineId), BACK_TO_A_BIN).contains(lineId);
         PickList.PutBack outcome = list.putBack(lineId, lpn, target, damaged, toBin, actor.userId(),
@@ -518,6 +526,33 @@ class PickListService implements PickLists {
      * WF4-CLOSE-REST), or good and out of a shipment cancelled before dispatch (to a bin, RTM-RTDCANCEL). A carton
      * removed with its order cancelled waits through its cancelled task instead.
      */
+    /** The shipments whose goods left the warehouse: handed over, and whatever came of them since. */
+    private static final Set<com.stockflow.fulfillment.internal.domain.ShipmentStatus> LEFT = java.util.EnumSet.of(
+            com.stockflow.fulfillment.internal.domain.ShipmentStatus.HANDED_OVER,
+            com.stockflow.fulfillment.internal.domain.ShipmentStatus.DELIVERED,
+            com.stockflow.fulfillment.internal.domain.ShipmentStatus.DELIVERY_FAILED,
+            com.stockflow.fulfillment.internal.domain.ShipmentStatus.RETURNED);
+
+    /** Round 2 N1: a carton of the line in a shipment that left ({@link #LEFT}). */
+    private static jakarta.persistence.criteria.Subquery<UUID> leftInAShipment(
+            jakarta.persistence.criteria.Root<PickLineJpaEntity> root, jakarta.persistence.criteria.CriteriaQuery<?> query,
+            jakarta.persistence.criteria.CriteriaBuilder cb) {
+        var carton = query.subquery(UUID.class);
+        var row = carton.from(com.stockflow.fulfillment.internal.entity.PackageJpaEntity.class);
+        var shipment = carton.from(com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity.class);
+        carton.select(row.get("id")).where(cb.equal(row.get("pickLineId"), root.get("id")),
+                cb.equal(shipment.get("id"), row.get("shipmentId")), shipment.get("status").in(LEFT));
+        return carton;
+    }
+
+    /** Round 2 N1: whether the line's carton left in a shipment - such a line is never put back. */
+    private boolean leftInAShipment(UUID lineId) {
+        Set<UUID> shipped = packages.findByPickLineIdIn(List.of(lineId)).stream()
+                .map(com.stockflow.fulfillment.internal.entity.PackageJpaEntity::getShipmentId)
+                .filter(java.util.Objects::nonNull).collect(Collectors.toSet());
+        return !shipped.isEmpty() && shipments.findByIdIn(shipped).stream().anyMatch(s -> LEFT.contains(s.getStatus()));
+    }
+
     private static jakarta.persistence.criteria.Subquery<UUID> removedToPutBack(
             jakarta.persistence.criteria.Root<PickLineJpaEntity> root, jakarta.persistence.criteria.CriteriaQuery<?> query,
             jakarta.persistence.criteria.CriteriaBuilder cb) {

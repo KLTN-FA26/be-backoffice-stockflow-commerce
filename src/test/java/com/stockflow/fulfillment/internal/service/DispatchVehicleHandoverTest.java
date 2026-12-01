@@ -259,7 +259,7 @@ class DispatchVehicleHandoverTest {
             confirmedPlan(2, 1);
             sealedWithContents();
             Vehicle v = vehicleLoad(plan, plan.activeVehicles().getFirst(), planned.shipmentId(), true);
-            when(planVehicles.completeIfDispatched(any(), eq(plan), any())).thenReturn(true);
+            when(planVehicles.completeIfDispatched(any(), eq(plan), any(), any())).thenReturn(true);
 
             var detail = service.handOver(v.load().id(), signed(v.header()), actor);
 
@@ -276,7 +276,7 @@ class DispatchVehicleHandoverTest {
             assertThat(row.getCarrierId()).isEqualTo(ghn.getId());
             verify(timeline).record(any(Shipment.class), eq(ShipmentStatus.READY_TO_DISPATCH), any(OrderSummary.class),
                     eq(null), eq("GHN Express"), eq("LD-V1"));
-            verify(planVehicles).completeIfDispatched(any(), eq(plan), eq(NOW));
+            verify(planVehicles).completeIfDispatched(any(), eq(plan), eq(NOW), any());
         }
 
         @Test

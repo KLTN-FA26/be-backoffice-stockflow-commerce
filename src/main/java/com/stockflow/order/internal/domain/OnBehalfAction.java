@@ -30,5 +30,7 @@ public enum OnBehalfAction {
     /** WF-05 §3: what a failed delivery left undelivered cancelled. */
     CANCEL_UNDELIVERED,
     /** 17 BR-16: the delivery address changed. */
-    CHANGE_SHIPPING_ADDRESS
+    CHANGE_SHIPPING_ADDRESS,
+    /** WF-05 redelivery spec R2 (17 §4.15 step 64): the goods of a shipment that came back delivered again. */
+    REDELIVER
 }

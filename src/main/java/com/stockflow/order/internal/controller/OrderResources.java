@@ -31,6 +31,12 @@ public final class OrderResources {
     public static final String SALES_WORKLOAD = "sales-workload";
 
     /**
+     * The payment module's resource, declared there: refunds to customers, Accounting's. WF-05 redelivery round 4: the
+     * refund owed for a redelivery fee paid and then dropped is recorded and listed under it, as every refund is.
+     */
+    public static final String PAYMENT_REFUNDS = "payment-refunds";
+
+    /**
      * Reading an order's delivery schedule (17 §4.5, BR-29): the batches, the window in force, what is held and released.
      * Its own resource, not {@code sales-contracts:READ}, which opens the contract itself: the warehouse manager releases
      * batch by batch and must see the schedule without seeing the contract (WF4 BE-13). Held by everyone who read the

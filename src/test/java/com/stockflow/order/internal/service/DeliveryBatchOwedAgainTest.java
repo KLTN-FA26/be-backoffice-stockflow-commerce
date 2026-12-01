@@ -31,6 +31,7 @@ class DeliveryBatchOwedAgainTest {
 
     private static final UUID S1 = UUID.randomUUID();
     private static final UUID S2 = UUID.randomUUID();
+    private static final UUID S3 = UUID.randomUUID();
     private static final UUID BATCH = UUID.randomUUID();
 
     private static Instant day(int days) {
@@ -71,6 +72,48 @@ class DeliveryBatchOwedAgainTest {
     void anOwedAgainShipmentIsNotDelivered() {
         Order order = splitBatch(DeliveryFailureReason.REFUSED);
         order.awaitDecisionOnReturn(S2, day(4), STAFF);
+
+        assertThat(DeliveryBatchService.deliveredBatches(order, contract(order))).isEmpty();
+    }
+
+    /** S2's units handed over again on S3, of the same batch, in {@code status} as of day 7. */
+    private static Order redelivered(com.stockflow.order.api.OrderShipmentStatus status) {
+        Order order = splitBatch(DeliveryFailureReason.REFUSED);
+        order.awaitDecisionOnReturn(S2, day(4), STAFF);
+        order.redeliveredUnitsOf(S2, day(6));
+        OrderShipment again = new OrderShipment(S3, java.util.Map.of(order.lines().get(1).id(), 5),
+                java.math.BigDecimal.ONE, day(6), STAFF, status,
+                status == com.stockflow.order.api.OrderShipmentStatus.HANDED_OVER ? null : day(7),
+                status == com.stockflow.order.api.OrderShipmentStatus.HANDED_OVER ? null : STAFF,
+                status == com.stockflow.order.api.OrderShipmentStatus.RETURNED ? DeliveryFailureReason.CUSTOMER_ABSENT
+                        : null, null, null).restoreDeliveryBatch(BATCH);
+        java.util.List<OrderShipment> all = new java.util.ArrayList<>(order.shipments());
+        all.add(again);
+        order.restoreShipments(all);
+        return order;
+    }
+
+    @Test
+    @DisplayName("review M3 / S4: a split batch whose returned part is handed over again is not delivered at that "
+            + "handover - its units count through the redelivery shipment")
+    void aRedeliveryHandedOverDoesNotDeliverTheBatch() {
+        Order order = redelivered(com.stockflow.order.api.OrderShipmentStatus.HANDED_OVER);
+
+        assertThat(DeliveryBatchService.deliveredBatches(order, contract(order))).isEmpty();
+    }
+
+    @Test
+    @DisplayName("review M3 / S4: the redelivery delivered delivers the batch, as of that delivery")
+    void aRedeliveryDeliveredDeliversTheBatch() {
+        Order order = redelivered(com.stockflow.order.api.OrderShipmentStatus.DELIVERED);
+
+        assertThat(DeliveryBatchService.deliveredBatches(order, contract(order))).containsEntry(BATCH, day(7));
+    }
+
+    @Test
+    @DisplayName("review M3 / S4 (G6): a redelivery that comes back again leaves the batch not delivered")
+    void aRedeliveryBackAgainLeavesTheBatchUndelivered() {
+        Order order = redelivered(com.stockflow.order.api.OrderShipmentStatus.RETURNED);
 
         assertThat(DeliveryBatchService.deliveredBatches(order, contract(order))).isEmpty();
     }

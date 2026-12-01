@@ -3,18 +3,17 @@ package com.stockflow.order.internal.service;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.stockflow.common.domain.Sku;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.identity.api.IdentityService;
-import com.stockflow.inventory.api.UomConversion;
 import com.stockflow.inventory.api.UomConversionService;
 import com.stockflow.order.internal.entity.QuoteShippingEstimateJpaEntity;
 import com.stockflow.order.internal.repository.QuoteShippingEstimateJpaRepository;
 import com.stockflow.order.spi.QuoteShippingEstimator;
 import com.stockflow.order.spi.QuoteShippingEstimator.VehicleOption;
+import com.stockflow.order.internal.service.CartonMeasures.Measured;
 import com.stockflow.product.api.CustomerSkus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -23,20 +22,17 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -51,7 +47,7 @@ import java.util.concurrent.Executors;
  * customer.
  *
  * <p><b>Cartons from the catalogue, never from the client.</b> Each line's carton is its SKU's one carton unit
- * ({@link UomConversion#cartonOf}) as {@link UomConversionService#conversionsOf} answers it - which works for a customer's
+ * ({@code UomConversion.cartonOf}, measured by {@link CartonMeasures}) as {@link UomConversionService#conversionsOf} answers it - which works for a customer's
  * SKU no order has named yet. A line that cannot be measured is left out and named with its reason ({@code UNKNOWN_SKU},
  * {@code NO_CARTON}, {@code NO_CARTON_SIZE}); the rest is still worked out. The totals are those of the lines that
  * can be measured.</p>
@@ -134,16 +130,11 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
     record PerBatch(BatchTotals totals, List<VehicleOption> options) {
     }
 
-    /** A line with its carton measured, or why it could not be. */
-    private record Measured(String sku, int cartons, UomConversion carton, MissingReason missing) {
-    }
-
     private static final TypeReference<List<VehicleOption>> OPTIONS = new TypeReference<>() { };
     private static final TypeReference<List<Missing>> MISSING = new TypeReference<>() { };
 
     private final QuoteShippingEstimateJpaRepository estimates;
-    private final UomConversionService units;
-    private final CustomerSkus customerSkus;
+    private final CartonMeasures measures;
     private final QuoteShippingEstimator estimator;
     private final IdentityService identities;
     private final CustomerOwnership ownership;
@@ -159,8 +150,7 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
                                  IdentityService identities, CustomerOwnership ownership, ObjectMapper json,
                                  Clock clock, PlatformTransactionManager transactionManager) {
         this.estimates = estimates;
-        this.units = units;
-        this.customerSkus = customerSkus;
+        this.measures = new CartonMeasures(units, customerSkus);
         this.estimator = estimator;
         this.identities = identities;
         this.ownership = ownership;
@@ -272,12 +262,7 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
     }
 
     private static List<QuoteShippingEstimator.Carton> cartons(List<Measured> lines) {
-        return lines.stream().map(m -> new QuoteShippingEstimator.Carton(m.sku(), mm(m.carton().lengthCm()),
-                mm(m.carton().widthCm()), mm(m.carton().heightCm()), m.carton().weightKg(), m.cartons())).toList();
-    }
-
-    private static int mm(BigDecimal cm) {
-        return cm.movePointRight(1).setScale(0, RoundingMode.HALF_UP).intValueExact();
+        return CartonMeasures.cartons(lines);
     }
 
     // ---- SE3 --------------------------------------------------------------------------------------------------------
@@ -394,91 +379,17 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
         return measured.stream().map(m -> new Line(m.sku(), m.cartons())).toList();
     }
 
-    /**
-     * Each line's carton, in two reads for all lines: the cartons of every SKU, then - only for SKUs with none - whether
-     * the SKU is a customer's at all. A SKU that is not even well formed is unknown.
-     */
+    /** {@link CartonMeasures#measure}: the one measuring the redelivery fee suggestion shares. */
     private List<Measured> measure(List<Line> lines) {
-        List<String> codes = lines.stream().map(l -> code(l.sku())).toList();
-        List<Sku> known = codes.stream().filter(Objects::nonNull).distinct().map(Sku::new).toList();
-        Map<String, List<UomConversion>> declared = known.isEmpty() ? Map.of() : units.conversionsOf(known);
-        List<String> without = known.stream().map(Sku::code).filter(c -> !declared.containsKey(c)).toList();
-        Set<String> customers = without.isEmpty() ? Set.of() : customerSkus.findAll(without).keySet();
-        List<Measured> out = new ArrayList<>();
-        for (int i = 0; i < lines.size(); i++) {
-            String code = codes.get(i);
-            String sku = code != null ? code : Objects.requireNonNullElse(lines.get(i).sku(), "");
-            int cartons = lines.get(i).cartons();
-            if (code == null || !declared.containsKey(code) && !customers.contains(code)) {
-                out.add(new Measured(sku, cartons, null, MissingReason.UNKNOWN_SKU));
-                continue;
-            }
-            UomConversion carton = UomConversion.cartonOf(declared.getOrDefault(code, List.of())).orElse(null);
-            if (carton == null) {
-                out.add(new Measured(sku, cartons, null, MissingReason.NO_CARTON));
-            } else if (!measured(carton)) {
-                out.add(new Measured(sku, cartons, null, MissingReason.NO_CARTON_SIZE));
-            } else {
-                out.add(new Measured(sku, cartons, carton, null));
-            }
-        }
-        return out;
-    }
-
-    /** The SKU as the catalogue keeps it, or null when it is no SKU at all. */
-    private static String code(String sku) {
-        try {
-            return sku == null ? null : new Sku(sku).code();
-        } catch (IllegalArgumentException malformed) {
-            return null;
-        }
-    }
-
-    /** Every size and the weight, positive: what the planner needs of a carton. */
-    private static boolean measured(UomConversion c) {
-        return positive(c.lengthCm()) && positive(c.widthCm()) && positive(c.heightCm()) && positive(c.weightKg())
-                && c.lengthCm().movePointRight(1).setScale(0, RoundingMode.HALF_UP).signum() > 0
-                && c.widthCm().movePointRight(1).setScale(0, RoundingMode.HALF_UP).signum() > 0
-                && c.heightCm().movePointRight(1).setScale(0, RoundingMode.HALF_UP).signum() > 0;
-    }
-
-    private static boolean positive(BigDecimal value) {
-        return value != null && value.signum() > 0;
+        return measures.measure(lines);
     }
 
     private static Totals totalsOf(List<Measured> measured) {
-        long cartons = 0;
-        BigDecimal volume = BigDecimal.ZERO;
-        BigDecimal weight = BigDecimal.ZERO;
-        List<LineTotal> lines = new ArrayList<>();
-        List<Missing> missing = new ArrayList<>();
-        for (Measured m : measured) {
-            if (m.missing() != null) {
-                lines.add(new LineTotal(m.sku(), m.cartons(), null, null, false));
-                missing.add(new Missing(m.sku(), m.missing()));
-                continue;
-            }
-            BigDecimal v = volumeM3(m);
-            BigDecimal w = m.carton().weightKg().multiply(BigDecimal.valueOf(m.cartons()));
-            lines.add(new LineTotal(m.sku(), m.cartons(), v.setScale(3, RoundingMode.HALF_UP),
-                    w.setScale(1, RoundingMode.HALF_UP), true));
-            cartons += m.cartons();
-            volume = volume.add(v);
-            weight = weight.add(w);
-        }
-        return new Totals(cartons, volume.setScale(3, RoundingMode.HALF_UP), weight.setScale(1, RoundingMode.HALF_UP),
-                List.copyOf(lines), List.copyOf(missing));
+        return CartonMeasures.totalsOf(measured);
     }
 
     private static BatchTotals batchTotals(List<Measured> batch) {
         Totals t = totalsOf(batch);
         return new BatchTotals(Math.toIntExact(t.cartons()), t.volumeM3(), t.weightKg());
-    }
-
-    /** A line's m³: its carton's cm³ over a million, times its cartons, unrounded. */
-    private static BigDecimal volumeM3(Measured m) {
-        UomConversion c = m.carton();
-        return c.lengthCm().multiply(c.widthCm()).multiply(c.heightCm()).multiply(BigDecimal.valueOf(m.cartons()))
-                .movePointLeft(6);
     }
 }

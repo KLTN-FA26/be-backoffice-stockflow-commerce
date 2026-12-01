@@ -691,6 +691,52 @@ public enum ErrorCode {
      */
     DELIVERY_FAILURE_DECISION_PENDING("Goods of this order are on their way back and wait for their receipt and "
             + "Sales' decision; the next batch is not released meanwhile", 409),
+    /**
+     * WF-05 redelivery spec R2b: delivering again with the next batch needs a batch of the order after the returned
+     * one that is not released yet; an order without a schedule, or whose last batch came back, has only a trip of
+     * its own (D58 (3)).
+     */
+    DELIVERY_FAILURE_NO_NEXT_BATCH("This order has no later delivery batch left to release; the returned goods are "
+            + "delivered again on a trip of their own", 409),
+    /**
+     * WF-05 redelivery spec A9: goods delivered again on a trip of their own are released and not handed over yet; the
+     * next batch waits for that handover, so the two are not loaded together and the fee for a separate trip stays true.
+     */
+    DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT("Goods of this order are being delivered again on a trip of their own; the "
+            + "next batch is released once they are handed over", 409),
+    /**
+     * WF-05 redelivery spec A6 (owner-confirmed 2026-12-01): a redelivery fee above 0 is charged only under the
+     * contract's failed-delivery clause; a contract sent before the clause existed takes a fee of 0 (anything more is
+     * an appendix signed outside the system).
+     */
+    DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT("This order's contract has no failed-delivery clause; its redelivery fee "
+            + "is 0", 409),
+    /**
+     * WF-05 redelivery round 6 m6-2: a contract numbers its fee items 21 to 40 (after its plan's 20 rows), shared by
+     * cancellation, address-change and redelivery fees; a redelivery fee charged again after it was dropped takes a
+     * new number each time. Past the last one nothing more can be charged on the contract: the action that would charge
+     * it is refused as a business conflict, never a server fault, and the fee is settled outside the system.
+     */
+    CONTRACT_FEE_ITEMS_EXHAUSTED("This contract has no room for another fee item", 409),
+    /**
+     * WF-05 redelivery spec PR 2 on PR 1's report-time case: a case opens at the carrier's report, but goods are
+     * delivered again - and priced for it - only once they are back: the return receipt shows what came back and in
+     * what state, and the redelivery is released from stock. Termination needs no receipt.
+     */
+    DELIVERY_FAILURE_GOODS_NOT_RECEIVED("The goods of this delivery failure case are still on their way back; they are "
+            + "delivered again once their return receipt is confirmed", 409),
+    /**
+     * WF-05 redelivery review M1 / m3 (owner decision 2): goods delivered again on a trip of their own never share a
+     * vehicle with a batch - they are released once the batch on its way out is handed over in full.
+     */
+    DELIVERY_FAILURE_BATCH_IN_FLIGHT("A delivery batch of this order is on its way out; goods delivered again on a trip "
+            + "of their own are released once it is handed over", 409),
+    /**
+     * WF-05 redelivery review M4 / round 2 N2 (owner decision 4, 17 §4.15 step 64 "phải lên cùng một xe", read as "no
+     * extra trip"): goods delivered again with the next batch leave in that batch's load plan, on a vehicle carrying it.
+     */
+    DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER("Goods delivered again with the next batch leave on a vehicle carrying "
+            + "that batch", 409),
     /** G4-Q5: an order with shipments records its delivery outcome per shipment, not for the whole order. */
     ORDER_DELIVERY_VIA_SHIPMENT("This order's delivery is recorded per shipment", 409),
     /** G3-Q4: money due before the goods leave has not all arrived; the handover waits for it. */
@@ -889,6 +935,8 @@ public enum ErrorCode {
     PRODUCTION_HOLD_NOT_PICKABLE("This stock hold is not an order's goods on a shelf and cannot be picked", 409),
     /** Docs 07 BR-05: only goods picked for an order cancelled afterwards go back to a bin. */
     PUT_BACK_NOT_REQUIRED("Nothing on this line needs putting back", 409),
+    /** WF-05 redelivery review round 3 m-4: the line's carton left in a shipment handed over - not here to put back. */
+    PUT_BACK_GOODS_LEFT("This carton left the warehouse in a shipment; it is not put back", 409),
     PUT_BACK_LOCATION_INVALID("Put back onto an active bin of the task's warehouse", 409),
     /** kltn-docs 07 BR-12: a carton goes back into OVERFLOW only when no bin of its warehouse takes it. */
     PUT_BACK_OVERFLOW_NOT_ALLOWED("A bin can still take this carton; put it back onto a bin", 409),

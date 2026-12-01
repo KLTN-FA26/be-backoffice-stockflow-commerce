@@ -86,6 +86,10 @@ public class OrderShipmentJpaEntity extends BaseEntity {
     @Column(name = "owed_again_ended_at")
     private Instant owedAgainEndedAt;
 
+    /** Redelivery spec PR 2: when its units owed again left on a redelivery. */
+    @Column(name = "redelivered_at")
+    private Instant redeliveredAt;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "failure_reason", length = 24)
     private DeliveryFailureReason failureReason;
@@ -163,6 +167,13 @@ public class OrderShipmentJpaEntity extends BaseEntity {
         this.pathFixedAt = pathFixed;
         this.owedAgainEndedAt = owedAgainEnded;
     }
+
+    /** Redelivery spec PR 2: when its units owed again left on a redelivery. */
+    public void applyRedelivered(Instant redelivered) {
+        this.redeliveredAt = redelivered;
+    }
+
+    public Instant getRedeliveredAt() { return redeliveredAt; }
 
     public Instant getPathFixedAt() { return pathFixedAt; }
     public Instant getOwedAgainEndedAt() { return owedAgainEndedAt; }
