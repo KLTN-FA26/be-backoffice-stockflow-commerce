@@ -86,7 +86,8 @@ class FreightPnlReportIntegrationTest {
     private UUID salesStaff;
     private UUID customerId;
 
-    private record World(UUID order1, UUID lineA, UUID lineB, UUID order2, UUID line2, UUID l1, UUID l2, UUID l3) {
+    private record World(UUID order1, UUID lineA, UUID lineB, UUID order2, UUID line2, UUID l1, UUID l2, UUID l3,
+                         UUID carrier, UUID clerk, CustomerSkuRows.Issued skuA) {
     }
 
     @BeforeEach
@@ -160,7 +161,7 @@ class FreightPnlReportIntegrationTest {
         });
         UUID l2 = load(carrier, clerk, OffsetDateTime.of(2026, 12, 16, 0, 10, 0, 0, VN), new BigDecimal("500000"), b);
         UUID l3 = load(carrier, clerk, OffsetDateTime.of(2026, 12, 15, 8, 0, 0, 0, VN), null, other);
-        return new World(order1, lineA, lineB, order2, line2, l1, l2, l3);
+        return new World(order1, lineA, lineB, order2, line2, l1, l2, l3, carrier, clerk, skuA);
     }
 
     private static OrderLine cartons(UUID id, CustomerSkuRows.Issued sku, int cartons, int perCarton) {
@@ -307,6 +308,64 @@ class FreightPnlReportIntegrationTest {
                 .andExpect(jsonPath("$.data.rows.items[0].orderId").value(w.order2().toString()))
                 .andExpect(jsonPath("$.data.rows.items[1].feeAllocated").value(900000))
                 .andExpect(jsonPath("$.data.rows.items[1].cost").value(1500000));
+    }
+
+    /**
+     * Order 1's five A cartons brought back and delivered again on a load of their own, dispatched {@code at} at
+     * 300,000: a second shipment whose cartons a redelivery pick picked ({@code pick.redelivery_case_id}). The pick is
+     * written as a row, triggers off (the redelivery itself is {@code RedeliveryIntegrationTest}'s subject).
+     */
+    private UUID redelivered(World w, OffsetDateTime at) {
+        ShippedCartons.Shipped again = ShippedCartons.ship(jdbc, tx, w.order1(), w.lineA(), w.skuA().sku(), 5, 20,
+                "LOT-PNL-R-" + w.order1().toString().substring(0, 8), "DELIVERED", w.clerk());
+        UUID pick = Identifiers.newId();
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("""
+                    INSERT INTO fulfillment.pick (id, order_id, order_number, warehouse_id, status, created_at,
+                                                  redelivery_case_id)
+                    SELECT ?, order_id, order_number, warehouse_id, status, NOW(), ? FROM fulfillment.pick
+                     WHERE order_id = ? LIMIT 1""", pick, Identifiers.newId(), w.order1());
+            jdbc.update("""
+                    UPDATE fulfillment.pick_line SET pick_id = ?
+                     WHERE id IN (SELECT pick_line_id FROM fulfillment.package WHERE shipment_id = ?)""",
+                    pick, again.shipmentId());
+        });
+        return load(w.carrier(), w.clerk(), at, new BigDecimal("300000"), again);
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: a redelivery's cartons earn no second share of the fee - in the period of the "
+            + "first trip and in the next one - while its truck is a cost")
+    void aRedeliveryEarnsNoSecondShare() throws Exception {
+        World w = world();
+        UUID l4 = redelivered(w, OffsetDateTime.of(2026, 12, 16, 12, 0, 0, 0, VN));
+
+        FreightCosts.LoadShare second = only(costs.dispatchedBetween(
+                OffsetDateTime.of(2026, 12, 16, 0, 0, 0, 0, VN).toInstant(),
+                OffsetDateTime.of(2026, 12, 17, 0, 0, 0, 0, VN).toInstant(), customerId), l4, w.order1());
+        assertThat(second.cartonsByOrderLine()).isEqualTo(Map.of(w.lineA(), 5));
+        assertThat(second.redeliveredByOrderLine()).isEqualTo(Map.of(w.lineA(), 5));
+        assertThat(costs.firstDeliveredBefore(OffsetDateTime.of(2026, 12, 16, 0, 0, 0, 0, VN).toInstant(),
+                List.of(w.order1()))).isEqualTo(Map.of(w.order1(), Map.of(w.lineA(), 5)));
+
+        // The next period: B's two cartons earn 400,000; the redelivered A cartons nothing, their truck 300,000.
+        mvc.asRole(Role.ACCOUNTANT, accountant, get(URL).param("from", "2026-12-16").param("to", "2026-12-16")
+                        .param("customerId", customerId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rows.items[0].orderId").value(w.order1().toString()))
+                .andExpect(jsonPath("$.data.rows.items[0].feeAllocated").value(400000))
+                .andExpect(jsonPath("$.data.rows.items[0].cost").value(800000))
+                .andExpect(jsonPath("$.data.rows.items[0].loads").value(2))
+                .andExpect(jsonPath("$.data.rows.items[0].cartons").value(7));
+
+        // Both trips in one period: the whole fee once, every truck a cost.
+        mvc.asRole(Role.SALES_MANAGER, salesManager, get(URL).param("from", "2026-12-15").param("to", "2026-12-16")
+                        .param("customerId", customerId.toString()).param("sort", "orderNumber"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rows.items[0].orderId").value(w.order1().toString()))
+                .andExpect(jsonPath("$.data.rows.items[0].feeAllocated").value(900000))
+                .andExpect(jsonPath("$.data.rows.items[0].cost").value(1800000));
     }
 
     @Test

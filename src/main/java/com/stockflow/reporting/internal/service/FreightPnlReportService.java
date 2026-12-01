@@ -39,8 +39,10 @@ import java.util.function.Function;
  *
  * <p><b>Where the figures come from.</b> Fulfillment answers the loads dispatched in the period and each order's share
  * of them ({@link FreightCosts}); the order module answers the orders' shipping fees, waivers and lines
- * ({@link FreightCharges}); {@link FreightPnl} does the arithmetic. Each is one batch call, the customers' names a
- * third ({@link CustomerSummaries}), all in one read-only transaction so that the halves are read from one snapshot.
+ * ({@link FreightCharges}); {@link FreightPnl} does the arithmetic. Each is one batch call - plus one for the cartons
+ * of the period's orders that left before it ({@link FreightCosts#firstDeliveredBefore}), so a carton earns its share
+ * of the fee once - the customers' names another ({@link CustomerSummaries}), all in one read-only transaction so that
+ * the halves are read from one snapshot.
  * Rows are sorted and paged in memory: a row is an order that left in the period, a few hundred at most.</p>
  *
  * <p>The period is business days (Asia/Ho_Chi_Minh), the last 30 by default, at most {@value ReportPeriod#MAX_DAYS}
@@ -96,10 +98,13 @@ public class FreightPnlReportService {
         Set<UUID> orderIds = new LinkedHashSet<>();
         shares.forEach(s -> orderIds.add(s.orderId()));
         Map<UUID, FreightCharges.Charge> charged = orderIds.isEmpty() ? Map.of() : charges.of(orderIds);
+        // Each carton earns its share of the fee once (review fix 2026-12-01): what left before the period counts.
+        Map<UUID, Map<UUID, Integer>> before = orderIds.isEmpty() ? Map.of()
+                : costs.firstDeliveredBefore(start, orderIds);
 
         FreightPnl.Result result = FreightPnl.of(shares.stream().map(s -> new FreightPnl.Carriage(s.loadId(),
-                s.orderId(), s.bookedPrice(), s.share(), s.shareByCount(), s.cartonsByOrderLine())).toList(),
-                toCharges(charged));
+                s.orderId(), s.bookedPrice(), s.share(), s.shareByCount(), s.cartonsByOrderLine(),
+                s.redeliveredByOrderLine(), s.priceUnavailable())).toList(), toCharges(charged), before);
 
         List<Row> rows = new ArrayList<>(result.rows().size());
         for (FreightPnl.Row figures : result.rows()) {

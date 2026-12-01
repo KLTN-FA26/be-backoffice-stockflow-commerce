@@ -2,6 +2,7 @@ package com.stockflow.fulfillment.api;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -23,12 +24,20 @@ public interface FreightCosts {
      *                           over the volume of every carton on it - or their count when a carton of the load has no
      *                           size ({@code shareByCount})
      * @param cartonsByOrderLine the order's cartons on the load, by the order line each carries
+     * @param redeliveredByOrderLine of those, the cartons a redelivery pick picked again ({@code pick.redelivery_case_id}
+     *                           set): the second trip of goods that already left once, whose fee was earned by the first
+     *                           (review fix 2026-12-01); their trip's cost still counts
+     * @param priceUnavailable   the load was booked after the price was recorded, but its API carrier gave no price for
+     *                           a trip that is not checked (source UNAVAILABLE): unpriced, told from a load booked before
+     *                           the change (review fix 2026-12-01)
      */
     record LoadShare(UUID loadId, String loadCode, Instant dispatchedAt, BigDecimal bookedPrice, UUID orderId,
-                     BigDecimal share, boolean shareByCount, Map<UUID, Integer> cartonsByOrderLine) {
+                     BigDecimal share, boolean shareByCount, Map<UUID, Integer> cartonsByOrderLine,
+                     Map<UUID, Integer> redeliveredByOrderLine, boolean priceUnavailable) {
 
         public LoadShare {
             cartonsByOrderLine = Map.copyOf(cartonsByOrderLine);
+            redeliveredByOrderLine = redeliveredByOrderLine == null ? Map.of() : Map.copyOf(redeliveredByOrderLine);
         }
     }
 
@@ -40,4 +49,11 @@ public interface FreightCosts {
      * @param customerIdOrNull only the orders of this customer; the shares are still of the whole load
      */
     List<LoadShare> dispatchedBetween(Instant fromInclusive, Instant toExclusive, UUID customerIdOrNull);
+
+    /**
+     * The cartons of these orders that left for the first time - not on a redelivery pick - on loads DISPATCHED before
+     * {@code beforeExclusive}, by order and order line (review fix 2026-12-01): what the fee of each order was already
+     * spread over, so a period never allocates more of a fee than is left of it. One statement.
+     */
+    Map<UUID, Map<UUID, Integer>> firstDeliveredBefore(Instant beforeExclusive, Collection<UUID> orderIds);
 }

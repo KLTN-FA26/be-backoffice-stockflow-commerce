@@ -193,4 +193,76 @@ class FreightPnlTest {
         assertThat(empty.totals().feeAllocated()).isEqualByComparingTo("0");
         assertThat(empty.totals().marginPercent()).isNull();
     }
+
+    // ------------------------------------------------------- redelivery: each carton earns its share once (2026-12-01)
+
+    /** Batch 1 brought back and delivered again on its own truck, booked at 1,200,000. */
+    private static Carriage batchOneAgain() {
+        return new Carriage(LOAD_2, ORDER, d("1200000.0000"), BigDecimal.ONE, false, Map.of(LINE_A, 150, LINE_B, 60),
+                Map.of(LINE_A, 150, LINE_B, 60));
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: batch 1 delivered, brought back and redelivered in one period - its fee share "
+            + "counted once (1,706,773), both trucks' prices the cost")
+    void redeliveredInOnePeriod() {
+        Row row = FreightPnl.of(List.of(batchOne(), batchOneAgain()), Map.of(ORDER, workedCharge(d("11000.0000"))))
+                .rows().getFirst();
+
+        assertThat(row.feeAllocated()).as("not 2 x 1,706,773").isEqualByComparingTo("1706773");
+        assertThat(row.cost()).isEqualByComparingTo("3100000");
+        assertThat(row.margin()).isEqualByComparingTo("-1393227");
+        assertThat(row.loads()).isEqualTo(2);
+        assertThat(row.cartons()).as("the cartons that travelled, both trips").isEqualTo(420);
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: redelivered in the next period - that period earns nothing of the fee for it, "
+            + "and its truck is a cost; the two periods together allocate the batch's share once")
+    void redeliveredInTheNextPeriod() {
+        Map<UUID, Charge> charge = Map.of(ORDER, workedCharge(d("11000.0000")));
+        Row first = FreightPnl.of(List.of(batchOne()), charge).rows().getFirst();
+        Row second = FreightPnl.of(List.of(batchOneAgain()), charge,
+                Map.of(ORDER, Map.of(LINE_A, 150, LINE_B, 60))).rows().getFirst();
+
+        assertThat(first.feeAllocated()).isEqualByComparingTo("1706773");
+        assertThat(second.feeAllocated()).isEqualByComparingTo("0");
+        assertThat(second.cost()).isEqualByComparingTo("1200000");
+        assertThat(second.marginPercent()).isNull();
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: a load booked after the change with no price (UNAVAILABLE) is unpriced, and "
+            + "counted apart from loads booked before the price was recorded")
+    void priceUnavailableIsToldFromHistory() {
+        Carriage unavailable = new Carriage(LOAD_1, ORDER, null, BigDecimal.ONE, false, Map.of(LINE_A, 150),
+                Map.of(), true);
+        Carriage legacy = new Carriage(LOAD_2, ORDER, null, BigDecimal.ONE, false, Map.of(LINE_B, 60));
+        Result result = FreightPnl.of(List.of(unavailable, legacy), Map.of(ORDER, workedCharge(d("11000.0000"))));
+
+        assertThat(result.rows().getFirst().unpricedLoads()).isEqualTo(2);
+        assertThat(result.rows().getFirst().priceUnavailableLoads()).isEqualTo(1);
+        assertThat(result.rows().getFirst().cost()).isEqualByComparingTo("0");
+        assertThat(result.totals().unpricedLoads()).isEqualTo(2);
+        assertThat(result.totals().priceUnavailableLoads()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: a line's cartons count at most up to its net cartons over every period, so the "
+            + "fee allocated never exceeds the fee - even for cartons not marked as a redelivery")
+    void theAllocationIsCappedAtTheFee() {
+        Map<UUID, Charge> charge = Map.of(ORDER, workedCharge(d("11000.0000")));
+        // Everything already left before the period; a further 150 A cartons (a replacement, say) leave now.
+        Carriage more = new Carriage(LOAD_2, ORDER, d("900000"), BigDecimal.ONE, false, Map.of(LINE_A, 150));
+        Row capped = FreightPnl.of(List.of(more), charge, Map.of(ORDER, Map.of(LINE_A, 300, LINE_B, 100)))
+                .rows().getFirst();
+        assertThat(capped.feeAllocated()).isEqualByComparingTo("0");
+        assertThat(capped.cost()).isEqualByComparingTo("900000");
+
+        // Two loads of the whole order in one period, unmarked: still the fee, never twice it.
+        Carriage whole = new Carriage(LOAD_1, ORDER, d("1"), BigDecimal.ONE, false, Map.of(LINE_A, 300, LINE_B, 100));
+        Carriage again = new Carriage(LOAD_2, ORDER, d("1"), BigDecimal.ONE, false, Map.of(LINE_A, 300, LINE_B, 100));
+        assertThat(FreightPnl.of(List.of(whole, again), charge).rows().getFirst().feeAllocated())
+                .isEqualByComparingTo("3200200");
+    }
 }

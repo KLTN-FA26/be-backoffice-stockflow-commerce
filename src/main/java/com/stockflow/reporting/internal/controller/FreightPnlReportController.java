@@ -66,7 +66,7 @@ class FreightPnlReportController {
         FreightPnl.Totals t = report.totals();
         return ApiResponse.ok(new FreightPnlResponse(report.from(), report.to(),
                 new FreightPnlResponse.Totals(t.orders(), t.loads(), t.unpricedLoads(), t.feeAllocated(), t.cost(),
-                        t.margin(), t.marginPercent()),
+                        t.margin(), t.marginPercent(), t.priceUnavailableLoads()),
                 report.rows().map(FreightPnlReportController::toRow)));
     }
 
@@ -74,6 +74,6 @@ class FreightPnlReportController {
         FreightPnl.Row f = row.figures();
         return new FreightPnlResponse.Row(f.orderId(), row.orderNumber(), row.customerId(), row.customerName(),
                 f.fee(), f.feeAllocated(), f.cost(), f.margin(), f.marginPercent(), f.loads(), f.cartons(),
-                f.unpricedLoads(), f.weightBasis().name(), f.shareBasis().name());
+                f.unpricedLoads(), f.weightBasis().name(), f.shareBasis().name(), f.priceUnavailableLoads());
     }
 }

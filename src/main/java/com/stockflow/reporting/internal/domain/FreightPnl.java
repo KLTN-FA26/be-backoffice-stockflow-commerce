@@ -26,10 +26,18 @@ import java.util.UUID;
  * more of the fee) and by 1 otherwise (an order converted before budgets existed: every carton alike). Comparing the
  * whole fee with one batch's vehicle would show a profit on the first trip and a loss on every later one.</p>
  *
+ * <p><b>Each carton earns its share of the fee once</b> (review fix 2026-12-01). Goods that came back and were delivered
+ * again travel twice, but the customer paid for one delivery: the cartons of a redelivery pick are left out of
+ * {@code W_period} (their trip's cost still counts - that is the loss the redelivery made), and an order line's cartons
+ * count at most up to its net cartons over every period, those that left before the period included. So the fee
+ * allocated to an order over any run of periods never exceeds the fee, however its goods travelled.</p>
+ *
  * <p><b>The cost is the vehicles' price shared by room.</b> Each load's booked price (excluding VAT, like the fee) is
  * shared out by the share fulfillment computed (volume, or count when a carton has no size). A load booked before the
  * price was recorded is counted as unpriced and adds no cost: its cost is unknown, not zero, and the report says how
- * many such loads it left out rather than hiding them in a margin.</p>
+ * many such loads it left out rather than hiding them in a margin - and, of those, how many were booked after the
+ * change with no price because an API carrier gave none for a trip that is not checked (review fix 2026-12-01), so a
+ * gap of the new process is not mistaken for history.</p>
  *
  * <p><b>Rounded once.</b> Each row's amounts are rounded to whole VND ({@code HALF_UP}) once, from unrounded figures;
  * the totals are summed from the unrounded figures and rounded once, so they may differ from the sum of the rows by at
@@ -67,16 +75,32 @@ public final class FreightPnl {
      *
      * @param bookedPrice        excluding VAT; null for an unpriced load
      * @param share              the order's part of the load, 0..1, unrounded
-     * @param cartonsByOrderLine the order's cartons on the load by order line
+     * @param cartonsByOrderLine     the order's cartons on the load by order line
+     * @param redeliveredByOrderLine of those, the cartons of a redelivery pick: they earn no share of the fee
+     * @param priceUnavailable       no booked price because the carrier gave none after the change (not history)
      */
     public record Carriage(UUID loadId, UUID orderId, BigDecimal bookedPrice, BigDecimal share, boolean shareByCount,
-                           Map<UUID, Integer> cartonsByOrderLine) {
+                           Map<UUID, Integer> cartonsByOrderLine, Map<UUID, Integer> redeliveredByOrderLine,
+                           boolean priceUnavailable) {
 
         public Carriage {
             Objects.requireNonNull(loadId, "loadId");
             Objects.requireNonNull(orderId, "orderId");
             share = share == null ? BigDecimal.ZERO : share;
             cartonsByOrderLine = cartonsByOrderLine == null ? Map.of() : Map.copyOf(cartonsByOrderLine);
+            redeliveredByOrderLine = redeliveredByOrderLine == null ? Map.of() : Map.copyOf(redeliveredByOrderLine);
+        }
+
+        /** A load with no redelivered carton. */
+        public Carriage(UUID loadId, UUID orderId, BigDecimal bookedPrice, BigDecimal share, boolean shareByCount,
+                        Map<UUID, Integer> cartonsByOrderLine) {
+            this(loadId, orderId, bookedPrice, share, shareByCount, cartonsByOrderLine, Map.of());
+        }
+
+        /** A load whose missing price, if any, is of before the change. */
+        public Carriage(UUID loadId, UUID orderId, BigDecimal bookedPrice, BigDecimal share, boolean shareByCount,
+                        Map<UUID, Integer> cartonsByOrderLine, Map<UUID, Integer> redeliveredByOrderLine) {
+            this(loadId, orderId, bookedPrice, share, shareByCount, cartonsByOrderLine, redeliveredByOrderLine, false);
         }
     }
 
@@ -109,10 +133,12 @@ public final class FreightPnl {
      * @param loads         loads of the period carrying the order, priced or not
      * @param cartons       the order's cartons on those loads
      * @param unpricedLoads of those loads, the ones with no booked price (no cost counted)
+     * @param priceUnavailableLoads of the unpriced loads, those booked after the change whose carrier gave no price;
+     *                      the others were booked before the price was recorded
      */
     public record Row(UUID orderId, BigDecimal fee, BigDecimal feeAllocated, BigDecimal cost, BigDecimal margin,
                       BigDecimal marginPercent, int loads, int cartons, int unpricedLoads, WeightBasis weightBasis,
-                      ShareBasis shareBasis) {
+                      ShareBasis shareBasis, int priceUnavailableLoads) {
     }
 
     /**
@@ -120,20 +146,30 @@ public final class FreightPnl {
      *
      * @param loads         distinct loads carrying the rows' orders
      * @param unpricedLoads of those, the ones with no booked price
+     * @param priceUnavailableLoads of the unpriced loads, those booked after the change whose carrier gave no price
      */
     public record Totals(int orders, int loads, int unpricedLoads, BigDecimal feeAllocated, BigDecimal cost,
-                         BigDecimal margin, BigDecimal marginPercent) {
+                         BigDecimal margin, BigDecimal marginPercent, int priceUnavailableLoads) {
     }
 
     /** The rows, in the order their orders first appear among the carriages, and their totals. */
     public record Result(List<Row> rows, Totals totals) {
     }
 
-    /**
-     * @param carriages every order on every load of the period (one per load and order)
-     * @param charges   the charges of those orders by order id; an order without one counts a fee of zero
-     */
+    /** {@link #of(Collection, Map, Map)} with nothing delivered before the period. */
     public static Result of(Collection<Carriage> carriages, Map<UUID, Charge> charges) {
+        return of(carriages, charges, Map.of());
+    }
+
+    /**
+     * @param carriages       every order on every load of the period (one per load and order)
+     * @param charges         the charges of those orders by order id; an order without one counts a fee of zero
+     * @param deliveredBefore by order and order line, the cartons that left for the first time (not redelivered)
+     *                        before the period: the part of each line's cartons whose share of the fee is already
+     *                        allocated
+     */
+    public static Result of(Collection<Carriage> carriages, Map<UUID, Charge> charges,
+                            Map<UUID, Map<UUID, Integer>> deliveredBefore) {
         Map<UUID, List<Carriage>> byOrder = new LinkedHashMap<>();
         for (Carriage c : carriages) {
             byOrder.computeIfAbsent(c.orderId(), k -> new ArrayList<>()).add(c);
@@ -143,6 +179,7 @@ public final class FreightPnl {
         BigDecimal costTotal = BigDecimal.ZERO;
         Set<UUID> loads = new LinkedHashSet<>();
         Set<UUID> unpriced = new LinkedHashSet<>();
+        Set<UUID> unavailable = new LinkedHashSet<>();
         for (Map.Entry<UUID, List<Carriage>> entry : byOrder.entrySet()) {
             UUID orderId = entry.getKey();
             List<Carriage> onLoads = entry.getValue();
@@ -157,26 +194,33 @@ public final class FreightPnl {
                         .multiply(BigDecimal.valueOf(line.netCartons())));
             }
 
-            BigDecimal wPeriod = BigDecimal.ZERO;
+            // The cartons of the period that earn a share of the fee: not redelivered, by line.
+            Map<UUID, Integer> earning = new LinkedHashMap<>();
             BigDecimal cost = BigDecimal.ZERO;
             int cartons = 0;
             boolean byCount = false;
             Set<UUID> orderLoads = new LinkedHashSet<>();
             Set<UUID> orderUnpriced = new LinkedHashSet<>();
+            Set<UUID> orderUnavailable = new LinkedHashSet<>();
             for (Carriage c : onLoads) {
                 for (Map.Entry<UUID, Integer> line : c.cartonsByOrderLine().entrySet()) {
-                    wPeriod = wPeriod.add(weight(weights, basis, line.getKey())
-                            .multiply(BigDecimal.valueOf(line.getValue())));
+                    int again = Math.min(line.getValue(), c.redeliveredByOrderLine().getOrDefault(line.getKey(), 0));
+                    earning.merge(line.getKey(), line.getValue() - again, Integer::sum);
                     cartons += line.getValue();
                 }
                 orderLoads.add(c.loadId());
                 if (c.bookedPrice() == null) {
                     orderUnpriced.add(c.loadId());
+                    if (c.priceUnavailable()) {
+                        orderUnavailable.add(c.loadId());
+                    }
                 } else {
                     cost = cost.add(c.bookedPrice().multiply(c.share()));
                 }
                 byCount |= c.shareByCount();
             }
+            BigDecimal wPeriod = periodWeight(charge.lines(), weights, basis, earning,
+                    deliveredBefore.getOrDefault(orderId, Map.of()), wTotal);
             BigDecimal feeAllocated = wTotal.signum() > 0
                     ? fee.multiply(wPeriod).divide(wTotal, MathContext.DECIMAL128)
                     : BigDecimal.ZERO;
@@ -184,16 +228,49 @@ public final class FreightPnl {
 
             rows.add(new Row(orderId, amount(fee), amount(feeAllocated), amount(cost), amount(margin),
                     percent(margin, feeAllocated), orderLoads.size(), cartons, orderUnpriced.size(), basis,
-                    byCount ? ShareBasis.MIXED : ShareBasis.VOLUME));
+                    byCount ? ShareBasis.MIXED : ShareBasis.VOLUME, orderUnavailable.size()));
             feeAllocatedTotal = feeAllocatedTotal.add(feeAllocated);
             costTotal = costTotal.add(cost);
             loads.addAll(orderLoads);
             unpriced.addAll(orderUnpriced);
+            unavailable.addAll(orderUnavailable);
         }
         BigDecimal marginTotal = feeAllocatedTotal.subtract(costTotal);
         Totals totals = new Totals(rows.size(), loads.size(), unpriced.size(), amount(feeAllocatedTotal),
-                amount(costTotal), amount(marginTotal), percent(marginTotal, feeAllocatedTotal));
+                amount(costTotal), amount(marginTotal), percent(marginTotal, feeAllocatedTotal), unavailable.size());
         return new Result(List.copyOf(rows), totals);
+    }
+
+    /**
+     * {@code W_period}, each carton counted once: a listed line's cartons count only up to its net cartons, those that
+     * left before the period first - {@code min(net, before + period) - min(net, before)} - and the whole is capped at
+     * what is left of {@code W_total} after the periods before, so the fee allocated over every period never exceeds
+     * the fee. A carton of a line the order does not list counts its weight (1 under CARTONS, 0 under BUDGET), within
+     * the same overall cap.
+     */
+    static BigDecimal periodWeight(List<Line> lines, Map<UUID, BigDecimal> weights, WeightBasis basis,
+                                   Map<UUID, Integer> earning, Map<UUID, Integer> before, BigDecimal wTotal) {
+        Map<UUID, Integer> net = new HashMap<>();
+        lines.forEach(l -> net.put(l.orderLineId(), Math.max(0, l.netCartons())));
+        BigDecimal wBefore = BigDecimal.ZERO;
+        BigDecimal wPeriod = BigDecimal.ZERO;
+        Set<UUID> lineIds = new LinkedHashSet<>(earning.keySet());
+        lineIds.addAll(before.keySet());
+        for (UUID line : lineIds) {
+            int prior = Math.max(0, before.getOrDefault(line, 0));
+            int now = Math.max(0, earning.getOrDefault(line, 0));
+            BigDecimal w = weight(weights, basis, line);
+            Integer cap = net.get(line);
+            if (cap != null) {
+                int priorCounted = Math.min(cap, prior);
+                now = Math.min(cap, prior + now) - priorCounted;
+                prior = priorCounted;
+            }
+            wBefore = wBefore.add(w.multiply(BigDecimal.valueOf(prior)));
+            wPeriod = wPeriod.add(w.multiply(BigDecimal.valueOf(now)));
+        }
+        BigDecimal left = wTotal.subtract(wBefore.min(wTotal));
+        return wPeriod.min(left).max(BigDecimal.ZERO);
     }
 
     /** BUDGET only when the order has lines and every one of them has a budget per carton. */

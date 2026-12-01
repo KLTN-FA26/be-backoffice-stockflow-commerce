@@ -23,13 +23,17 @@ public record FreightPnlResponse(
     public record Totals(
             int orders,
             @Schema(description = "Dispatched loads carrying the orders, priced or not") int loads,
-            @Schema(description = "Of those, loads booked before the price was recorded: no cost counted")
+            @Schema(description = "Of those, loads with no booked price: no cost counted - booked before the price "
+                    + "was recorded, or priceUnavailableLoads")
             int unpricedLoads,
             BigDecimal feeAllocated,
             BigDecimal cost,
             BigDecimal margin,
             @Schema(description = "margin x 100 / feeAllocated, two decimals; null when feeAllocated is zero")
-            BigDecimal marginPercent) {
+            BigDecimal marginPercent,
+            @Schema(description = "Of the unpriced loads, those booked after the change whose API carrier gave no "
+                    + "price for a trip with no or an incomplete budget (bookedPriceSource UNAVAILABLE)")
+            int priceUnavailableLoads) {
     }
 
     @Schema(name = "FreightPnlRow", description = "One order with cartons on a load dispatched in the period")
@@ -41,7 +45,8 @@ public record FreightPnlResponse(
             @Schema(description = "The order's SHIPPING_FEE excluding VAT, less what was waived; address-change and "
                     + "redelivery fees are not in it") BigDecimal fee,
             @Schema(description = "The part of fee earned by the cartons that left in the period, by budget per carton "
-                    + "(weightBasis BUDGET) or by carton count (CARTONS)") BigDecimal feeAllocated,
+                    + "(weightBasis BUDGET) or by carton count (CARTONS); each carton once - a redelivery earns no "
+                    + "second share - and never more than what is left of the fee") BigDecimal feeAllocated,
             @Schema(description = "Each load's booked price excluding VAT times the order's share of the load")
             BigDecimal cost,
             @Schema(description = "feeAllocated - cost") BigDecimal margin,
@@ -52,6 +57,8 @@ public record FreightPnlResponse(
             int unpricedLoads,
             @Schema(allowableValues = {"BUDGET", "CARTONS"}) String weightBasis,
             @Schema(description = "MIXED when a load was shared by carton count because a carton had no size",
-                    allowableValues = {"VOLUME", "MIXED"}) String shareBasis) {
+                    allowableValues = {"VOLUME", "MIXED"}) String shareBasis,
+            @Schema(description = "Of unpricedLoads, those booked after the change with no price (UNAVAILABLE)")
+            int priceUnavailableLoads) {
     }
 }
