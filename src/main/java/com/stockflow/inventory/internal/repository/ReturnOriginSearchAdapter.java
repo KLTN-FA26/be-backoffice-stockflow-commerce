@@ -85,9 +85,11 @@ class ReturnOriginSearchAdapter implements ReturnOriginSearch {
     @Override
     public List<QuarantinedReturn> quarantinedReturns(Collection<String> warehousePrefixes, String warehousePrefix) {
         MapSqlParameterSource params = new MapSqlParameterSource();
+        // A text block closed on its last line keeps no indentation: the clause starts at WHERE, so it is joined
+        // to the lateral's alias with a space (") e WHERE"), never glued to it.
         StringBuilder where = new StringBuilder("""
-                 WHERE p.status = 'IN_STOCK' AND p.stock_status = 'QUARANTINE'
-                   AND e.reference_type = 'GOODS_RECEIPT'""");
+                WHERE p.status = 'IN_STOCK' AND p.stock_status = 'QUARANTINE'
+                  AND e.reference_type = 'GOODS_RECEIPT'""");
         if (warehousePrefixes != null) {
             where.append(" AND ").append(WarehouseScope.locationsInSql("p.location_code", warehousePrefixes,
                     "warehouse", params));
@@ -105,7 +107,7 @@ class ReturnOriginSearchAdapter implements ReturnOriginSearch {
                   FROM inventory.stock_package p
                   JOIN inventory.inventory_items i ON i.id = p.inventory_item_id
                   LEFT JOIN inventory.stock_lot l ON l.id = p.lot_id
-                  CROSS JOIN LATERAL\s""" + STAY_BEGAN.formatted("p.id", "now()") + " e" + where
+                  CROSS JOIN LATERAL\s""" + STAY_BEGAN.formatted("p.id", "now()") + " e " + where
                 + " ORDER BY e.occurred_at, p.lpn";
         return jdbc.query(sql, params, (rs, i) -> new QuarantinedReturn(rs.getObject("stock_package_id", UUID.class),
                 rs.getString("lpn"), rs.getString("sku"), rs.getString("lot_number"), rs.getInt("nominal_qty"),
