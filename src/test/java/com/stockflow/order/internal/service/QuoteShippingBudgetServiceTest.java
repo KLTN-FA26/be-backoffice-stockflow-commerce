@@ -11,7 +11,9 @@ import com.stockflow.customer.api.CustomerService;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.inventory.api.UomConversion;
 import com.stockflow.inventory.api.UomConversionService;
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.order.api.FreightBudgetSettings;
+import com.stockflow.order.internal.domain.QuoteDeliveryAddress;
 import com.stockflow.order.internal.entity.QuoteShippingEstimateJpaEntity;
 import com.stockflow.order.internal.repository.QuoteShippingEstimateJpaRepository;
 import com.stockflow.order.spi.QuoteFreightPricing;
@@ -79,12 +81,15 @@ class QuoteShippingBudgetServiceTest {
     /** The batches the pricing was asked for, and whether a transaction was open while it ran. */
     private final List<List<QuoteFreightPricing.Batch>> asked = new ArrayList<>();
     private final AtomicBoolean transactionWhilePricing = new AtomicBoolean();
+    /** The routes the pricing was asked for. */
+    private final List<QuoteFreightPricing.Route> routes = new ArrayList<>();
     private QuoteFreightPricing.NotPriced notPriced;
 
     /** Every batch priced at one 5-tonne truck at 1 500 000 excl. VAT (VC-4, the worked example of §1.13). */
     private final QuoteFreightPricing pricing = (route, batches) -> {
         transactionWhilePricing.set(TransactionSynchronizationManager.isActualTransactionActive());
         asked.add(batches);
+        routes.add(route);
         List<QuoteFreightPricing.BatchPrice> prices = new ArrayList<>();
         for (QuoteFreightPricing.Batch batch : batches) {
             prices.add(notPriced != null ? new QuoteFreightPricing.BatchPrice(batch.batchNo(), List.of(), null, null,
@@ -171,7 +176,7 @@ class QuoteShippingBudgetServiceTest {
                 .containsExactly(210, 190);
         assertThat(budget.batches().getFirst().carrierEnvironment()).isEqualTo("PRODUCTION");
         assertThat(budget.fingerprint()).isEqualTo(QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE,
-                addressId.toString(), 2, List.of(new QuoteShippingSnapshots.SentLine("A", 300, List.of(150, 150), null),
+                "addr:79|26734|12 le loi|||", 2, List.of(new QuoteShippingSnapshots.SentLine("A", 300, List.of(150, 150), null),
                         new QuoteShippingSnapshots.SentLine("B", 100, List.of(60, 40), null))));
         QuoteShippingEstimateJpaEntity row = saved.getFirst();
         assertThat(budget.estimateId()).isEqualTo(row.getId());
@@ -227,6 +232,110 @@ class QuoteShippingBudgetServiceTest {
                 new QuoteShippingBudgetService.RequestLine("A", 3001, null)));
         assertThat(many.status()).isEqualTo("NOT_PRICED");
         assertThat(many.notPricedReason()).isEqualTo("TOO_MANY_CARTONS");
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01 (§1.4): a batch holding only cartons that cannot be measured is NOT_PRICED / "
+            + "NOTHING_ESTIMABLE - its truck is unknown, not free - so the quote has no budget")
+    void aBatchOfUnmeasurableCartonsIsNotPriced() {
+        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(2,
+                new QuoteShippingBudgetService.RequestLine("A", 10, List.of(10, 0)),
+                new QuoteShippingBudgetService.RequestLine("GHOST", 5, List.of(0, 5))));
+
+        assertThat(budget.batches().get(0).status()).isEqualTo("PRICED");
+        assertThat(budget.batches().get(1).status()).isEqualTo("NOT_PRICED");
+        assertThat(budget.batches().get(1).notPricedReason()).isEqualTo("NOTHING_ESTIMABLE");
+        assertThat(budget.batches().get(1).costExclVat()).isNull();
+        assertThat(budget.status()).isEqualTo("NOT_PRICED");
+        assertThat(budget.notPricedReason()).isEqualTo("NOTHING_ESTIMABLE");
+        assertThat(budget.budget()).isNull();
+        assertThat(saved.getFirst().getBudget()).isNull();
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01 (§1.5): a line that cannot be measured beside measured ones leaves the "
+            + "suggestion of the others standing")
+    void anUnmeasurableLineKeepsTheSuggestion() {
+        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(1,
+                new QuoteShippingBudgetService.RequestLine("A", 30, null),
+                new QuoteShippingBudgetService.RequestLine("GHOST", 5, null)));
+
+        assertThat(budget.status()).isEqualTo("PRICED");
+        assertThat(budget.budget()).isEqualByComparingTo("1650000");
+        assertThat(budget.lines().get(1).suggestedSurchargePerCarton()).isNull();
+        assertThat(budget.suggestedFee()).as("55 000 x 30, GHOST left for Sales to type")
+                .isEqualByComparingTo("1650000");
+        assertThat(budget.suggestedDifference()).isEqualByComparingTo("0");
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01 (§1.8): a saved quote is priced from the address snapshot it holds, not from the "
+            + "book entry edited in place since (same id, another street); the fingerprint names the snapshot's route")
+    void aSavedQuoteIsPricedFromItsSnapshot() {
+        when(repository.deliveryOf(quoteId)).thenReturn(Optional.of(delivery("  99  OLD   Street ")));
+
+        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(1,
+                new QuoteShippingBudgetService.RequestLine("A", 30, null)));
+
+        assertThat(routes).singleElement().satisfies(route ->
+                assertThat(route.dropOff().addressLine()).startsWith("99  OLD   Street").doesNotContain("Le Loi"));
+        assertThat(budget.fingerprint()).isEqualTo(QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE,
+                "addr:79|26734|99 old street|||", 1, List.of(new QuoteShippingSnapshots.SentLine("A", 30,
+                        List.of(30), null))));
+
+        // Another book entry named is one Sales are about to choose: read from the book.
+        routes.clear();
+        UUID other = UUID.randomUUID();
+        when(customers.listAddresses(customerId, null, true)).thenReturn(List.of(new CustomerAddressSummary(other,
+                customerId, "SHIPPING", "Tran B", "0907654321", "5 Hai Ba Trung", null, "26734", "Ben Nghe", "79",
+                "Ho Chi Minh", "VN", null, false, 0)));
+        service.estimate(sales, new QuoteShippingBudgetService.Request(quoteId, null, WAREHOUSE, other, null, 1,
+                List.of(new QuoteShippingBudgetService.RequestLine("A", 30, null))));
+        assertThat(routes).singleElement().satisfies(route ->
+                assertThat(route.dropOff().addressLine()).startsWith("5 Hai Ba Trung"));
+    }
+
+    @Test
+    @DisplayName("v3 address key: the route, not the book entry's id - spaces and case do not matter, the street, the "
+            + "ward and the point do")
+    void theAddressKey() {
+        GeoPoint point = new GeoPoint(new BigDecimal("10.7769"), new BigDecimal("106.7009"), GeoPoint.Source.GOONG);
+        QuoteDeliveryAddress here = new QuoteDeliveryAddress(addressId, "A", "0901", "12  Le Loi ", "Lau 2", "26734",
+                "Ben Nghe", "79", "HCM", "VN", null, point);
+        assertThat(QuoteShippingEstimateService.addressKey(here, "79"))
+                .isEqualTo("addr:79|26734|12 le loi|lau 2|10.776900|106.700900");
+        QuoteDeliveryAddress sameRouteOtherId = new QuoteDeliveryAddress(UUID.randomUUID(), "B", "0902", "12 LE LOI",
+                "lau  2", "26734", "Ben Nghe", "79", "HCM", "VN", null, point);
+        assertThat(QuoteShippingEstimateService.addressKey(sameRouteOtherId, "79"))
+                .isEqualTo(QuoteShippingEstimateService.addressKey(here, "79"));
+        QuoteDeliveryAddress moved = new QuoteDeliveryAddress(addressId, "A", "0901", "99 Other Street", "Lau 2",
+                "26734", "Ben Nghe", "79", "HCM", "VN", null, point);
+        assertThat(QuoteShippingEstimateService.addressKey(moved, "79"))
+                .isNotEqualTo(QuoteShippingEstimateService.addressKey(here, "79"));
+        QuoteDeliveryAddress unplaced = new QuoteDeliveryAddress(addressId, "A", "0901", "12 Le Loi", "Lau 2",
+                "26734", "Ben Nghe", "79", "HCM", "VN", null, null);
+        assertThat(QuoteShippingEstimateService.addressKey(unplaced, "79"))
+                .isNotEqualTo(QuoteShippingEstimateService.addressKey(here, "79"));
+        assertThat(QuoteShippingEstimateService.addressKey(null, "79")).isEqualTo("province:79");
+    }
+
+    private QuoteShippingEstimateJpaRepository.QuoteDelivery delivery(String line1) {
+        return new QuoteShippingEstimateJpaRepository.QuoteDelivery() {
+            @Override public UUID getAddressId() { return addressId; }
+            @Override public String getRecipientName() { return "Nguyen Van A"; }
+            @Override public String getPhone() { return "0901234567"; }
+            @Override public String getLine1() { return line1; }
+            @Override public String getLine2() { return null; }
+            @Override public String getWardCode() { return "26734"; }
+            @Override public String getWardName() { return "Ben Nghe"; }
+            @Override public String getProvinceCode() { return "79"; }
+            @Override public String getProvinceName() { return "Ho Chi Minh"; }
+            @Override public String getCountryCode() { return "VN"; }
+            @Override public String getPostalCode() { return null; }
+            @Override public BigDecimal getLatitude() { return null; }
+            @Override public BigDecimal getLongitude() { return null; }
+            @Override public String getGeoSource() { return null; }
+        };
     }
 
     @Test

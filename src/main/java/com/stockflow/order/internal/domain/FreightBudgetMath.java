@@ -74,7 +74,7 @@ public final class FreightBudgetMath {
      * The budget and the suggestion.
      *
      * @param budget              {@code B}, whole VND; null when nothing was priced
-     * @param suggestedFee        {@code sum of s_i x c_i}; null without a budget or when a line has no suggestion
+     * @param suggestedFee        {@code sum of s_i x c_i} over the estimable lines; null without a budget
      * @param suggestedDifference {@code suggestedFee - B}, the rounding remainder; null with it
      */
     public record Result(BigDecimal estimatedCost, BigDecimal budget, BigDecimal totalVolumeM3, List<LineBudget> lines,
@@ -119,9 +119,10 @@ public final class FreightBudgetMath {
                 suggestion = scaled.divide(total, 0, RoundingMode.CEILING);
                 share = budget.multiply(volume).divide(total, 4, RoundingMode.HALF_UP);
             }
-            if (suggested != null) {
-                suggested = suggestion == null ? null
-                        : suggested.add(suggestion.multiply(BigDecimal.valueOf(line.cartons())));
+            // Over the lines with a suggestion only (§1.5, review fix 2026-12-01): a line that cannot be measured has
+            // none - Sales type its surcharge - and must not hide the suggestion for the rest.
+            if (suggested != null && suggestion != null) {
+                suggested = suggested.add(suggestion.multiply(BigDecimal.valueOf(line.cartons())));
             }
             out.add(new LineBudget(line.sku(), line.cartons(), line.cartonVolumeM3(), volume, line.estimable(), share,
                     perCarton, suggestion));

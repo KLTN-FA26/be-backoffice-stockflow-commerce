@@ -1031,19 +1031,19 @@ class QuoteService implements Quotes {
                 sentFreight(quote.offer()));
     }
 
-    /** The offer's shipping as the v2 fingerprint and the SENT snapshot read it. */
+    /** The offer's shipping as the v3 fingerprint and the SENT snapshot read it. */
     private static QuoteShippingSnapshots.SentFreight sentFreight(Quote.Offer offer) {
         com.stockflow.order.internal.domain.QuoteDeliveryAddress address = offer.deliveryAddress();
         BigDecimal fee = offer.fees().stream().filter(f -> f.kind() == com.stockflow.order.api.FeeKind.SHIPPING_FEE
                 && f.amount() != null).map(f -> f.amount().amount()).findFirst().orElse(BigDecimal.ZERO);
         return new QuoteShippingSnapshots.SentFreight(offer.originWarehouseId(), QuoteShippingEstimateService
-                .addressKey(address == null ? null : address.addressId(), offer.deliveryProvinceCode()),
+                .addressKey(address, offer.deliveryProvinceCode()),
                 offer.lines().stream().filter(line -> !line.legacy())
                         .map(line -> new QuoteShippingSnapshots.SentLine(line.sku().code(), line.quantity(),
                                 line.batchCartons(), line.shippingSurchargePerCarton())).toList(), fee);
     }
 
-    /** The v2 fingerprint of the offer: what a budget estimate must have been made for to be sent with it. */
+    /** The v3 fingerprint of the offer: what a budget estimate must have been made for to be sent with it. */
     private static String offerFingerprint(Quote.Offer offer) {
         QuoteShippingSnapshots.SentFreight freight = sentFreight(offer);
         return QuoteShippingEstimateService.budgetFingerprint(freight.originWarehouseId(), freight.deliveryAddressKey(),

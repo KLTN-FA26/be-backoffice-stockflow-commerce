@@ -798,11 +798,11 @@ class QuoteServiceTest {
         QuoteShippingSnapshots.SentLine line = new QuoteShippingSnapshots.SentLine(SKU, 20, List.of(7, 7, 6),
                 BigDecimal.ZERO);
         verify(shippingSnapshots).requireBudgetMatches(draft.id(), "QT-1", 3, new QuoteShippingSnapshots.SentFreight(
-                QuoteFreightFixtures.WAREHOUSE_ID, QuoteFreightFixtures.ADDRESS_ID.toString(), List.of(line),
+                QuoteFreightFixtures.WAREHOUSE_ID, "addr:79|26734|12 le loi|||", List.of(line),
                 BigDecimal.ZERO));
         verify(shippingSnapshots).recordAtSend(draft.id(), 1, 3, List.of(line), sales.userId(), NOW,
                 new QuoteShippingSnapshots.SentFreight(QuoteFreightFixtures.WAREHOUSE_ID,
-                        QuoteFreightFixtures.ADDRESS_ID.toString(), List.of(line), BigDecimal.ZERO));
+                        "addr:79|26734|12 le loi|||", List.of(line), BigDecimal.ZERO));
         // VC-11: each line keeps the budget of one carton it was sent with.
         assertThat(draft.offer().lines().getFirst().freightBudgetPerCarton()).isEqualByComparingTo("7333.3333");
     }

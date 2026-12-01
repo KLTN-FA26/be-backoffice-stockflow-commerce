@@ -9,7 +9,9 @@ import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.inventory.api.UomConversionService;
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.order.internal.domain.FreightBudgetMath;
+import com.stockflow.order.internal.domain.QuoteDeliveryAddress;
 import com.stockflow.order.internal.entity.QuoteShippingEstimateJpaEntity;
 import com.stockflow.order.internal.repository.QuoteShippingEstimateJpaRepository;
 import com.stockflow.order.spi.QuoteShippingEstimator;
@@ -165,9 +167,10 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
      * A budget estimate (Q3, and the {@code latestBudget} of Q4).
      *
      * @param estimateId null when nothing was stored (no quote named)
-     * @param routeKind  {@code INTRA_PROVINCE}, {@code INTER_PROVINCE} or {@code PROVINCE_ONLY}
+     * @param routeKind  a {@code QuoteFreightPricing.RouteKind} name: {@code INTRA_PROVINCE}, {@code INTER_PROVINCE},
+     *                   {@code PROVINCE_ONLY} or {@code UNKNOWN}
      * @param budget     {@code B}, whole VND; null when {@code NOT_PRICED}
-     * @param fingerprint the v2 fingerprint of what was estimated: a send matches it
+     * @param fingerprint the v3 fingerprint of what was estimated: a send matches it
      */
     public record Budget(UUID estimateId, UUID quoteId, Instant computedAt, String computedByName,
                          UUID originWarehouseId, String deliveryProvinceCode, String routeKind,
@@ -440,13 +443,17 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
         return node == null || node.isNull() ? List.of() : json.convertValue(node, SURCHARGES);
     }
 
-    /** {@code sum of s_i x c_i} of a priced row; null when not priced or a line has no suggestion. */
+    /**
+     * {@code sum of s_i x c_i} of a priced row over the lines with a suggestion (§1.5, review fix 2026-12-01: a line
+     * that cannot be measured has none and Sales type its surcharge - it does not hide the others'); null when not
+     * priced or no line has one.
+     */
     private static BigDecimal suggestedFee(QuoteShippingEstimateJpaEntity row, List<LineBudget> lines) {
-        if (row.getBudget() == null || lines.isEmpty()
-                || lines.stream().anyMatch(l -> l.suggestedSurchargePerCarton() == null)) {
+        if (row.getBudget() == null || lines.stream().noneMatch(l -> l.suggestedSurchargePerCarton() != null)) {
             return null;
         }
-        return lines.stream().map(l -> l.suggestedSurchargePerCarton().multiply(BigDecimal.valueOf(l.cartons())))
+        return lines.stream().filter(l -> l.suggestedSurchargePerCarton() != null)
+                .map(l -> l.suggestedSurchargePerCarton().multiply(BigDecimal.valueOf(l.cartons())))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
@@ -459,7 +466,7 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
     /**
      * {@inheritDoc}
      *
-     * <p>Looks up the newest ON_DEMAND budget row of the quote with the offer's v2 fingerprint, whatever its revision
+     * <p>Looks up the newest ON_DEMAND budget row of the quote with the offer's v3 fingerprint, whatever its revision
      * (a revision re-sent with its offer unchanged keeps the budget Sales estimated on an earlier one), and appends a
      * SENT row copying it, with the fee sent and each line's surcharge (HOP-DONG-API §1.8). No age limit (O-12).</p>
      */
@@ -542,22 +549,23 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
     }
 
     /**
-     * The v2 fingerprint of an offer's shipping (HOP-DONG-API §1.8): the lowercase hex SHA-256 of
+     * The v3 fingerprint of an offer's shipping (HOP-DONG-API §1.8, review fix 2026-12-01): the lowercase hex SHA-256 of
      * <pre>
-     * v2
+     * v3
      * &lt;originWarehouseId&gt;
-     * &lt;deliveryAddressId | "province:" + deliveryProvinceCode&gt;
+     * &lt;addressKey&gt;                               see {@link #addressKey}
      * &lt;N&gt;
      * &lt;sku&gt;|&lt;cartons&gt;|&lt;c_i1&gt;,&lt;c_i2&gt;,...   one line per carton line, sorted by sku
      * </pre>
      * Validity, terms, prices and surcharges are not in it: they do not move the trucks. A send matches it, so the
-     * budget kept is of exactly the cartons, batches, address and warehouse offered.
+     * budget kept is of exactly the cartons, batches, route and warehouse offered. Rows stored under v2 (the address
+     * book entry's id alone) stay readable and simply never match a v3 send.
      *
      * @param addressKey {@link #addressKey}
      */
     public static String budgetFingerprint(UUID originWarehouseId, String addressKey, int plannedDeliveryBatches,
                                            Collection<SentLine> lines) {
-        StringBuilder text = new StringBuilder("v2\n").append(originWarehouseId).append('\n').append(addressKey)
+        StringBuilder text = new StringBuilder("v3\n").append(originWarehouseId).append('\n').append(addressKey)
                 .append('\n').append(plannedDeliveryBatches);
         lines.stream().sorted(Comparator.comparing(SentLine::sku).thenComparingInt(SentLine::cartons))
                 .forEach(l -> text.append('\n').append(l.sku()).append('|').append(l.cartons()).append('|')
@@ -566,9 +574,30 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
         return sha256(text.toString());
     }
 
-    /** The address part of the v2 fingerprint: the book entry's id, else {@code province:} and the province. */
-    public static String addressKey(UUID deliveryAddressId, String deliveryProvinceCode) {
-        return deliveryAddressId != null ? deliveryAddressId.toString() : "province:" + deliveryProvinceCode;
+    /**
+     * The address part of the v3 fingerprint: what the route is priced from, never the address book entry's id. The id
+     * survives an edit in place - a customer moving the entry to another street keeps it - so a budget priced for the
+     * old route would have matched a send of the new one (review fix 2026-12-01). With an address:
+     * {@code addr:<provinceCode>|<wardCode>|<line1>|<line2>|<latitude>|<longitude>}, the lines trimmed, inner spaces
+     * collapsed and lower-cased (ROOT), the point at 6 decimals (empty when never placed); without one,
+     * {@code province:} and the province (a draft, VC-7).
+     */
+    public static String addressKey(QuoteDeliveryAddress address, String deliveryProvinceCode) {
+        if (address == null) {
+            return "province:" + deliveryProvinceCode;
+        }
+        GeoPoint geo = address.geo();
+        return "addr:" + address.provinceCode() + '|' + address.wardCode() + '|' + normalized(address.line1()) + '|'
+                + normalized(address.line2()) + '|' + coordinate(geo == null ? null : geo.latitude()) + '|'
+                + coordinate(geo == null ? null : geo.longitude());
+    }
+
+    private static String normalized(String line) {
+        return line == null ? "" : line.strip().replaceAll("\\s+", " ").toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private static String coordinate(BigDecimal value) {
+        return value == null ? "" : value.setScale(GeoPoint.SCALE, java.math.RoundingMode.HALF_UP).toPlainString();
     }
 
     private static String sha256(String text) {
@@ -601,6 +630,17 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
     /** Writes a budget row in its own short transaction; the caller holds none (it priced for seconds before). */
     UUID store(QuoteShippingEstimateJpaEntity row) {
         return writes.execute(s -> estimates.saveAndFlush(row).getId());
+    }
+
+    /**
+     * The delivery address snapshot the quote holds (VC-7), or null when it holds none: what a saved quote's budget is
+     * priced from (review fix 2026-12-01), since the send fingerprints exactly that snapshot.
+     */
+    QuoteDeliveryAddress savedDelivery(UUID quoteId) {
+        return estimates.deliveryOf(quoteId).map(d -> new QuoteDeliveryAddress(d.getAddressId(), d.getRecipientName(),
+                d.getPhone(), d.getLine1(), d.getLine2(), d.getWardCode(), d.getWardName(), d.getProvinceCode(),
+                d.getProvinceName(), d.getCountryCode(), d.getPostalCode(),
+                GeoPoint.ofNullable(d.getLatitude(), d.getLongitude(), d.getGeoSource()))).orElse(null);
     }
 
     /** A read in its own short read-only transaction. */

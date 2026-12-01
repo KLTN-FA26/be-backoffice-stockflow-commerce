@@ -33,7 +33,7 @@ public interface QuoteShippingEstimateJpaRepository extends JpaRepository<QuoteS
                                                                                                          String method);
 
     /**
-     * The quote's newest estimate of this kind and method made for exactly this offer, whatever its revision: the v2
+     * The quote's newest estimate of this kind and method made for exactly this offer, whatever its revision: the v3
      * fingerprint names the warehouse, the address, the batches and every line's cartons per batch (HOP-DONG-API §1.8),
      * over {@code ix_quote_shipping_estimate_fingerprint}.
      */
@@ -58,4 +58,48 @@ public interface QuoteShippingEstimateJpaRepository extends JpaRepository<QuoteS
     @Query("select q.revision as revision, q.customerId as customerId, q.quoteNumber as quoteNumber "
             + "from QuoteJpaEntity q where q.id = :quoteId")
     Optional<QuoteHead> headOf(@Param("quoteId") UUID quoteId);
+
+    /** The delivery address snapshot a quote holds (VC-7), column by column. */
+    interface QuoteDelivery {
+        UUID getAddressId();
+
+        String getRecipientName();
+
+        String getPhone();
+
+        String getLine1();
+
+        String getLine2();
+
+        String getWardCode();
+
+        String getWardName();
+
+        String getProvinceCode();
+
+        String getProvinceName();
+
+        String getCountryCode();
+
+        String getPostalCode();
+
+        java.math.BigDecimal getLatitude();
+
+        java.math.BigDecimal getLongitude();
+
+        String getGeoSource();
+    }
+
+    /**
+     * The quote's delivery address snapshot, without loading the quote; empty for no such quote or a quote without one.
+     * The budget of a saved quote is priced from it, not from the address book (HOP-DONG-API §1.8, review fix
+     * 2026-12-01), so the estimate and the send read one address.
+     */
+    @Query("select q.deliveryAddressId as addressId, q.deliveryRecipientName as recipientName, q.deliveryPhone as phone, "
+            + "q.deliveryLine1 as line1, q.deliveryLine2 as line2, q.deliveryWardCode as wardCode, "
+            + "q.deliveryWardName as wardName, q.deliveryProvinceCode as provinceCode, "
+            + "q.deliveryProvinceName as provinceName, q.deliveryCountryCode as countryCode, "
+            + "q.deliveryPostalCode as postalCode, q.deliveryLatitude as latitude, q.deliveryLongitude as longitude, "
+            + "q.deliveryGeoSource as geoSource from QuoteJpaEntity q where q.id = :quoteId and q.deliveryLine1 is not null")
+    Optional<QuoteDelivery> deliveryOf(@Param("quoteId") UUID quoteId);
 }

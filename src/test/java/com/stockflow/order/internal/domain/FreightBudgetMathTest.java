@@ -83,8 +83,8 @@ class FreightBudgetMathTest {
     }
 
     @Test
-    @DisplayName("a line that cannot be measured is out of the volume, has no share, and the quote has no suggested fee "
-            + "(Sales type its surcharge); the others share the whole budget")
+    @DisplayName("a line that cannot be measured is out of the volume and has no share (Sales type its surcharge); the "
+            + "others share the whole budget and the suggested fee sums them (review fix 2026-12-01, §1.5)")
     void anUnmeasuredLine() {
         FreightBudgetMath.Result result = FreightBudgetMath.of(d("3000000"), d("10"), List.of(EXAMPLE.get(0),
                 EXAMPLE.get(1), new FreightBudgetMath.LineInput("C", 50, null)));
@@ -95,7 +95,9 @@ class FreightBudgetMathTest {
         assertThat(c.budgetPerCarton()).isNull();
         assertThat(c.suggestedSurchargePerCarton()).isNull();
         assertThat(result.lines().get(0).budgetPerCarton()).isEqualTo(d("7333.3333"));
-        assertThat(result.suggestedFee()).isNull();
+        assertThat(result.suggestedFee()).as("7 334 x 300 + 11 000 x 100, line C left out")
+                .isEqualByComparingTo("3300200");
+        assertThat(result.suggestedDifference()).isEqualByComparingTo("200");
     }
 
     @Test

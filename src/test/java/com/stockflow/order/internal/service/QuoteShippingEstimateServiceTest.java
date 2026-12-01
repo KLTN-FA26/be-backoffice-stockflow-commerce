@@ -430,9 +430,9 @@ class QuoteShippingEstimateServiceTest {
     }
 
     @Test
-    @DisplayName("fingerprint v2: the warehouse, the address (or province), the batches and each line's split all count; "
-            + "the order of the lines and the surcharges do not")
-    void theBudgetFingerprint() {
+    @DisplayName("fingerprint v3: the warehouse, the address route (or province), the batches and each line's split all "
+            + "count; the order of the lines and the surcharges do not; a row stored under v2 never matches")
+    void theBudgetFingerprint() throws Exception {
         var a = new QuoteShippingSnapshots.SentLine("CUP-A", 10, List.of(5, 5), BigDecimal.ONE);
         var b = new QuoteShippingSnapshots.SentLine("LID-B", 4, List.of(4, 0), null);
         String base = QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE, "a", 2, List.of(a, b));
@@ -444,7 +444,14 @@ class QuoteShippingEstimateServiceTest {
         assertThat(QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE, "a", 2, List.of(a,
                 new QuoteShippingSnapshots.SentLine("LID-B", 4, List.of(3, 1), null)))).isNotEqualTo(base);
         assertThat(QuoteShippingEstimateService.addressKey(null, "79")).isEqualTo("province:79");
-        assertThat(QuoteShippingEstimateService.addressKey(ADDRESS, "79")).isEqualTo(ADDRESS.toString());
+        // Review fix 2026-12-01: a v2 row (the book entry's id) stays readable but is never the offer's fingerprint.
+        String v2 = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(
+                ("v2\n" + WAREHOUSE + "\na\n2\nCUP-A|10|5,5\nLID-B|4|4,0")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        String v3 = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(
+                ("v3\n" + WAREHOUSE + "\na\n2\nCUP-A|10|5,5\nLID-B|4|4,0")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertThat(base).isEqualTo(v3).isNotEqualTo(v2);
     }
 
     @Test

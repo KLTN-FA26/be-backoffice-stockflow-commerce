@@ -189,6 +189,39 @@ class QuoteFreightIntegrationTest {
     }
 
     @Test
+    @DisplayName("review fix 2026-12-01 (§1.8 v3): the book entry edited in place after the estimate (same id, another "
+            + "street) - the quote re-saved takes the new street and its send is refused stale until estimated again; "
+            + "an estimate of a quote not re-saved prices the snapshot it holds, which the send then matches")
+    void anAddressEditedInPlace() {
+        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+                draft(null, new BigDecimal("5000"), List.of())));
+        budgets.estimate(sales, estimate(drafted));
+        customers.updateAddress(customerId, addressId, sales.userId(), true, new SaveAddressCommand("SHIPPING",
+                "Nguyen Van A", "0901234567", "99 Other Street", null, "26734", "Phuong Ben Nghe", "79",
+                "Thanh pho Ho Chi Minh", "VN", null, false, null));
+
+        // Not re-saved: the quote still holds 12 Le Loi, and an estimate now prices that - not the book's new street.
+        var ofSnapshot = budgets.estimate(sales, estimate(drafted));
+        assertThat(quotes.get(sales, drafted.id()).freight().matchesOffer()).isTrue();
+
+        // Re-saved: the snapshot is read again from the book (99 Other Street), so the budget of 12 Le Loi is stale.
+        Quotes.QuoteView resaved = quotes.edit(sales, drafted.id(), drafted.version(),
+                draft(null, new BigDecimal("5000"), List.of()));
+        assertThat(resaved.deliveryAddress().line1()).isEqualTo("99 Other Street");
+        assertThat(resaved.deliveryAddressId()).as("the same book entry").isEqualTo(addressId);
+        assertThat(resaved.freight().matchesOffer()).isFalse();
+        assertThatThrownBy(() -> quotes.send(sales, resaved.id(), resaved.version()))
+                .extracting(QuoteFreightIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE);
+
+        var ofNewStreet = budgets.estimate(sales, estimate(resaved));
+        assertThat(ofNewStreet.fingerprint()).isNotEqualTo(ofSnapshot.fingerprint());
+        Quotes.QuoteView sent = quotes.send(sales, resaved.id(), resaved.version());
+        assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
+        assertThat(jdbc.queryForObject("SELECT lines_fingerprint FROM ordering.quote_shipping_estimate WHERE "
+                + "quote_id = ? AND kind = 'SENT'", String.class, sent.id())).isEqualTo(ofNewStreet.fingerprint());
+    }
+
+    @Test
     @DisplayName("an address of another customer is 404; the send refuses a missing address or an inactive warehouse")
     void addressAndWarehouseRefusals() {
         UUID other = tx.execute(s -> ReferenceRows.customer(entityManager));

@@ -53,8 +53,13 @@ import java.util.stream.Collectors;
  * still send. Refused only for a request that names nothing to price (no address and no province), something that does
  * not exist, or a customer the caller may not act for (14 BR-25).</p>
  *
+ * <p><b>One address with the send.</b> A saved quote is priced from the delivery address snapshot it holds, not from
+ * the address book entry it came from: the entry may have been edited in place since, keeping its id. The v3
+ * fingerprint names the route itself (province, ward, lines, point), so a budget priced for another route never
+ * matches the send (review fix 2026-12-01).</p>
+ *
  * <p><b>Stored per quote.</b> With a quote, every answer - priced or not - is kept as the quote's ON_DEMAND budget row
- * of its current revision, with the v2 fingerprint of what was estimated, so a send can find the budget of exactly the
+ * of its current revision, with the v3 fingerprint of what was estimated, so a send can find the budget of exactly the
  * offer (§1.8). Without one (a quote being drawn up) nothing is stored.</p>
  */
 @Service
@@ -76,7 +81,8 @@ public class QuoteShippingBudgetService {
      * @param quoteId              the quote to store the answer on (its current revision); null stores nothing
      * @param customerId           whose address book {@code deliveryAddressId} is in, when no quote is named; with one,
      *                             absent or the quote's
-     * @param deliveryAddressId    one of the customer's SHIPPING addresses; or else ...
+     * @param deliveryAddressId    one of the customer's SHIPPING addresses - with a quote whose snapshot was taken from
+     *                             it, that snapshot (review fix 2026-12-01); or else ...
      * @param deliveryProvinceCode ... a province alone (a draft, VC-7)
      */
     public record Request(UUID quoteId, UUID customerId, UUID originWarehouseId, UUID deliveryAddressId,
@@ -166,9 +172,9 @@ public class QuoteShippingBudgetService {
             QuoteShippingEstimateService.Totals totals = QuoteShippingEstimateService.totalsOf(inBatch);
             BudgetBatch batch;
             if (inBatch.isEmpty()) {
-                // Nothing measurable goes in this batch: no vehicle for what can be measured, nothing to cost.
-                batch = new BudgetBatch(k, 0, totals.volumeM3(), totals.weightKg(), PRICED, null, List.of(), null,
-                        null, null, null, null, null, null, null, null, null, BigDecimal.ZERO.setScale(4));
+                // Only cartons that cannot be measured go in this batch: its truck is unknown, not free. Costing it 0
+                // would put a budget on the quote that leaves this trip out (review fix 2026-12-01, §1.4).
+                batch = notPriced(k, totals, List.of(), NOTHING_ESTIMABLE);
             } else if (batchCartons.get(k) > MAX_BATCH_CARTONS) {
                 batch = notPriced(k, totals, List.of(), QuoteFreightPricing.NotPriced.TOO_MANY_CARTONS.name());
             } else {
@@ -214,9 +220,10 @@ public class QuoteShippingBudgetService {
                     b.budgetPerCarton(), b.suggestedSurchargePerCarton()));
         }
         String routeKind = answer != null && answer.routeKind() != null ? answer.routeKind()
-                : address == null ? "PROVINCE_ONLY" : "INTER_PROVINCE";
+                : (address == null ? QuoteFreightPricing.RouteKind.PROVINCE_ONLY
+                        : QuoteFreightPricing.RouteKind.UNKNOWN).name();
         String fingerprint = QuoteShippingEstimateService.budgetFingerprint(request.originWarehouseId(),
-                QuoteShippingEstimateService.addressKey(request.deliveryAddressId(), read.provinceCode()), batches,
+                QuoteShippingEstimateService.addressKey(address, read.provinceCode()), batches,
                 sentLines(measured, splits));
         String status = reason == null ? PRICED : NOT_PRICED;
         QuoteShippingEstimateService.Totals totals = QuoteShippingEstimateService.totalsOf(measured);
@@ -280,7 +287,12 @@ public class QuoteShippingBudgetService {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Name the customer whose address it is",
                         List.of(FieldError.of("customerId", "required with deliveryAddressId and no quoteId")));
             }
-            address = deliveryAddress(customers, customerId, request.deliveryAddressId());
+            QuoteDeliveryAddress saved = head == null ? null : estimates.savedDelivery(request.quoteId());
+            // A saved quote is priced from the snapshot it holds, not the book: the customer may have edited the entry
+            // in place since (same id, another street), and the send fingerprints the snapshot (§1.8, review fix
+            // 2026-12-01). Another entry named is one Sales are about to choose: read from the book, as a save would.
+            address = saved != null && request.deliveryAddressId().equals(saved.addressId()) ? saved
+                    : deliveryAddress(customers, customerId, request.deliveryAddressId());
             if (province != null && !province.equals(address.provinceCode())) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The province is the address's",
                         List.of(FieldError.of("deliveryProvinceCode", "the province of the delivery address")));

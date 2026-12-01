@@ -59,10 +59,10 @@ public interface QuoteShippingSnapshots {
     }
 
     /**
-     * The shipping of the revision sent, as the v2 fingerprint reads it (HOP-DONG-API §1.8).
+     * The shipping of the revision sent, as the v3 fingerprint reads it (HOP-DONG-API §1.8).
      *
-     * @param deliveryAddressKey the delivery address id, or {@code province:} and the province
-     *                           ({@link QuoteShippingEstimateService#addressKey})
+     * @param deliveryAddressKey the route the offer is delivered on: the snapshot's province, ward, lines and point, or
+     *                           {@code province:} and the province ({@link QuoteShippingEstimateService#addressKey})
      * @param shippingFee        the SHIPPING_FEE amount sent, whole VND, 0 for none
      */
     record SentFreight(UUID originWarehouseId, String deliveryAddressKey, List<SentLine> lines, BigDecimal shippingFee) {
