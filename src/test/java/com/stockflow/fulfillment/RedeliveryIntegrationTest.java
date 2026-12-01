@@ -419,6 +419,15 @@ class RedeliveryIntegrationTest {
                 redeliver("OWN_TRIP", null, "WRONG_ADDRESS", "450000", null))).andExpect(status().isOk()));
         assertThat(again.path("redeliveryMode").asText()).isEqualTo("OWN_TRIP");
         assertThat(again.path("redeliveryFeeNet").decimalValue()).isEqualByComparingTo("450000");
+
+        // Round 6 m6-1: Sales withdraw that decision again - the restart after the missed ride stands, so still no
+        // termination by notice.
+        JsonNode withdrawn = data(sales(body(post(failures(orderId) + "/" + caseId + "/redelivery-withdrawal"),
+                "{\"note\":\"Customer asks to wait\"}")).andExpect(status().isOk()));
+        assertThat(withdrawn.path("redeliveryWithdrawnReason").asText()).isEqualTo("SALES");
+        assertThat(withdrawn.path("noticeAllowed").asBoolean()).isFalse();
+        // The restart point moves only with a missed-ride withdrawal (round 6 m6-1).
+        refusedBySql("UPDATE ordering.delivery_failure_case SET last_missed_ride_at = NULL WHERE id = ?", caseId);
     }
 
     @Test

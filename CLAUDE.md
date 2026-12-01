@@ -596,8 +596,9 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   return receipt (`DELIVERY_FAILURE_GOODS_NOT_RECEIVED`; `ck_delivery_failure_case_receipt` allows no REDELIVERY
   without one), while termination may come from the report - AGREED at any time, NOTICE only once the goods are back
   and the answer period passed (`noticeAllowed`; 400 field basis), counted from the receipt or, after a missed ride
-  (the warehouse's failure), from that withdrawal (`DeliveryFailureCase.replyPeriodFrom`; a withdrawal by Sales does
-  not restart it). The closure of the rest is refused while a return
+  (the warehouse's failure), from the latest one (`DeliveryFailureCase.replyPeriodFrom`, `last_missed_ride_at`; a
+  withdrawal by Sales neither restarts it nor undoes an earlier restart; Sales' overdue reminder comes again for each
+  restarted period). Past a contract's 20 fee item numbers a charge answers 409 `CONTRACT_FEE_ITEMS_EXHAUSTED`. The closure of the rest is refused while a return
   waits for Sales or a case is OPEN or REDELIVERY (`ORDER_DELIVERY_FAILURE_USE_DECISION`): terminate the case. A
   termination weighs A1 per case, a REDELIVERY case by the cause recorded at its decision. An OPEN case holds only its
   own cartons out of quarantine and put away (`CartonReturns.putAwayOf`, review S3). Rows decided before PR 2 keep the

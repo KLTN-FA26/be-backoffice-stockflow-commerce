@@ -183,6 +183,8 @@ public final class DeliveryFailureCase {
     /** Round 4: why the last decision to deliver again was withdrawn, and when; null when none was. */
     private WithdrawnReason withdrawnReason;
     private Instant withdrawnAt;
+    /** Round 6 m6-1: when the warehouse last missed these goods' ride; null when it never did. */
+    private Instant lastMissedRideAt;
 
     /** Round 4: why a decision to deliver again was withdrawn. */
     public enum WithdrawnReason {
@@ -309,10 +311,11 @@ public final class DeliveryFailureCase {
         return this;
     }
 
-    /** Rehydration of the last withdrawal of a decision to deliver again. */
-    public DeliveryFailureCase restoreWithdrawal(WithdrawnReason reason, Instant at) {
+    /** Rehydration of the last withdrawal of a decision to deliver again, and of the last missed ride. */
+    public DeliveryFailureCase restoreWithdrawal(WithdrawnReason reason, Instant at, Instant lastMissedRideAt) {
         this.withdrawnReason = reason;
         this.withdrawnAt = at;
+        this.lastMissedRideAt = lastMissedRideAt;
         return this;
     }
 
@@ -609,8 +612,14 @@ public final class DeliveryFailureCase {
         if (goodsBackAt == null) {
             return null;
         }
-        return withdrawnReason == WithdrawnReason.MISSED_RIDE && withdrawnAt != null && withdrawnAt.isAfter(goodsBackAt)
-                ? withdrawnAt : goodsBackAt;
+        // Round 6 m6-1: the latest missed ride, whatever happened since - a later withdrawal by Sales (reason SALES)
+        // must not take the restart back and reopen the NOTICE footing R5-4 closed.
+        return lastMissedRideAt != null && lastMissedRideAt.isAfter(goodsBackAt) ? lastMissedRideAt : goodsBackAt;
+    }
+
+    /** When the warehouse last missed these goods' ride; null when it never did. */
+    public Instant lastMissedRideAt() {
+        return lastMissedRideAt;
     }
 
     /** Why the last decision to deliver again was withdrawn; null when none was. */
@@ -639,6 +648,7 @@ public final class DeliveryFailureCase {
         this.releasedBy = null;
         this.withdrawnReason = WithdrawnReason.MISSED_RIDE;
         this.withdrawnAt = Objects.requireNonNull(at, "at");
+        this.lastMissedRideAt = at;
     }
 
     /** Whether it is delivered again on a trip of its own (decided since PR 2). */

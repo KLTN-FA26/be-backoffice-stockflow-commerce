@@ -42,7 +42,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             c.redelivery_fee_net, c.redelivery_fee_tax_rate, c.redelivery_fee_tax, c.fee_suggestion_id,
             c.redelivery_fee_suggested, c.redelivery_fee_cancelled_at, c.redelivery_fee_state,
             c.redelivery_fee_refund_owed, c.redelivery_fee_cancelled_item_id, c.redelivery_withdrawn_reason,
-            c.redelivery_withdrawn_at""";
+            c.redelivery_withdrawn_at, c.last_missed_ride_at""";
 
     /**
      * Review lifecycle m3: the one SQL statement of "a case Sales must decide", as {@code DeliveryFailureService} reads
@@ -64,10 +64,11 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                         WHERE x.order_line_id = ol.id AND y.units_closed_at IS NULL))))))""";
 
     /**
-     * Round 5 R5-4: from when the customer's answer period counts, in SQL as {@code DeliveryFailureCase.replyPeriodFrom}
-     * - the receipt, or a later withdrawal for a ride the warehouse missed. Alias {@code c} is the case.
+     * Round 5 R5-4, round 6 m6-1: from when the customer's answer period counts, in SQL as
+     * {@code DeliveryFailureCase.replyPeriodFrom} - the receipt, or the latest ride the warehouse missed when later
+     * ({@code GREATEST} skips a null). Alias {@code c} is the case.
      */
-    static final String REPLY_PERIOD_FROM = "(CASE WHEN c.redelivery_withdrawn_reason = 'MISSED_RIDE' AND c.redelivery_withdrawn_at > c.goods_back_at THEN c.redelivery_withdrawn_at ELSE c.goods_back_at END)";
+    static final String REPLY_PERIOD_FROM = "GREATEST(c.goods_back_at, c.last_missed_ride_at)";
 
     private final EntityManager entityManager;
 
@@ -144,6 +145,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                redelivery_fee_cancelled_item_id = CAST(:cancelledItem AS UUID),
                                redelivery_withdrawn_reason = CAST(:withdrawnReason AS VARCHAR),
                                redelivery_withdrawn_at = CAST(:withdrawnAt AS TIMESTAMPTZ),
+                               last_missed_ride_at = CAST(:lastMissedRideAt AS TIMESTAMPTZ),
                                version = version + 1
                          WHERE id = :id AND version = :version""")
                 .setParameter("mode", c.redelivery() == null ? null : c.redelivery().mode().name())
@@ -159,6 +161,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                 .setParameter("cancelledItem", c.cancelledFeeItemId())
                 .setParameter("withdrawnReason", c.withdrawnReason() == null ? null : c.withdrawnReason().name())
                 .setParameter("withdrawnAt", timestamp(c.withdrawnAt()))
+                .setParameter("lastMissedRideAt", timestamp(c.lastMissedRideAt()))
                 .setParameter("status", c.status().name())
                 .setParameter("decidedBy", c.decidedBy()).setParameter("decidedAt", timestamp(c.decidedAt()))
                 .setParameter("decisionNote", c.decisionNote()).setParameter("fee", c.failedTripFee())
@@ -492,7 +495,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                 .restoreFee(r[35] == null ? null : DeliveryFailureCase.FeeState.valueOf((String) r[35]), instant(r[34]),
                         (BigDecimal) r[36], (UUID) r[37])
                 .restoreWithdrawal(r[38] == null ? null : DeliveryFailureCase.WithdrawnReason.valueOf((String) r[38]),
-                        instant(r[39]))).toList();
+                        instant(r[39]), instant(r[40]))).toList();
     }
 
     /** Columns 27-33: a redelivery decided since PR 2, or null (OPEN, terminated, or decided before). */

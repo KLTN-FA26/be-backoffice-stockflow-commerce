@@ -83,6 +83,7 @@ ALTER TABLE ordering.delivery_failure_case
     ADD COLUMN redelivery_fee_cancelled_item_id UUID,
     ADD COLUMN redelivery_withdrawn_reason      VARCHAR(16),
     ADD COLUMN redelivery_withdrawn_at          TIMESTAMPTZ,
+    ADD COLUMN last_missed_ride_at              TIMESTAMPTZ,
     ADD CONSTRAINT fk_delivery_failure_case_cancelled_fee_item FOREIGN KEY (redelivery_fee_cancelled_item_id)
         REFERENCES payment.installment (id) ON DELETE RESTRICT,
     ADD CONSTRAINT ck_delivery_failure_case_withdrawn CHECK (
@@ -94,6 +95,11 @@ COMMENT ON COLUMN ordering.delivery_failure_case.redelivery_fee_cancelled_item_i
 COMMENT ON COLUMN ordering.delivery_failure_case.redelivery_fee_refund_owed IS
     'What was paid on fee items cancelled since and not refunded yet - owed back to the customer. Rises when a charge is '
     'undone or a refund voided; falls to 0 only when Accounting record the refund (delivery_failure_fee_refund).';
+COMMENT ON COLUMN ordering.delivery_failure_case.last_missed_ride_at IS
+    'Round 5 R5-4, round 6 m6-1: when the warehouse last missed the ride of these goods (a MISSED_RIDE withdrawal). The '
+    'customer''s answer period counts from the later of this and goods_back_at - kept apart from '
+    'redelivery_withdrawn_at, so a later withdrawal by Sales never takes the restart back. Set only by such a '
+    'withdrawal, never cleared or moved back.';
 COMMENT ON COLUMN ordering.delivery_failure_case.redelivery_withdrawn_reason IS
     'Round 4: why the last decision to deliver again was withdrawn - SALES (before its release) or MISSED_RIDE (its '
     'batch left without the goods riding with it). NULL when none was.';
@@ -204,6 +210,13 @@ BEGIN
     -- column of the decision cleared, nothing charged. Round 3 R3-4: goods riding with the next batch whose batch left
     -- without them are withdrawn the same way after their release (the release cleared too).
     withdrawing := OLD.status = 'REDELIVERY' AND NEW.status = 'OPEN';
+    -- Round 6 m6-1: the answer period's restart point moves only with a missed-ride withdrawal, to its time.
+    IF NEW.last_missed_ride_at IS DISTINCT FROM OLD.last_missed_ride_at AND NOT (withdrawing
+            AND NEW.redelivery_withdrawn_reason = 'MISSED_RIDE'
+            AND NEW.last_missed_ride_at = NEW.redelivery_withdrawn_at) THEN
+        RAISE EXCEPTION 'delivery failure case % of order %: the last missed ride is set only by a missed-ride '
+            'withdrawal', OLD.id, OLD.order_id USING ERRCODE = 'check_violation';
+    END IF;
     -- Round 4 R4-1 / m4-5: released and withdrawn only as a missed ride - its batch left - recorded as such. An
     -- order_shipment row exists only from its handover (handed_over_at NOT NULL), so the row of the batch is "some of
     -- it handed over"; "all of it" lives in fulfillment's shipments, which this schema does not read - the order

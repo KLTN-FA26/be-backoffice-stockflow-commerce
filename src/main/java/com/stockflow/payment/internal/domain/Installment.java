@@ -175,14 +175,18 @@ public final class Installment {
      * whichever kind the earlier ones are, since they share the range ({@code uk_installment_seq}).
      *
      * @param ofContract the contract's installments, fee items included
-     * @throws IllegalStateException past {@link #LAST_FEE_SEQ}: the contract has no room for another fee item
+     * @throws com.stockflow.common.error.BusinessException {@code CONTRACT_FEE_ITEMS_EXHAUSTED} past
+     *         {@link #LAST_FEE_SEQ}: the contract has no room for another fee item - a 409 the caller's action answers,
+     *         never a 500 (round 6 m6-2)
      */
     public static int nextFeeSeq(java.util.List<Installment> ofContract) {
         int seq = ofContract.stream().filter(Installment::isFeeItem).mapToInt(Installment::seq)
                 .max().orElse(FIRST_FEE_SEQ - 1) + 1;
         if (seq > LAST_FEE_SEQ) {
-            throw new IllegalStateException("Contract %s has no room for another fee item".formatted(
-                    ofContract.isEmpty() ? "?" : ofContract.getFirst().contractNumber()));
+            throw new com.stockflow.common.error.BusinessException(
+                    com.stockflow.common.error.ErrorCode.CONTRACT_FEE_ITEMS_EXHAUSTED,
+                    "Contract %s has no room for another fee item".formatted(
+                            ofContract.isEmpty() ? "?" : ofContract.getFirst().contractNumber()));
         }
         return seq;
     }

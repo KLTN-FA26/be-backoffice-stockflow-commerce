@@ -712,6 +712,13 @@ public enum ErrorCode {
     DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT("This order's contract has no failed-delivery clause; its redelivery fee "
             + "is 0", 409),
     /**
+     * WF-05 redelivery round 6 m6-2: a contract numbers its fee items 21 to 40 (after its plan's 20 rows), shared by
+     * cancellation, address-change and redelivery fees; a redelivery fee charged again after it was dropped takes a
+     * new number each time. Past the last one nothing more can be charged on the contract: the action that would charge
+     * it is refused as a business conflict, never a server fault, and the fee is settled outside the system.
+     */
+    CONTRACT_FEE_ITEMS_EXHAUSTED("This contract has no room for another fee item", 409),
+    /**
      * WF-05 redelivery spec PR 2 on PR 1's report-time case: a case opens at the carrier's report, but goods are
      * delivered again - and priced for it - only once they are back: the return receipt shows what came back and in
      * what state, and the redelivery is released from stock. Termination needs no receipt.
