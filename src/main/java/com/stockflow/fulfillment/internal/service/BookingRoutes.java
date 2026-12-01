@@ -114,7 +114,7 @@ class BookingRoutes {
                 .collect(Collectors.toMap(ShipmentJpaEntity::getId, Function.identity()));
         List<CarrierBookingGateway.Stop> points = new ArrayList<>();
         points.add(new CarrierBookingGateway.Stop(pickup.getAddress(), pickup.getContactName(),
-                pickup.getContactPhone(), null));
+                pickup.getContactPhone(), null, pickup.getGeo()));
         List<Map<String, Object>> stops = new ArrayList<>();
         int seq = 1;
         for (UUID shipmentId : order) {
@@ -132,7 +132,7 @@ class BookingRoutes {
                     .filter(part -> part != null && !part.isBlank()).collect(Collectors.joining(", "));
             String recipient = address.recipientName() != null ? address.recipientName() : sold.contactName();
             String phone = address.phone() != null ? address.phone() : sold.contactPhone();
-            points.add(new CarrierBookingGateway.Stop(line, recipient, phone, shipment.getCode()));
+            points.add(new CarrierBookingGateway.Stop(line, recipient, phone, shipment.getCode(), address.geo()));
             Map<String, Object> stop = new LinkedHashMap<>();
             stop.put("seq", seq++);
             stop.put("shipmentId", shipment.getId().toString());

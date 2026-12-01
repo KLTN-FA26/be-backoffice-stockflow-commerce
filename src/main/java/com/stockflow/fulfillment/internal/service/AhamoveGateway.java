@@ -45,8 +45,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>The order is placed as Ahamove expects: the pickup first and each drop-off after it in the dispatcher's order, our
  * shipment code as each drop-off's {@code tracking_number} (echoed in Ahamove's events, by which 3-5 finds the
  * shipment), the internal load code in {@code remarks} (09 §4.1 step 3), {@code payment_method BALANCE} - the business
- * pays, nothing is collected - and no special requests. Coordinates are left out: Ahamove places a point by its address
- * when it has none.</p>
+ * pays, nothing is collected - and no special requests. A point the user placed on the map (a Goong suggestion they
+ * picked, kltn-docs 18 BR-13) carries {@code lat} and {@code lng} as numbers next to its {@code address}, as Ahamove
+ * recommends (09 BR-29): on 30/11/2026 Ahamove refused a booking (400 INVALID_LOCATION) because it could not place an
+ * address text on the map. A point without one is sent as before, the address alone, and Ahamove places it itself.</p>
  */
 @Component
 @ConditionalOnProperty(prefix = "stockflow.fulfillment.ahamove", name = "mode", havingValue = "live",
@@ -176,6 +178,11 @@ class AhamoveGateway implements CarrierBookingGateway {
     private static void putPoint(ArrayNode path, Stop stop) {
         ObjectNode point = path.addObject();
         point.put("address", stop.address());
+        // The point of the Goong suggestion picked for the address, when there is one (09 BR-29, 18 BR-13).
+        if (stop.geo() != null) {
+            point.put("lat", stop.geo().latitude());
+            point.put("lng", stop.geo().longitude());
+        }
         putIfPresent(point, "name", stop.name());
         putIfPresent(point, "mobile", stop.phone());
         putIfPresent(point, "tracking_number", stop.trackingNumber());

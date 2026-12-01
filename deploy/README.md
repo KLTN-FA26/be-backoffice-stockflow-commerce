@@ -121,6 +121,13 @@ is blank that one endpoint answers 503 `TRANSFER_INSTRUCTIONS_UNAVAILABLE` and n
 customer must never be shown a made-up account. Check after the deploy: a customer with an unpaid order calls the
 endpoint and gets the real account.
 
+Address suggestions (kltn-docs 18 BR-13): set `GOONG_API_KEY` in `/opt/stockflow/.env` - the key of Goong's REST API
+(rsapi.goong.io; no map-tiles key is needed). The server calls Goong itself; the key never reaches a browser and is
+never logged. Optional: while it is blank the suggestion endpoints answer an empty list, every address input stays a
+plain text field, and addresses are saved without coordinates, as before. Check after the deploy: type
+"KCN Quang Minh, Mê Linh" in an address form, pick a suggestion, save - the address shows "Đã xác định vị trí trên
+bản đồ".
+
 ---
 
 ## 1. One-time: the VPS

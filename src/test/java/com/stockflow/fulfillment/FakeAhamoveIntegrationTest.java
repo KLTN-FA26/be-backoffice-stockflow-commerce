@@ -30,6 +30,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -40,6 +41,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -341,6 +343,58 @@ class FakeAhamoveIntegrationTest {
         assertThat(shipmentStatus(shipment)).isEqualTo("DELIVERED");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.carrier_api_call WHERE carrier_id = ? "
                 + "AND operation = 'BOOK' AND outcome = 'OK'", Long.class, carrier)).isPositive();
+    }
+
+    @Test
+    @DisplayName("09 BR-29: a pickup point saved with its Goong point, and an order address that has one: the booking "
+            + "sends lat/lng with each address; the pickup point saved again without them keeps none")
+    void bookingSendsThePoints() throws Exception {
+        Map<String, Object> warehouse = jdbc.queryForMap("SELECT name, address FROM warehouse.warehouse WHERE id = ?",
+                HCM);
+        String pickup = "{\"pickupPoints\":[{\"warehouseId\":\"" + HCM + "\",\"provinceCode\":\"79\",\"address\":\""
+                + warehouse.get("address") + "\",\"contactName\":\"" + warehouse.get("name")
+                + "\",\"contactPhone\":\"0909000000\"%s}]}";
+        remote(body(put(BASE + "/carriers/" + carrier + "/pickup-points"), pickup.formatted(
+                ",\"latitude\":10.776889,\"longitude\":106.700806,\"geoSource\":\"GOONG\"")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].latitude").value(10.776889))
+                .andExpect(jsonPath("$.data[0].longitude").value(106.700806))
+                .andExpect(jsonPath("$.data[0].geoSource").value("GOONG"));
+        assertThat(jdbc.queryForMap("SELECT latitude, longitude, geo_source FROM fulfillment.carrier_pickup_point "
+                + "WHERE carrier_id = ? AND warehouse_id = ?", carrier, HCM)).containsExactlyInAnyOrderEntriesOf(Map.of(
+                "latitude", new BigDecimal("10.776889"), "longitude", new BigDecimal("106.700806"),
+                "geo_source", "GOONG"));
+
+        UUID shipment = packed();
+        String loadId = plannedLoad(shipment);
+        tx.executeWithoutResult(s -> {
+            // The address was locked at the first label (17 BR-12); its point is set as a pick before then would have.
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("""
+                UPDATE ordering.customer_order SET shipping_latitude = 10.773374, shipping_longitude = 106.704361,
+                    shipping_geo_source = 'GOONG'
+                 WHERE id = (SELECT order_id FROM fulfillment.shipment WHERE id = ?)""", shipment);
+        });
+        String order = book(loadId);
+
+        JsonNode path = json.readTree(jdbc.queryForObject("SELECT request_body FROM fulfillment.carrier_api_call "
+                + "WHERE carrier_id = ? AND operation = 'BOOK' AND outcome = 'OK' AND response_body LIKE ?",
+                String.class, carrier, "%" + order + "%")).path("path");
+        assertThat(path).hasSize(2);
+        assertThat(path.get(0).path("address").asText()).isEqualTo(warehouse.get("address"));
+        assertThat(path.get(0).path("lat").decimalValue()).isEqualByComparingTo("10.776889");
+        assertThat(path.get(0).path("lng").decimalValue()).isEqualByComparingTo("106.700806");
+        assertThat(path.get(1).path("lat").decimalValue()).isEqualByComparingTo("10.773374");
+        assertThat(path.get(1).path("lng").decimalValue()).isEqualByComparingTo("106.704361");
+
+        remote(body(put(BASE + "/carriers/" + carrier + "/pickup-points"), pickup.formatted("")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].latitude").doesNotExist());
+        assertThat(jdbc.queryForMap("SELECT latitude, longitude, geo_source FROM fulfillment.carrier_pickup_point "
+                + "WHERE carrier_id = ? AND warehouse_id = ?", carrier, HCM)).allSatisfy((k, v) -> assertThat(v).isNull());
+        remote(body(put(BASE + "/carriers/" + carrier + "/pickup-points"),
+                pickup.formatted(",\"latitude\":10.776889")))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

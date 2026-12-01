@@ -51,6 +51,11 @@ class FakeAhamoveGateway implements CarrierBookingGateway {
         for (Stop stop : order.route()) {
             ObjectNode point = path.addObject();
             point.put("address", stop.address());
+            // As Ahamove is sent them (AhamoveGateway.place; 09 BR-29): the logged request shows the point went out.
+            if (stop.geo() != null) {
+                point.put("lat", stop.geo().latitude());
+                point.put("lng", stop.geo().longitude());
+            }
             if (stop.trackingNumber() != null) {
                 point.put("tracking_number", stop.trackingNumber());
             }
