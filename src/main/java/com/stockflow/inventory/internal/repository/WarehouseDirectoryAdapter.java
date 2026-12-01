@@ -29,4 +29,13 @@ class WarehouseDirectoryAdapter implements WarehouseDirectory {
         warehouses.findLocations(locationCodes).forEach(l -> warehouseOf.put(l.locationCode(), l.warehouseId()));
         return warehouseOf;
     }
+
+    // shortcut: active warehouses only, so a deactivated one still holding stock shows no name; add a by-prefix
+    // lookup to warehouse :: api if that ever happens.
+    @Override
+    public java.util.Map<String, String> namesByPrefix() {
+        java.util.Map<String, String> names = new java.util.HashMap<>();
+        warehouses.activeWarehouses().forEach(w -> names.put(w.prefix(), w.name()));
+        return names;
+    }
 }

@@ -26,7 +26,10 @@ public interface SkuNames {
      */
     Map<String, ItemNames> itemNamesOf(Collection<String> skus);
 
-    /** A SKU's product name and variant name. */
-    record ItemNames(String productName, String variantName) {
+    /**
+     * A SKU's product name and variant name, the product it is of, and the SKU's own status in the catalogue (a
+     * customer's SKU's or a catalogue variant's, by name: ACTIVE, ...) for the item list (#555).
+     */
+    record ItemNames(String productName, String variantName, java.util.UUID productId, String status) {
     }
 }

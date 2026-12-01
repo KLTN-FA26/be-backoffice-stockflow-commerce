@@ -636,6 +636,59 @@ class InventoryServiceImpl implements InventoryService {
      * in units of their counts (a carton out of stock adds nothing, and no line), as Inventory Level shows them. {@code scoped}: only the warehouses a warehouse-bound caller may see.
      */
     private List<StockLevel> levels(Sku sku, boolean scoped) {
+        PickableStock pickable = new PickableStock(stockPackages, locations, cycleCounts);
+        return levels(sku, scoped, new LevelInputs(stockPackages.findLevelLinesBySku(sku),
+                pickable.allocatable(List.of(sku.code())), stockPackages.findAllocatedBySku(sku),
+                skuReservations.heldBySku(List.of(sku.code())).getOrDefault(sku.code(), 0L),
+                skuReservations.heldBySkuAt(sku.code()), skuReservations.heldCartonsOf(sku.code())));
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The very computation of {@link #levelsOf(Sku)}, fed from one read per kind of fact for the whole page
+     * (#555): the item list shows the levels of a page of SKUs, and its figures must be the ones the SKU's own levels
+     * show.</p>
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Map<Sku, List<StockLevel>> levelsOfEach(Collection<Sku> skus) {
+        List<String> codes = skus.stream().map(Sku::code).distinct().toList();
+        if (codes.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, List<StockLevelLine>> lines = stockPackages.findLevelLinesBySkus(codes);
+        Map<String, List<StockPackageRepository.Allocatable>> allocatable =
+                new PickableStock(stockPackages, locations, cycleCounts).allocatable(codes).stream()
+                        .collect(Collectors.groupingBy(StockPackageRepository.Allocatable::sku));
+        Map<String, Map<String, StockPackageRepository.Allocated>> allocated = stockPackages.findAllocatedBySkus(codes);
+        Map<String, Long> heldSystemWide = skuReservations.heldBySku(codes);
+        Map<String, List<SkuReservationRepository.HeldCartons>> heldCartons = skuReservations.heldCartonsBySku(codes);
+        Map<Sku, List<StockLevel>> result = new LinkedHashMap<>();
+        for (String code : codes) {
+            List<SkuReservationRepository.HeldCartons> held = heldCartons.getOrDefault(code, List.of());
+            // heldBySkuAt's figure, from the same rows: the holds that name a warehouse, in units.
+            Map<String, Long> heldAt = new TreeMap<>();
+            held.stream().filter(row -> row.warehouseCode() != null)
+                    .forEach(row -> heldAt.merge(row.warehouseCode(), row.units(), Long::sum));
+            Sku sku = new Sku(code);
+            result.put(sku, levels(sku, true, new LevelInputs(lines.getOrDefault(code, List.of()),
+                    allocatable.getOrDefault(code, List.of()), allocated.getOrDefault(code, Map.of()),
+                    heldSystemWide.getOrDefault(code, 0L), heldAt, held)));
+        }
+        return result;
+    }
+
+    /**
+     * What the levels of one SKU are worked out from, read one SKU at a time or a page at once: two readers, one
+     * computation, so the item list and a SKU's own levels cannot drift apart.
+     */
+    private record LevelInputs(List<StockLevelLine> lines, List<StockPackageRepository.Allocatable> allocatable,
+                               Map<String, StockPackageRepository.Allocated> allocatedByLocation, long heldSystemWide,
+                               Map<String, Long> heldAt, List<SkuReservationRepository.HeldCartons> heldCartons) {
+    }
+
+    private List<StockLevel> levels(Sku sku, boolean scoped, LevelInputs inputs) {
         record Totals(int onHand, int available, int reserved, int atp, int cartons, int availableCartons,
                       int heldCartons) {
             static Totals of(StockLevelLine line) {
@@ -656,17 +709,21 @@ class InventoryServiceImpl implements InventoryService {
             }
         }
         Map<String, Totals> byWarehouse = new TreeMap<>();
-        for (StockLevelLine line : stockPackages.findLevelLinesBySku(sku)) {
+        for (StockLevelLine line : inputs.lines()) {
             byWarehouse.merge(line.location().warehouseCode(), Totals.of(line), Totals::plus);
         }
-        PickableStock pickable = new PickableStock(stockPackages, locations, cycleCounts);
-        Map<String, Long> allocatable = pickable.allocatableByWarehouse(sku);
+        Map<String, Long> allocatable = inputs.allocatable().stream().collect(Collectors.groupingBy(
+                row -> new LocationId(row.locationCode()).warehouseCode(),
+                Collectors.summingLong(StockPackageRepository.Allocatable::units)));
         byWarehouse.replaceAll((code, totals) -> totals.withAtp(Math.toIntExact(allocatable.getOrDefault(code, 0L))));
-        Map<String, Integer> atpCartons = atpCartonsByWarehouse(sku, pickable);
+        Map<String, Integer> atpCartons = new TreeMap<>();
+        cartonsToPromiseByWarehouseAndCount(PickableStock.cartonsByWarehouseAndCount(inputs.allocatable()),
+                inputs.heldCartons()).forEach((warehouse, byCount) -> atpCartons.put(warehouse,
+                Math.toIntExact(byCount.values().stream().mapToLong(Long::longValue).sum())));
         // Allocations are holds on these same cartons: counted in reserved above, shown apart below (glossary: a
         // reservation is a soft hold on the SKU, an allocation a hard hold on a bin), so the two never add up twice.
         Map<String, StockPackageRepository.Allocated> allocatedByWarehouse = new TreeMap<>();
-        stockPackages.findAllocatedBySku(sku).forEach((locationCode, allocated) ->
+        inputs.allocatedByLocation().forEach((locationCode, allocated) ->
                 allocatedByWarehouse.merge(new LocationId(locationCode).warehouseCode(), allocated,
                         (a, b) -> new StockPackageRepository.Allocated(a.units() + b.units(),
                                 a.cartons() + b.cartons())));
@@ -674,10 +731,9 @@ class InventoryServiceImpl implements InventoryService {
         // no warehouse can promise more than is left system-wide once every SKU reservation is counted - from these
         // same lines and this same day.
         long unheld = byWarehouse.values().stream().mapToLong(Totals::atp).sum();
-        int systemWide = (int) Math.max(0, unheld - skuReservations.heldBySku(List.of(sku.code()))
-                .getOrDefault(sku.code(), 0L));
+        int systemWide = (int) Math.max(0, unheld - inputs.heldSystemWide());
         // 4B-7 (20 BR-17): what an order of a contract holds at a warehouse is promised from that warehouse.
-        skuReservations.heldBySkuAt(sku.code()).forEach((code, units) -> byWarehouse.computeIfPresent(code,
+        inputs.heldAt().forEach((code, units) -> byWarehouse.computeIfPresent(code,
                 (key, totals) -> totals.withAtp((int) Math.max(0, totals.atp() - units))));
         StockPackageRepository.Allocated none = new StockPackageRepository.Allocated(0, 0);
         return byWarehouse.entrySet().stream()
@@ -702,29 +758,23 @@ class InventoryServiceImpl implements InventoryService {
     }
 
     /**
-     * ATP in cartons per warehouse code (ADR-0011, step 3e): for each count of the SKU's free cartons, what
-     * {@link #cartonsToPromiseAt} gives - the free cartons of that count less those held there, never more than is
-     * left of that count system-wide - summed over the counts. Absent keys mean none.
-     */
-    private Map<String, Integer> atpCartonsByWarehouse(Sku sku, PickableStock pickable) {
-        Map<String, Integer> atp = new TreeMap<>();
-        cartonsToPromiseByWarehouseAndCount(sku, pickable).forEach((warehouse, byCount) -> atp.put(warehouse,
-                Math.toIntExact(byCount.values().stream().mapToLong(Long::longValue).sum())));
-        return atp;
-    }
-
-    /**
      * Per warehouse code and count, the cartons still to promise: for each count of the SKU's free cartons, what
      * {@link #cartonsToPromiseAt} gives. One computation for the levels' ATP in cartons (the counts summed) and for a
      * line's options ({@link #cartonsToPromiseByWarehouse}, one count). Absent keys mean none.
      */
     private Map<String, Map<Integer, Long>> cartonsToPromiseByWarehouseAndCount(Sku sku, PickableStock pickable) {
-        Map<String, Map<Integer, Long>> free = pickable.allocatableCartonsByWarehouseAndCount(sku);
+        return cartonsToPromiseByWarehouseAndCount(pickable.allocatableCartonsByWarehouseAndCount(sku),
+                skuReservations.heldCartonsOf(sku.code()));
+    }
+
+    /** The same from what was read: the free cartons per warehouse and count, and the SKU's live holds in cartons. */
+    private static Map<String, Map<Integer, Long>> cartonsToPromiseByWarehouseAndCount(
+            Map<String, Map<Integer, Long>> free, List<SkuReservationRepository.HeldCartons> holds) {
         Map<Integer, Long> freeSystemWide = new TreeMap<>();
         free.values().forEach(byCount -> byCount.forEach((count, n) -> freeSystemWide.merge(count, n, Long::sum)));
         Map<String, Map<Integer, Long>> held = new TreeMap<>();
         Map<Integer, Long> heldSystemWide = new TreeMap<>();
-        for (SkuReservationRepository.HeldCartons hold : skuReservations.heldCartonsOf(sku.code())) {
+        for (SkuReservationRepository.HeldCartons hold : holds) {
             heldSystemWide.merge(hold.unitsPerCarton(), hold.cartons(), Long::sum);
             if (hold.warehouseCode() != null) {
                 held.computeIfAbsent(hold.warehouseCode(), code -> new TreeMap<>())

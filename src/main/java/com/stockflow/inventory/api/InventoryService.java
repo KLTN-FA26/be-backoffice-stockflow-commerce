@@ -71,6 +71,14 @@ public interface InventoryService {
     List<StockLevel> levelsOf(Sku sku);
 
     /**
+     * {@link #levelsOf(Sku)} for several SKUs, in a number of queries that does not grow with them (#555, the item
+     * list): the same figures, limited the same way to the caller's warehouses.
+     *
+     * @return every SKU asked for, in the order asked, mapped to its levels; a SKU with no stock maps to an empty list
+     */
+    Map<Sku, List<StockLevel>> levelsOfEach(java.util.Collection<Sku> skus);
+
+    /**
      * 4B-7 (20 BR-17): units of {@code sku} that orders of signed contracts hold at each warehouse by SKU, before their
      * release, by warehouse code; a warehouse with none is absent. These holds sit on no stock row, so they are in
      * neither {@link StockLevel#reserved()} nor {@link StockLevel#allocated()}, yet each already comes off its own
