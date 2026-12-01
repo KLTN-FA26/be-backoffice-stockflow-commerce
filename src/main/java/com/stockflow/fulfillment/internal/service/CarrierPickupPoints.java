@@ -104,7 +104,7 @@ public class CarrierPickupPoints {
             if (phone != null && phone.length() > 32) {
                 errors.add(FieldError.of(at + "contactPhone", "at most 32 characters"));
             }
-            if (errors.isEmpty()) {
+            if (p != null && errors.isEmpty()) {
                 clean.add(new PickupPoint(p.warehouseId(), province, address, name, phone, p.geo()));
             }
         }
