@@ -14,6 +14,7 @@ import com.stockflow.contracts.DesignProjectQuoteRequested;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.customer.api.CustomerSummary;
 import com.stockflow.design.internal.domain.DesignDecisionType;
+import com.stockflow.design.internal.domain.DesignProjectRules;
 import com.stockflow.design.internal.domain.DesignStatus;
 import com.stockflow.design.internal.domain.ProjectEventType;
 import com.stockflow.design.internal.domain.QuoteRequestRules;
@@ -32,6 +33,7 @@ import com.stockflow.design.internal.repository.DesignSnapshotJpaRepository;
 import com.stockflow.product.api.CustomerSku;
 import com.stockflow.product.api.CustomerSkus;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -49,6 +51,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
@@ -73,10 +76,21 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>The sales staff are told ({@link DesignProjectQuoteRequested}) and list the requests with the project's name as
  * context (BR-17); the chat carries the request as a card of several lines.</p>
  *
- * <p><b>One open request per project</b>, as per design (B40): the customer who clicks "ask for a quote" twice - a
+ * <p><b>The project's request is the only quote request</b> (owner decision 2026-12-01: a single design's request is
+ * gone). Every way into it <em>adds</em> lines to the project's open request, or opens one when none is open - the
+ * button on the project, the button on one design ({@link #addLines}) and a batch submitted with a quote
+ * ({@link #openFromBatch}); a design already on it takes the cartons asked now, the others stay. Only the customer
+ * editing the request - dropping a line, changing cartons - replaces every line ({@link #request}), and that edit names
+ * the {@code version} it read, so that a line another tab or a submission added meanwhile is not dropped unseen.</p>
+ *
+ * <p><b>One open request per project</b> (B40): the customer who clicks "ask for a quote" twice - a
  * double click, a retried request, a second tab - gets the request already open, and the sales staff are told once.
  * Asking something else while it is open changes what it asks, and they are told what it asks now. Once it is closed,
- * the project asks anew; a request a quote answered takes no change ({@code QUOTE_REQUEST_ALREADY_QUOTED}).</p>
+ * the project asks anew; a request a quote answered takes no change ({@code QUOTE_REQUEST_ALREADY_QUOTED}). A change
+ * of its lines moves its version even when its own row is unchanged.</p>
+ *
+ * <p><b>A closed project</b> asks a quote too, over approved designs only ({@link DesignProjectRules#requireQuotable}):
+ * reordering a printed design of a closed project goes through it.</p>
  *
  * <p><b>Locks, always in this order:</b> the project, then the designs named (id order), then the request. The
  * customer changes a request, and a salesperson closes it or draws its quote, under the project's lock; a design
@@ -144,12 +158,13 @@ public class DesignProjectQuoteRequestService {
 
     /**
      * A project quote request as read; {@code projectName} is the context the sales staff see (BR-17);
-     * {@code closeReason} is why a salesperson closed it without a quote (BR-25.3).
+     * {@code closeReason} is why a salesperson closed it without a quote (BR-25.3); {@code version}, what an edit of
+     * every line names ({@link #request(UUID, UUID, List, LocalDate, UUID, Long)}).
      */
     public record ProjectQuoteRequestView(UUID id, UUID projectId, String projectName, UUID customerId,
                                           String customerName, LocalDate desiredDeliveryDate, UUID requestedBy,
                                           Instant requestedAt, QuoteRequestStatus status, Instant closedAt,
-                                          UUID closedBy, String closeReason, List<LineView> lines) {
+                                          UUID closedBy, String closeReason, List<LineView> lines, long version) {
 
         /** How many of its lines are approved: the chat card's "approved x/y". */
         public int approvedCount() {
@@ -165,65 +180,52 @@ public class DesignProjectQuoteRequestService {
     record LockedRequest(DesignProjectJpaEntity project, DesignProjectQuoteRequestJpaEntity request) {
     }
 
-    /** As {@link #request(UUID, UUID, List, LocalDate, UUID)}, naming no request: the project's open one, or a new one. */
+    /** As {@link #request(UUID, UUID, List, LocalDate, UUID, Long)}, naming no request and no version. */
     public Asked request(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate) {
-        return request(projectId, actor, asked, desiredDeliveryDate, null);
+        return request(projectId, actor, asked, desiredDeliveryDate, null, null);
     }
 
     /**
-     * The project's owner asks one quote over {@code asked} - or changes the open request to ask that: each a design
-     * of the project named once, waiting for review, returned for changes or approved, with 1 to
-     * {@value QuoteRequestRules#MAX_CARTONS} cartons; one delivery date, today or later. With a request of the project
-     * open, the same ask answers with it and changes nothing - no history, no notice - and a different one changes what
-     * it asks: a line left out is dropped (BR-25.4). An empty ask closes the open request, by nobody.
+     * The project's owner edits what the project's request asks - every line at once - or asks one quote over
+     * {@code asked}: each a design of the project named once, waiting for review, returned for changes or approved,
+     * with 1 to {@value QuoteRequestRules#MAX_CARTONS} cartons; one delivery date, today or later. With a request of the
+     * project open, the same ask answers with it and changes nothing - no history, no notice - and a different one
+     * changes what it asks: a line left out is dropped (BR-25.4). An empty ask closes the open request, by nobody. To
+     * add designs without restating the others, {@link #addLines}.
+     *
+     * <p>A closed project's request names approved designs only ({@link DesignProjectRules#requireQuotable}).</p>
      *
      * @param requestId the request the customer is changing, as they read it; null for the project's open one. Named,
      *                  it must still be open: a request a quote answered is not changed, and no other one is opened in
      *                  its place behind the customer's back
+     * @param version   the request's version as the customer read it; null skips the check (a client that does not
+     *                  send it yet). Given, it must be the open request's version now: a line another tab or a
+     *                  submission added meanwhile would otherwise be dropped unseen
      * @throws BusinessException 400 for no line and no request open, a design named twice, cartons out of range, a
      *         past date; 409 {@code DESIGN_NOT_APPROVED} (with {@code details.designIds}) for a design that cannot be
      *         asked - a draft never reviewed, one deleted -, {@code QUOTE_REQUEST_ALREADY_QUOTED},
-     *         {@code DESIGN_QUOTE_REQUEST_CLOSED}, {@code DESIGN_PROJECT_ARCHIVED}, {@code CUSTOMER_NOT_ACTIVE}; 404 for
-     *         a design or request not of the project, or anyone but the owner
+     *         {@code DESIGN_QUOTE_REQUEST_CLOSED}, {@code CONFLICT} for a {@code version} not the open request's (or
+     *         given with none open), {@code DESIGN_PROJECT_ARCHIVED} (with {@code details.designIds}) for a closed
+     *         project and a design not approved, {@code CUSTOMER_NOT_ACTIVE}; 404 for a design or request not of the
+     *         project, or anyone but the owner
      */
     @Auditable(action = AuditAction.CREATE, resourceType = "design-project", resourceId = "#projectId")
     public Asked request(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate,
-                         UUID requestId) {
+                         UUID requestId, Long version) {
         List<LineInput> wanted = asked == null ? List.of() : asked;
-        Set<UUID> named = new HashSet<>();
-        LocalDate today = BusinessCalendar.date(clock.instant());
-        for (int i = 0; i < wanted.size(); i++) {
-            LineInput line = wanted.get(i);
-            if (line == null || line.designId() == null || !named.add(line.designId())) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Each design is named once in a request")
-                        .localized("refusal.design.projectDesignTwice");
-            }
-            QuoteRequestRules.requireValid(line.cartons(), null, today, "lines[" + i + "].");
-        }
-        // One date for every line, at the top of the body: refused under its own name, not under a line's.
-        QuoteRequestRules.requireValid(1, desiredDeliveryDate, today, "");
-        DesignProjectJpaEntity project = projectService.lockActive(projectId, actor);
+        Set<UUID> named = requireValidAsk(wanted, desiredDeliveryDate);
+        // Open or closed: what a closed project's request may name is checked once its designs are read under lock.
+        DesignProjectJpaEntity project = projectService.lock(projectId, actor);
         if (requestId != null) {
             requireOpenAsNamed(requests.findById(requestId).filter(r -> projectId.equals(r.getProjectId()))
                     .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND)));
         }
         if (wanted.isEmpty()) {
-            return emptied(project, requestId);
+            return emptied(project, requestId, version);
         }
         requireActiveCustomer(actor, project);
-        // The designs before the request: a line's insert takes a key-share lock on its design, which an approval or
-        // a deletion holds while it waits on this request.
-        Map<UUID, DesignDraftJpaEntity> designs = new LinkedHashMap<>();
-        for (UUID id : named.stream().sorted().toList()) {
-            DesignDraftJpaEntity design = drafts.lockById(id)
-                    .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-            entityManager.refresh(design);
-            if (!projectId.equals(design.getProjectId())) {
-                throw new BusinessException(ErrorCode.NOT_FOUND);
-            }
-            requireAskable(design);
-            designs.put(id, design);
-        }
+        Map<UUID, DesignDraftJpaEntity> designs = lockDesigns(projectId, named, List.of());
+        requireQuotable(project, designs.values());
         Map<UUID, String> skus = customerSkusOf(designs.values());
 
         Optional<DesignProjectQuoteRequestJpaEntity> open = lockOpen(projectId);
@@ -231,13 +233,16 @@ public class DesignProjectQuoteRequestService {
             // Closed while the customer was asking: a quote answered it, or its last design was deleted.
             requireOpenAsNamed(lockFresh(requestId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND)));
         }
+        requireVersion(open, version);
+        Map<UUID, Integer> cartons = new LinkedHashMap<>();
+        wanted.forEach(line -> cartons.put(line.designId(), line.cartons()));
         DesignProjectQuoteRequestJpaEntity request;
         String history;
         boolean wasReady = false;
         if (open.isPresent()) {
             request = open.get();
             List<DesignProjectQuoteRequestLineJpaEntity> before = lines.findByRequestIdIn(List.of(request.getId()));
-            if (sameAsk(request, before, wanted, desiredDeliveryDate)) {
+            if (sameAsk(request, before, cartons, desiredDeliveryDate)) {
                 // A second click on the same ask: the request it made, told to nobody again.
                 return new Asked(views(List.of(request)).getFirst(), false);
             }
@@ -253,10 +258,11 @@ public class DesignProjectQuoteRequestService {
                     desiredDeliveryDate));
             history = "Request " + request.getId() + ": ";
         }
-        Map<UUID, Integer> cartons = new LinkedHashMap<>();
-        wanted.forEach(line -> cartons.put(line.designId(), line.cartons()));
         List<DesignProjectQuoteRequested.Line> facts = writeLines(request, cartons, designs, skus, actor,
                 desiredDeliveryDate, designs.keySet());
+        if (open.isPresent()) {
+            linesChanged(request);
+        }
         projectService.record(project, actor, ProjectEventType.PROJECT_QUOTE_REQUESTED, history
                 + wanted.stream().map(l -> l.designId() + " x" + l.cartons()).collect(Collectors.joining(", "))
                 + (desiredDeliveryDate == null ? "" : "; delivery by " + desiredDeliveryDate));
@@ -268,6 +274,42 @@ public class DesignProjectQuoteRequestService {
             publishIfReady(request, project.getCustomerId(), now);
         }
         return new Asked(views(List.of(request)).getFirst(), open.isEmpty());
+    }
+
+    /**
+     * The project's owner adds designs to the project's open request, or opens one over them when none is open - the
+     * button on the project and the one on a single design alike (owner decision 2026-12-01, Q2): a design already on
+     * it takes the cartons asked now, every other line stays; the date, when one is given, replaces the one asked, else
+     * the request keeps its own. Asked as it already stands, it answers with the request and changes nothing - no
+     * history, no notice. Each design is of the project, named once, waiting for review, returned for changes or
+     * approved, with 1 to {@value QuoteRequestRules#MAX_CARTONS} cartons; the date today or later. A closed project
+     * takes approved designs only, on every line of its request.
+     *
+     * <p>Locks as every other ask: the project, then every design the request will name - added and kept - in id order,
+     * then the request.</p>
+     *
+     * @throws BusinessException 400 for no line, a design named twice, cartons out of range, a past date; 409
+     *         {@code DESIGN_NOT_APPROVED} (with {@code details.designIds}) for a draft never reviewed or a deleted
+     *         design, {@code DESIGN_PROJECT_ARCHIVED} (with {@code details.designIds}) for a closed project and a design
+     *         not approved, {@code CUSTOMER_NOT_ACTIVE}; 404 for a design not of the project, or anyone but the owner
+     */
+    @Auditable(action = AuditAction.CREATE, resourceType = "design-project", resourceId = "#projectId")
+    public Asked addLines(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate) {
+        List<LineInput> wanted = asked == null ? List.of() : asked;
+        if (wanted.isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Add at least one design to the quote request")
+                    .localized("refusal.design.projectNoLine");
+        }
+        Set<UUID> named = requireValidAsk(wanted, desiredDeliveryDate);
+        DesignProjectJpaEntity project = projectService.lock(projectId, actor);
+        requireActiveCustomer(actor, project);
+        // Under the project's lock its open request only loses lines meanwhile (a design deleted), never gains one: the
+        // designs it keeps are locked with the ones added, all in id order, before the request.
+        List<UUID> kept = requests.findOpen(projectId).map(found -> lines.findByRequestIdIn(List.of(found.getId()))
+                .stream().map(DesignProjectQuoteRequestLineJpaEntity::getDraftId).toList()).orElse(List.of());
+        Map<UUID, DesignDraftJpaEntity> designs = lockDesigns(projectId, named, kept);
+        Merged merged = mergeLines(project, actor, wanted, desiredDeliveryDate, designs, true);
+        return new Asked(views(List.of(merged.request())).getFirst(), merged.created());
     }
 
     /**
@@ -322,18 +364,39 @@ public class DesignProjectQuoteRequestService {
 
     /**
      * A batch submission asks a quote over its designs too (BR-25.1), in its own transaction, under the project's lock
-     * and its designs' (the caller took them, in that order): the project's open request takes these lines - a design
-     * already on it at the cartons asked now, the others kept - and the date, when one is given; or a new request
-     * opens. Already checked by {@link #requireValidBatchAsk}.
+     * and its designs' (the caller took them, in that order): added to the project's open request as
+     * {@link #addLines} adds - a design already on it at the cartons asked now, the others kept - with the date, when
+     * one is given; or a new request opens. Already checked by {@link #requireValidBatchAsk}. Written even when it asks
+     * what the request already asks: the submission is new.
      *
      * @param designs the batch's designs, locked
      * @return the request asked
      */
     UUID openFromBatch(DesignProjectJpaEntity project, UUID actor, List<LineInput> asked,
                        LocalDate desiredDeliveryDate, Map<UUID, DesignDraftJpaEntity> designs) {
+        return mergeLines(project, actor, asked, desiredDeliveryDate, designs, false).request().getId();
+    }
+
+    /** The request {@link #mergeLines} wrote, or found asking that already; {@code created} when it is new. */
+    private record Merged(DesignProjectQuoteRequestJpaEntity request, boolean created) {
+    }
+
+    /**
+     * Adds {@code asked} to the project's open request - the one way into it besides the customer's edit of every line
+     * ({@link #request}), shared by {@link #addLines} and {@link #openFromBatch}: a design already on it takes the
+     * cartons asked now, every other line stays; the date, when one is given, replaces the one asked. No request open,
+     * a new one asks exactly {@code asked}. Every line it ends with must pass {@link #requireQuotable}.
+     *
+     * @param designs       the designs asked, locked, after the project; those the open request keeps that the
+     *                      caller did not lock are locked here, in id order, before the request - each line's insert
+     *                      takes a key-share lock on its design, which an approval holds while it waits on the request
+     * @param quietWhenSame whether an ask that changes nothing answers with the request as it is - no line rewritten,
+     *                      no history, no notice - as a second click on the same button does
+     */
+    private Merged mergeLines(DesignProjectJpaEntity project, UUID actor, List<LineInput> asked,
+                              LocalDate desiredDeliveryDate, Map<UUID, DesignDraftJpaEntity> designs,
+                              boolean quietWhenSame) {
         Map<UUID, DesignDraftJpaEntity> onRequest = new HashMap<>(designs);
-        // The designs the open request keeps, locked before it as the batch's are: their lines go in again, and each
-        // insert takes a key-share lock on its design, which an approval holds while it waits on the request.
         requests.findOpen(project.getId()).ifPresent(found -> lines.findByRequestIdIn(List.of(found.getId())).stream()
                 .map(DesignProjectQuoteRequestLineJpaEntity::getDraftId).filter(id -> !onRequest.containsKey(id))
                 .sorted().forEach(id -> drafts.lockById(id).ifPresent(design -> {
@@ -341,37 +404,47 @@ public class DesignProjectQuoteRequestService {
                     onRequest.put(id, design);
                 })));
         Optional<DesignProjectQuoteRequestJpaEntity> open = lockOpen(project.getId());
-        DesignProjectQuoteRequestJpaEntity request;
+        List<DesignProjectQuoteRequestLineJpaEntity> before = open
+                .map(r -> lines.findByRequestIdIn(List.of(r.getId()))).orElse(List.of());
         Map<UUID, Integer> cartons = new LinkedHashMap<>();
+        // Under the project's lock its open request only loses lines meanwhile (a design deleted), never gains one.
+        before.stream().filter(line -> onRequest.containsKey(line.getDraftId()))
+                .sorted(Comparator.comparing(DesignProjectQuoteRequestLineJpaEntity::getDraftId))
+                .forEach(line -> cartons.put(line.getDraftId(), line.getCartons()));
+        asked.forEach(line -> cartons.put(line.designId(), line.cartons()));
+        LocalDate date = desiredDeliveryDate != null || open.isEmpty() ? desiredDeliveryDate
+                : open.get().getDesiredDeliveryDate();
+        requireQuotable(project, cartons.keySet().stream().map(onRequest::get).toList());
+        DesignProjectQuoteRequestJpaEntity request;
         String history;
         if (open.isPresent()) {
             request = open.get();
-            List<DesignProjectQuoteRequestLineJpaEntity> before = lines.findByRequestIdIn(List.of(request.getId()));
-            // Under the project's lock its open request only loses lines meanwhile (a design deleted), never gains one.
-            before.stream().filter(line -> onRequest.containsKey(line.getDraftId()))
-                    .sorted(Comparator.comparing(DesignProjectQuoteRequestLineJpaEntity::getDraftId))
-                    .forEach(line -> cartons.put(line.getDraftId(), line.getCartons()));
+            if (quietWhenSame && sameAsk(request, before, cartons, date)) {
+                return new Merged(request, false);
+            }
+            // Deleted and flushed before the new lines go in: Hibernate would otherwise insert first and meet the key.
             lines.deleteAll(before);
             lines.flush();
-            request.askAgain(desiredDeliveryDate != null ? desiredDeliveryDate : request.getDesiredDeliveryDate());
+            request.askAgain(date);
             request = requests.saveAndFlush(request);
-            history = "Request " + request.getId() + " asked again with a submission: ";
+            history = "Request " + request.getId()
+                    + (quietWhenSame ? " lines added: " : " asked again with a submission: ");
         } else {
-            request = requests.saveAndFlush(new DesignProjectQuoteRequestJpaEntity(project.getId(), actor,
-                    desiredDeliveryDate));
-            history = "Request " + request.getId() + " asked with a submission: ";
+            request = requests.saveAndFlush(new DesignProjectQuoteRequestJpaEntity(project.getId(), actor, date));
+            history = "Request " + request.getId() + (quietWhenSame ? ": " : " asked with a submission: ");
         }
-        asked.forEach(line -> cartons.put(line.designId(), line.cartons()));
-        LocalDate date = request.getDesiredDeliveryDate();
         List<DesignProjectQuoteRequested.Line> facts = writeLines(request, cartons, onRequest,
                 customerSkusOf(onRequest.values()), actor, date,
                 asked.stream().map(LineInput::designId).collect(Collectors.toSet()));
+        if (open.isPresent()) {
+            linesChanged(request);
+        }
         projectService.record(project, actor, ProjectEventType.PROJECT_QUOTE_REQUESTED, history
                 + asked.stream().map(l -> l.designId() + " x" + l.cartons()).collect(Collectors.joining(", "))
                 + (date == null ? "" : "; delivery by " + date));
         events.publishEvent(new DesignProjectQuoteRequested(request.getId(), project.getId(), project.getCustomerId(),
                 facts, date, clock.instant()));
-        return request.getId();
+        return new Merged(request, open.isEmpty());
     }
 
     /**
@@ -418,6 +491,7 @@ public class DesignProjectQuoteRequestService {
                     null, at));
             return;
         }
+        linesChanged(request);
         Map<UUID, String> skus = customerSkusOf(drafts.findAllById(left.stream()
                 .map(DesignProjectQuoteRequestLineJpaEntity::getDraftId).toList()));
         events.publishEvent(new DesignProjectQuoteRequested(request.getId(), request.getProjectId(), customerId,
@@ -550,22 +624,98 @@ public class DesignProjectQuoteRequestService {
         requireActiveCustomer(actor, projectService.own(projectId, actor));
     }
 
+    /**
+     * What the customer asks, checked before anything is locked: each design named once, 1 to
+     * {@value QuoteRequestRules#MAX_CARTONS} cartons, the date today or later.
+     *
+     * @return the designs named
+     */
+    private Set<UUID> requireValidAsk(List<LineInput> wanted, LocalDate desiredDeliveryDate) {
+        Set<UUID> named = new HashSet<>();
+        LocalDate today = BusinessCalendar.date(clock.instant());
+        for (int i = 0; i < wanted.size(); i++) {
+            LineInput line = wanted.get(i);
+            if (line == null || line.designId() == null || !named.add(line.designId())) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Each design is named once in a request")
+                        .localized("refusal.design.projectDesignTwice");
+            }
+            QuoteRequestRules.requireValid(line.cartons(), null, today, "lines[" + i + "].");
+        }
+        // One date for every line, at the top of the body: refused under its own name, not under a line's.
+        QuoteRequestRules.requireValid(1, desiredDeliveryDate, today, "");
+        return named;
+    }
+
+    /**
+     * The designs the request will name, locked in id order after the project and before the request - a line's insert
+     * takes a key-share lock on its design, which an approval or a deletion holds while it waits on the request - and
+     * read as they are now: those {@code asked}, each of the project and askable, and those the open request
+     * {@code kept}, as they are.
+     */
+    private Map<UUID, DesignDraftJpaEntity> lockDesigns(UUID projectId, Set<UUID> asked, Collection<UUID> kept) {
+        Map<UUID, DesignDraftJpaEntity> designs = new LinkedHashMap<>();
+        for (UUID id : Stream.concat(asked.stream(), kept.stream()).distinct().sorted().toList()) {
+            Optional<DesignDraftJpaEntity> found = drafts.lockById(id);
+            if (!asked.contains(id)) {
+                found.ifPresent(design -> {
+                    entityManager.refresh(design);
+                    designs.put(id, design);
+                });
+                continue;
+            }
+            DesignDraftJpaEntity design = found.orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+            entityManager.refresh(design);
+            if (!projectId.equals(design.getProjectId())) {
+                throw new BusinessException(ErrorCode.NOT_FOUND);
+            }
+            requireAskable(design);
+            designs.put(id, design);
+        }
+        return designs;
+    }
+
+    /** {@link DesignProjectRules#requireQuotable} over the designs a request would name, read under their locks. */
+    private static void requireQuotable(DesignProjectJpaEntity project, Collection<DesignDraftJpaEntity> named) {
+        DesignProjectRules.requireQuotable(project.getStatus(), named.stream()
+                .filter(design -> design.getStatus() != DesignStatus.APPROVED).map(DesignDraftJpaEntity::getId)
+                .toList());
+    }
+
+    /**
+     * The open request at the version the customer read, when they name one: a line added meanwhile - by another tab,
+     * a submission or the add button - or the request closed would otherwise be lost by an edit of every line.
+     */
+    private static void requireVersion(Optional<DesignProjectQuoteRequestJpaEntity> open, Long version) {
+        if (version != null && open.map(request -> request.getVersion() != version).orElse(true)) {
+            throw new BusinessException(ErrorCode.CONFLICT,
+                    "The quote request changed meanwhile; reload it and try again").localized("refusal.design.quoteRequestChanged");
+        }
+    }
+
+    /**
+     * The request's lines changed while its own row may not have: its version moves all the same, or an edit naming
+     * the version read before would drop the change unseen.
+     */
+    private void linesChanged(DesignProjectQuoteRequestJpaEntity request) {
+        entityManager.lock(request, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
+    }
+
     /** Whether {@code asked} on {@code date} is what the open request already asks: the same designs, cartons, day. */
     private static boolean sameAsk(DesignProjectQuoteRequestJpaEntity request,
-                                   List<DesignProjectQuoteRequestLineJpaEntity> before, List<LineInput> asked,
+                                   List<DesignProjectQuoteRequestLineJpaEntity> before, Map<UUID, Integer> asked,
                                    LocalDate date) {
         Map<UUID, Integer> was = before.stream().collect(Collectors.toMap(
                 DesignProjectQuoteRequestLineJpaEntity::getDraftId, DesignProjectQuoteRequestLineJpaEntity::getCartons));
-        Map<UUID, Integer> now = asked.stream().collect(Collectors.toMap(LineInput::designId, LineInput::cartons));
-        return was.equals(now) && Objects.equals(request.getDesiredDeliveryDate(), date);
+        return was.equals(asked) && Objects.equals(request.getDesiredDeliveryDate(), date);
     }
 
     /** The customer emptied the request (BR-25.4): it closes, by nobody, with no reason. */
-    private Asked emptied(DesignProjectJpaEntity project, UUID requestId) {
+    private Asked emptied(DesignProjectJpaEntity project, UUID requestId, Long version) {
         Optional<DesignProjectQuoteRequestJpaEntity> open = lockOpen(project.getId());
         if (requestId != null && open.map(r -> !r.getId().equals(requestId)).orElse(true)) {
             requireOpenAsNamed(lockFresh(requestId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND)));
         }
+        requireVersion(open, version);
         if (open.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
                     "A project quote request names at least one design").localized("refusal.design.projectNoLine");
@@ -629,9 +779,14 @@ public class DesignProjectQuoteRequestService {
                         .anyMatch(l -> l.getDraftId().equals(designId)));
     }
 
+    /**
+     * The request, locked and read as it is now. Locked by reading it again rather than by a locking query: a copy
+     * this transaction read before, unlocked, may be older than the row - its lines changed meanwhile move its version
+     * - and Hibernate refuses to lock a copy older than the row it finds.
+     */
     private Optional<DesignProjectQuoteRequestJpaEntity> lockFresh(UUID requestId) {
-        return requests.lockById(requestId).map(request -> {
-            entityManager.refresh(request);
+        return requests.findById(requestId).map(request -> {
+            entityManager.refresh(request, LockModeType.PESSIMISTIC_WRITE);
             return request;
         });
     }
@@ -726,7 +881,7 @@ public class DesignProjectQuoteRequestService {
                     .sorted(Comparator.comparing(DesignProjectQuoteRequestLineJpaEntity::getDraftId))
                     .map(line -> {
                         DesignDraftJpaEntity design = designs.get(line.getDraftId());
-                        // As a single design's request reads it: the reviewer's notes of a design returned to draft.
+                        // The reviewer's notes of a design returned to draft: what the customer fixes or drops.
                         boolean returned = design.getStatus() == DesignStatus.DRAFT && design.getReviewedAt() != null;
                         return new LineView(design.getId(), design.getName(), design.getStatus(),
                                 skus.get(design.getId()), line.getCartons(), returned ? design.getReviewNotes() : null);
@@ -734,7 +889,7 @@ public class DesignProjectQuoteRequestService {
             return new ProjectQuoteRequestView(request.getId(), project.getId(), project.getName(),
                     project.getCustomerId(), names.get(project.getCustomerId()), request.getDesiredDeliveryDate(),
                     request.getRequestedBy(), request.getCreatedAt(), request.getStatus(), request.getClosedAt(),
-                    request.getClosedBy(), request.getCloseReason(), inRequest);
+                    request.getClosedBy(), request.getCloseReason(), inRequest, request.getVersion());
         }).toList();
     }
 }

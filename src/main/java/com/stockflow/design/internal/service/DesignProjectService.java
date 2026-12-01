@@ -29,6 +29,7 @@ import com.stockflow.design.internal.repository.DesignProjectJpaRepository;
 import com.stockflow.design.internal.repository.DesignProjectQuoteRequestLineJpaRepository;
 import com.stockflow.design.internal.repository.DesignProjectQuoteRequestJpaRepository;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.EnumSet;
@@ -182,8 +183,10 @@ public class DesignProjectService {
 
     /** The project's open quote request, locked: every design on it approved, or the project does not close. */
     private void requireOpenRequestApproved(UUID projectId) {
-        quoteRequests.findOpen(projectId).flatMap(found -> quoteRequests.lockById(found.getId())).ifPresent(request -> {
-            entityManager.refresh(request);
+        quoteRequests.findOpen(projectId).ifPresent(request -> {
+            // Locked by reading it again: its version moves when a deleted design leaves it, and Hibernate refuses to
+            // lock a copy read before that.
+            entityManager.refresh(request, LockModeType.PESSIMISTIC_WRITE);
             if (request.getStatus() != QuoteRequestStatus.OPEN) {
                 return;
             }

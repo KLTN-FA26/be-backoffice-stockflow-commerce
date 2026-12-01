@@ -2,6 +2,9 @@ package com.stockflow.design.internal.domain;
 
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -32,11 +35,35 @@ public final class DesignProjectRules {
         }
     }
 
-    /** A closed project takes no design, no batch and no quote request, and is not renamed (BR-22). */
+    /**
+     * A closed project takes no design, no batch, no move and no library change, and is not renamed (BR-22); a quote
+     * request only over approved designs ({@link #requireQuotable}).
+     */
     public static void requireActive(ProjectStatus status) {
         if (status != ProjectStatus.ACTIVE) {
             throw new BusinessException(ErrorCode.DESIGN_PROJECT_ARCHIVED, "This design project is closed");
         }
+    }
+
+    /**
+     * Whether the project's quote request may name these designs (BR-22, BR-23.5, owner decision 2026-12-01): an open
+     * project asks over any design its request may name; a closed one only over approved designs - every line, the ones
+     * kept as well as the ones added - since the quote request of the project is the only way left to order a closed
+     * project's approved design again. A closed project has no design waiting for review and submits none, so its
+     * request is ready at once.
+     *
+     * @param notApproved the designs the request would name that are not approved
+     * @throws BusinessException 409 {@code DESIGN_PROJECT_ARCHIVED} with {@code details.designIds} for a closed project
+     *         and a design not approved
+     */
+    public static void requireQuotable(ProjectStatus status, Collection<UUID> notApproved) {
+        if (status == ProjectStatus.ACTIVE || notApproved.isEmpty()) {
+            return;
+        }
+        throw new BusinessException(ErrorCode.DESIGN_PROJECT_ARCHIVED,
+                "This design project is closed; its quote request names approved designs only", List.of(),
+                Map.of("designIds", notApproved.stream().sorted().map(UUID::toString).toList()),
+                "refusal.design.projectClosedApprovedOnly");
     }
 
     /** Room for one more design beside {@code designs} not archived (B42). */

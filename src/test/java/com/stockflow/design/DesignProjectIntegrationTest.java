@@ -1269,4 +1269,115 @@ class DesignProjectIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_QUOTE_REQUEST_CLOSED"));
     }
+
+    private ResultActions addLines(String date, Object... designAndCartons) throws Exception {
+        return mvc.perform(post("/api/v1/design-projects/" + project + "/quote-request-lines")
+                .contentType(MediaType.APPLICATION_JSON).content(quoteOver(date, designAndCartons)));
+    }
+
+    /**
+     * B1 (PLAN 1.2): a line a submission asked stays when the button adds another design, and the customer's edit of
+     * every line, made on the request as read before the add, is refused rather than dropping the line unseen.
+     */
+    @Test
+    void aLineASubmissionAskedSurvivesAnAddAndAStaleEditOfEveryLine() throws Exception {
+        String d = draft(project, middle());
+        String e = draft(project, middle());
+        String date = java.time.LocalDate.now(com.stockflow.common.domain.BusinessCalendar.ZONE).plusDays(20)
+                .toString();
+        JsonNode read = data(batchAsking(quoteOver(date, d, 5), d).andExpect(status().isCreated()))
+                .get("quoteRequest");
+        String request = read.get("id").asText();
+        batch(e).andExpect(status().isCreated());
+
+        JsonNode added = data(addLines(null, e, 3).andExpect(status().isOk()));
+        assertThat(added.get("id").asText()).isEqualTo(request);
+        assertThat(added.get("lines").findValuesAsText("designId")).containsExactlyInAnyOrder(d, e);
+        assertThat(added.get("desiredDeliveryDate").asText()).isEqualTo(date);
+        assertThat(recorded.matching(DesignProjectQuoteRequested.class, ev -> ev.requestId().toString().equals(request)))
+                .hasSize(2).last().satisfies(ev -> assertThat(ev.lines()).hasSize(2));
+
+        mvc.perform(post("/api/v1/design-projects/" + project + "/quote-requests")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"lines\":[{\"designId\":\"" + e
+                                + "\",\"cartons\":3}],\"requestId\":\"" + request + "\",\"version\":"
+                                + read.get("version").asLong() + "}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CONFLICT"));
+        mvc.perform(get("/api/v1/design-projects/" + project + "/quote-requests"))
+                .andExpect(jsonPath("$.data[0].lineCount").value(2));
+    }
+
+    /**
+     * B1, BR-25.2: a design waiting for review added to a request every line of which is approved holds it - no longer
+     * ready - and once that design is approved Sales are told exactly once.
+     */
+    @Test
+    void aDesignWaitingAddedToAReadyRequestHoldsItUntilApprovedThenSalesHearOnce() throws Exception {
+        String cup = draft(project, middle());
+        String mug = draft(project, middle());
+        batch(cup).andExpect(status().isCreated());
+        as(manager, REVIEWER);
+        decide(cup, true, null).andExpect(status().isOk());
+        as(owner, Set.of());
+        JsonNode ready = data(addLines(null, cup, 10).andExpect(status().isCreated()));
+        String request = ready.get("id").asText();
+        assertThat(ready.get("approvedCount").asInt()).isEqualTo(ready.get("lineCount").asInt());
+
+        batch(mug).andExpect(status().isCreated());
+        addLines(null, mug, 2).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.approvedCount").value(1))
+                .andExpect(jsonPath("$.data.lineCount").value(2));
+        assertThat(recorded.matching(DesignProjectQuoteRequestReady.class,
+                ev -> ev.requestId().toString().equals(request))).isEmpty();
+
+        as(manager, REVIEWER);
+        decide(mug, true, null).andExpect(status().isOk());
+        assertThat(recorded.matching(DesignProjectQuoteRequestReady.class,
+                ev -> ev.requestId().toString().equals(request))).singleElement()
+                .satisfies(ev -> assertThat(ev.lines()).isEqualTo(2));
+    }
+
+    /**
+     * B4 (owner decision 2026-12-01, Q4): a closed project asks a quote over its approved designs - added or as an edit
+     * of every line - and over nothing else (409 {@code DESIGN_PROJECT_ARCHIVED} naming the design; a draft never
+     * reviewed stays {@code DESIGN_NOT_APPROVED}); it still submits nothing for review.
+     */
+    @Test
+    void aClosedProjectAsksAQuoteOverItsApprovedDesignsOnly() throws Exception {
+        String cup = draft(project, middle());
+        String mug = draft(project, middle());
+        String bag = draft(project, middle());
+        batch(cup, mug).andExpect(status().isCreated());
+        as(manager, REVIEWER);
+        decide(cup, true, null).andExpect(status().isOk());
+        decide(mug, false, "Logo lệch").andExpect(status().isOk());
+        as(owner, Set.of());
+        mvc.perform(post("/api/v1/design-projects/" + project + "/archive").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"version\":" + projectVersion() + "}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ARCHIVED"));
+
+        JsonNode asked = data(addLines(null, cup, 10).andExpect(status().isCreated()));
+        assertThat(asked.get("approvedCount").asInt()).isEqualTo(1);
+        assertThat(asked.get("lineCount").asInt()).isEqualTo(1);
+        addLines(null, mug, 2).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_PROJECT_ARCHIVED"))
+                .andExpect(jsonPath("$.details.designIds.length()").value(1))
+                .andExpect(jsonPath("$.details.designIds[0]").value(mug));
+        addLines(null, bag, 2).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_NOT_APPROVED"));
+        mvc.perform(post("/api/v1/design-projects/" + project + "/quote-requests")
+                        .contentType(MediaType.APPLICATION_JSON).content(quoteOver(null, cup, 10, mug, 2)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_PROJECT_ARCHIVED"))
+                .andExpect(jsonPath("$.details.designIds[0]").value(mug));
+        mvc.perform(post("/api/v1/design-projects/" + project + "/quote-requests")
+                        .contentType(MediaType.APPLICATION_JSON).content(quoteOver(null, cup, 12)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.id").value(asked.get("id").asText()))
+                .andExpect(jsonPath("$.data.lines[0].cartons").value(12));
+        assertThat(projectRequests()).isEqualTo(1);
+
+        // Submitting for review, as before, wants an open project.
+        batch(mug).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_PROJECT_ARCHIVED"));
+        assertThat(statusOf(mug)).isEqualTo("DRAFT");
+    }
 }
