@@ -7,6 +7,7 @@ import com.stockflow.common.ratelimit.RateLimit;
 import com.stockflow.common.security.Action;
 import com.stockflow.common.security.AuthenticatedUser;
 import com.stockflow.common.security.CurrentUser;
+import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.storage.FileUpload;
 import com.stockflow.common.storage.StorageException;
@@ -66,13 +67,18 @@ import org.springframework.web.multipart.MultipartFile;
 
 /**
  * A customer's design projects (kltn-docs 12 §4.9-§4.11): the project and its designs, its library, a batch submitted
- * for review, a quote asked over its approved designs - and the sales staff's list of project quote requests. Handlers
- * are public so the permission proxy advises them; the resources are declared on {@code DesignController} and
- * {@code DesignQuoteRequestController}.
+ * for review, a quote asked over its designs - and the sales staff's list of project quote requests. Handlers are
+ * public so the permission proxy advises them. {@code design-designs} is declared on {@code DesignController}; the
+ * quote requests' resource is declared here, as a quote is asked only over a project since the request on a single
+ * design was removed (owner decision 2026-12-01). Its code stays {@code design-quote-requests} so that the grants
+ * already given (V20270130000100) still hold.
  */
 @RestController
 @RequestMapping("/api/v1")
 @Tag(name = "Design projects", description = "A customer's designs gathered in a project, its library and batches")
+@PermissionResource(code = DesignResources.QUOTE_REQUESTS, group = "Design", label = "Design quote requests",
+        route = "/design-project-quote-requests", apiPath = "/api/v1/design-project-quote-requests",
+        actions = {Action.VIEW_PAGE, Action.READ, Action.CREATE, Action.UPDATE})
 class DesignProjectController {
 
     private final DesignProjectService projects;

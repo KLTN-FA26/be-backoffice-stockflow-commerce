@@ -11,7 +11,6 @@ import com.stockflow.chat.internal.domain.ChatMessageRepository;
 import com.stockflow.chat.internal.domain.ContextKind;
 import com.stockflow.chat.internal.domain.ContextRef;
 import com.stockflow.payment.api.VietQr;
-import com.stockflow.contracts.DesignQuoteRequestClosed;
 import com.stockflow.contracts.EInvoiceIssued;
 import com.stockflow.contracts.InstallmentDue;
 import com.stockflow.contracts.ProductionOrderStopped;
@@ -89,25 +88,10 @@ public class DocumentCards {
 
     // ---- quote requests (16 §4.2 step 5, BR-11) ---------------------------------------------------------------------
 
-    /** A customer asked for a quote on a design (or asked again): its card, posted once and refreshed after. */
-    public void designQuoteRequested(UUID requestId) {
-        quoteRequests.designRequest(requestId).ifPresent(request -> {
-            ContextRef design = new ContextRef(ContextKind.DESIGN, request.designId());
-            ObjectNode payload = designRequestPayload(request, null);
-            Optional<ChatMessage> existing = card(design, CardKind.QUOTE_REQUEST, "requestId", requestId);
-            if (existing.isPresent()) {
-                cards.update(existing.get().id(), null, keepQuote(existing.get(), payload), Actor.system(), null,
-                        null);
-            } else if (owned(design, request.customerId())) {
-                cards.post(new ChatCards.NewCard(request.customerId(), design, List.of(), CardKind.QUOTE_REQUEST,
-                        payload, "Yêu cầu báo giá: " + request.designName(), null, true));
-            }
-        });
-    }
-
     /**
      * A customer asked one quote over several designs of a project - approved, waiting for review or returned (12
-     * BR-25): one card of several lines, "approved x/y".
+     * BR-25): one card of several lines, "approved x/y". A quote is only ever asked per project: there is no card for
+     * a single design's request (the owner's decision of 2026-12-01).
      */
     public void projectQuoteRequested(UUID requestId) {
         quoteRequests.projectRequest(requestId).ifPresent(request -> {
@@ -126,7 +110,7 @@ public class DocumentCards {
         });
     }
 
-    /** Sales closed a project's quote request: its card closes, as a single design's does. */
+    /** Sales closed a project's quote request: its card closes and says why, so the customer is not left waiting. */
     public void projectQuoteRequestClosed(UUID requestId) {
         projectQuoteRequestChanged(requestId);
     }
@@ -171,29 +155,12 @@ public class DocumentCards {
     }
 
     /**
-     * A design moved (decided, submitted again) or its request closed: its quote request cards show it as it is now -
-     * approved with its SKU, back to draft with the reason, or closed (B40: the card follows the design) - and so does
-     * the card of its project's open request (12 BR-25).
+     * A design moved (decided, submitted again): the card of its project's open quote request shows its line as it is
+     * now - approved with its SKU, or back to draft with the reason - and "approved x/y" with it (12 BR-25, B40: the
+     * card follows the design).
      */
     public void designChanged(UUID designId) {
-        ContextRef design = new ContextRef(ContextKind.DESIGN, designId);
-        for (ChatMessage card : messages.cardsAbout(design, CardKind.QUOTE_REQUEST)) {
-            if (card.card().state() == CardState.SUPERSEDED) {
-                continue;
-            }
-            UUID requestId = uuid(cards.readPayload(card.card().payloadJson()), "requestId");
-            quoteRequests.designRequest(requestId).ifPresent(request -> {
-                JsonNode payload = keepQuote(card, designRequestPayload(request, null));
-                boolean closed = "CLOSED".equals(request.status()) || "ARCHIVED".equals(request.designStatus());
-                CardState state = card.card().state() == CardState.OPEN && closed ? CardState.CLOSED : null;
-                cards.update(card.id(), state, payload, Actor.system(), null, null);
-            });
-        }
         quoteRequests.openProjectRequestOf(designId).ifPresent(this::projectQuoteRequestChanged);
-    }
-
-    public void designQuoteRequestClosed(DesignQuoteRequestClosed event) {
-        designChanged(event.designId());
     }
 
     // ---- quotes (16 §4.3 step 7) ------------------------------------------------------------------------------------
@@ -510,28 +477,6 @@ public class DocumentCards {
     }
 
     // ---- payloads ---------------------------------------------------------------------------------------------------
-
-    /** A design request's card data; {@code quote} the quote drawn up from it, once there is one. */
-    public ObjectNode designRequestPayload(QuoteRequests.DesignRequest request, QuoteCards.Card quote) {
-        ObjectNode payload = json.createObjectNode();
-        payload.put("scope", "DESIGN");
-        payload.put("requestId", request.id().toString());
-        payload.put("designId", request.designId().toString());
-        payload.put("designName", request.designName());
-        payload.put("designStatus", request.designStatus());
-        payload.put("sku", request.sku());
-        payload.put("customerSku", request.customerSku());
-        payload.put("returnReason", request.returnReason());
-        payload.put("cartons", request.cartons());
-        payload.putPOJO("desiredDeliveryDate", request.desiredDeliveryDate());
-        payload.put("requestStatus", request.status());
-        payload.putPOJO("requestedAt", request.requestedAt());
-        if (quote != null) {
-            payload.put("quoteId", quote.id().toString());
-            payload.put("quoteNumber", quote.number());
-        }
-        return payload;
-    }
 
     public ObjectNode quotePayload(QuoteCards.Card quote) {
         ObjectNode payload = json.valueToTree(quote);

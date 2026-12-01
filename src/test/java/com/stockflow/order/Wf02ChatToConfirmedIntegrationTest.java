@@ -11,7 +11,7 @@ import com.stockflow.common.security.PermissionCode;
 import com.stockflow.common.security.Role;
 import com.stockflow.common.storage.FileUpload;
 import com.stockflow.common.storage.IncomingFiles;
-import com.stockflow.design.internal.service.DesignQuoteRequestService;
+import com.stockflow.design.internal.service.DesignProjectQuoteRequestService;
 import com.stockflow.order.api.FeeKind;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
@@ -58,8 +58,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * presses it; the chat's cards are drawn by the real listeners, after commit.
  *
  * <ol>
- *   <li>The customer asks a quote on the design: the system posts the QUOTE_REQUEST card into the conversation about
- *       it (16 §4.2 step 5, BR-11).</li>
+ *   <li>The customer asks a quote on the design - added to its project's quote request, the only quote request since
+ *       the owner's decision of 2026-12-01: the system posts the request's QUOTE_REQUEST card into the customer's
+ *       open conversation (16 §4.2 step 5, BR-11).</li>
  *   <li>Sales press CREATE_QUOTE on it: a DRAFT priced from the customer's own tiers, the plate fee added unpriced (the
  *       SKU was never produced, 14 BR-17); the card ACTED.</li>
  *   <li>Sales type the plate fee and send: the QUOTE card appears.</li>
@@ -92,7 +93,7 @@ class Wf02ChatToConfirmedIntegrationTest {
     private static final UUID CONVERSATION = DemoData.demoId("demo:wf02:conversation:ds02a");
     private static final String SKU = "LY-GIAY-DEMO-12OZ-XANH";
 
-    @Autowired DesignQuoteRequestService quoteRequests;
+    @Autowired DesignProjectQuoteRequestService quoteRequests;
     @Autowired ChatCardActions cardActions;
     @Autowired Quotes quotes;
     @Autowired SalesContracts contracts;
@@ -121,22 +122,29 @@ class Wf02ChatToConfirmedIntegrationTest {
         BigDecimal onSigning = total.multiply(new BigDecimal("0.30")).setScale(0, java.math.RoundingMode.HALF_UP);
         BigDecimal perBatch = total.subtract(onSigning).divide(BigDecimal.TWO);
 
-        // 1. The customer asks; the system's card lands in the conversation about the design (BR-11).
-        UUID requestId = quoteRequests.request(DESIGN, CUSTOMER_ACCOUNT,
-                new DesignQuoteRequestService.QuoteRequestInput(60, today.plusDays(30))).request().id();
+        // 1. The customer adds the design to its project's quote request; the system's card lands in the
+        // conversation (BR-11).
+        UUID project = jdbc.queryForObject("SELECT project_id FROM design.design_draft WHERE id = ?", UUID.class,
+                DESIGN);
+        UUID requestId = quoteRequests.addLines(project, CUSTOMER_ACCOUNT,
+                List.of(new DesignProjectQuoteRequestService.LineInput(DESIGN, 60)), today.plusDays(30))
+                .request().id();
         UUID requestCard = awaitCard("QUOTE_REQUEST", "requestId", requestId);
         assertThat(card(requestCard).path("conversation").asText()).isEqualTo(CONVERSATION.toString());
         assertThat(card(requestCard).path("sender").asText()).as("BR-11: the system's").isEqualTo("SYSTEM");
         assertThat(card(requestCard).path("state").asText()).isEqualTo("OPEN");
-        assertThat(payload(requestCard).path("designStatus").asText()).isEqualTo("APPROVED");
-        assertThat(payload(requestCard).path("customerSku").asText()).isEqualTo(SKU);
-        assertThat(payload(requestCard).path("cartons").asInt()).isEqualTo(60);
+        assertThat(payload(requestCard).path("scope").asText()).isEqualTo("PROJECT");
+        assertThat(payload(requestCard).path("lines")).singleElement().satisfies(line -> {
+            assertThat(line.path("designStatus").asText()).isEqualTo("APPROVED");
+            assertThat(line.path("customerSku").asText()).isEqualTo(SKU);
+            assertThat(line.path("cartons").asInt()).isEqualTo(60);
+        });
 
         // 2. Sales draw up the quote from the card: the customer's own tiers, the plate fee left for them to price.
         assertThat(asStaff(() -> cardActions.staffAct(sales, CONVERSATION, requestCard, action("CREATE_QUOTE", null,
                 null))).card().state().name()).isEqualTo("ACTED");
         UUID quoteId = UUID.fromString(payload(requestCard).path("quoteId").asText());
-        assertThat(payload(requestCard).path("requestStatus").asText()).as("the request answered").isEqualTo("CLOSED");
+        assertThat(payload(requestCard).path("status").asText()).as("the request answered").isEqualTo("CLOSED");
         Quotes.QuoteView drafted = quotes.get(sales, quoteId);
         assertThat(drafted.status()).isEqualTo(QuoteStatus.DRAFT);
         assertThat(drafted.lines()).singleElement().satisfies(line -> {

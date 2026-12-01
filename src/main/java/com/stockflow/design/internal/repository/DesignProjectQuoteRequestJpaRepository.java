@@ -51,9 +51,8 @@ public interface DesignProjectQuoteRequestJpaRepository extends BaseJpaRepositor
 
     /**
      * The sales staff's list: every customer's requests or one customer's - the project's, read in the design schema
-     * itself - in any status or one, as {@link DesignQuoteRequestJpaRepository#listed} lists a single design's. A
-     * specification rather than {@code (:x is null or ...)}: an absent filter then binds no parameter, whose type
-     * PostgreSQL could not infer, and the page's count is taken after the filter.
+     * itself - in any status or one. A specification rather than {@code (:x is null or ...)}: an absent filter then
+     * binds no parameter, whose type PostgreSQL could not infer, and the page's count is taken after the filter.
      */
     static Specification<DesignProjectQuoteRequestJpaEntity> listed(UUID customerId, QuoteRequestStatus status) {
         return listed(customerId, status, null, null);

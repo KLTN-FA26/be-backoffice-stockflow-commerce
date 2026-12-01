@@ -20,10 +20,11 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.UUID;
 
 /**
- * The back office's request inbox answers a customer's quote request with a DRAFT quote (kltn-docs 14 BR-22), without
- * going through the chat: the same operation as the chat card's CREATE_QUOTE ({@link QuotesFromRequests}), so the two
- * draw the same quote. The paths are the design module's requests, the endpoints this module's, because what they
- * make and answer is a quote - in the shape {@code GET /quotes/{id}} answers, which only this module can draw.
+ * The back office's request inbox answers a customer's quote request on a project with a DRAFT quote (kltn-docs 14
+ * BR-22), without going through the chat: the same operation as the chat card's CREATE_QUOTE
+ * ({@link QuotesFromRequests}), so the two draw the same quote. A quote is asked over a project only, so there is no
+ * such endpoint for a single design. The path is the design module's request, the endpoint this module's, because what
+ * it makes and answers is a quote - in the shape {@code GET /quotes/{id}} answers, which only this module can draw.
  *
  * <p>{@code sales-quotes:CREATE}, as drafting any quote. 201 with the quote drawn up; 200 with the same quote when the
  * request was answered already, from here or from the chat.</p>
@@ -39,17 +40,6 @@ class QuoteFromRequestController {
     QuoteFromRequestController(QuotesFromRequests drafts, Quotes quotes) {
         this.drafts = drafts;
         this.quotes = quotes;
-    }
-
-    @PostMapping("/design-quote-requests/{requestId}/quote")
-    @Operation(summary = "Draw up a DRAFT quote from a quote request on one design and close the request: the design's "
-            + "customer SKU at the cartons asked, the delivery date asked. 201 when drawn up, 200 with the same quote "
-            + "when the request was answered already (here or on the chat card); 409 DESIGN_NOT_APPROVED while the "
-            + "design is not approved, 409 DESIGN_QUOTE_REQUEST_CLOSED for a request closed without a quote")
-    @RequiresPermission(resource = OrderResources.QUOTES, action = Action.CREATE)
-    public ResponseEntity<ApiResponse<QuoteResponse>> fromDesignRequest(@PathVariable UUID requestId,
-                                                                        @AuthenticatedUser CurrentUser user) {
-        return answer(user, drafts.draw(user, QuotesFromRequests.Scope.DESIGN, requestId));
     }
 
     @PostMapping("/design-project-quote-requests/{requestId}/quote")

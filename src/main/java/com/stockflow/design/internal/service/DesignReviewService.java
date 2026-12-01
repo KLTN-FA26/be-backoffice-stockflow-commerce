@@ -111,7 +111,6 @@ public class DesignReviewService {
     private final ProductionInstructionSheet instructions;
     private final ApplicationEventPublisher events;
     private final DraftViews views;
-    private final DesignQuoteRequestService quoteRequests;
     private final DesignProjectQuoteRequestService projectQuoteRequests;
     private final DesignReviewRounds reviewRounds;
     private final EntityManager entityManager;
@@ -126,7 +125,6 @@ public class DesignReviewService {
                                ProductService products, UomConversionService units, FileStorage storage,
                                FileTransfers files, PrintReadyStamp stamp, ProductionInstructionSheet instructions,
                                ApplicationEventPublisher events, DraftViews views,
-                               DesignQuoteRequestService quoteRequests,
                                DesignProjectQuoteRequestService projectQuoteRequests, DesignReviewRounds reviewRounds,
                                EntityManager entityManager, TransactionOperations tx, Clock clock) {
         this.drafts = drafts;
@@ -146,7 +144,6 @@ public class DesignReviewService {
         this.instructions = instructions;
         this.events = events;
         this.views = views;
-        this.quoteRequests = quoteRequests;
         this.projectQuoteRequests = projectQuoteRequests;
         this.reviewRounds = reviewRounds;
         this.entityManager = entityManager;
@@ -214,7 +211,7 @@ public class DesignReviewService {
         decide(draft, actor, DesignDecisionType.RETURNED, reason);
         reviewRounds.decided(id, "RETURNED", actor, draft.getReviewedAt());
         events.publishEvent(new DesignReviewed(id, draft.getOwnerUserId(), "RETURNED", draft.getSku(),
-                draft.getReviewedAt(), quoteRequests.openOf(id)));
+                draft.getReviewedAt()));
         return views.of(draft);
     }
 
@@ -326,8 +323,7 @@ public class DesignReviewService {
         reviewRounds.decided(id, "APPROVED", actor, now);
         // The last design of a project request to be approved tells Sales they can quote it (12 BR-25.2).
         projectQuoteRequests.designApproved(id, now);
-        events.publishEvent(new DesignReviewed(id, draft.getOwnerUserId(), "APPROVED", issued.sku(), now,
-                quoteRequests.openOf(id)));
+        events.publishEvent(new DesignReviewed(id, draft.getOwnerUserId(), "APPROVED", issued.sku(), now));
         return views.of(draft);
     }
 

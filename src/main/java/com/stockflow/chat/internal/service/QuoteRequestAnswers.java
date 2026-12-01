@@ -40,15 +40,13 @@ public class QuoteRequestAnswers {
     private final ChatCards cards;
     private final ChatMessageRepository messages;
     private final ConversationWriter writer;
-    private final DocumentCards documents;
     private final QuoteRequests quoteRequests;
 
     public QuoteRequestAnswers(ChatCards cards, ChatMessageRepository messages, ConversationWriter writer,
-                               DocumentCards documents, QuoteRequests quoteRequests) {
+                               QuoteRequests quoteRequests) {
         this.cards = cards;
         this.messages = messages;
         this.writer = writer;
-        this.documents = documents;
         this.quoteRequests = quoteRequests;
     }
 
@@ -67,14 +65,18 @@ public class QuoteRequestAnswers {
     public record RequestCard(UUID cardId, UUID conversationId) {
     }
 
-    /** The cards of the request a quote was drawn up from, in any conversation; each is answered on its own. */
+    /**
+     * The cards of the request a quote was drawn up from, in any conversation; each is answered on its own. Only a
+     * project's request is quoted (a quote is no longer asked on a single design), so the event's scope is always
+     * {@code PROJECT}; any other names no card.
+     */
     @Transactional(readOnly = true)
     public List<RequestCard> cardsOf(QuoteDrawnFromRequest event) {
-        Optional<ContextRef> about = "PROJECT".equals(event.scope())
-                ? quoteRequests.projectRequest(event.requestId())
-                        .map(r -> new ContextRef(ContextKind.DESIGN_PROJECT, r.projectId()))
-                : quoteRequests.designRequest(event.requestId())
-                        .map(r -> new ContextRef(ContextKind.DESIGN, r.designId()));
+        if (!"PROJECT".equals(event.scope())) {
+            return List.of();
+        }
+        Optional<ContextRef> about = quoteRequests.projectRequest(event.requestId())
+                .map(r -> new ContextRef(ContextKind.DESIGN_PROJECT, r.projectId()));
         return about.map(ref -> messages.cardsAbout(ref, CardKind.QUOTE_REQUEST).stream()
                 .filter(card -> event.requestId().toString()
                         .equals(cards.readPayload(card.card().payloadJson()).path("requestId").asText()))
@@ -109,20 +111,12 @@ public class QuoteRequestAnswers {
     }
 
     /**
-     * The card's payload once answered: a design's request read again (closed now), a project's as it was with its
-     * status CLOSED - then the quote on it.
+     * The card's payload once answered: the project's request as it was, its status CLOSED - drawing the quote closed
+     * it - then the quote on it.
      */
     private ObjectNode answered(JsonNode old, UUID quoteId, String quoteNumber) {
-        ObjectNode next;
-        if ("PROJECT".equals(old.path("scope").asText())) {
-            next = (ObjectNode) old.deepCopy();
-            next.put("status", "CLOSED");
-        } else {
-            UUID requestId = UUID.fromString(old.path("requestId").asText());
-            next = quoteRequests.designRequest(requestId).map(r -> documents.designRequestPayload(r, null))
-                    .orElseGet(() -> (ObjectNode) old.deepCopy());
-            next.put("requestStatus", "CLOSED");
-        }
+        ObjectNode next = (ObjectNode) old.deepCopy();
+        next.put("status", "CLOSED");
         next.put("quoteId", quoteId.toString());
         next.put("quoteNumber", quoteNumber);
         return next;
