@@ -73,7 +73,8 @@ public record OrderResponse(
                 + "credit hold")
         String statusBeforeHold,
 
-        @Schema(example = "UNDER_REVIEW", description = "Set while ON_HOLD, for everyone: AWAITING_CREDIT_APPROVAL or "
+        @Schema(example = "UNDER_REVIEW", description = "Set while ON_HOLD, for everyone: AWAITING_CREDIT_APPROVAL, "
+                + "AWAITING_DELIVERY_DECISION (held for goods of a failed delivery, redelivery spec R1) or "
                 + "UNDER_REVIEW - the wording a customer may read")
         String holdReasonPublic,
 

@@ -453,7 +453,8 @@ public class DeliveryBatchService {
 
     /**
      * 4B-8 (15 §4.1, 17 §4.5), WF-05 X-3 (BE-02; Q-3): the batches each unit of which was delivered or closed - its
-     * shipment came back and its return receipt was confirmed, or it was closed as lost - with at least one shipment
+     * shipment came back and its return receipt closed it (LOST / DAMAGED), or it was closed as lost; never units owed
+     * again for Sales' decision (redelivery spec G6) - with at least one shipment
      * delivered; each with the later of the moment its last shipment was delivered and the moment its shipments that
      * did not arrive were closed: what an installment after delivery tied to the batch counts from. A batch whose goods
      * came back counted only its delivered units before, so it never was delivered and its installment never fell due.
@@ -503,7 +504,8 @@ public class DeliveryBatchService {
         return found;
     }
 
-    private static Map<UUID, Instant> deliveredBatches(Order order, SalesContract contract) {
+    /** {@link #deliveredBatches(Order)} against a contract already read; package-private for its tests. */
+    static Map<UUID, Instant> deliveredBatches(Order order, SalesContract contract) {
         Map<UUID, Instant> delivered = new HashMap<>();
         if (contract == null) {
             return delivered;
@@ -513,7 +515,14 @@ public class DeliveryBatchService {
             int units = unitsOf(batch, lines);
             List<com.stockflow.order.internal.domain.OrderShipment> ofBatch = order.shipments().stream()
                     .filter(s -> batch.id().equals(s.deliveryBatchId())).toList();
-            int done = ofBatch.stream().filter(s -> s.status() == OrderShipmentStatus.DELIVERED || !s.holdsUnits())
+            // A shipment whose units left it (a carrier-path receipt, a lost shipment, a row backfilled before
+            // RTM-RETURNED - as on develop, D58 (9)) is done with: nothing more of it comes. One whose units wait for
+            // Sales' decision (redelivery spec R1, G6) is not - counting it would make the batch "delivered in full" at
+            // the receipt, its AFTER_DELIVERY installment due while nothing was decided. Once a decision ended the wait
+            // (a termination closed them, or a redelivery carried them) it is done again, as of that decision (review M3:
+            // a batch delivered in part and terminated keeps its delivery date).
+            int done = ofBatch.stream()
+                    .filter(s -> s.status() == OrderShipmentStatus.DELIVERED || !s.holdsUnits() && !s.awaitsDecision())
                     .mapToInt(s -> s.quantities().values().stream().mapToInt(Integer::intValue).sum()).sum();
             Optional<Instant> lastDelivery = ofBatch.stream()
                     .filter(s -> s.status() == OrderShipmentStatus.DELIVERED && s.outcomeAt() != null)
@@ -521,9 +530,10 @@ public class DeliveryBatchService {
             if (units > 0 && done >= units && lastDelivery.isPresent()) {
                 Instant at = lastDelivery.get();
                 for (var shipment : ofBatch) {
-                    if (shipment.status() != OrderShipmentStatus.DELIVERED && shipment.unitsClosedAt() != null
-                            && shipment.unitsClosedAt().isAfter(at)) {
-                        at = shipment.unitsClosedAt();
+                    Instant ended = shipment.owedAgainEndedAt() != null ? shipment.owedAgainEndedAt()
+                            : shipment.unitsClosedAt();
+                    if (shipment.status() != OrderShipmentStatus.DELIVERED && ended != null && ended.isAfter(at)) {
+                        at = ended;
                     }
                 }
                 delivered.put(batch.id(), at);

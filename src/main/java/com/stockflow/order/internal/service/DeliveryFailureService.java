@@ -37,16 +37,19 @@ import java.util.UUID;
  *
  * <pre>
  *   carrier reports it back ─▶ shipment RETURNED, the order RETURNED or (others delivered) PARTIALLY_FULFILLED;
- *                              nothing closed, nothing settled yet (Q-7)                 (OrderServiceImpl)
- *   return receipt confirmed ─▶ the shipment's units closed and settled by payment, ShipmentReturnSettled; a case
- *                              records what came back, CANCELLED at once - nothing of the shipment is owed
+ *                              nothing closed, nothing settled yet (Q-7); for a reason Sales decide no later batch
+ *                              is released meanwhile (G1)                                 (OrderServiceImpl)
+ *   return receipt confirmed, LOST / DAMAGED (the carrier's):
+ *                           ─▶ the shipment's units closed and settled by payment, ShipmentReturnSettled; a case
+ *                              records what came back, CANCELLED at once (RECORDED_ON_RETURN)
+ *   return receipt confirmed, any other reason or none (redelivery spec R1):
+ *                           ─▶ the units owed again, nothing settled; the order ON_HOLD (DELIVERY_FAILED); the case
+ *                              OPEN - Sales have the contract's days to get the customer's answer (R3, R4)
  *                                                                                       ({@link #goodsReceived})
+ *                 └─▶ terminate: the cause Sales found recorded, the rest closed with its fee,
+ *                      what was collected above goods delivered + fee refundable          ({@link #cancelUndelivered})
+ *                 └─▶ deliver again: redelivery spec PR 2
  *   refund recorded ─▶ REFUNDED / PARTIALLY_REFUNDED                                      ({@link #followRefunds})
- *
- *   RTM-RETURNED (owner 18-19/11): the WF-05 decision to deliver again after the return is gone - Sales make a new
- *   order to send the goods again. Cases decided before still close as they did:
- *                 └─▶ cancel what was not delivered: the rest closed with its fee,        ({@link #cancelUndelivered})
- *                      what was collected above goods delivered + fee refundable
  *   no receipt yet (goods lost, or not received) ─▶ cancel without a case                 ({@link #cancelWithoutCase})
  * </pre>
  *
@@ -75,8 +78,65 @@ public class DeliveryFailureService {
         return CLOSED_BEFORE_RECEIVED;
     }
 
-    /** What Sales send to cancel what was not delivered: why, and the fee agreed for the goods already made. */
-    public record Cancel(String note, CancellationFee agreedFee) {
+    /**
+     * What Sales send to cancel what was not delivered: why, the fee agreed for the goods already made, and the cause
+     * they found (redelivery spec r2) - required for every OPEN case the cancellation decides.
+     */
+    public record Cancel(String note, CancellationFee agreedFee, DeliveryFailureReason cause,
+                         DeliveryFailureCase.TerminationBasis basis, Map<UUID, DeliveryFailureReason> otherCauses) {
+
+        public Cancel {
+            otherCauses = otherCauses == null ? Map.of() : Map.copyOf(otherCauses);
+        }
+
+        /** Without a cause: decides no OPEN case (a redelivery withdrawn, or nothing undecided but REDELIVERY). */
+        public Cancel(String note, CancellationFee agreedFee) {
+            this(note, agreedFee, null, null, null);
+        }
+
+        /** One cause, for the case named; on what footing. */
+        public Cancel(String note, CancellationFee agreedFee, DeliveryFailureReason cause,
+                      DeliveryFailureCase.TerminationBasis basis) {
+            this(note, agreedFee, cause, basis, null);
+        }
+
+        /**
+         * Review lifecycle m1 / money m3: the cause Sales found for {@code failure} - the case named takes
+         * {@link #cause}, another OPEN case its own entry of {@link #otherCauses}. Never one cause for every case.
+         */
+        DeliveryFailureReason causeOf(DeliveryFailureCase failure, UUID named) {
+            return failure.id().equals(named) ? cause : otherCauses.get(failure.id());
+        }
+    }
+
+    /**
+     * <b>Open business decision A1 (redelivery spec §6.2), kept in this one place.</b> Whether Sales terminating a
+     * return that waited for them waive the shipping fee share of the shipment that came back, as a receipt of the
+     * carrier's own failure does (Q-19). Default, as the owner set it while A1 stays open: a cause that is the
+     * customer's ({@link DeliveryFailureReason#customerAttributable}) waives nothing - the plate and shipping fee lines
+     * stay owed on top of the agreed cancellation fee (D30, D32; the R4 clause has the customer bear the carriage); any
+     * other cause Sales found (OTHER, DAMAGED, LOST after the receipt) keeps today's Q-19 waiver, exactly the share a
+     * carrier-path receipt would have waived (all that is left of the fee when the order ends with nothing delivered).
+     * Flipping A1 is a change of this method alone: payment and invoicing work the share out from what the order hands
+     * them ({@code SettleRemainderClosureCommand.broughtBackGoods}), and the database accepts either answer.
+     *
+     * <p>It decides the waiver on every termination it applies to, whatever carrier returns the order had before (review
+     * money M2): a return it keeps owed is never waived through the Q-19 "whole return" edge either
+     * ({@code OrderServiceImpl.ReturnsClosed}). A contract drawn up before the failed-delivery clause existed follows the
+     * same switch (money m5; D58 (5) changes only the redelivery fee for such a contract, never the shipping fee).</p>
+     */
+    static boolean waivesShippingFeeOnTermination(DeliveryFailureReason decidedCause) {
+        return decidedCause != null && !decidedCause.customerAttributable();
+    }
+
+    /**
+     * Whether a termination now decides the money of {@code failure}'s shipment under A1: its units wait for this
+     * decision on the path the change introduced ({@code OrderShipment.awaitsDecision}). A row the backfill of
+     * V20261217000400 marked owed again keeps the money rules it had (D58 (9)): A1 is not applied to it.
+     */
+    static boolean owedAgainAtItsReceipt(Order order, DeliveryFailureCase failure) {
+        return order.shipments().stream().filter(s -> s.id().equals(failure.shipmentId())).findFirst()
+                .map(OrderShipment::awaitsDecision).orElse(false);
     }
 
     /**
@@ -85,9 +145,24 @@ public class DeliveryFailureService {
      * @param heldUnits        the units of each line held for it again at the warehouse - what a redelivery is released
      *                         with once it equals the case's units
      * @param readyForRelease  decided to deliver again, every unit held, not released yet
+     * @param awaitingDecision OPEN while the order owes the shipment's units: Sales must decide
+     * @param replyDays        the days the customer has to answer (the contract's, or the configured default); null
+     *                         when not {@code awaitingDecision}
+     * @param decisionDueAt    when those days end - the start of the day after the last one; null with them
+     * @param overdue          {@code awaitingDecision} and the days are over
+     * @param contractHasFailedDeliveryClause the order's contract prints the failed-delivery clause (R4)
      */
     public record CaseView(DeliveryFailureCase failure, String orderNumber, UUID customerId, OrderStatus orderStatus,
-                           Map<UUID, Integer> heldUnits, boolean readyForRelease) {
+                           Map<UUID, Integer> heldUnits, boolean readyForRelease, boolean awaitingDecision,
+                           Integer replyDays, Instant decisionDueAt, boolean overdue,
+                           boolean contractHasFailedDeliveryClause) {
+
+        /** Read before the answer period existed: nothing awaits a decision. */
+        public CaseView(DeliveryFailureCase failure, String orderNumber, UUID customerId, OrderStatus orderStatus,
+                        Map<UUID, Integer> heldUnits, boolean readyForRelease) {
+            this(failure, orderNumber, customerId, orderStatus, heldUnits, readyForRelease, false, null, null, false,
+                    false);
+        }
     }
 
     private final OrderRepository orders;
@@ -98,12 +173,15 @@ public class DeliveryFailureService {
     private final OrderEventPublisher events;
     private final ApplicationEventPublisher publisher;
     private final com.stockflow.order.internal.domain.SettlementCandidates candidates;
+    private final FailedDeliveryReplyDays replyDays;
     private final Clock clock;
 
     DeliveryFailureService(OrderRepository orders, DeliveryFailureCases cases, OrderServiceImpl orderService,
                            ShippingWarehouseService shippingWarehouses, PaymentService payments,
                            OrderEventPublisher events, ApplicationEventPublisher publisher,
-                           com.stockflow.order.internal.domain.SettlementCandidates candidates, Clock clock) {
+                           com.stockflow.order.internal.domain.SettlementCandidates candidates,
+                           FailedDeliveryReplyDays replyDays, Clock clock) {
+        this.replyDays = replyDays;
         this.candidates = candidates;
         this.events = events;
         this.publisher = publisher;
@@ -121,25 +199,36 @@ public class DeliveryFailureService {
      * The goods of a shipment the carrier brought back were received on a confirmed return receipt (03 §4.2 step 12).
      * Called through {@link ReturnRequestService#goodsReceived} after the receipt committed, in a transaction of its own.
      *
-     * <p><b>The money moves here, not at the carrier's report</b> (WF-05 Q-7, BE-14, L-I8). The shipment's units are
-     * closed on their lines ({@code Order.closeReturnedShipment}) and payment settles them in this transaction - the
-     * shipment's batch first, then older debt, the rest refundable (Q-2, {@link OrderServiceImpl#settleShipmentClosure})
-     * - dated by this transaction's clock (BE-32), the goods back as of the receipt's confirmation (Q-3).
-     * {@code ShipmentReturnSettled} tells payment and invoicing after the commit. A case records what came back -
-     * each carton with the units counted inside it, not its label (Q-18, BE-20) - and is CANCELLED at once: nothing of
-     * the shipment is owed, so there is nothing for Sales to decide (closure {@code RECORDED_ON_RETURN}).</p>
+     * <p><b>Nothing moves at the carrier's report; at the receipt the shipment's reason chooses the path</b> (WF-05 Q-7,
+     * BE-14, L-I8; redelivery spec R1, r2). The reason is locked from here on (G2); since the report it could not move
+     * across LOST / DAMAGED any more (review m6).</p>
      *
-     * <p><b>Once per shipment</b> (L-I8). A shipment may come back in several receipts (BE-13): the first closes its
-     * units; each later one adds its cartons to the shipment's case and closes nothing. A receipt seen again - a replayed
-     * publication - adds nothing. A shipment whose units were closed before the closure moved to the receipt (#377,
-     * when it was reported) closes nothing again either.</p>
+     * <p><b>Any reason but LOST and DAMAGED, or none, waits for Sales</b> ({@link DeliveryFailureReason#waitsForSalesDecision}):
+     * the customer was absent, refused, gave a wrong address, or a load-level report said OTHER. Its case was opened at
+     * the carrier's report (17 §4.15 step 62, {@code OrderServiceImpl.recordShipmentReturned}); the receipt records on
+     * it what came back and when ({@code DeliveryFailureCase.attachReceipt} - the day the customer's answer period counts
+     * from). The shipment's units are owed again on the order ({@code Order.awaitDecisionOnReturn}) - not closed,
+     * nothing settled, no {@code ShipmentReturnSettled} - and the order is held for {@code DELIVERY_FAILED} until Sales
+     * terminate ({@link #cancelUndelivered}) or deliver again. A case Sales terminated while the goods were on their way
+     * is only completed here: the termination closed the units already, and the goods come back as the customer's free
+     * stock (step 65; review C1). An order that cannot wait - its status owned by a customer's claim (A2), or its rest
+     * closed already (C1) - settles at once, as below, and its case is a record.</p>
+     *
+     * <p><b>LOST and DAMAGED are the carrier's</b> and settle here. The shipment's units are closed on their lines
+     * ({@code Order.closeReturnedShipment}) and payment settles them in this transaction - the shipment's batch first,
+     * then older debt, the rest refundable (Q-2, {@link OrderServiceImpl#settleShipmentClosure}) - dated by this
+     * transaction's clock (BE-32), the goods back as of the receipt's confirmation (Q-3). {@code ShipmentReturnSettled}
+     * tells payment and invoicing after the commit. A case records what came back - each carton with the units counted
+     * inside it, not its label (Q-18, BE-20) - and is CANCELLED at once: nothing of the shipment is owed, so there is
+     * nothing for Sales to decide (closure {@code RECORDED_ON_RETURN}).</p>
+     *
+     * <p><b>Once per shipment</b> (L-I8). A shipment may come back in several receipts (BE-13): the first decides its
+     * units; each later one adds its cartons to the shipment's case and changes nothing. A receipt seen again - a
+     * replayed publication - adds nothing.</p>
      *
      * <p><b>An order from before RTM-RETURNED</b> (WF-05 Q-13 = a, BE-16) that still owes the shipment's units - held for
      * the failed delivery, its units owed again - gets an OPEN case: the decision path ({@link #cancelUndelivered}) is
      * its way out. Closing them here would decide for Sales.</p>
-     *
-     * <p>Goods received back after the rest of the order was closed are owed to nobody: the case opens and is
-     * CANCELLED at once with a note saying why (WF-05 review F1).</p>
      *
      * @throws IllegalStateException when the order knows the shipment but not as RETURNED - the publication stays
      *         incomplete in the registry and is replayed at the next start, so a defect here is seen rather than lost
@@ -155,7 +244,7 @@ public class DeliveryFailureService {
                 .map(c -> new DeliveryFailureCase.Carton(c.lpn(), c.sku(), c.lotNumber(), c.unitsInside(),
                         cartonCondition(c))).toList();
         var existing = cases.findByShipment(event.shipmentId());
-        if (existing.isPresent()) {
+        if (existing.isPresent() && !existing.get().awaitingReceipt()) {
             // BE-13: a later receipt of the same shipment - or this one seen again. Its cartons join the case (each
             // LPN once); the shipment's units were dealt with at its first receipt.
             int added = cases.appendCartons(existing.get().id(), cartons);
@@ -180,13 +269,36 @@ public class DeliveryFailureService {
                     event.receiptNumber(), event.shipmentId(), order.orderNumber(), shipment.status()));
         }
         Instant goodsBackAt = event.receivedAt().truncatedTo(ChronoUnit.MICROS);
+        DeliveryFailureCase failure = null;
+        if (existing.isPresent()) {
+            // Opened at the carrier's report (17 §4.15 step 62): the receipt completes it, whatever Sales decided since.
+            failure = existing.get();
+            failure.attachReceipt(event.receiptId(), event.receiptNumber(), event.warehouseId(), goodsBackAt);
+            failure = cases.save(failure);
+            cases.appendCartons(failure.id(), cartons);
+        }
+        boolean stillOpen = failure == null || failure.status() == DeliveryFailureCase.Status.OPEN;
         // BE-16: an order from before RTM-RETURNED still owes the shipment's units (they were owed again when it came
         // back, and Sales were to decide). Its case stays OPEN for that decision; nothing is closed here.
-        // Only a shipment the backfill closed - its units off it, no value settled - can be owed for a decision
-        // (Order.owesUnitsOf): a shipment still holding its units is waiting for exactly this receipt, and one Sales
-        // closed as lost that the carrier found and brought back was settled at its closure (audit r2 lifecycle M-3) -
-        // another batch of the same line still to ship makes neither of them legacy.
         boolean owedForDecision = order.owesUnitsOf(shipment.id());
+        boolean awaitsSales = false;
+        DeliveryFailureReason reason = shipment.failureReason();
+        if (!owedForDecision && shipment.holdsUnits() && (reason == null || reason.waitsForSalesDecision())) {
+            if (stillOpen && order.canAwaitDecision()) {
+                // Redelivery spec R1: the units are owed again, the order held for Sales; nothing is settled.
+                Order.HoldForDecision hold = order.awaitDecisionOnReturn(shipment.id(), goodsBackAt,
+                        event.receivedBy());
+                orderService.recordDeliveryFailureHold(order, hold, event.receivedBy(), goodsBackAt);
+                owedForDecision = true;
+                awaitsSales = true;
+            } else {
+                // Spec A2: a customer's claim owns the order's status; review C1: its rest was closed already - in both
+                // the goods come back owed to nobody, as a record.
+                log.warn("Order {} is {}: shipment {} came back ({}) but the order cannot wait for Sales' decision; "
+                        + "its goods are settled at the receipt", order.orderNumber(), order.status(), shipment.id(),
+                        reason == null ? "no reason" : reason);
+            }
+        }
         if (!owedForDecision) {
             Instant now = now();
             var closure = order.closeReturnedShipment(shipment.id(), goodsBackAt, now, event.receivedBy());
@@ -197,11 +309,27 @@ public class DeliveryFailureService {
                 orderService.saveClosed(order);
             }
         }
-        DeliveryFailureCase failure = DeliveryFailureCase.open(Identifiers.newId(), event.orderId(), shipment.id(),
-                shipment.deliveryBatchId(), event.receiptId(), event.receiptNumber(), event.warehouseId(),
-                shipment.failureReason() == null ? DeliveryFailureReason.OTHER : shipment.failureReason(),
-                shipment.failureNote(), shipment.quantities(), cartons, goodsBackAt);
-        failure = cases.save(failure);
+        if (failure == null) {
+            failure = cases.save(DeliveryFailureCase.open(Identifiers.newId(), event.orderId(), shipment.id(),
+                    shipment.deliveryBatchId(), event.receiptId(), event.receiptNumber(), event.warehouseId(),
+                    reason == null ? DeliveryFailureReason.OTHER : reason, shipment.failureNote(),
+                    shipment.quantities(), cartons, goodsBackAt));
+        }
+        if (awaitsSales) {
+            Map<UUID, Integer> perCarton = new java.util.HashMap<>();
+            order.lines().forEach(line -> perCarton.put(line.id(),
+                    line.unitsPerCarton() == null ? 1 : line.unitsPerCarton()));
+            if (!failure.inWholeCartons(perCarton)) {
+                // Review stock M3: a defect upstream (a shipment leaves and comes back as whole cartons). Holding the
+                // goods for the case never throws on it (ShippingWarehouseService.holdReturnedGoods); it is said here.
+                log.warn("Order {}: shipment {} came back with units that are not whole cartons; only whole cartons are "
+                        + "held for its case", order.orderNumber(), shipment.id());
+            }
+            log.info("Order {}: the goods of shipment {} came back on receipt {} ({}); its units are owed again and its "
+                    + "delivery failure case waits for Sales", order.orderNumber(), shipment.id(),
+                    event.receiptNumber(), reason == null ? "no reason" : reason);
+            return;
+        }
         if (owedForDecision) {
             log.warn("Order {}: shipment {} came back on receipt {} while its units are still owed (an order from "
                     + "before RTM-RETURNED); its delivery failure case waits for Sales", order.orderNumber(),
@@ -209,12 +337,13 @@ public class DeliveryFailureService {
             return;
         }
         // Nothing of the shipment is owed: its case is a record of what came back, closed at once by the system
-        // (closure RECORDED_ON_RETURN). ck_delivery_failure_case_* and the trigger allow a case to be born OPEN only:
-        // it is opened, then closed. It holds nothing, so whether its units are whole cartons does not matter.
-        failure.cancel(CLOSED_BEFORE_RECEIVED, event.receivedBy(), failure.openedAt());
-        cases.save(failure);
-        log.info("Order {}: the goods of shipment {} came back on receipt {}; units closed and settled, its case "
-                + "records them, closed", order.orderNumber(), shipment.id(), event.receiptNumber());
+        // (closure RECORDED_ON_RETURN) - or terminated by Sales already, which this receipt only completes.
+        if (failure.status() == DeliveryFailureCase.Status.OPEN) {
+            failure.cancel(CLOSED_BEFORE_RECEIVED, event.receivedBy(), goodsBackAt);
+            cases.save(failure);
+        }
+        log.info("Order {}: the goods of shipment {} came back on receipt {}; its case records them, {}",
+                order.orderNumber(), shipment.id(), event.receiptNumber(), failure.status());
         // Refunds made already: no refund record will come to move it on. Nothing made refundable: it does not move
         // (BE-45) and the nightly settlement closes it from where it is.
         followRefunds(order.id().value(), event.receivedBy());
@@ -235,27 +364,39 @@ public class DeliveryFailureService {
     // ------------------------------------------------------------------ deciding
 
     /**
-     * (b) Sales decide to cancel what was not delivered (17 §4.8 step 33, 15 §4.6 step 19): the hold is lifted and the
-     * rest of the order is closed in the same transaction, through the closure of the rest with its fee (4B-9) - the
-     * units that came back and those never shipped. The fee agreed for the goods already made is kept; what was
-     * collected above the goods delivered and the fee becomes refundable, and the accountant records the refund
-     * ({@code refund_record}). Every case of the order still undecided or not handed over again is CANCELLED with it:
-     * the closure closes all of the order's undelivered units, not one shipment's - a shipment that came back and whose
-     * receipt is still to be made included, whose case is then born CANCELLED ({@link #goodsReceived}).
+     * (b) Sales terminate what was not delivered (17 §4.15 step 64 (c), §4.8 step 33, 15 §4.6 step 19a): the hold is
+     * lifted and the rest of the order is closed in the same transaction, through the closure of the rest with its fee
+     * (4B-9) - every undelivered unit of the order: the units that came back, those of shipments reported back whose
+     * goods are still on their way (review C1: their units are closed now, and their receipt only books the goods in),
+     * those never shipped, and the cartons labelled for later batches (review money M3: the warehouse cancels them as a
+     * cancelled order's). Shipments still with the carrier are not stopped; one that comes back afterwards is a record
+     * of goods owed to nobody, never a second hold or a second fee ({@code Order.canAwaitDecision}). The fee agreed for
+     * the goods already made is kept; what was collected above the goods delivered and the fee becomes refundable, and
+     * the accountant records the refund ({@code refund_record}). Every case of the order still undecided or not handed
+     * over again is CANCELLED with it.
+     *
+     * <p>A decision may be recorded from the carrier's report on (17 §5.7: {@code Open → Cancelled} from the case's
+     * first state, which starts at the report): the goods are then terminated before they are seen.</p>
      *
      * <p>A redelivery already released to the warehouse is withdrawn with it while nothing of it is picked (WF-05
      * review F3): the closure releases its allocations and {@code RedeliveryWithdrawn} has fulfillment cancel its task.
      * Once a pick took a carton the goods are on their way to the customer and are handed over; what they do not keep
      * comes back through a return request.</p>
      *
-     * <p>The order then shows its shipments: PARTIALLY_FULFILLED when some arrived and the rest came back, RETURNED
-     * when none did - from where the nightly settlement moves it on once its refunds are made
-     * ({@link #followRefunds}).</p>
+     * <p>The order then shows its shipments: PARTIALLY_FULFILLED when some arrived, RETURNED when none did - from where
+     * the nightly settlement moves it on once its refunds are made ({@link #followRefunds}).</p>
+     *
+     * <p>Redelivery spec r2, review lifecycle m1: deciding records, on every OPEN case it closes, the cause Sales found
+     * for that case ({@code Cancel.cause} for this one, {@code Cancel.otherCauses} for the others - never one cause for
+     * all), and on what footing they terminated ({@code Cancel.basis}, review item 9). The shipment's own reason stays as
+     * the carrier gave it. The causes do not change what the fee may be; whether a returned shipment's shipping fee share
+     * is waived is A1 ({@link #waivesShippingFeeOnTermination}), per case.</p>
      *
      * @throws BusinessException {@code DELIVERY_FAILURE_CASE_NOT_FOUND}; {@code DELIVERY_FAILURE_INVALID_TRANSITION}
      *         (the case closed, or goods of a released redelivery picked already);
      *         {@code DELIVERY_FAILURE_REST_NOT_CLOSABLE} (units still owed, the order on hold for another reason or
-     *         packed); {@code VALIDATION_FAILED} for a fee when nothing is left to close; as
+     *         packed); {@code VALIDATION_FAILED} for a fee when nothing is left to close, an OPEN case without its cause
+     *         (field {@code cause} or {@code otherCauses}), a termination without its basis (field {@code basis}); as
      *         {@code OrderService.closeRemainder} for the fee
      */
     @Auditable(action = AuditAction.TRANSITION, resourceType = "delivery-failure-case", resourceId = "#caseId",
@@ -268,7 +409,7 @@ public class DeliveryFailureService {
                     "Delivery failure case of receipt %s is %s and is not decided again".formatted(
                             failure.receiptNumber(), failure.status()));
         }
-        if (failure.status() == DeliveryFailureCase.Status.OPEN && !order.owesUnitsOf(failure.shipmentId())) {
+        if (failure.status() == DeliveryFailureCase.Status.OPEN && !awaitingDecision(order, failure)) {
             // Audit r2 lifecycle M-3: an OPEN case whose shipment the order owes nobody - opened before the legacy
             // check looked at the closure's value (a lost shipment found and brought back), or whose units a closure
             // of the rest took since - is a record of goods that came back, not a decision. Cancelling it closes it
@@ -277,25 +418,26 @@ public class DeliveryFailureService {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Order %s owes nothing of the shipment of "
                         + "receipt %s; no fee is kept on it").formatted(order.orderNumber(), failure.receiptNumber()));
             }
-            failure.cancel(command.note(), by, now());
+            failure.cancel(command.note(), command.cause(), command.basis(), by, now());
             cases.save(failure);
             log.info("Order {}: the delivery failure case of receipt {} recorded goods owed to nobody; closed",
                     order.orderNumber(), failure.receiptNumber());
             followRefunds(orderId, by);
             return view(cases.find(caseId).orElseThrow());
         }
-        closeUndelivered(order, command, by);
-        log.info("Order {}: what the failed delivery of receipt {} left undelivered is cancelled", order.orderNumber(),
-                failure.receiptNumber());
+        closeUndelivered(order, command, caseId, by);
+        log.info("Order {}: what the failed delivery of shipment {} left undelivered is terminated", order.orderNumber(),
+                failure.shipmentId());
         return view(cases.find(caseId).orElseThrow());
     }
 
     /**
-     * (c) Sales cancel what was not delivered while the order is held for a shipment that came back and no case of it
-     * exists yet (WF-05 review F6.1): the goods were lost on the way back, or the warehouse has not made the return
-     * receipt and the customer will not wait. The same closure as {@link #cancelUndelivered}, the same money rules, the
-     * note mandatory - it is the only record of why the order closed before its goods were seen. Goods received back
-     * afterwards open a case that is CANCELLED at once ({@link #goodsReceived}).
+     * (c) Sales terminate what was not delivered while the order is held for a shipment that came back and no case of
+     * it exists (WF-05 review F6.1) - a shipment reported back before cases opened at the report, whose goods were lost
+     * on the way back or whose receipt the warehouse has not made. The same closure as {@link #cancelUndelivered}, the
+     * same money rules, the note and the basis mandatory - it is the only record of why the order closed before its
+     * goods were seen. Goods received back afterwards only book the goods in: the order decides nothing more
+     * ({@code Order.canAwaitDecision}), and their case is a record ({@link #goodsReceived}).
      *
      * @return the order's cases afterwards, oldest first
      * @throws BusinessException {@code NOT_FOUND}; {@code DELIVERY_FAILURE_INVALID_TRANSITION} when the order is not
@@ -318,38 +460,43 @@ public class DeliveryFailureService {
             throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Every shipment of order %s that "
                     + "came back has its delivery failure case; decide the case").formatted(order.orderNumber()));
         }
-        closeUndelivered(order, command, by);
-        log.info("Order {}: what was not delivered is cancelled before the goods that came back were received",
+        closeUndelivered(order, command, null, by);
+        log.info("Order {}: what was not delivered is terminated before the goods that came back were received",
                 order.orderNumber());
         return cases.ofOrder(orderId).stream().map(this::view).toList();
     }
 
     /**
-     * The closure both decisions share, on the locked order: every case not closed is CANCELLED, the rest of the order
-     * is closed with the agreed fee, a released redelivery is withdrawn from the warehouse, and a RETURNED order is
-     * offered to {@link #followRefunds}.
+     * The termination both decisions share, on the locked order: goods still on their way back are taken in
+     * ({@code Order.releaseReturnsOnTheirWay}), every case not closed is CANCELLED with its own cause, the rest of the
+     * order is closed with the agreed fee - labelled cartons of later batches included - a released redelivery is
+     * withdrawn from the warehouse, and a RETURNED order is offered to {@link #followRefunds}.
      *
      * <p>An order no longer held whose rest was closed already - nothing outstanding - only has its cases closed: there
      * is nothing for a fee to be kept on, so one is refused rather than dropped.</p>
      *
      * <p>An order that still owes units but is neither held for the failed delivery nor partly fulfilled - put on hold
-     * for another reason after a decision to deliver again, or packed - is refused (WF-05 review N1). Cancelling only
-     * its cases there would leave the units owed with no case to deliver them, the case's holds and allocations on the
-     * order lines, and money unsettled; and cancelling across the other hold would decide that hold for whoever put it
+     * for another reason, or packed - is refused (WF-05 review N1). Cancelling only its cases there would leave the units
+     * owed with no case to deliver them, and cancelling across the other hold would decide that hold for whoever put it
      * on. The rest of an order is closed from PARTIALLY_FULFILLED only ({@code Order.closeRemainder}): the hold is
      * resolved first, as for any closure, and the cancellation is made then.</p>
      *
-     * <p>It closes every undelivered unit of the order, later batches included, not only the failed shipment's (WF-05
-     * review F6.2, kept as is): units are closed per line, not per batch; the release and handover of the next batch
-     * ({@code nextToRelease}, {@code deliveredBatches}, {@code check_delivery_batch_of_order}) require the batch before
-     * it handed over in full; the payment closure takes the latest batch first; and {@code OrderRemainderClosed} names
-     * no batch. Closing one batch is an open question in the WF05-dfail report.</p>
+     * <p>It closes every undelivered unit of the order, later batches included, not only the failed shipment's (17
+     * §4.15 step 64 (c), D58 (3c)).</p>
+     *
+     * @param named the case Sales decided on, whose cause is {@code Cancel.cause}; null when none is named
      */
-    private void closeUndelivered(Order order, Cancel command, UUID by) {
+    private void closeUndelivered(Order order, Cancel command, UUID named, UUID by) {
         UUID orderId = order.id().value();
         Instant now = now();
         List<DeliveryFailureCase> undecided = cases.ofOrder(orderId).stream()
                 .filter(other -> !other.status().isClosed()).toList();
+        requireCauses(undecided, command, named);
+        if (command.basis() == null) {
+            String message = "A termination says whether the customer agreed or the contract was terminated by notice";
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, message,
+                    List.of(new com.stockflow.common.api.FieldError("basis", message, "NotNull")));
+        }
         List<DeliveryFailureCase> withdrawn = undecided.stream().filter(DeliveryFailureCase::released).toList();
         for (DeliveryFailureCase released : withdrawn) {
             if (shippingWarehouses.pickedFor(released)) {
@@ -358,6 +505,11 @@ public class DeliveryFailureService {
                         + "does not keep comes back on a return request").formatted(order.orderNumber(),
                         released.receiptNumber()));
             }
+        }
+        // Review C1 / M1: goods reported back and still on their way are terminated with the rest - their units close
+        // now, and their receipt only books the goods in.
+        if (!order.releaseReturnsOnTheirWay(now, by).isEmpty()) {
+            orders.save(order);
         }
         boolean held = order.heldForDeliveryFailure();
         boolean restToClose = held
@@ -374,17 +526,28 @@ public class DeliveryFailureService {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Order %s has nothing left to close; no fee is "
                     + "kept on it").formatted(order.orderNumber()));
         }
+        // A1 (waivesShippingFeeOnTermination), per case: the returns this termination closes on the path the change
+        // introduced, split by the cause Sales found for each. Rows backfilled before RTM-RETURNED keep their old money
+        // rules (D58 (9)) and are in neither set.
+        java.util.Set<UUID> waived = new java.util.LinkedHashSet<>();
+        java.util.Set<UUID> kept = new java.util.LinkedHashSet<>();
         for (DeliveryFailureCase each : undecided) {
-            each.cancel(command.note(), by, now);
+            if (each.status() == DeliveryFailureCase.Status.OPEN && restToClose && owedAgainAtItsReceipt(order, each)) {
+                (waivesShippingFeeOnTermination(command.causeOf(each, named)) ? waived : kept).add(each.shipmentId());
+            }
+        }
+        OrderServiceImpl.ReturnsClosed returns = waived.isEmpty() && kept.isEmpty() ? null
+                : new OrderServiceImpl.ReturnsClosed(waived, kept);
+        for (DeliveryFailureCase each : undecided) {
+            each.cancel(command.note(), command.causeOf(each, named), command.basis(), by, now);
             cases.save(each);
         }
         if (held) {
-            orderService.closeUndelivered(orderId, command.note(), command.agreedFee(), by, now);
+            orderService.closeUndelivered(orderId, command.note(), command.agreedFee(), returns, by, now);
         } else if (restToClose) {
-            // The hold was lifted by an earlier decision to deliver again: the order is PARTIALLY_FULFILLED, and its
-            // rest is closed as any rest is.
-            orderService.closeRemainder(orderId, com.stockflow.order.api.CancellationReasonCode.DELIVERY_FAILED,
-                    command.note(), command.agreedFee(), by);
+            // Not held - goods terminated before their receipt, or the hold lifted by an earlier decision to deliver
+            // again: the order is PARTIALLY_FULFILLED, and its rest is closed as a termination closes it.
+            orderService.closeRemainderOfReturn(orderId, command.note(), command.agreedFee(), returns, by, now);
         } else {
             // Nothing outstanding (checked above): its rest was closed before - cases left open by WF-05 review F1
             // before its fix - so only the cases close.
@@ -395,6 +558,50 @@ public class DeliveryFailureService {
         withdrawn.forEach(released -> publisher.publishEvent(new RedeliveryWithdrawn(orderId,
                 order.orderNumber().value(), released.id(), by, now)));
         followRefunds(orderId, by);
+    }
+
+    /**
+     * Review lifecycle m1 / money m3: every OPEN case a termination decides has the cause Sales found for it - the case
+     * named takes {@code cause}, every other its {@code otherCauses} entry - checked before anything changes.
+     */
+    private static void requireCauses(List<DeliveryFailureCase> undecided, Cancel command, UUID named) {
+        for (DeliveryFailureCase each : undecided) {
+            if (each.status() == DeliveryFailureCase.Status.OPEN && command.causeOf(each, named) == null) {
+                String field = each.id().equals(named) ? "cause" : "otherCauses";
+                String message = each.id().equals(named)
+                        ? "Deciding a delivery failure case records the cause Sales found"
+                        : "Order has another open delivery failure case (" + each.id() + "): its cause is recorded too";
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, message,
+                        List.of(new com.stockflow.common.api.FieldError(field, message, "NotNull")));
+            }
+        }
+    }
+
+    /**
+     * Whether Sales must decide {@code failure} (the case's {@code awaitingDecision}; the SQL work queue and reminders
+     * read the same, {@code DeliveryFailureCasesAdapter.AWAITING_DECISION}): OPEN, and its goods either on their way back
+     * or owed again on the order.
+     */
+    private static boolean awaitingDecision(Order order, DeliveryFailureCase failure) {
+        if (failure.status() != DeliveryFailureCase.Status.OPEN) {
+            return false;
+        }
+        OrderShipment shipment = order.shipments().stream().filter(s -> s.id().equals(failure.shipmentId()))
+                .findFirst().orElse(null);
+        return shipment != null && (shipment.awaitingReturnReceipt() || order.owesUnitsOf(shipment.id()));
+    }
+
+    /**
+     * Sales closed a shipment as lost (Q-12, {@code LostShipmentClosures}) whose case was opened at the carrier's report:
+     * its goods never came back, the loss was settled as the carrier's, and the case only records it - closed by the
+     * system (closure {@code RECORDED_ON_RETURN}), in the closure's transaction.
+     */
+    public void closedAsLost(UUID shipmentId, UUID by, Instant at) {
+        cases.findByShipment(shipmentId).filter(failure -> failure.status() == DeliveryFailureCase.Status.OPEN)
+                .ifPresent(failure -> {
+                    failure.cancel(CLOSED_BEFORE_RECEIVED, by, at);
+                    cases.save(failure);
+                });
     }
 
     // ------------------------------------------------------------------ after a cancellation
@@ -551,11 +758,22 @@ public class DeliveryFailureService {
     @Transactional(readOnly = true)
     public List<CaseView> list(DeliveryFailureCase.Status status, Set<UUID> warehouses, Set<UUID> customers,
                                int limit) {
+        return list(status, warehouses, customers, false, limit);
+    }
+
+    /**
+     * The same, kept to the cases past their answer day when {@code overdue} (redelivery spec R3: the work queue's
+     * "Quá hạn trả lời") - OPEN, the order owing the shipment's units, the contract's days (or the configured default)
+     * over. The days are counted as {@link FailedDeliveryReplyDays} counts them for each case's {@code overdue}.
+     */
+    @Transactional(readOnly = true)
+    public List<CaseView> list(DeliveryFailureCase.Status status, Set<UUID> warehouses, Set<UUID> customers,
+                               boolean overdue, int limit) {
         if (customers != null && customers.isEmpty()) {
             return List.of();
         }
-        return cases.list(status, warehouses, customers, Math.max(1, Math.min(limit, 200))).stream().map(this::view)
-                .toList();
+        return cases.list(status, warehouses, customers, overdueFilter(overdue), Math.max(1, Math.min(limit, 200)))
+                .stream().map(this::view).toList();
     }
 
     /**
@@ -564,10 +782,21 @@ public class DeliveryFailureService {
      */
     @Transactional(readOnly = true)
     public long count(DeliveryFailureCase.Status status, Set<UUID> warehouses, Set<UUID> customers) {
+        return count(status, warehouses, customers, false);
+    }
+
+    /** The same, kept to the cases past their answer day when {@code overdue}, as the list keeps them. */
+    @Transactional(readOnly = true)
+    public long count(DeliveryFailureCase.Status status, Set<UUID> warehouses, Set<UUID> customers,
+                      boolean overdue) {
         if (customers != null && customers.isEmpty()) {
             return 0;
         }
-        return cases.count(status, warehouses, customers);
+        return cases.count(status, warehouses, customers, overdueFilter(overdue));
+    }
+
+    private DeliveryFailureCases.Overdue overdueFilter(boolean overdue) {
+        return overdue ? new DeliveryFailureCases.Overdue(clock.instant(), replyDays.defaultDays()) : null;
     }
 
     // ------------------------------------------------------------------ helpers
@@ -577,7 +806,16 @@ public class DeliveryFailureService {
         Map<UUID, Integer> held = failure.status().isClosed() ? Map.of() : shippingWarehouses.heldUnitsOf(failure);
         boolean ready = failure.awaitingRelease() && failure.units().entrySet().stream()
                 .allMatch(wanted -> held.getOrDefault(wanted.getKey(), 0) >= wanted.getValue());
-        return new CaseView(failure, order.orderNumber().value(), order.customerId(), order.status(), held, ready);
+        // R3 / R4: the answer period and whether the contract prints it - one read of the order's contract, beside the
+        // read of its order above (a list is capped at 200).
+        // The answer period counts from the receipt (17 §4.15 step 66): while the goods are on their way it has days but
+        // no end yet.
+        boolean awaiting = awaitingDecision(order, failure);
+        FailedDeliveryReplyDays.ReplyDays days = replyDays.of(order.id().value());
+        Instant due = awaiting && failure.goodsBackAt() != null ? days.dueAt(failure.goodsBackAt()) : null;
+        return new CaseView(failure, order.orderNumber().value(), order.customerId(), order.status(), held, ready,
+                awaiting, awaiting ? days.days() : null, due, due != null && !due.isAfter(clock.instant()),
+                days.printed());
     }
 
     /**

@@ -545,8 +545,10 @@ public class ShippingWarehouseService {
      * it is ON_HOLD until Sales decide, and the goods wait for it all the same.
      *
      * <p>A redelivery is exactly what came back, never more (WF-05 review F14), and that is whole cartons of each line
-     * (review N3, {@code DeliveryFailureCase.cartonsToHold}): a shipment leaves and comes back as whole cartons, and
-     * the release allocates whole cartons only. A case is not opened otherwise, so nothing is ever held loose for one.</p>
+     * (review N3): a shipment leaves and comes back as whole cartons, and the release allocates whole cartons only.
+     * While a case is OPEN it wants only what came back into stock ({@code DeliveryFailureCase.unitsWanted}, redelivery
+     * review stock M2); a case whose units are not whole cartons - a defect upstream, logged - is held whole cartons only
+     * and never throws (stock M3): one bad case must not stop every top-up.</p>
      *
      * @return whether anything more was held
      */
@@ -585,13 +587,24 @@ public class ShippingWarehouseService {
             List<com.stockflow.order.internal.domain.DeliveryFailureCases.Hold> taken =
                     deliveryFailures.holdsOf(failure.id());
             Map<UUID, Integer> held = heldUnits(taken);
-            for (Map.Entry<UUID, Integer> wanted : failure.units().entrySet()) {
-                OrderLine line = lines.get(wanted.getKey());
+            for (Map.Entry<UUID, Integer> ofLine : failure.units().entrySet()) {
+                OrderLine line = lines.get(ofLine.getKey());
                 if (line == null) {
                     continue;
                 }
                 int perCarton = unitsPerCarton(line);
-                int cartons = failure.cartonsToHold(line.id(), perCarton, held.getOrDefault(line.id(), 0));
+                // Review stock M2 / M3: an OPEN case wants only its goods that came back into stock, and a case whose
+                // units are not whole cartons is held what whole cartons it can be - never an exception, which would
+                // stop every other order's top-up and the choice of a shipping warehouse.
+                int wanted = failure.unitsWanted(line.id(), line.sku().code());
+                int already = held.getOrDefault(line.id(), 0);
+                if (wanted > already && (wanted - already) % perCarton != 0) {
+                    log.warn("Order {}: delivery failure case {} wants {} unit(s) of {}, not whole cartons of {}; "
+                            + "only whole cartons are held for it", order.orderNumber(), failure.id(), wanted,
+                            line.sku(), perCarton);
+                }
+                int cartons = com.stockflow.order.internal.domain.DeliveryFailureCase.wholeCartonsToHold(wanted,
+                        perCarton, already);
                 if (cartons == 0) {
                     continue;
                 }

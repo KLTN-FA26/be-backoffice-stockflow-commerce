@@ -34,7 +34,8 @@ public record CustomerOrderDetailResponse(
         String statusGroup,
 
         @Schema(example = "AWAITING_CREDIT_APPROVAL", description = "Set only while the order is ON_HOLD: "
-                + "AWAITING_CREDIT_APPROVAL or UNDER_REVIEW")
+                + "AWAITING_CREDIT_APPROVAL, AWAITING_DELIVERY_DECISION (goods of a failed delivery are back; the "
+                + "customer is asked to choose - see deliveryFailures) or UNDER_REVIEW. Parse tolerantly")
         String holdReasonPublic,
 
         BigDecimal total,
@@ -88,8 +89,22 @@ public record CustomerOrderDetailResponse(
         @Schema(description = "HOP-DONG-API-2 AC: when the delivery address last changed after the contract was signed, "
                 + "with the customer's consent - the change the contract's appendix states "
                 + "(GET /orders/me/{orderId}/contract/appendix); null when it never did")
-        Instant shippingAddressChangedAt
+        Instant shippingAddressChangedAt,
+
+        @Schema(description = "WF-05 redelivery spec §5.5: the order's shipments that came back and what they wait "
+                + "for; empty when none did")
+        List<DeliveryFailure> deliveryFailures
 ) {
+
+    @Schema(name = "CustomerOrderDeliveryFailure")
+    public record DeliveryFailure(
+            @Schema(description = "The shipment that came back") UUID shipmentId,
+            @Schema(example = "AWAITING_DECISION", description = "AWAITING_DECISION (the customer is asked to choose: "
+                    + "deliver again or cancel what was not delivered), REDELIVERY_SCHEDULED, REDELIVERED or CANCELLED. "
+                    + "Parse tolerantly: more may come") String state,
+            @Schema(description = "When the customer's answer period ends (the start of the day after its last day); "
+                    + "null unless AWAITING_DECISION", nullable = true) Instant decisionDueAt) {
+    }
 
     @Schema(name = "CustomerOrderFee")
     public record Fee(

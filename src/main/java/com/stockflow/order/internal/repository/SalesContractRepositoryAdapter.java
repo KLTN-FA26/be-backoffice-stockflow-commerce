@@ -105,6 +105,7 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
         entity.applyTermsReview(contract.termsReview(), contract.termsReviewNote(), contract.termsReviewRequestedBy(),
                 contract.termsReviewRequestedAt(), contract.termsReviewedBy(), contract.termsReviewedAt());
         entity.agreeReturnWindow(contract.returnWindowDays());
+        entity.printFailedDeliveryReplyDays(contract.failedDeliveryReplyDays());
         entity.creditReview(contract.creditReviewPending());
         SalesContractJpaEntity saved = jpa.saveAndFlush(entity);
         if (wasWaiting && contract.status() == SalesContractStatus.CANCELLED) {
@@ -278,6 +279,7 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
                 e.getSignedOn(), e.getSignedFileKey(), e.getSignedFileName(), e.getSignedAt(), e.getSignedBy(),
                 e.getCancelledAt(), e.getCancelledBy(), e.getCancellationReason(), e.getCompletedAt(),
                 e.getVersion()).restoreReturnWindow(e.getReturnWindowDays()).restoreLiquidated(e.getLiquidatedAt())
+                .restoreFailedDeliveryReplyDays(e.getFailedDeliveryReplyDays())
                 .restoreSalesOwner(e.getSalesOwnerId())
                 .restoreCreditReview(e.isCreditReviewPending())
                 .restoreAgreement(new ContractAgreement(e.getSpecialTerms(), e.getPenaltyPercent(),

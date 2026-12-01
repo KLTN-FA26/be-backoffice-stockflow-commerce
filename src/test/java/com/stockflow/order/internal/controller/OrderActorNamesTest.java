@@ -29,6 +29,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -71,7 +72,7 @@ class OrderActorNamesTest {
         UUID customerId = UUID.randomUUID();
         UUID decidedBy = UUID.randomUUID();
         DeliveryFailureService failures = mock(DeliveryFailureService.class);
-        when(failures.list(any(), any(), any(), anyInt())).thenReturn(List.of(
+        when(failures.list(any(), any(), any(), anyBoolean(), anyInt())).thenReturn(List.of(
                 view(warehouseId, customerId, decidedBy), view(warehouseId, customerId, null)));
         IdentityService identities = mock(IdentityService.class);
         when(identities.displayNames(any())).thenReturn(Map.of(decidedBy, "Tran Decider"));
@@ -85,7 +86,7 @@ class OrderActorNamesTest {
         List<DeliveryFailureCaseResponse> cases = new DeliveryFailureController(failures,
                 mock(OrderWarehouseVisibility.class), identities, customers, warehouses,
                 mock(com.stockflow.order.internal.service.OrderOperations.class),
-                mock(com.stockflow.customer.api.SalesReach.class)).list(null, 50, false, sales).data();
+                mock(com.stockflow.customer.api.SalesReach.class)).list(null, 50, false, false, sales).data();
 
         assertThat(cases).hasSize(2).allSatisfy(c -> {
             assertThat(c.customerName()).isEqualTo("Cong ty A");

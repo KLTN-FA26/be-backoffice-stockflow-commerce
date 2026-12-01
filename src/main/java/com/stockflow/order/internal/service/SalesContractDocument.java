@@ -79,9 +79,19 @@ class SalesContractDocument {
      * @param issued   whether this is the copy that goes to the customer. The copy kept when a contract is sent is
      *                 drawn while the contract is still a draft - it becomes SENT only once the file is stored - so
      *                 the status alone would stamp "draft" across the very paper the customer signs
+     * @param failedDeliveryReplyDays the days the failed-delivery point gives the customer to answer, as the contract
+     *                 keeps them (WF-05 redelivery spec R4); null prints no such point - a contract sent before it
+     *                 existed is previewed as it was signed
      */
     record Facts(SalesContracts.ContractView contract, Order order, LocalDate dated, Letterhead head,
-                 Map<String, String> names, boolean issued) { }
+                 Map<String, String> names, boolean issued, Integer failedDeliveryReplyDays) {
+
+        /** Without the failed-delivery point. */
+        Facts(SalesContracts.ContractView contract, Order order, LocalDate dated, Letterhead head,
+              Map<String, String> names, boolean issued) {
+            this(contract, order, dated, head, names, issued, null);
+        }
+    }
 
     private final DocumentFonts fonts;
     private final ContractProperties terms;
@@ -312,6 +322,11 @@ class SalesContractDocument {
         clauses.point("delivery.freight");
         clauses.point("delivery.changes");
         clauses.point("delivery.storage");
+        // Redelivery spec R4: what a delivery the customer made fail costs and how long they have to answer. Printed
+        // only with the contract's own days: a contract sent without it is never shown it, not even in a preview.
+        if (facts.failedDeliveryReplyDays() != null) {
+            clauses.point("delivery.failed", facts.failedDeliveryReplyDays());
+        }
     }
 
     /**

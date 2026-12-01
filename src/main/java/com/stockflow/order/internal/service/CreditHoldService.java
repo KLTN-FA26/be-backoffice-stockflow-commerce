@@ -176,7 +176,7 @@ public class CreditHoldService {
     /** Records the decision against the check that put the order on hold, and closes the hold. */
     private void decide(Order order, CreditChecks.Outcome outcome, String note, UUID by) {
         UUID orderId = order.id().value();
-        var hold = holds.findFirstByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(orderId)
+        var hold = holds.findFirstByOrderIdAndResolvedAtIsNullAndSuspendedAtIsNullOrderByRaisedAtDesc(orderId)
                 .filter(h -> OrderServiceImpl.CREDIT_HOLD.equals(h.getReason()))
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_ON_CREDIT_HOLD,
                         "Order %s is not waiting for a credit decision".formatted(order.orderNumber()))

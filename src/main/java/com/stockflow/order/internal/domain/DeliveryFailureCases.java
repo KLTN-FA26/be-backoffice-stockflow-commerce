@@ -53,14 +53,35 @@ public interface DeliveryFailureCases {
      * @throws IllegalArgumentException for an empty {@code customers}: a caller who answers for no customer is
      *         answered without a read
      */
+    default List<DeliveryFailureCase> list(DeliveryFailureCase.Status status, Collection<UUID> warehouses,
+                                           Collection<UUID> customers, int limit) {
+        return list(status, warehouses, customers, null, limit);
+    }
+
+    /**
+     * Redelivery spec R3: a case past the days its customer had to answer - OPEN, its shipment's units owed again,
+     * and {@code now} at or after the start of the day following the last of them (Asia/Ho_Chi_Minh), counted from the
+     * case's opening; the days are the order's contract's, or {@code defaultReplyDays} for a contract without the
+     * clause.
+     */
+    record Overdue(java.time.Instant now, int defaultReplyDays) {
+    }
+
+    /** The same, kept to the overdue cases when {@code overdue} is not null. */
     List<DeliveryFailureCase> list(DeliveryFailureCase.Status status, Collection<UUID> warehouses,
-                                   Collection<UUID> customers, int limit);
+                                   Collection<UUID> customers, Overdue overdue, int limit);
 
     /**
      * How many cases {@link #list(DeliveryFailureCase.Status, Collection, Collection, int)} keeps under the same
      * filters, with no limit (role screens Q-7: the tile's count, where the list is capped).
      */
-    long count(DeliveryFailureCase.Status status, Collection<UUID> warehouses, Collection<UUID> customers);
+    default long count(DeliveryFailureCase.Status status, Collection<UUID> warehouses, Collection<UUID> customers) {
+        return count(status, warehouses, customers, null);
+    }
+
+    /** The same, kept to the overdue cases when {@code overdue} is not null. */
+    long count(DeliveryFailureCase.Status status, Collection<UUID> warehouses, Collection<UUID> customers,
+               Overdue overdue);
 
     /**
      * The orders with a case that still wants its goods held - OPEN, or to be delivered again and not released yet -

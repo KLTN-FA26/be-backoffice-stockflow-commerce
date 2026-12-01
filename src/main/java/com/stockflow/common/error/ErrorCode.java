@@ -684,6 +684,13 @@ public enum ErrorCode {
      */
     DELIVERY_FAILURE_REST_NOT_CLOSABLE("What this order has not delivered cannot be closed now: resolve its other "
             + "hold first, or wait until what is packed has left", 409),
+    /**
+     * WF-05 redelivery spec G1: a shipment of the order was reported back for a reason Sales decide and its return
+     * receipt is not confirmed yet. Its goods will wait for that decision, so the next batch is not released meanwhile;
+     * after the receipt the order's DELIVERY_FAILED hold refuses the release instead.
+     */
+    DELIVERY_FAILURE_DECISION_PENDING("Goods of this order are on their way back and wait for their receipt and "
+            + "Sales' decision; the next batch is not released meanwhile", 409),
     /** G4-Q5: an order with shipments records its delivery outcome per shipment, not for the whole order. */
     ORDER_DELIVERY_VIA_SHIPMENT("This order's delivery is recorded per shipment", 409),
     /** G3-Q4: money due before the goods leave has not all arrived; the handover waits for it. */

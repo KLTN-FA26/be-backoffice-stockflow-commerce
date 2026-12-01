@@ -124,8 +124,9 @@ public class OrderNextSteps {
     /**
      * A hold, by who lifts it: accounting decides CREDIT on its own page; the Sales Manager looks at a FRAUD hold; an
      * INVENTORY hold waits for the warehouse (the short carton's count); the customer is asked for a CUSTOMER hold;
-     * Sales lift the rest with a note, and decide a DELIVERY_FAILED case: the redelivery is gone, so they cancel what
-     * was not delivered, and goods the customer still wants go on a new order.
+     * Sales lift the rest with a note, and decide a DELIVERY_FAILED case: goods of a failed delivery are back and the
+     * customer chooses, within the contract's days, between delivering again and terminating what was not delivered
+     * (WF-05 redelivery spec R1, R3).
      */
     private Step hold(OrderBlockers.Blocker reason, String orderPage) {
         String holdReason = reason.holdReason() == null ? "OTHER" : reason.holdReason();

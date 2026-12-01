@@ -218,7 +218,9 @@ class CustomerOrderStatusGroupTest {
         var service = new CustomerOrdersService(search, orders, mock(CreditChecks.class),
                 mock(CancellationRequestRepository.class), mock(OrderRepository.class), mock(ReturnAllowances.class),
                 deliveredAndReturned, Clock.fixed(NOW, ZoneOffset.UTC), mock(LineNames.class),
-                mock(com.stockflow.design.api.SkuDesigns.class), mock(ShippingAddressChanges.class));
+                mock(com.stockflow.design.api.SkuDesigns.class), mock(ShippingAddressChanges.class),
+                mock(com.stockflow.order.internal.domain.DeliveryFailureCases.class),
+                mock(FailedDeliveryReplyDays.class));
         UUID customer = UUID.randomUUID();
 
         record Case(OrderStatus status, Instant completedAt, Units units, StatusGroup group, DeliveryState delivery) {
