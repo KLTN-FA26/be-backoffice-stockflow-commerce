@@ -15,7 +15,7 @@ public record NextStepsResponse(
         @Schema(description = "What holds the order up, in the order the checks run: contract, payment on signing, "
                 + "hold, handover, stock, production. Empty for an order no longer live")
         List<Blocker> blockers,
-        @Schema(description = "Checks the caller's permissions do not reach, or that failed: HANDOVER, "
+        @Schema(description = "Checks the caller's permissions do not reach, or that failed: CONTRACT, HANDOVER, "
                 + "PRODUCTION_ORDERS, STOCK_HELD, INSTALLMENTS (a payment reason whose amount is hidden). Show that "
                 + "this part was not checked, never that nothing blocks it")
         List<String> notChecked,
@@ -27,9 +27,12 @@ public record NextStepsResponse(
     /** One reason the order does not move on. */
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record Blocker(
-            @Schema(example = "INSTALLMENT_DUE", allowableValues = {"CONTRACT_NOT_SIGNED",
-                    "SIGNING_INSTALLMENT_UNPAID", "ON_HOLD", "INSTALLMENT_DUE", "DELIVERY_WINDOW_NOT_OPEN",
-                    "HANDOVER_REFUSED", "NO_SHIPPING_WAREHOUSE", "STOCK_NOT_HELD", "PRODUCTION_NOT_RECEIVED"})
+            @Schema(example = "INSTALLMENT_DUE", allowableValues = {"CONTRACT_NOT_DRAWN_UP", "CONTRACT_NOT_SENT",
+                    "CONTRACT_CREDIT_REVIEW_PENDING", "CONTRACT_CREDIT_REJECTED", "CONTRACT_TERMS_REVIEW_PENDING",
+                    "CONTRACT_TERMS_REJECTED", "CONTRACT_AWAITING_CUSTOMER_SIGNATURE", "CONTRACT_SIGN_BY_PASSED",
+                    "CONTRACT_AWAITING_COMPANY_SIGNATURE", "SIGNING_INSTALLMENT_UNPAID", "ON_HOLD", "INSTALLMENT_DUE",
+                    "DELIVERY_WINDOW_NOT_OPEN", "HANDOVER_REFUSED", "NO_SHIPPING_WAREHOUSE", "AWAITING_RELEASE",
+                    "AWAITING_PICK", "STOCK_NOT_HELD", "PRODUCTION_NOT_RECEIVED"})
             String code,
             @Schema(description = "Who must act", allowableValues = {"CUSTOMER", "SALES", "ACCOUNTANT", "WAREHOUSE",
                     "PRODUCTION", "CARRIER", "SALES_MANAGER"})

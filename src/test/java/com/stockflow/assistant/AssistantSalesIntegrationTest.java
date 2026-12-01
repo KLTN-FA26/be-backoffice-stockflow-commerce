@@ -7,7 +7,9 @@ import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
+import com.stockflow.order.api.ContractProgress;
 import com.stockflow.order.internal.service.Quotes;
+import com.stockflow.order.internal.service.SalesContracts;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
@@ -33,6 +35,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -74,6 +77,8 @@ class AssistantSalesIntegrationTest {
     @Autowired EntityManager entityManager;
     @Autowired ApplicationContext context;
     @Autowired Quotes quotes;
+    @Autowired SalesContracts contracts;
+    @Autowired ContractProgress contractProgress;
 
     private SecuredMvc http;
 
@@ -127,6 +132,73 @@ class AssistantSalesIntegrationTest {
                 .andExpect(jsonPath("$.data.blockers[0].code").value("AWAITING_RELEASE"))
                 .andExpect(jsonPath("$.data.blockers[0].waitingOn").value("WAREHOUSE"))
                 .andExpect(jsonPath("$.data.movingNormally").value(false));
+        verify(model, never()).next(any());
+    }
+
+    @Test
+    @DisplayName("next steps: a contract held back for accounting's credit decision waits on the accountant, not on "
+            + "Sales; refused, it is Sales' again; sent again, the newest review is the one read")
+    void nextStepsContractInCreditReview() throws Exception {
+        ConfirmedOrders orders = new ConfirmedOrders(context);
+        // A customer of its own with 1,000 of credit, as ContractCreditReviewIntegrationTest sets one up: the order's
+        // 200,000 paid after delivery does not fit, so the contract waits for accounting when sent (15 BR-11). Without
+        // a credit profile a plan may not pay after delivery at all.
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO customer.credit_profile (id, customer_id, credit_limit, credit_term_days, approved_by,
+                    approved_at)
+                VALUES (?, ?, 1000, 30, ?, NOW())""", Identifiers.newId(), customer, orders.accountant()));
+        CustomerSkuRows.Issued cups = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10);
+        UUID orderId = orders.draft(customer, List.of(ConfirmedOrders.Line.cartons(cups, 2, 10_000)));
+        orders.legalProfile(customer);
+        orders.ownCustomer(customer);
+        CurrentUser sales = orders.sales();
+        CurrentUser accounting = new CurrentUser(orders.accountant(), "accountant", Set.of(Role.ACCOUNTANT),
+                Set.of(), DataScope.ALL, Set.of(), Set.of());
+        UUID line = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ?", UUID.class, orderId);
+        LocalDate today = LocalDate.now(ConfirmedOrders.VIETNAM);
+        SalesContracts.ContractView drafted = WithCurrentUser.call(sales, DataScope.ALL, () -> contracts.create(sales,
+                orderId, new SalesContracts.Draft(null, List.of(new SalesContracts.Batch(today.plusDays(14),
+                        today.plusDays(16), List.of(new SalesContracts.BatchLine(line, 2)))),
+                        List.of(new SalesContracts.Installment("After delivery", "AFTER_DELIVERY", null,
+                                new BigDecimal("100"), null, null)))));
+        SalesContracts.ContractView waiting = WithCurrentUser.call(sales, DataScope.ALL,
+                () -> contracts.send(sales, orderId, drafted.version()));
+        assertThat(waiting.creditReview()).as("the fixture: held back for accounting").isEqualTo("PENDING");
+        String number = jdbc.queryForObject("SELECT order_number FROM ordering.customer_order WHERE id = ?",
+                String.class, orderId);
+        String path = BASE + "/orders/" + number + "/next-steps";
+
+        String body = http.asRole(Role.SALES_STAFF, staff("SALES_STAFF"), get(path).header("Accept-Language", "vi"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("DRAFT"))
+                .andExpect(jsonPath("$.data.blockers.length()").value(1))
+                .andExpect(jsonPath("$.data.blockers[0].code").value("CONTRACT_CREDIT_REVIEW_PENDING"))
+                .andExpect(jsonPath("$.data.blockers[0].waitingOn").value("ACCOUNTANT"))
+                .andExpect(jsonPath("$.data.blockers[0].href").value("/admin/orders/credit-holds"))
+                .andExpect(jsonPath("$.data.notChecked").isEmpty())
+                .andExpect(jsonPath("$.data.movingNormally").value(false))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(JsonPath.<String>read(body, "$.data.blockers[0].title"))
+                .isEqualTo("Hợp đồng chờ kế toán duyệt công nợ");
+
+        SalesContracts.ContractView refused = WithCurrentUser.call(accounting, DataScope.ALL,
+                () -> contracts.refuseCredit(accounting, orderId, waiting.version(), "Thu trước 50%"));
+        http.asRole(Role.SALES_STAFF, staff("SALES_STAFF"), get(path).header("Accept-Language", "vi"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.blockers[0].code").value("CONTRACT_CREDIT_REJECTED"))
+                .andExpect(jsonPath("$.data.blockers[0].waitingOn").value("SALES"))
+                .andExpect(jsonPath("$.data.blockers[0].href").value("/admin/orders/" + orderId));
+
+        WithCurrentUser.call(sales, DataScope.ALL, () -> contracts.send(sales, orderId, refused.version()));
+        assertThat(contractProgress.of(orderId)).hasValueSatisfying(progress -> {
+            assertThat(progress.status()).isEqualTo("DRAFT");
+            assertThat(progress.creditReviewPending()).isTrue();
+            assertThat(progress.latestCreditReview()).as("the newest of two reviews").isEqualTo("PENDING");
+            assertThat(progress.termsReview()).isEqualTo("NONE");
+        });
+        http.asRole(Role.SALES_STAFF, staff("SALES_STAFF"), get(path).header("Accept-Language", "vi"))
+                .andExpect(jsonPath("$.data.blockers[0].code").value("CONTRACT_CREDIT_REVIEW_PENDING"));
         verify(model, never()).next(any());
     }
 

@@ -81,7 +81,8 @@ class AssistantKnowledgeIntegrationTest {
         assertThat(jdbc.queryForObject("select count(*) from assistant.knowledge_chunk where kind = 'FLOW'",
                 Long.class)).isGreaterThan(100);
         assertThat(knowledge.search("đổi trả hàng in theo thiết kế lỗi sản xuất đổi ý", 5))
-                .extracting(KnowledgeChunk::anchor).contains("17 §4.10");
+                .extracting(KnowledgeChunk::anchor).anySatisfy(anchor -> assertThat(anchor)
+                        .matches("17 §4\\.10( \\(\\d+\\))?"));
         assertThat(knowledge.search("bao thieu treo don kiem ke mu", 5)).extracting(KnowledgeChunk::anchor)
                 .contains("07 BR-09");
         // A long section is cut into passages "17 §4.10", "17 §4.10 (2)", ...: any of them is the section.

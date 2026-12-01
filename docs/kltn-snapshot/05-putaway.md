@@ -131,7 +131,7 @@ Putaway là **chặng cuối** của luồng nhập kho **2 bước**: WH/Input 
 10. Thùng hàng hoàn nhập qua phiếu hàng hoàn nằm ở khu `QUARANTINE` với tồn `Quarantine` ([03 §4.2](../03-receipt/README.md)). **Quản lý kho** xem tình trạng và quyết định ([20 §4.8](../20-inventory-control/README.md)):
     - **gỡ cách ly** → hệ thống mở **một nhiệm vụ cất** cho thùng đó (vị trí nguồn: khu `QUARANTINE`), ở `Pending`;
     - **ghi giảm** → không qua module này; điều chỉnh tồn có duyệt ở [20 §4.3](../20-inventory-control/README.md).
-11. NV kho cất thùng như §4.2–§4.3 (gợi ý bin, quét LPN, quét bin, kiểm ràng buộc cứng). Cất xong, tồn **`Quarantine` → `Available`**: thùng là tồn khả dụng của SKU riêng, dùng được cho đơn sau của chính khách sở hữu.
+11. NV kho cất thùng như §4.2–§4.3 (gợi ý bin, quét LPN, quét bin, kiểm ràng buộc cứng). Cất xong, tồn **`Quarantine` → `Available`**: thùng là tồn khả dụng của SKU riêng, dùng được cho đơn sau của chính khách sở hữu. *(✅ 2026-12-01)* Thùng của shipment hoàn về **không do lỗi hãng** (mọi lý do trừ thất lạc, hư hỏng) thì cất xong được **giữ (theo SKU) cho chuyến giao lại** của đơn trong lúc ca còn mở — ca chỉ giữ tồn khác của SKU sau khi chính thùng hoàn về của nó đã cất xong, đúng số đã về (*✅ 2026-12-01 theo backend*); Sale chấm dứt thì thùng là tồn tự do của SKU, phục vụ đơn sau của chính khách — theo quyết định của Sale ([17](../../ecommerce/17-order-management/README.md) §4.15 bước 63).
 
 > ✅ Đã chốt 2026-11-05: gỡ cách ly mở nhiệm vụ cất; thùng **vẫn là `Quarantine`** (không thuộc ATP) tới khi được cất lên bin, lúc đó mới thành `Available`. Xem [open-questions](../../open-questions/README.md).
 
@@ -270,7 +270,7 @@ Giữ chỗ hết hạn (30 phút không thao tác — §4.5 bước 16) **khôn
 | Thùng đã được chuyển tay vào bin trước khi xác nhận | Xác nhận đúng bin đó: hệ thống cất tại chỗ, không tính trùng sức chứa |
 | Nhãn LPN bị rách / không quét được | In lại nhãn theo mã LPN ([03](../03-receipt/README.md)) rồi quét |
 | Mất mát / hư hỏng phát hiện khi cất | Không sửa nhiệm vụ; điều chỉnh tồn (lý do `DAMAGED` / `LOST`, có duyệt — [20 §4.3](../20-inventory-control/README.md)) hoặc chuyển thùng sang khu cách ly `QUARANTINE`; đổi trả với đơn vị sản xuất ngoài hệ thống (✅ đã chốt 2026-11-05 — [03](../03-receipt/README.md)) |
-| Thùng hàng hoàn được gỡ cách ly | Mở nhiệm vụ cất từ khu `QUARANTINE`; cất như thùng mới nhập (§4.4) |
+| Thùng hàng hoàn được gỡ cách ly | Mở nhiệm vụ cất từ khu `QUARANTINE`; cất như thùng mới nhập (§4.4); hàng hoàn không do lỗi hãng thì cất xong được giữ (theo SKU) cho chuyến giao lại trong lúc ca còn mở — chỉ sau khi thùng của chính ca cất xong, đúng số đã về (*✅ 2026-12-01*) |
 | Thùng hàng hoàn chưa có quyết định của Quản lý kho | Không có nhiệm vụ cất; thùng nằm ở khu cách ly (BR-01) |
 | Đặt nhầm vị trí và đã xác nhận | Sửa bằng di chuyển nguyên thùng ([11](../11-intra-warehouse-transfer/README.md)), không sửa trực tiếp nhiệm vụ |
 | NV kho bỏ xe giữa lượt | Sau 30 phút không thao tác, chỗ giữ tự nhả (BR-16); Quản lý kho đóng lượt → thùng chưa cất về `Pending` |

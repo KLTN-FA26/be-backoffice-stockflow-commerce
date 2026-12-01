@@ -3,7 +3,6 @@ package com.stockflow.assistant.internal.service;
 import com.stockflow.common.i18n.Messages;
 import com.stockflow.common.security.Action;
 import com.stockflow.common.security.CurrentUser;
-import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderSummary;
 import org.springframework.stereotype.Component;
 
@@ -27,7 +26,10 @@ import java.util.Optional;
  * {@code api}s decide, in words the business wrote. Nothing here calls a model.</p>
  *
  * <p><b>Who must act</b> ({@code waitingOn}) is decided per reason, from who resolves it in the business rules: the
- * contract drawn up and sent by Sales, signed by the customer; an instalment paid by the customer (accounting records
+ * contract drawn up, changed and sent by Sales, its credit decided by accounting before it is sent (15 BR-11), its
+ * non-standard terms by a Sales Manager (QĐ-4), signed by the customer - by Sales once the day to sign by has passed,
+ * since chasing, extending or cancelling is their call - and then for the company by a Sales Manager, the only role
+ * besides the System Admin holding {@code sales-contract-signatures:APPROVE} (QĐ-2); an instalment paid by the customer (accounting records
  * it); a CREDIT hold decided by accounting (15 §4.3), a FRAUD hold by the Sales Manager, the other holds by Sales with
  * a note, an INVENTORY hold by the warehouse's count; the shipping warehouse chosen by Sales; stock not held and
  * production not received waiting for the production coordinator's producers; an order held in full released by the
@@ -50,6 +52,7 @@ public class OrderNextSteps {
 
     private static final String KEY = "assistant.nextSteps.";
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    /** Accounting's page: the orders held for credit and, beside them, the contracts waiting for a credit review. */
     private static final String CREDIT_HOLDS_PAGE = "/admin/orders/credit-holds";
 
     private final OrderBlockers blockers;
@@ -92,9 +95,21 @@ public class OrderNextSteps {
         String batch = reason.batchSeq() == null ? messages.get(KEY + "wholeOrder", "the order")
                 : messages.get(KEY + "batch", "delivery batch {0}", String.valueOf(reason.batchSeq()));
         return switch (reason.code()) {
-            case "CONTRACT_NOT_SIGNED" -> order.status() == OrderStatus.DRAFT
-                    ? step(reason, WaitingOn.SALES, "contractDraft", orderPage)
-                    : step(reason, WaitingOn.CUSTOMER, "contractUnsigned", orderPage);
+            case "CONTRACT_NOT_DRAWN_UP" -> step(reason, WaitingOn.SALES, "contractNotDrawnUp", orderPage);
+            case "CONTRACT_NOT_SENT" -> step(reason, WaitingOn.SALES, "contractNotSent", orderPage);
+            case "CONTRACT_CREDIT_REVIEW_PENDING" -> step(reason, WaitingOn.ACCOUNTANT, "contractCreditReview",
+                    CREDIT_HOLDS_PAGE);
+            case "CONTRACT_CREDIT_REJECTED" -> step(reason, WaitingOn.SALES, "contractCreditRejected", orderPage);
+            case "CONTRACT_TERMS_REVIEW_PENDING" -> step(reason, WaitingOn.SALES_MANAGER, "contractTermsReview",
+                    orderPage);
+            case "CONTRACT_TERMS_REJECTED" -> step(reason, WaitingOn.SALES, "contractTermsRejected", orderPage);
+            case "CONTRACT_AWAITING_CUSTOMER_SIGNATURE" -> reason.signBy() == null
+                    ? step(reason, WaitingOn.CUSTOMER, "contractAwaitingCustomerNoDate", orderPage)
+                    : step(reason, WaitingOn.CUSTOMER, "contractAwaitingCustomer", orderPage, day(reason.signBy()));
+            case "CONTRACT_SIGN_BY_PASSED" -> step(reason, WaitingOn.SALES, "contractSignByPassed", orderPage,
+                    day(reason.signBy()));
+            case "CONTRACT_AWAITING_COMPANY_SIGNATURE" -> step(reason, WaitingOn.SALES_MANAGER,
+                    "contractAwaitingCompany", orderPage);
             case "SIGNING_INSTALLMENT_UNPAID" -> step(reason, WaitingOn.CUSTOMER, "signingInstallment", orderPage);
             case "ON_HOLD" -> hold(reason, orderPage);
             case "INSTALLMENT_DUE" -> reason.amountDue() == null
