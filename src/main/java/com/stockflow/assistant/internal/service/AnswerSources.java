@@ -13,6 +13,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * What an answer rests on, read from the tool calls that produced it: the rules it cites
@@ -31,6 +32,9 @@ import java.util.Set;
 public final class AnswerSources {
 
     static final String KNOWLEDGE_TOOL = "searchKnowledge";
+
+    /** The part number a long section's later passages carry ({@code KnowledgeParser}). */
+    private static final Pattern PASSAGE_PART = Pattern.compile(" \\(\\d+\\)$");
 
     private AnswerSources() {
     }
@@ -91,18 +95,28 @@ public final class AnswerSources {
         return exchanges;
     }
 
-    /** Anchors {@code searchKnowledge} returned across {@code executions}, in order, each once. */
+    /**
+     * Anchors {@code searchKnowledge} returned across {@code executions}, in order, each once, by section: a long
+     * section is cut into passages {@code 17 §4.10}, {@code 17 §4.10 (2)}, ..., and an answer cites the section as
+     * people write it. Which passage of it a search ranks first moves whenever the document grows; reading the passage
+     * anchor as written dropped the citation of a section whose second passage was the one returned.
+     */
     static List<String> retrieved(List<ToolExecution> executions, ObjectMapper json) {
         Set<String> anchors = new LinkedHashSet<>();
         for (JsonNode result : results(executions, KNOWLEDGE_TOOL, json)) {
             result.path("passages").forEach(passage -> {
-                String anchor = passage.path("anchor").asText("");
+                String anchor = section(passage.path("anchor").asText(""));
                 if (!anchor.isEmpty()) {
                     anchors.add(anchor);
                 }
             });
         }
         return List.copyOf(anchors);
+    }
+
+    /** The section a passage belongs to: {@code 17 §4.10 (2)} is {@code 17 §4.10}. */
+    static String section(String anchor) {
+        return PASSAGE_PART.matcher(anchor).replaceFirst("");
     }
 
     /** The retrieved anchors the answer names ({@link #names}). */

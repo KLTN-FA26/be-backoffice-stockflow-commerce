@@ -41,6 +41,18 @@ class AnswerSourcesTest {
     }
 
     @Test
+    @DisplayName("a section is cited when any of its passages was returned, once")
+    void citationsBySection() {
+        List<ToolExecution> executions = List.of(run("searchKnowledge", ToolOutcome.OK,
+                "{\"passages\":[{\"anchor\":\"17 §4.10 (2)\"},{\"anchor\":\"17 §4.10 (3)\"},"
+                        + "{\"anchor\":\"17 §4.1\"}]}"));
+
+        assertThat(AnswerSources.retrieved(executions, json)).containsExactly("17 §4.10", "17 §4.1");
+        assertThat(AnswerSources.citations("Chỉ trả khi lỗi sản xuất (17 §4.10).", executions, json))
+                .containsExactly("17 §4.10");
+    }
+
+    @Test
     @DisplayName("an anchor is named whole: not inside a longer section, a rule of another chapter or a longer number")
     void namedWhole() {
         assertThat(AnswerSources.names("theo 17 §4.1.", "17 §4.1")).isTrue();
