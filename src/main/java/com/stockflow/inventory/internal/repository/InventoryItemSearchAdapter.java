@@ -51,6 +51,8 @@ class InventoryItemSearchAdapter implements InventoryItemSearch {
     public Page<Row> items(Criteria criteria, Pageable pageable) {
         MapSqlParameterSource params = new MapSqlParameterSource();
         StringBuilder from = new StringBuilder(" FROM inventory.inventory_items i");
+        // The ledger's lateral is shown and sorted by, never filtered by: the count leaves it out.
+        String moves = "";
         StringBuilder where = new StringBuilder(" WHERE TRUE");
         if (criteria.sku() != null) {
             where.append(" AND i.sku = :sku");
@@ -76,23 +78,25 @@ class InventoryItemSearchAdapter implements InventoryItemSearch {
                                count(DISTINCT p.lot_id) AS lot_count,
                                min(p.received_at) AS oldest_received_at
                           FROM inventory.stock_package p
-                         WHERE p.inventory_item_id = i.id AND p.status = 'IN_STOCK' AND %s) s ON TRUE
+                         WHERE p.inventory_item_id = i.id AND p.status = 'IN_STOCK' AND %s) s ON TRUE"""
+                    .formatted(HELD_STATUSES, cartonsHere));
+            moves = """
                      LEFT JOIN LATERAL (
                         SELECT max(ml.occurred_at) AS last_movement_at,
                                max(ml.occurred_at) FILTER (WHERE ml.movement_type = 'PICK') AS last_outbound_at
                           FROM inventory.stock_movement ml
-                         WHERE ml.sku = i.sku AND %s) m ON TRUE""".formatted(HELD_STATUSES, cartonsHere, linesHere));
+                         WHERE ml.sku = i.sku AND %s) m ON TRUE""".formatted(linesHere);
             if (stock.inStock() != null) {
                 where.append(stock.inStock() ? " AND s.on_hand > 0" : " AND s.on_hand = 0");
             }
-            if (Boolean.TRUE.equals(stock.hasHeld())) {
-                where.append(" AND s.held > 0");
+            if (stock.hasHeld() != null) {
+                where.append(stock.hasHeld() ? " AND s.held > 0" : " AND s.held = 0");
             }
         }
         String columns = "SELECT i.id, i.sku, i.unit_of_measure, i.barcode" + (stock == null ? ""
                 : ", s.lot_count, s.oldest_received_at, m.last_movement_at, m.last_outbound_at");
         params.addValue("limit", pageable.getPageSize()).addValue("offset", pageable.getOffset());
-        List<Row> content = jdbc.query(columns + from + where + " ORDER BY " + orderBy(pageable.getSort())
+        List<Row> content = jdbc.query(columns + from + moves + where + " ORDER BY " + orderBy(pageable.getSort())
                         + " LIMIT :limit OFFSET :offset",
                 params, (rs, n) -> new Row(rs.getObject("id", UUID.class), rs.getString("sku"),
                         rs.getString("unit_of_measure"), rs.getString("barcode"),

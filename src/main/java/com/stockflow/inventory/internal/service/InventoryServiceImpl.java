@@ -640,7 +640,7 @@ class InventoryServiceImpl implements InventoryService {
         return levels(sku, scoped, new LevelInputs(stockPackages.findLevelLinesBySku(sku),
                 pickable.allocatable(List.of(sku.code())), stockPackages.findAllocatedBySku(sku),
                 skuReservations.heldBySku(List.of(sku.code())).getOrDefault(sku.code(), 0L),
-                skuReservations.heldBySkuAt(sku.code()), skuReservations.heldCartonsOf(sku.code())));
+                skuReservations.heldBySkuAt(sku.code()), skuReservations.heldCartonsOf(sku.code()))).byWarehouse();
     }
 
     /**
@@ -652,7 +652,7 @@ class InventoryServiceImpl implements InventoryService {
      */
     @Override
     @Transactional(readOnly = true)
-    public Map<Sku, List<StockLevel>> levelsOfEach(Collection<Sku> skus) {
+    public Map<Sku, Levels> levelsOfEach(Collection<Sku> skus) {
         List<String> codes = skus.stream().map(Sku::code).distinct().toList();
         if (codes.isEmpty()) {
             return Map.of();
@@ -664,7 +664,7 @@ class InventoryServiceImpl implements InventoryService {
         Map<String, Map<String, StockPackageRepository.Allocated>> allocated = stockPackages.findAllocatedBySkus(codes);
         Map<String, Long> heldSystemWide = skuReservations.heldBySku(codes);
         Map<String, List<SkuReservationRepository.HeldCartons>> heldCartons = skuReservations.heldCartonsBySku(codes);
-        Map<Sku, List<StockLevel>> result = new LinkedHashMap<>();
+        Map<Sku, Levels> result = new LinkedHashMap<>();
         for (String code : codes) {
             List<SkuReservationRepository.HeldCartons> held = heldCartons.getOrDefault(code, List.of());
             // heldBySkuAt's figure, from the same rows: the holds that name a warehouse, in units.
@@ -688,7 +688,7 @@ class InventoryServiceImpl implements InventoryService {
                                Map<String, Long> heldAt, List<SkuReservationRepository.HeldCartons> heldCartons) {
     }
 
-    private List<StockLevel> levels(Sku sku, boolean scoped, LevelInputs inputs) {
+    private Levels levels(Sku sku, boolean scoped, LevelInputs inputs) {
         record Totals(int onHand, int available, int reserved, int atp, int cartons, int availableCartons,
                       int heldCartons) {
             static Totals of(StockLevelLine line) {
@@ -736,7 +736,7 @@ class InventoryServiceImpl implements InventoryService {
         inputs.heldAt().forEach((code, units) -> byWarehouse.computeIfPresent(code,
                 (key, totals) -> totals.withAtp((int) Math.max(0, totals.atp() - units))));
         StockPackageRepository.Allocated none = new StockPackageRepository.Allocated(0, 0);
-        return byWarehouse.entrySet().stream()
+        return new Levels(byWarehouse.entrySet().stream()
                 // BR-SEC-002: a warehouse-bound caller sees their own warehouses' levels only.
                 .filter(entry -> !scoped || com.stockflow.common.security.WarehouseScope.restriction()
                         .map(allowed -> allowed.prefixes().contains(entry.getKey()))
@@ -754,7 +754,7 @@ class InventoryServiceImpl implements InventoryService {
                             totals.heldCartons() - allocatedCartons, allocatedCartons,
                             atpCartons.getOrDefault(entry.getKey(), 0));
                 })
-                .toList();
+                .toList(), systemWide);
     }
 
     /**

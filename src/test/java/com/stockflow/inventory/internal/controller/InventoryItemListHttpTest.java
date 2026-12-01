@@ -155,6 +155,8 @@ class InventoryItemListHttpTest {
                 .andExpect(jsonPath("$.data.totalElements").value(0));
         asManager(get(ITEMS).param("sku", sku).param("hasHeld", "true"))
                 .andExpect(jsonPath("$.data.totalElements").value(0));
+        asManager(get(ITEMS).param("sku", sku).param("hasHeld", "false"))
+                .andExpect(jsonPath("$.data.totalElements").value(1));
         asManager(get(ITEMS).param("sku", sku).param("sort", "onHand,desc")).andExpect(status().isOk());
         asManager(get(ITEMS).param("sort", "atp,desc")).andExpect(status().isBadRequest());
     }

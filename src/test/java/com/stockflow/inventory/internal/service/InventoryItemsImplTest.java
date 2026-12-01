@@ -127,10 +127,9 @@ class InventoryItemsImplTest {
                     new InventoryItemSearch.Row(ID, SKU, "PCS", null,
                             new InventoryItemSearch.Stock(2, received, received, null)))));
             Sku sku = new Sku(SKU);
-            when(inventory.levelsOfEach(List.of(sku))).thenReturn(Map.of(sku, List.of(
+            when(inventory.levelsOfEach(List.of(sku))).thenReturn(Map.of(sku, new InventoryService.Levels(List.of(
                     new StockLevel(SKU, "HCM", 30, 30, 0, 0, 20, 3, 3, 0, 0, 2),
-                    new StockLevel(SKU, "HN", 80, 60, 10, 5, 20, 8, 6, 1, 1, 2))));
-            when(inventory.availableToPromise(List.of(sku))).thenReturn(Map.of(sku, 25));
+                    new StockLevel(SKU, "HN", 80, 60, 10, 5, 20, 8, 6, 1, 1, 2)), 25)));
             when(search.unitsByStatus(List.of(SKU), null)).thenReturn(Map.of(SKU, Map.of("AVAILABLE", 90)));
             when(warehouses.namesByPrefix()).thenReturn(Map.of("HN", "Kho Hà Nội"));
 
@@ -159,10 +158,9 @@ class InventoryItemsImplTest {
                     new InventoryItemSearch.Row(ID, SKU, "PCS", null,
                             new InventoryItemSearch.Stock(1, null, null, null)))));
             Sku sku = new Sku(SKU);
-            when(inventory.levelsOfEach(List.of(sku))).thenReturn(Map.of(sku, List.of(
+            when(inventory.levelsOfEach(List.of(sku))).thenReturn(Map.of(sku, new InventoryService.Levels(List.of(
                     new StockLevel(SKU, "HCM", 30, 30, 0, 0, 20, 3, 3, 0, 0, 2),
-                    new StockLevel(SKU, "HN", 80, 60, 10, 5, 20, 8, 6, 1, 1, 2))));
-            when(inventory.availableToPromise(List.of(sku))).thenReturn(Map.of(sku, 100));
+                    new StockLevel(SKU, "HN", 80, 60, 10, 5, 20, 8, 6, 1, 1, 2)), 100)));
 
             var stock = service.search(new InventoryItems.ItemQuery(null, null, "hn", true, null, null, 0, 20, true))
                     .items().get(0).stock();

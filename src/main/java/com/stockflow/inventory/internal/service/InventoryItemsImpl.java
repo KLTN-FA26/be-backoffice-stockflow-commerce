@@ -109,17 +109,17 @@ class InventoryItemsImpl implements InventoryItems {
                     namesBySku.get(r.sku()), null)));
         }
         List<Sku> page = skus.stream().map(Sku::new).toList();
-        Map<Sku, List<StockLevel>> levels = inventory.levelsOfEach(page);
-        Map<Sku, Integer> systemWide = inventory.availableToPromise(page);
+        Map<Sku, InventoryService.Levels> levels = inventory.levelsOfEach(page);
         Map<String, Map<String, Integer>> byStatus = search.unitsByStatus(skus, prefixes);
         Map<String, String> warehouseNames = warehouses.namesByPrefix();
         Collection<String> shown = prefixes;
         return Pages.toResponse(rows.map(r -> {
             Sku sku = new Sku(r.sku());
-            List<StockLevel> here = levels.getOrDefault(sku, List.of()).stream()
+            InventoryService.Levels of = levels.getOrDefault(sku, new InventoryService.Levels(List.of(), 0));
+            List<StockLevel> here = of.byWarehouse().stream()
                     .filter(level -> shown == null || shown.contains(level.warehouseCode())).toList();
             return new Summary(r.id(), r.sku(), r.unitOfMeasure(), r.barcode(), namesBySku.get(r.sku()),
-                    stock(here, systemWide.getOrDefault(sku, 0), byStatus.getOrDefault(r.sku(), Map.of()),
+                    stock(here, of.atpSystemWide(), byStatus.getOrDefault(r.sku(), Map.of()),
                             warehouseNames, r.stock()));
         }));
     }

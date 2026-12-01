@@ -46,7 +46,8 @@ public interface InventoryItemSearch {
      * @param warehousePrefixes the warehouses whose stock counts; null for every warehouse, empty for none (a limited
      *                          caller assigned to no warehouse)
      * @param inStock           true for items with cartons in stock there, false for those with none, null for both
-     * @param hasHeld           true for items with a carton there that may not be sold (QUARANTINE, BLOCKED, DAMAGED)
+     * @param hasHeld           true for items with a carton there that may not be sold (QUARANTINE, BLOCKED, DAMAGED),
+     *                          false for those with none, null for both
      */
     record StockCriteria(Collection<String> warehousePrefixes, Boolean inStock, Boolean hasHeld) {
     }
