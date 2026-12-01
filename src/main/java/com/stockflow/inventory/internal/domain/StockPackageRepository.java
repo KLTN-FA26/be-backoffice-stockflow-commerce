@@ -142,6 +142,12 @@ public interface StockPackageRepository {
      */
     Map<String, Allocated> findAllocatedBySku(Sku sku);
 
+    /** {@link #findLevelLinesBySku} for several SKUs in one query (#555, the item list), by SKU code; none is absent. */
+    Map<String, List<StockLevelLine>> findLevelLinesBySkus(Collection<String> skus);
+
+    /** {@link #findAllocatedBySku} for several SKUs in one query, by SKU code; a SKU with nothing allocated is absent. */
+    Map<String, Map<String, Allocated>> findAllocatedBySkus(Collection<String> skus);
+
     /** Allocated stock at one location: {@code units} of {@code cartons} cartons. */
     record Allocated(int units, int cartons) {
     }

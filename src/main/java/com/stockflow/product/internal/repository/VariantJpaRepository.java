@@ -32,9 +32,9 @@ public interface VariantJpaRepository extends BaseJpaRepository<VariantJpaEntity
     @Query("select v.id, v.rotatable from VariantJpaEntity v where v.id in :ids")
     List<Object[]> rotatableById(@Param("ids") java.util.Collection<java.util.UUID> ids);
 
-    /** {@code [sku, product name, variant name]} of each variant among {@code skus}, in one query. */
+    /** {@code [sku, product name, variant name, product id, variant status]} of each variant among {@code skus}. */
     @Query("""
-            select v.sku, p.name, v.name from VariantJpaEntity v, ProductJpaEntity p
+            select v.sku, p.name, v.name, p.id, v.status from VariantJpaEntity v, ProductJpaEntity p
              where p.id = v.productId and v.sku in :skus""")
     List<Object[]> itemNamesBySku(@Param("skus") java.util.Collection<String> skus);
 

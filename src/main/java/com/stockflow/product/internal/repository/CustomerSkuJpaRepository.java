@@ -78,9 +78,9 @@ public interface CustomerSkuJpaRepository extends BaseJpaRepository<CustomerSkuJ
     @Query("select c.sku, c.name from CustomerSkuJpaEntity c where c.sku in :skus")
     List<Object[]> namesBySku(@Param("skus") Collection<String> skus);
 
-    /** {@code [sku, product name, SKU name]} of each SKU among {@code skus}, in one query. */
+    /** {@code [sku, product name, SKU name, product id, SKU status]} of each SKU among {@code skus}, in one query. */
     @Query("""
-            select c.sku, p.name, c.name from CustomerSkuJpaEntity c, ProductJpaEntity p
+            select c.sku, p.name, c.name, p.id, c.status from CustomerSkuJpaEntity c, ProductJpaEntity p
              where p.id = c.productId and c.sku in :skus""")
     List<Object[]> itemNamesBySku(@Param("skus") Collection<String> skus);
 }

@@ -20,4 +20,7 @@ public interface WarehouseDirectory {
      * absent.
      */
     java.util.Map<String, UUID> warehousesOf(java.util.Collection<String> locationCodes);
+
+    /** The name of each active warehouse by its prefix, in one read (#555, the item list's warehouses). */
+    java.util.Map<String, String> namesByPrefix();
 }
