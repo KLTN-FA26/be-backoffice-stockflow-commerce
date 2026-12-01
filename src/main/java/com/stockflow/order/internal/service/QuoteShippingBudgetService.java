@@ -122,7 +122,7 @@ public class QuoteShippingBudgetService {
      * Q3: estimates the budget, storing it on the quote when one is named.
      *
      * @throws BusinessException 404 ({@code NOT_FOUND} quote, {@code ADDRESS_NOT_FOUND}, {@code WAREHOUSE_NOT_FOUND}),
-     *         403 {@code CUSTOMER_OWNED_BY_OTHER_SALES}, 400 {@code VALIDATION_FAILED} (no address and no province, a
+     *         409 {@code CUSTOMER_OWNED_BY_OTHER_SALES}, 400 {@code VALIDATION_FAILED} (no address and no province, a
      *         split that does not add up, another customer or province than the quote's or the address's), 422
      *         {@code QUOTE_DELIVERY_ADDRESS_INCOMPLETE}
      */
@@ -249,9 +249,8 @@ public class QuoteShippingBudgetService {
     /** VC-10: each line's split as given, else even; the three rules of §1.2 (400 on a breach). */
     static List<List<Integer>> splits(List<RequestLine> lines, int batches) {
         if (batches < 1 || batches > DeliveryBatchSplit.MAX_BATCHES) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "1 to " + DeliveryBatchSplit.MAX_BATCHES
-                    + " planned deliveries", List.of(FieldError.of("plannedDeliveryBatches",
-                    "1 to " + DeliveryBatchSplit.MAX_BATCHES)));
+            throw invalid("plannedDeliveryBatches", "1 to " + DeliveryBatchSplit.MAX_BATCHES + " planned deliveries",
+                    "refusal.quote.plannedBatchesRange", DeliveryBatchSplit.MAX_BATCHES);
         }
         List<List<Integer>> splits = new ArrayList<>();
         List<DeliveryBatchSplit.LineSplit> rules = new ArrayList<>();
@@ -272,8 +271,7 @@ public class QuoteShippingBudgetService {
         UUID customerId = request.customerId();
         if (head != null) {
             if (customerId != null && !customerId.equals(head.getCustomerId())) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The customer is the quote's",
-                        List.of(FieldError.of("customerId", "absent, or the quote's customer")));
+                throw invalid("customerId", "The customer is the quote's", "refusal.quote.budgetCustomerIsQuotes");
             }
             customerId = head.getCustomerId();
         } else if (customerId != null) {
@@ -284,8 +282,8 @@ public class QuoteShippingBudgetService {
         String province = blankToNull(request.deliveryProvinceCode());
         if (request.deliveryAddressId() != null) {
             if (customerId == null) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Name the customer whose address it is",
-                        List.of(FieldError.of("customerId", "required with deliveryAddressId and no quoteId")));
+                throw invalid("customerId", "Name the customer whose address it is",
+                        "refusal.quote.budgetCustomerRequired");
             }
             QuoteDeliveryAddress saved = head == null ? null : estimates.savedDelivery(request.quoteId());
             // A saved quote is priced from the snapshot it holds, not the book: the customer may have edited the entry
@@ -294,13 +292,13 @@ public class QuoteShippingBudgetService {
             address = saved != null && request.deliveryAddressId().equals(saved.addressId()) ? saved
                     : deliveryAddress(customers, customerId, request.deliveryAddressId());
             if (province != null && !province.equals(address.provinceCode())) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The province is the address's",
-                        List.of(FieldError.of("deliveryProvinceCode", "the province of the delivery address")));
+                throw invalid("deliveryProvinceCode", "The province is the address's",
+                        "refusal.quote.deliveryProvinceOfAddress", address.provinceCode());
             }
             province = address.provinceCode();
         } else if (province == null) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Name the delivery address, or at least the "
-                    + "province", List.of(FieldError.of("deliveryAddressId", "deliveryAddressId or deliveryProvinceCode")));
+            throw invalid("deliveryAddressId", "Name the delivery address, or at least the province",
+                    "refusal.quote.budgetRouteRequired");
         }
         warehouses.findWarehouse(request.originWarehouseId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND));
@@ -318,12 +316,21 @@ public class QuoteShippingBudgetService {
                 .filter(a -> a.addressId().equals(addressId)).findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.ADDRESS_NOT_FOUND));
         if (!"SHIPPING".equals(found.type())) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The delivery address is a SHIPPING address",
-                    List.of(FieldError.of("deliveryAddressId", "a SHIPPING address of the customer")));
+            throw invalid("deliveryAddressId", "The delivery address is a SHIPPING address",
+                    "refusal.quote.deliveryAddressNotShipping");
         }
         return new QuoteDeliveryAddress(found.addressId(), found.recipientName(), found.phone(), found.line1(),
                 found.line2(), found.wardCode(), found.wardName(), found.provinceCode(), found.provinceName(),
                 found.countryCode(), found.postalCode(), found.geo());
+    }
+
+    /**
+     * A 400 on {@code field}, read by people in their own language from {@code key} (the refusal and the field alike);
+     * {@code english} is for the log.
+     */
+    private static BusinessException invalid(String field, String english, String key, Object... arguments) {
+        return new BusinessException(ErrorCode.VALIDATION_FAILED, english,
+                List.of(FieldError.localized(field, english, null, key, arguments))).localized(key, arguments);
     }
 
     private static List<Measured> batchMeasured(List<Measured> measured, List<List<Integer>> splits, int k) {

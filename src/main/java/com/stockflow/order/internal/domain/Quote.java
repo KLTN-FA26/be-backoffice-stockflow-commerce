@@ -160,8 +160,10 @@ public final class Quote {
             if (deliveryAddress != null && !deliveryAddress.provinceCode().equals(deliveryProvinceCode)) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The delivery province is the delivery "
                         + "address's, " + deliveryAddress.provinceCode() + ", not " + deliveryProvinceCode,
-                        List.of(com.stockflow.common.api.FieldError.of("deliveryProvinceCode",
-                                "the province of the delivery address")));
+                        List.of(com.stockflow.common.api.FieldError.localized("deliveryProvinceCode",
+                                "the province of the delivery address", null, "refusal.quote.deliveryProvinceOfAddress",
+                                deliveryAddress.provinceCode())))
+                        .localized("refusal.quote.deliveryProvinceOfAddress", deliveryAddress.provinceCode());
             }
             requireBatches(lines, plannedDeliveryBatches);
             // 4B-3 (14 BR-17, BR-20): at most one shipping fee; one plate fee per SKU on the quote, none on a legacy one.
@@ -228,7 +230,8 @@ public final class Quote {
                     && shipping.amount().amount().compareTo(derived) == 0;
             if (!agrees) {
                 throw new BusinessException(ErrorCode.QUOTE_SHIPPING_FEE_DERIVED, "The shipping fee is the sum of the "
-                        + "lines' surcharges per carton, " + derived.toPlainString() + " VND");
+                        + "lines' surcharges per carton, " + derived.toPlainString() + " VND")
+                        .localized("refusal.quote.shippingFeeDerived", derived.toPlainString());
             }
         }
 
@@ -478,7 +481,8 @@ public final class Quote {
         }
         if (offer.originWarehouseId() == null) {
             throw new BusinessException(ErrorCode.QUOTE_ORIGIN_WAREHOUSE_REQUIRED,
-                    "Quote %s has no origin warehouse".formatted(quoteNumber));
+                    "Quote %s has no origin warehouse".formatted(quoteNumber))
+                    .localized("refusal.quote.originWarehouseRequired", quoteNumber);
         }
     }
 
@@ -496,8 +500,9 @@ public final class Quote {
             if (line.shippingSurchargePerCarton() == null) {
                 throw new BusinessException(ErrorCode.QUOTE_SHIPPING_SURCHARGE_MISSING, ("Quote %s line %d has no "
                         + "shipping surcharge per carton").formatted(quoteNumber, line.lineNo()),
-                        List.of(com.stockflow.common.api.FieldError.of("lines[" + i + "].shippingSurchargePerCarton",
-                                "required to send")))
+                        List.of(com.stockflow.common.api.FieldError.localized(
+                                "lines[" + i + "].shippingSurchargePerCarton", "required to send", null,
+                                "refusal.quote.shippingSurchargeMissing", quoteNumber, line.lineNo())))
                         .localized("refusal.quote.shippingSurchargeMissing", quoteNumber, line.lineNo());
             }
             if (line.batchCartons() == null || offer.plannedDeliveryBatches() == null) {
@@ -505,8 +510,9 @@ public final class Quote {
                 int size = line.batchCartons() == null ? 0 : line.batchCartons().size();
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Quote %s line %d has no cartons per "
                         + "delivery batch").formatted(quoteNumber, line.lineNo()),
-                        List.of(com.stockflow.common.api.FieldError.of("lines[" + i + "].batchCartons",
-                                "one figure per planned batch")))
+                        List.of(com.stockflow.common.api.FieldError.localized("lines[" + i + "].batchCartons",
+                                "one figure per planned batch", "batchCount", "refusal.quote.batchCount",
+                                line.lineNo(), size, planned)))
                         .localized("refusal.quote.batchCount", line.lineNo(), size, planned);
             }
         }
@@ -601,8 +607,11 @@ public final class Quote {
             if (quantity != line.quantity()) {
                 throw new BusinessException(ErrorCode.QUOTE_ACCEPTANCE_CARTONS_FIXED, ("Quote %s line %d is offered at "
                         + "%d cartons, not %d: the quantities are set by Sales").formatted(quoteNumber, line.lineNo(),
-                        line.quantity(), quantity), List.of(com.stockflow.common.api.FieldError.of(
-                        "lines[" + i + "].cartons", "the cartons offered, " + line.quantity())));
+                        line.quantity(), quantity), List.of(com.stockflow.common.api.FieldError.localized(
+                        "lines[" + i + "].cartons", "the cartons offered, " + line.quantity(), null,
+                        "refusal.quote.acceptanceCartonsOffered", line.quantity())))
+                        .localized("refusal.quote.acceptanceCartonsFixed", quoteNumber, line.lineNo(), line.quantity(),
+                                quantity);
             }
             chosen.put(line.id(), quantity);
         }

@@ -141,8 +141,12 @@ public final class QuoteLine {
             }
         }
         if (split.isEmpty() || split.size() > DeliveryBatchSplit.MAX_BATCHES || negative || sum != cartons) {
+            // The field the form shows it on (HOP-DONG-API §1.2): a draft numbers its lines from 1 in request order.
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Line %d: the batches add up to %d cartons, not %d"
-                    .formatted(lineNo, sum, cartons)).localized("refusal.quote.batchCartonsSum", lineNo, sum, cartons);
+                    .formatted(lineNo, sum, cartons), List.of(com.stockflow.common.api.FieldError.localized(
+                    "lines[" + (lineNo - 1) + "].batchCartons", "Line %d: the batches add up to %d cartons, not %d"
+                    .formatted(lineNo, sum, cartons), "batchCartonsSum", "refusal.quote.batchCartonsSum", lineNo, sum,
+                    cartons))).localized("refusal.quote.batchCartonsSum", lineNo, sum, cartons);
         }
         return List.copyOf(split);
     }
@@ -151,7 +155,11 @@ public final class QuoteLine {
     private static java.math.BigDecimal surcharge(int lineNo, java.math.BigDecimal amount) {
         if (amount.signum() < 0 || amount.compareTo(MAX_SURCHARGE) > 0 || amount.stripTrailingZeros().scale() > 0) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Line %d: a shipping surcharge per carton is "
-                    + "whole VND from 0 to %s").formatted(lineNo, MAX_SURCHARGE.toPlainString()));
+                    + "whole VND from 0 to %s").formatted(lineNo, MAX_SURCHARGE.toPlainString()),
+                    List.of(com.stockflow.common.api.FieldError.localized("lines[" + (lineNo - 1)
+                            + "].shippingSurchargePerCarton", "whole VND from 0 to " + MAX_SURCHARGE.toPlainString(),
+                            null, "refusal.quote.surchargeRange", lineNo, MAX_SURCHARGE.toPlainString())))
+                    .localized("refusal.quote.surchargeRange", lineNo, MAX_SURCHARGE.toPlainString());
         }
         return amount.setScale(0, java.math.RoundingMode.UNNECESSARY);
     }

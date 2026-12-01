@@ -120,8 +120,9 @@ class CarrierBookingService implements Bookings {
         if (request.agreedPrice() != null) {
             // VC-11, O-7: an API carrier's price is its own estimate at booking time, never a typed figure.
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Carrier %s is booked at its own estimate: no "
-                    + "price is typed").formatted(carrier.getCode()), List.of(FieldError.of("agreedPrice",
-                    "not given for a carrier booked through its API")));
+                    + "price is typed").formatted(carrier.getCode()), List.of(FieldError.localized("agreedPrice",
+                    "not given for a carrier booked through its API", null, "refusal.freight.agreedPriceNotTyped",
+                    carrier.getCode()))).localized("refusal.freight.agreedPriceNotTyped", carrier.getCode());
         }
         // BR-SEC-002 before anything is written: the claim below is the load's, so a caller limited to other
         // warehouses must not settle it. An unknown load is prepare's 404.

@@ -505,8 +505,9 @@ class DispatchService implements Dispatching {
     private static BigDecimal agreedPrice(BigDecimal agreed) {
         if (agreed == null || agreed.signum() < 0 || agreed.stripTrailingZeros().scale() > 0) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A carrier booked by hand needs the price agreed "
-                    + "with it, whole VND excluding VAT", List.of(FieldError.of("agreedPrice",
-                    "required: the price agreed with the carrier, whole VND excluding VAT")));
+                    + "with it, whole VND excluding VAT", List.of(FieldError.localized("agreedPrice",
+                    "required: the price agreed with the carrier, whole VND excluding VAT", null,
+                    "refusal.freight.agreedPriceRequired"))).localized("refusal.freight.agreedPriceRequired");
         }
         return agreed.setScale(4, java.math.RoundingMode.UNNECESSARY);
     }

@@ -135,7 +135,8 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
             if (budget.checked()) {
                 // O-7: a trip with a budget is never booked unchecked; nothing is claimed, nothing sent to the carrier.
                 throw new BusinessException(ErrorCode.FREIGHT_PRICE_UNAVAILABLE, ("Trip %s: the carrier gave no "
-                        + "price for the planned vehicle just now").formatted(loadCode));
+                        + "price for the planned vehicle just now").formatted(loadCode))
+                        .localized("refusal.freight.priceUnavailable", loadCode);
             }
             // Coordinator 2026-12-01: a trip that is not checked books as before, its price unknown - recorded as such
             // (UNAVAILABLE), so the P&L tells it from a booking of before the change (review fix 2026-12-01).
@@ -254,13 +255,16 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
             if (request.agreedPrice() != null) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Carrier %s is priced by its own estimate: "
                         + "no price is typed").formatted(carrier.getCode()),
-                        List.of(FieldError.of("agreedPrice", "not given for a carrier booked through its API")));
+                        List.of(FieldError.localized("agreedPrice", "not given for a carrier booked through its API",
+                                null, "refusal.freight.agreedPriceNotTyped", carrier.getCode())))
+                        .localized("refusal.freight.agreedPriceNotTyped", carrier.getCode());
             }
             // §1.10: the carrier's estimate of the planned vehicle, with nothing open while it answers.
             price = carrierPrice(loadId, carrier.getId(), request.pickupAt(), request.stopShipmentIds());
             if (!price.available()) {
                 throw new BusinessException(ErrorCode.FREIGHT_PRICE_UNAVAILABLE, ("Carrier %s gave no price for the "
-                        + "planned vehicle just now").formatted(carrier.getCode()));
+                        + "planned vehicle just now").formatted(carrier.getCode()))
+                        .localized("error.FREIGHT_PRICE_UNAVAILABLE");
             }
         } else {
             price = Price.agreed(requireAgreedPrice(request.agreedPrice()));
@@ -285,7 +289,8 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
         WarehouseScope.requireWarehouse(load.getWarehouseId());
         if (load.getStatus() != LoadStatus.PLANNED && load.getStatus() != LoadStatus.VEHICLE_BOOKED) {
             throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION, ("Load %s is %s: its price is approved "
-                    + "before loading starts").formatted(load.getCode(), load.getStatus()));
+                    + "before loading starts").formatted(load.getCode(), load.getStatus()))
+                    .localized("refusal.freight.reviewLoadStarted", load.getCode());
         }
         LoadFreightBudget budget = budgets.of(loadId);
         BigDecimal threshold = settings.current().overrunThresholdPercent();
@@ -315,7 +320,8 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
 
     private Requested replayed(FreightOverrunReviewJpaEntity row, UUID loadId) {
         if (!row.getLoadId().equals(loadId)) {
-            throw new BusinessException(ErrorCode.CONFLICT, "That request id asked about another load");
+            throw new BusinessException(ErrorCode.CONFLICT, "That request id asked about another load")
+                    .localized("refusal.freight.requestIdOtherLoad");
         }
         return new Requested(tx.execute(s -> {
             DispatchLoadJpaEntity load = loads.findById(loadId).orElseThrow();
@@ -327,15 +333,17 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
     private static BigDecimal requireAgreedPrice(BigDecimal agreed) {
         if (agreed == null || agreed.signum() < 0 || agreed.stripTrailingZeros().scale() > 0) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A carrier booked by hand needs the agreed price, "
-                    + "whole VND excluding VAT", List.of(FieldError.of("agreedPrice",
-                    "required: the price agreed with the carrier, whole VND excluding VAT")));
+                    + "whole VND excluding VAT", List.of(FieldError.localized("agreedPrice",
+                    "required: the price agreed with the carrier, whole VND excluding VAT", null,
+                    "refusal.freight.agreedPriceRequired"))).localized("refusal.freight.agreedPriceRequired");
         }
         return agreed.setScale(4, RoundingMode.UNNECESSARY);
     }
 
     private BusinessException pending(UUID loadId) {
         return new BusinessException(ErrorCode.FREIGHT_OVERRUN_REVIEW_PENDING,
-                "Load %s already has a request waiting for approval".formatted(loadId));
+                "Load %s already has a request waiting for approval".formatted(loadId))
+                .localized("error.FREIGHT_OVERRUN_REVIEW_PENDING");
     }
 
     // ------------------------------------------------------------------ F6-F8
@@ -380,7 +388,8 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
                 .orElseThrow(() -> new BusinessException(ErrorCode.FREIGHT_OVERRUN_REVIEW_NOT_FOUND));
         requireInScope(row);
         if (row.getVersion() != version) {
-            throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, "The request changed since it was read");
+            throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, "The request changed since it was read")
+                    .localized("error.OPTIMISTIC_LOCK");
         }
         return row;
     }
@@ -465,7 +474,8 @@ class FreightOverrunReviewService implements FreightOverrunReviews {
             return FreightOverrunReview.Status.valueOf(raw.strip().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException unknown) {
             throw new BusinessException(ErrorCode.UNSUPPORTED_PARAMETER, "status: REQUESTED, APPROVED, REJECTED or "
-                    + "WITHDRAWN", List.of(FieldError.of("status", "REQUESTED, APPROVED, REJECTED or WITHDRAWN")));
+                    + "WITHDRAWN", List.of(FieldError.localized("status", "REQUESTED, APPROVED, REJECTED or WITHDRAWN",
+                    null, "refusal.freight.reviewStatusFilter"))).localized("refusal.freight.reviewStatusFilter");
         }
     }
 

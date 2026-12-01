@@ -89,7 +89,8 @@ public class FreightPnlReportService {
         ReportPeriod period = ReportPeriod.of(from, to, BusinessCalendar.date(clock.instant()));
         Pageable pageable = Pages.of(page, size, SORT.parse(sort));
         if (customerId != null && !customers.summariesOf(List.of(customerId)).containsKey(customerId)) {
-            throw new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND, "No customer " + customerId);
+            throw new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND, "No customer " + customerId)
+                    .localized("error.CUSTOMER_NOT_FOUND");
         }
         Instant start = period.from().atStartOfDay(BusinessCalendar.ZONE).toInstant();
         Instant end = period.to().plusDays(1).atStartOfDay(BusinessCalendar.ZONE).toInstant();

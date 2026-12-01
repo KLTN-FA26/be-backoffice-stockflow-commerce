@@ -40,7 +40,8 @@ public record ConsolidationSetting(boolean consolidationAllowed) {
         if (why != null && why.length() > NOTE_MAX) {
             String message = "A note is at most " + NOTE_MAX + " characters";
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, message,
-                    List.of(new FieldError("note", message, "Size")));
+                    List.of(FieldError.localized("note", message, "Size", "refusal.setting.noteTooLong", NOTE_MAX)))
+                    .localized("refusal.setting.noteTooLong", NOTE_MAX);
         }
         return allowed == consolidationAllowed ? Optional.empty()
                 : Optional.of(new Change(consolidationAllowed, allowed, why));

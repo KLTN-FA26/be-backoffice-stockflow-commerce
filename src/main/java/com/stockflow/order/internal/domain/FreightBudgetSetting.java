@@ -51,7 +51,8 @@ public record FreightBudgetSetting(BigDecimal contingencyPercent, BigDecimal ove
         FreightBudgetSetting after = new FreightBudgetSetting(contingency, threshold);
         String why = note == null || note.isBlank() ? null : note.strip();
         if (why != null && why.length() > NOTE_MAX) {
-            throw invalid("note", "A note is at most " + NOTE_MAX + " characters", "Size");
+            throw invalid("note", "A note is at most " + NOTE_MAX + " characters", "Size",
+                    "refusal.setting.noteTooLong", NOTE_MAX);
         }
         if (after.contingencyPercent.compareTo(contingencyPercent) == 0
                 && after.overrunThresholdPercent.compareTo(overrunThresholdPercent) == 0) {
@@ -62,19 +63,23 @@ public record FreightBudgetSetting(BigDecimal contingencyPercent, BigDecimal ove
 
     private static BigDecimal percent(String field, BigDecimal value) {
         if (value == null) {
-            throw invalid(field, field + " is required", "NotNull");
+            throw invalid(field, field + " is required", "NotNull", "refusal.setting.percentRequired", field);
         }
         if (value.signum() < 0 || value.compareTo(HUNDRED) > 0) {
-            throw invalid(field, field + " is a percentage from 0 to 100", "Range");
+            throw invalid(field, field + " is a percentage from 0 to 100", "Range", "refusal.setting.percentRange",
+                    field);
         }
         if (value.stripTrailingZeros().scale() > 2) {
-            throw invalid(field, field + " has at most two decimals", "Digits");
+            throw invalid(field, field + " has at most two decimals", "Digits", "refusal.setting.percentDigits",
+                    field);
         }
         return value.setScale(2, RoundingMode.UNNECESSARY);
     }
 
-    private static BusinessException invalid(String field, String message, String code) {
+    /** A 400 on {@code field}, read by people in their own language from {@code key}; {@code message} for the log. */
+    private static BusinessException invalid(String field, String message, String code, String key,
+                                              Object... arguments) {
         return new BusinessException(ErrorCode.VALIDATION_FAILED, message,
-                List.of(new FieldError(field, message, code)));
+                List.of(FieldError.localized(field, message, code, key, arguments))).localized(key, arguments);
     }
 }

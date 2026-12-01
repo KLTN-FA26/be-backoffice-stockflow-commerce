@@ -110,13 +110,17 @@ public final class FreightOverrunReview {
         String why = note(note, "note", true);
         if (priceExclVat == null || priceExclVat.signum() <= 0) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The price asked for is above 0",
-                    List.of(FieldError.of("agreedPrice", "must be above 0")));
+                    List.of(FieldError.localized("agreedPrice", "must be above 0", null,
+                            "refusal.freight.priceAboveZero"))).localized("refusal.freight.priceAboveZero");
         }
         if (!FreightOverrunRule.needsApproval(budget.status(), budget.budget(), thresholdPercent, priceExclVat)) {
             throw new BusinessException(ErrorCode.FREIGHT_OVERRUN_NOT_NEEDED, (budget.checked()
                     ? "Trip %s: %s is under the approval threshold; book the vehicle directly"
-                    : "Trip %s has no budget, so its price is not checked; book the vehicle directly")
-                    .formatted(loadCode, priceExclVat.toPlainString()));
+                    : "Trip %s has no complete budget, so its price is not checked; book the vehicle directly")
+                    .formatted(loadCode, priceExclVat.toPlainString()))
+                    .localized(budget.checked() ? "refusal.freight.overrunUnderThreshold"
+                            : "refusal.freight.overrunNotChecked", loadCode,
+                            priceExclVat.stripTrailingZeros().toPlainString());
         }
         return new FreightOverrunReview(new Snapshot(id, requestId, loadId, carrierId, Status.REQUESTED, priceExclVat,
                 priceSource, serviceCode, pickupAt, budget.budget(), budget.status(), thresholdPercent,
@@ -183,7 +187,8 @@ public final class FreightOverrunReview {
     private void requirePending() {
         if (status != Status.REQUESTED) {
             throw new BusinessException(ErrorCode.FREIGHT_OVERRUN_REVIEW_NOT_PENDING,
-                    "The request is %s, no longer waiting for a decision".formatted(status));
+                    "The request is %s, no longer waiting for a decision".formatted(status))
+                    .localized("error.FREIGHT_OVERRUN_REVIEW_NOT_PENDING");
         }
     }
 
@@ -198,12 +203,15 @@ public final class FreightOverrunReview {
     private static String note(String raw, String field, boolean required) {
         String note = raw == null || raw.isBlank() ? null : raw.strip();
         if (note == null && required) {
+            String key = "reason".equals(field) ? "refusal.freight.reasonRequired" : "refusal.freight.noteRequired";
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The %s is required".formatted(field),
-                    List.of(FieldError.of(field, "must not be blank")));
+                    List.of(FieldError.localized(field, "must not be blank", null, key))).localized(key);
         }
         if (note != null && note.length() > NOTE_MAX) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The %s is at most %d characters"
-                    .formatted(field, NOTE_MAX), List.of(FieldError.of(field, "at most " + NOTE_MAX + " characters")));
+                    .formatted(field, NOTE_MAX), List.of(FieldError.localized(field, "at most " + NOTE_MAX
+                    + " characters", null, "refusal.freight.noteTooLong", NOTE_MAX)))
+                    .localized("refusal.freight.noteTooLong", NOTE_MAX);
         }
         return note;
     }

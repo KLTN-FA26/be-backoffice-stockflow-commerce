@@ -652,8 +652,9 @@ class QuoteService implements Quotes {
             if (shippingAddressId != null && !shippingAddressId.equals(agreed.addressId())) {
                 throw new BusinessException(ErrorCode.QUOTE_DELIVERY_ADDRESS_FIXED, ("Quote %s is delivered to the "
                         + "address the customer accepted; change it once the order exists").formatted(
-                        quote.quoteNumber()), List.of(FieldError.of("shippingAddressId",
-                        "absent, or the quote's delivery address")));
+                        quote.quoteNumber()), List.of(FieldError.localized("shippingAddressId",
+                        "absent, or the quote's delivery address", null, "refusal.quote.deliveryAddressFixed.field")))
+                        .localized("refusal.quote.deliveryAddressFixed", quote.quoteNumber());
             }
             agreedAddress = new PlaceOrderCommand.AgreedAddress(agreed.recipientName(), agreed.phone(), agreed.line1(),
                     agreed.line2(), agreed.wardCode(), agreed.wardName(), agreed.provinceCode(), agreed.provinceName(),
@@ -662,7 +663,9 @@ class QuoteService implements Quotes {
         } else if (shippingAddressId == null) {
             throw new BusinessException(ErrorCode.QUOTE_CONVERSION_ADDRESS_REQUIRED, ("Quote %s has no delivery "
                     + "address: choose the customer's shipping address for the order").formatted(quote.quoteNumber()),
-                    List.of(FieldError.of("shippingAddressId", "required for a quote without a delivery address")));
+                    List.of(FieldError.localized("shippingAddressId", "required for a quote without a delivery "
+                            + "address", null, "refusal.quote.conversionAddressRequired.field")))
+                    .localized("refusal.quote.conversionAddressRequired", quote.quoteNumber());
         }
         // The order lines are what was accepted: the pieces, the price of one, and the cartons they were ordered in
         // (14 §4.2 step 7, BR-08), with the budget of one carton as the revision was sent (VC-11). The SKU is the
@@ -949,7 +952,8 @@ class QuoteService implements Quotes {
         if (surcharged && draft.fees().stream().anyMatch(fee -> fee != null
                 && fee.kind() == com.stockflow.order.api.FeeKind.SHIPPING_FEE)) {
             throw new BusinessException(ErrorCode.QUOTE_SHIPPING_FEE_DERIVED, "The shipping fee is the sum of the "
-                    + "lines' surcharges per carton; it is not typed beside them");
+                    + "lines' surcharges per carton; it is not typed beside them")
+                    .localized("refusal.quote.shippingFeeTyped");
         }
         // VC-10: a draft saved now always has its batches - one when Sales gave none - and each line its split.
         int batches = draft.plannedDeliveryBatches() == null ? 1 : draft.plannedDeliveryBatches();
@@ -982,8 +986,10 @@ class QuoteService implements Quotes {
         if (address != null) {
             if (provinceCode != null && !provinceCode.isBlank() && !provinceCode.strip().equals(address.provinceCode())) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The delivery province is the delivery "
-                        + "address's, " + address.provinceCode(), List.of(FieldError.of("deliveryProvinceCode",
-                        "the province of the delivery address")));
+                        + "address's, " + address.provinceCode(), List.of(FieldError.localized("deliveryProvinceCode",
+                        "the province of the delivery address", null, "refusal.quote.deliveryProvinceOfAddress",
+                        address.provinceCode()))).localized("refusal.quote.deliveryProvinceOfAddress",
+                        address.provinceCode());
             }
             provinceCode = address.provinceCode();
             provinceName = address.provinceName();
@@ -1011,7 +1017,8 @@ class QuoteService implements Quotes {
                 .orElseThrow(() -> new BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND));
         if (!warehouse.active()) {
             throw new BusinessException(ErrorCode.QUOTE_ORIGIN_WAREHOUSE_INACTIVE,
-                    "Warehouse " + warehouse.name() + " is no longer active");
+                    "Warehouse " + warehouse.name() + " is no longer active")
+                    .localized("refusal.quote.originWarehouseInactive", warehouse.name());
         }
         return warehouse;
     }

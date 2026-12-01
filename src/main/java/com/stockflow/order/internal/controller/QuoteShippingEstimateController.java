@@ -54,7 +54,7 @@ class QuoteShippingEstimateController {
             + "share by volume and a suggested surcharge per carton. With quoteId stored as the quote's budget "
             + "estimate (a send needs one made for exactly its offer). Never 422 for what cannot be priced: status "
             + "NOT_PRICED. Staff only, and only who may act for the customer (14 BR-25); 400 VALIDATION_FAILED (no "
-            + "address and no province, a split that does not add up), 403 CUSTOMER_OWNED_BY_OTHER_SALES, 404 "
+            + "address and no province, a split that does not add up), 409 CUSTOMER_OWNED_BY_OTHER_SALES, 404 "
             + "NOT_FOUND / ADDRESS_NOT_FOUND / WAREHOUSE_NOT_FOUND, 422 QUOTE_DELIVERY_ADDRESS_INCOMPLETE, 429 past 20 "
             + "calls a minute")
     @RequiresPermission(resource = OrderResources.QUOTE_SHIPPING_ESTIMATES, action = Action.CREATE)

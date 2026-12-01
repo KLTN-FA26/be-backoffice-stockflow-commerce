@@ -62,6 +62,7 @@ class QuoteShippingEstimateHttpTest {
     @Autowired jakarta.persistence.EntityManagerFactory entityManagerFactory;
     @Autowired QuoteShippingEstimateService snapshots;
     @Autowired com.stockflow.customer.api.SalesOwnership ownership;
+    @Autowired com.stockflow.customer.api.CustomerService customers;
     @Autowired @Qualifier("requestMappingHandlerMapping") RequestMappingHandlerMapping mappings;
 
     private SecuredMvc http;
@@ -330,5 +331,56 @@ class QuoteShippingEstimateHttpTest {
             assertThat(rp).as(key + " is guarded").isNotNull();
             assertThat(PermissionCode.of(rp.resource(), rp.action())).as(key).isEqualTo(PermissionCode.parse(code));
         });
+    }
+
+    /** A PUT of the draft with one line, asking for Vietnamese, with what else {@code extra} says. */
+    private ResultActions editInVietnamese(Map<String, Object> line, Map<String, Object> extra) throws Exception {
+        long version = data(as(Role.SALES_STAFF, sales, get("/api/v1/quotes/" + quote))).path("version").asLong();
+        Map<String, Object> body = new HashMap<>(Map.of("version", version,
+                "validUntil", java.time.Instant.now().plus(java.time.Duration.ofDays(7)).toString(),
+                "lines", List.of(line)));
+        body.putAll(extra);
+        return as(Role.SALES_STAFF, sales, org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .put("/api/v1/quotes/" + quote).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(body)).header("Accept-Language", "vi"));
+    }
+
+    private Map<String, Object> line(Map<String, Object> extra) {
+        Map<String, Object> line = new HashMap<>(Map.of("sku", sku, "cartons", 6,
+                "tiers", List.of(Map.of("minQuantity", 2, "unitPrice", 3000))));
+        line.putAll(extra);
+        return line;
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01 (L-1, L-2): the shipping refusals answer in the caller's language - a typed "
+            + "shipping fee beside surcharges, a quote sent without its origin warehouse - and a split that does not add "
+            + "up names its field")
+    void refusalsInVietnamese() throws Exception {
+        editInVietnamese(line(Map.of("shippingSurchargePerCarton", 1000)), Map.of("fees",
+                List.of(Map.of("kind", "SHIPPING_FEE", "amount", 6000))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("QUOTE_SHIPPING_FEE_DERIVED"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("không nhập tay")));
+
+        editInVietnamese(line(Map.of("batchCartons", List.of(2, 2))), Map.of("plannedDeliveryBatches", 2))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("tổng thùng các đợt là 4")))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("lines[0].batchCartons"))
+                .andExpect(jsonPath("$.fieldErrors[0].message").value(org.hamcrest.Matchers.containsString(
+                        "không bằng 6")));
+
+        UUID address = customers.addAddress(customer, sales, true, new com.stockflow.customer.api.SaveAddressCommand(
+                "SHIPPING", "Nguyen Van A", "0901234567", "12 Le Loi", null, "26734", "Phuong Ben Nghe", "79",
+                "Thanh pho Ho Chi Minh", "VN", null, false, null)).addressId();
+        editInVietnamese(line(Map.of("shippingSurchargePerCarton", 0)), Map.of("deliveryAddressId", address))
+                .andExpect(status().isOk());
+        long version = data(as(Role.SALES_STAFF, sales, get("/api/v1/quotes/" + quote))).path("version").asLong();
+        as(Role.SALES_STAFF, sales, posted("/api/v1/quotes/" + quote + "/sending", "{\"version\":" + version + "}")
+                .header("Accept-Language", "vi"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.errorCode").value("QUOTE_ORIGIN_WAREHOUSE_REQUIRED"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("chưa có kho dự kiến xuất")));
     }
 }

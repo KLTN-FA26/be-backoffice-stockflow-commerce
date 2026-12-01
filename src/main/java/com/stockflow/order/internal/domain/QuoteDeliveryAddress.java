@@ -39,7 +39,8 @@ public record QuoteDeliveryAddress(UUID addressId, String recipientName, String 
         if (recipientName == null || phone == null || line1 == null || wardCode == null || wardName == null
                 || provinceCode == null || provinceName == null || countryCode == null) {
             throw new BusinessException(ErrorCode.QUOTE_DELIVERY_ADDRESS_INCOMPLETE,
-                    "The delivery address needs a recipient, a phone number, a street line, a ward and a province");
+                    "The delivery address needs a recipient, a phone number, a street line, a ward and a province")
+                    .localized("refusal.quote.deliveryAddressIncomplete");
         }
         if (recipientName.length() > 200 || phone.length() > 32 || line1.length() > 255
                 || line2 != null && line2.length() > 255 || wardCode.length() > 20 || wardName.length() > 120
@@ -47,8 +48,10 @@ public record QuoteDeliveryAddress(UUID addressId, String recipientName, String 
                 || provinceName.length() > Quote.Offer.MAX_PROVINCE_NAME || countryCode.length() > 2
                 || postalCode != null && postalCode.length() > 20) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A field of the delivery address is too long",
-                    java.util.List.of(com.stockflow.common.api.FieldError.of("deliveryAddressId",
-                            "a field of the address is longer than a quote keeps")));
+                    java.util.List.of(com.stockflow.common.api.FieldError.localized("deliveryAddressId",
+                            "a field of the address is longer than a quote keeps", null,
+                            "refusal.quote.deliveryAddressTooLong")))
+                    .localized("refusal.quote.deliveryAddressTooLong");
         }
     }
 
