@@ -74,8 +74,9 @@ public interface CarrierBookingGateway {
     }
 
     /**
-     * The carrier's estimate for one service code: a price, or why there is none. A reference only - the carrier
-     * keeps no quote, and the price is never stored as a booking or customer price (BR-30, 14 BR-20).
+     * The carrier's estimate for one service code: a price, or why there is none. The carrier keeps no quote; the
+     * price is never a customer price (BR-30, 14 BR-20) - the booked price of an API booking is the planned vehicle's
+     * estimate less its VAT (VC-11), recorded by the booking, not here.
      *
      * @param distance      as the carrier answers it; its unit is not documented (see {@link AhamoveGateway})
      * @param duration      as the carrier answers it; its unit is not documented

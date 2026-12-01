@@ -21,7 +21,8 @@ import java.util.UUID;
  *
  * <p>Every change names the {@code version} the caller last read and is refused (409
  * {@code OPTIMISTIC_LOCK}) if the quote moved since, so nobody accepts or revises a quote they did not
- * see. Prices are set by Sales as tiers and resolved by the server; the customer only picks cartons.</p>
+ * see. Prices are set by Sales as tiers and resolved by the server; the cartons too - the customer accepts the cartons
+ * offered or asks for a revision (VC-16).</p>
  *
  * <p>4B-2 (kltn-docs 14 BR-04, BR-07, BR-08): a line is cartons of one of the customer's own SKUs; a tier starts at a
  * number of cartons and prices one piece. A quote drafted before on blanks and designs is kept to read
@@ -42,13 +43,21 @@ public interface Quotes {
      * A line as Sales writes it.
      *
      * @param sku     one of the customer's own SKUs
-     * @param cartons cartons proposed; the customer may accept another number at or above the MOQ
+     * @param cartons cartons proposed - and accepted: the customer no longer picks another number (VC-16)
      * @param tiers   empty to start from the customer's own price for the SKU (13 BR-05)
      * @param unpricedWithoutOwnPrice with no tiers and no own price at these cartons, leave the line unpriced instead of
      *                refusing it: a draft the system prefills from a customer's quote request (kltn-docs 16 §4.2, 14
      *                BR-22) is Sales' to finish, and a missing price must not stop it from being drawn up
+     * @param batchCartons VC-10: the cartons in each planned delivery batch; null for the even split
+     * @param shippingSurchargePerCarton VC-2: whole VND 0..10 000 000; null while not set (the quote is not sent so)
      */
-    record Line(String sku, int cartons, List<Tier> tiers, boolean unpricedWithoutOwnPrice) {
+    record Line(String sku, int cartons, List<Tier> tiers, boolean unpricedWithoutOwnPrice, List<Integer> batchCartons,
+                BigDecimal shippingSurchargePerCarton) {
+
+        /** A line without its shipping yet (an even split, no surcharge). */
+        public Line(String sku, int cartons, List<Tier> tiers, boolean unpricedWithoutOwnPrice) {
+            this(sku, cartons, tiers, unpricedWithoutOwnPrice, null, null);
+        }
 
         /**
          * A line Sales writes: without tiers it starts from the customer's own price, and is refused when there is none.
@@ -61,12 +70,24 @@ public interface Quotes {
     /**
      * @param requestedDeliveryDate the date the customer asks to receive the goods (SCRUM-502); Sales sets it while
      *                              the quote is a draft, it must not be in the past, and null means none was asked
-     * @param plannedDeliveryBatches in how many deliveries the goods are expected to go, 1..20 (QF); null for none
-     * @param deliveryProvinceCode  the province the goods are expected to go to (QF), with its name: both or neither
+     * @param plannedDeliveryBatches in how many deliveries the goods are expected to go, 1..20 (QF); null: 1
+     * @param deliveryProvinceCode  the province the goods are expected to go to (QF), with its name: both or neither;
+     *                              with a delivery address, the address's (a different one is refused)
+     * @param deliveryAddressId     VC-7: one of the customer's SHIPPING addresses, snapshotted on the quote; null for none
+     *                              yet (a draft may be priced by province alone)
+     * @param originWarehouseId     VC-9: the ACTIVE warehouse the goods are expected to leave from; null for none yet
      */
     record Draft(Instant validUntil, String terms, List<Line> lines, java.time.LocalDate requestedDeliveryDate,
                  List<Fee> fees, Integer plannedDeliveryBatches, String deliveryProvinceCode,
-                 String deliveryProvinceName) {
+                 String deliveryProvinceName, UUID deliveryAddressId, UUID originWarehouseId) {
+
+        /** A draft without a delivery address or an origin warehouse (VC-7, VC-9). */
+        public Draft(Instant validUntil, String terms, List<Line> lines, java.time.LocalDate requestedDeliveryDate,
+                     List<Fee> fees, Integer plannedDeliveryBatches, String deliveryProvinceCode,
+                     String deliveryProvinceName) {
+            this(validUntil, terms, lines, requestedDeliveryDate, fees, plannedDeliveryBatches, deliveryProvinceCode,
+                    deliveryProvinceName, null, null);
+        }
 
         /** A draft without a delivery plan (QF). */
         public Draft(Instant validUntil, String terms, List<Line> lines, java.time.LocalDate requestedDeliveryDate,
@@ -148,6 +169,10 @@ public interface Quotes {
      * @param productName       the name of the product the SKU belongs to, so a reader tells lines apart without
      *                          knowing SKU codes; null for a SKU the product module does not know
      * @param variantName       the name of the SKU itself (its variant); null for an unknown SKU
+     * @param batchCartons      VC-10: the cartons per planned delivery batch; staff only (null on the customer's copy)
+     * @param shippingSurchargePerCarton VC-2: the surcharge per carton Sales set; staff only - the customer sees one
+     *                          SHIPPING_FEE line
+     * @param freightBudgetPerCarton VC-11: the budget of one carton as the revision was sent; staff only
      */
     record LineView(UUID id, int lineNo, String measure, String sku, Integer cartons, Integer unitsPerCarton,
                     int units, UUID designSnapshotId, String printSpec, boolean priced, Integer moq, List<Tier> tiers,
@@ -155,7 +180,22 @@ public interface Quotes {
                     Integer acceptedUnits, BigDecimal acceptedUnitPrice, BigDecimal acceptedLineTotal,
                     String taxClass, BigDecimal taxRate, BigDecimal proposedTax, BigDecimal acceptedTax,
                     com.stockflow.product.api.Purchasability purchasability, String designName, String previewUrl,
-                    String productName, String variantName) {
+                    String productName, String variantName, List<Integer> batchCartons,
+                    BigDecimal shippingSurchargePerCarton, BigDecimal freightBudgetPerCarton) {
+
+        /** Without the shipping of the line (VC-2, VC-10, VC-11). */
+        public LineView(UUID id, int lineNo, String measure, String sku, Integer cartons, Integer unitsPerCarton,
+                        int units, UUID designSnapshotId, String printSpec, boolean priced, Integer moq,
+                        List<Tier> tiers, BigDecimal proposedUnitPrice, BigDecimal proposedLineTotal,
+                        Integer acceptedCartons, Integer acceptedUnits, BigDecimal acceptedUnitPrice,
+                        BigDecimal acceptedLineTotal, String taxClass, BigDecimal taxRate, BigDecimal proposedTax,
+                        BigDecimal acceptedTax, com.stockflow.product.api.Purchasability purchasability,
+                        String designName, String previewUrl, String productName, String variantName) {
+            this(id, lineNo, measure, sku, cartons, unitsPerCarton, units, designSnapshotId, printSpec, priced, moq,
+                    tiers, proposedUnitPrice, proposedLineTotal, acceptedCartons, acceptedUnits, acceptedUnitPrice,
+                    acceptedLineTotal, taxClass, taxRate, proposedTax, acceptedTax, purchasability, designName,
+                    previewUrl, productName, variantName, null, null, null);
+        }
 
         /** Without the product and variant names. */
         public LineView(UUID id, int lineNo, String measure, String sku, Integer cartons, Integer unitsPerCarton,
@@ -218,6 +258,14 @@ public interface Quotes {
      *                      would decide; null once sent, and on the customer's copy
      * @param plannedDeliveryBatches the delivery plan of the offer shown (QF): for the customer, of the offer as last
      *                      sent - null for an offer sent before the plan existed
+     * @param deliveryAddressId VC-7: the book entry the address was taken from; null on the customer's copy
+     * @param deliveryAddress VC-7, VC-8: where the goods go, as the offer shown has it - for the customer, the offer as
+     *                      last sent; null when the offer has none
+     * @param originWarehouseId VC-9: staff only; null on the customer's copy
+     * @param originWarehouseName its name; staff only
+     * @param shippingFeeDerived VC-1: every carton line carries its surcharge, so the fee line is theirs; false on the
+     *                      customer's copy
+     * @param freight       VC-2, VC-4: the newest budget estimate beside the fee; staff only, null on the customer's copy
      */
     record QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
                      Instant validUntil, String terms,
@@ -230,7 +278,28 @@ public interface Quotes {
                      Instant createdAt, String createdBy, long version, String customerName, String customerCode,
                      String sentByName, String respondedByName, boolean priceReviewPending,
                      PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
-                     String deliveryProvinceCode, String deliveryProvinceName) {
+                     String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
+                     DeliveryAddressView deliveryAddress, UUID originWarehouseId, String originWarehouseName,
+                     boolean shippingFeeDerived, FreightView freight) {
+
+        /** Without the delivery address, the origin warehouse and the freight (VC-7, VC-9). */
+        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
+                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
+                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
+                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
+                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
+                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
+                         Instant createdAt, String createdBy, long version, String customerName, String customerCode,
+                         String sentByName, String respondedByName, boolean priceReviewPending,
+                         PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
+                         String deliveryProvinceCode, String deliveryProvinceName) {
+            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
+                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
+                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
+                    createdBy, version, customerName, customerCode, sentByName, respondedByName, priceReviewPending,
+                    priceReview, priceCheck, plannedDeliveryBatches, deliveryProvinceCode, deliveryProvinceName, null,
+                    null, null, null, false, null);
+        }
 
         /** Without the delivery plan (QF). */
         public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
@@ -277,6 +346,26 @@ public interface Quotes {
                     respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
                     createdBy, version, null, null, null, null, false, null, null);
         }
+    }
+
+    /** VC-7: the delivery address snapshot of a quote, as the customer sees and accepts it. */
+    record DeliveryAddressView(String recipientName, String phone, String line1, String line2, String wardCode,
+                               String wardName, String provinceCode, String provinceName, String countryCode,
+                               String postalCode, BigDecimal latitude, BigDecimal longitude, String geoSource) {
+    }
+
+    /**
+     * VC-2, VC-4, HOP-DONG-API §3.3 Q2: the newest budget estimate of the quote beside its fee - staff only.
+     *
+     * @param matchesOffer       whether it was estimated for exactly the offer as it stands (a send needs one that is)
+     * @param fee                the SHIPPING_FEE amount of the offer now, 0 for none
+     * @param difference         {@code fee - budget}; null without a budget
+     * @param differencePercent  {@code difference x 100 / budget}, 2 dp; null without a budget
+     */
+    record FreightView(UUID estimateId, boolean matchesOffer, String status, String notPricedReason, String routeKind,
+                       BigDecimal contingencyPercent, BigDecimal estimatedCost, BigDecimal budget,
+                       BigDecimal suggestedFee, BigDecimal fee, BigDecimal difference, BigDecimal differencePercent,
+                       Instant computedAt, String computedByName) {
     }
 
     /**
@@ -417,10 +506,18 @@ public interface Quotes {
     record StatusCounts(Map<QuoteStatus, Long> byStatus, long total, long priceReviewPending) {
     }
 
-    /** @param cartons per line id; a line not named is accepted at its proposed cartons */
+    /**
+     * @param cartons per line id; a line not named is accepted at its proposed cartons, and a line named must name them
+     *                (VC-16)
+     */
     record Acceptance(long version, Map<UUID, Integer> cartons) {
     }
 
+    /**
+     * @param shippingAddressId VC-8: on a quote with a delivery address, absent or that address's book entry (the order
+     *                          goes where the customer accepted); on a quote sent before addresses, required
+     * @param billingAddressId  the customer's BILLING address; absent: the default one, else the shipping address
+     */
     record Conversion(long version, UUID shippingAddressId, UUID billingAddressId) {
     }
 
@@ -464,9 +561,9 @@ public interface Quotes {
     QuoteView cancel(CurrentUser user, UUID quoteId, long version, String reason);
 
     /**
-     * ACCEPTED → CONVERTED with exactly one sales order, at the accepted quantities and prices. Calling it
-     * again for a converted quote returns the same order; a failed placement (stock, credit terms) leaves
-     * the quote ACCEPTED and creates nothing.
+     * ACCEPTED → CONVERTED with exactly one sales order, at the accepted quantities and prices, delivered to the address
+     * the customer accepted on the quote (VC-8). Calling it again for a converted quote returns the same order; a failed
+     * placement (stock, credit terms) leaves the quote ACCEPTED and creates nothing.
      */
     QuoteView convert(CurrentUser user, UUID quoteId, Conversion conversion);
 

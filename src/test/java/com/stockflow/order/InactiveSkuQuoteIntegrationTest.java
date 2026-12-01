@@ -66,6 +66,8 @@ class InactiveSkuQuoteIntegrationTest {
     private static final Duration ASYNC = Duration.ofSeconds(15);
 
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired CustomerService customers;
     @Autowired ProductService products;
     @Autowired ProductTaxonomyService taxonomy;
@@ -133,7 +135,7 @@ class InactiveSkuQuoteIntegrationTest {
 
     private Quotes.QuoteView sent() {
         Quotes.QuoteView created = drafted();
-        return quotes.send(sales, created.id(), created.version());
+        return sendable().send(sales, created.id(), created.version());
     }
 
     private Quotes.QuoteView accepted() {
@@ -180,7 +182,7 @@ class InactiveSkuQuoteIntegrationTest {
         Quotes.QuoteView created = drafted();
         suspend();
 
-        Throwable send = catchThrowable(() -> quotes.send(sales, created.id(), created.version()));
+        Throwable send = catchThrowable(() -> sendable().send(sales, created.id(), created.version()));
         assertRefusedFor(send, "PRODUCT_INACTIVE");
         assertThat(((BusinessException) send).getMessage()).contains("line 1");
         assertThat(((BusinessException) send).fieldErrors()).extracting(f -> f.field())
@@ -191,7 +193,7 @@ class InactiveSkuQuoteIntegrationTest {
         assertThat(status(created.id())).isEqualTo(QuoteStatus.DRAFT);
 
         products.resume(productId, productVersion());
-        assertThat(quotes.send(sales, created.id(), created.version()).status()).isEqualTo(QuoteStatus.SENT);
+        assertThat(sendable().send(sales, created.id(), created.version()).status()).isEqualTo(QuoteStatus.SENT);
     }
 
     @Test
@@ -327,5 +329,13 @@ class InactiveSkuQuoteIntegrationTest {
         assertRefusedFor(catchThrowable(() -> quotes.convert(sales, sent.id(),
                 new Quotes.Conversion(quotes.get(sales, sent.id()).version(), null, null))), "PRODUCT_INACTIVE");
         assertThat(accepted.status()).isEqualTo(QuoteStatus.ACCEPTED);
+    }
+
+    /**
+     * What a send needs since the shipping fee plan of 2026-12-01 - the delivery address, the origin warehouse, the
+     * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
+     */
+    private com.stockflow.support.SendableQuotes sendable() {
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
     }
 }

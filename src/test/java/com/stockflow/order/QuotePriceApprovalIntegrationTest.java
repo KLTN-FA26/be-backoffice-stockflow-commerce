@@ -54,6 +54,8 @@ class QuotePriceApprovalIntegrationTest {
     private static final int PER_CARTON = 10;
 
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired StandardPriceService standardPrices;
     @Autowired CustomerPriceService customerPrices;
     @Autowired JdbcTemplate jdbc;
@@ -106,7 +108,7 @@ class QuotePriceApprovalIntegrationTest {
     }
 
     private Quotes.QuoteView sent(Quotes.QuoteView quote) {
-        return quotes.send(sales, quote.id(), quote.version());
+        return sendable().send(sales, quote.id(), quote.version());
     }
 
     private String reviewOutcome(UUID quoteId) {
@@ -239,5 +241,13 @@ class QuotePriceApprovalIntegrationTest {
         assertThat(quote.lines().getFirst().tiers()).extracting(Quotes.Tier::unitPrice)
                 .usingElementComparator(BigDecimal::compareTo).containsExactly(new BigDecimal("1200"));
         assertThat(quote.priceCheck().needsApproval()).isFalse();
+    }
+
+    /**
+     * What a send needs since the shipping fee plan of 2026-12-01 - the delivery address, the origin warehouse, the
+     * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
+     */
+    private com.stockflow.support.SendableQuotes sendable() {
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
     }
 }

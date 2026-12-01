@@ -74,7 +74,7 @@ class QuoteServiceTransitionsTest {
             mock(com.stockflow.order.internal.domain.TaxRates.class), production,
             mock(com.stockflow.design.api.SkuDesigns.class), mock(com.stockflow.identity.api.IdentityService.class),
             new LineNames(products, customerSkus), priceReviews, BigDecimal.TEN, mock(CustomerOwnership.class),
-            QuoteServiceTest.snapshots(mock(QuoteShippingSnapshots.class)));
+            mock(QuoteShippingSnapshots.class), QuoteFreightFixtures.activeWarehouses());
 
     private final UUID customer = UUID.randomUUID();
     private final UUID portalUser = UUID.randomUUID();
@@ -111,7 +111,7 @@ class QuoteServiceTransitionsTest {
                 status == QuoteStatus.ACCEPTED ? 20 : null, status == QuoteStatus.ACCEPTED ? Money.vnd(2000) : null,
                 "STANDARD", new BigDecimal("10"));
         Quote quote = Quote.restore(UUID.randomUUID(), "QT-1", UUID.randomUUID(), customer, status, 1,
-                new Quote.Offer(validUntil, null, List.of(line)),
+                QuoteFreightFixtures.deliverable(new Quote.Offer(validUntil, null, List.of(line))),
                 status == QuoteStatus.DRAFT ? null : NOW, status == QuoteStatus.DRAFT ? null : salesUser,
                 answered ? NOW : null, answered ? portalUser : null, null, null, null, null);
         when(quotes.findByIdForUpdate(quote.id())).thenReturn(Optional.of(quote));

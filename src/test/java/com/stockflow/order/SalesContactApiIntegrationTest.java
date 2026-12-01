@@ -64,6 +64,8 @@ class SalesContactApiIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
 
     private SecuredMvc http;
     private StaffFixtures people;
@@ -135,7 +137,7 @@ class SalesContactApiIntegrationTest {
         Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku.sku(), 3,
                         List.of(new Quotes.Tier(2, new BigDecimal("3000"))))), null, List.of())));
-        Quotes.QuoteView sent = quotes.send(sales, drafted.id(), drafted.version());
+        Quotes.QuoteView sent = sendable().send(sales, drafted.id(), drafted.version());
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
         return sent;
     }
@@ -215,5 +217,13 @@ class SalesContactApiIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("UNSUPPORTED_PARAMETER"));
         http.asRole(Role.SALES_STAFF, salesA, get(CONTACTS).param("customerIds", "not-a-uuid"))
                 .andExpect(status().isBadRequest());
+    }
+
+    /**
+     * What a send needs since the shipping fee plan of 2026-12-01 - the delivery address, the origin warehouse, the
+     * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
+     */
+    private com.stockflow.support.SendableQuotes sendable() {
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
     }
 }

@@ -65,6 +65,9 @@ class QuoteSecurityIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired OrderService orders;
+    @Autowired com.stockflow.customer.api.CustomerService customers;
+    /** The SHIPPING address added for each customer here (VC-7). */
+    private final Map<UUID, UUID> addresses = new java.util.HashMap<>();
 
     private String token(UUID userId, String role) {
         String value = UUID.randomUUID().toString();
@@ -97,12 +100,31 @@ class QuoteSecurityIntegrationTest {
         return json.readTree(result.andReturn().getResponse().getContentAsString()).path("data");
     }
 
-    /** 3 cartons of the customer's own SKU (4B-2), 3,000 VND a piece from 2 cartons. */
+    /**
+     * 3 cartons of the customer's own SKU (4B-2), 3,000 VND a piece from 2 cartons, delivered to the customer's address
+     * from the demo HCM warehouse with no shipping surcharge (VC-2, VC-7, VC-9).
+     */
     private Map<String, Object> createBody(UUID customer, String sku) {
         return Map.of("requestId", UUID.randomUUID(), "customerId", customer,
                 "validUntil", Instant.now().plus(Duration.ofDays(7)).toString(),
-                "lines", List.of(Map.of("sku", sku, "cartons", 3,
+                "deliveryAddressId", addressOf(customer), "originWarehouseId", com.stockflow.support.DemoData.WAREHOUSE_HCM,
+                "lines", List.of(Map.of("sku", sku, "cartons", 3, "shippingSurchargePerCarton", 0,
                         "tiers", List.of(Map.of("minQuantity", 2, "unitPrice", 3000)))));
+    }
+
+    private UUID addressOf(UUID customer) {
+        return addresses.computeIfAbsent(customer, c -> customers.addAddress(c, null, true,
+                new com.stockflow.customer.api.SaveAddressCommand("SHIPPING", "Nguyen Van A", "0901234567", "12 Le Loi",
+                        null, "26734", "Phuong Ben Nghe", "79", "Thanh pho Ho Chi Minh", "VN", null, false, null))
+                .addressId());
+    }
+
+    /** VC-14: the budget of the draft as created - what its send is matched against. */
+    private void budget(String sales, UUID customer, String sku, JsonNode draft) throws Exception {
+        send(post("/api/v1/quote-shipping-estimates/budget"), sales, Map.of("quoteId", draft.path("id").asText(),
+                "originWarehouseId", com.stockflow.support.DemoData.WAREHOUSE_HCM, "deliveryAddressId",
+                addressOf(customer), "plannedDeliveryBatches", 1, "lines", List.of(Map.of("sku", sku, "cartons", 3))))
+                .andExpect(status().isOk());
     }
 
     @Test
@@ -145,6 +167,7 @@ class QuoteSecurityIntegrationTest {
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.data.lines[0].tiers.length()").value(1));
 
         send(get(QUOTES + "/" + id), a, null).andExpect(status().isNotFound());   // a draft is not shown
+        budget(sales, customerA, sku, draft);
         JsonNode sent = data(send(post(QUOTES + "/" + id + "/sending"), sales,
                 Map.of("version", draft.path("version").asLong())).andExpect(status().isOk()));
         long version = sent.path("version").asLong();
@@ -203,12 +226,15 @@ class QuoteSecurityIntegrationTest {
         assertThat(pdfText(draftPdf).replace(" ", "")).contains("BẢNNHÁP");
         send(get(document), a, null).andExpect(status().isNotFound());   // Sales' draft is not shown
 
+        budget(sales, customerA, sku, draft);
         send(post(QUOTES + "/" + draft.path("id").asText() + "/sending"), sales,
                 Map.of("version", draft.path("version").asLong())).andExpect(status().isOk());
         byte[] sentPdf = send(get(document), a, null).andExpect(status().isOk())
                 .andExpect(content().contentType(MediaType.APPLICATION_PDF))
                 .andReturn().getResponse().getContentAsByteArray();
         assertThat(pdfText(sentPdf)).contains(draft.path("quoteNumber").asText(), "Portal customer");
+        // VC-7, VC-8 (HOP-DONG-API Q8): the address the customer accepts with the offer is printed on it.
+        assertThat(pdfText(sentPdf)).contains("Địa chỉ giao hàng", "12 Le Loi");
         // The SKU is wrapped inside its column of the goods table, so it is looked for with the spaces taken out.
         assertThat(pdfText(sentPdf).replace(" ", "")).contains(sku).doesNotContain("BẢNNHÁP");
         send(get(document), b, null).andExpect(status().isNotFound());

@@ -380,9 +380,10 @@ SELECT pg_temp.expect_ok('P7 a line with no carton row at all (6) is put back as
            put_back_at = NOW(), put_back_location_code = 'HCM-A01-1-A' WHERE id = md5('qa65:pl:6')::uuid $q$);
 
 \echo '--- what a labelled carton may do afterwards: join a load plan and a manifest (09)'
-INSERT INTO fulfillment.load_plan (id, code, request_id, warehouse_id, status, calculated_at, confirmed_at, confirmed_by)
+INSERT INTO fulfillment.load_plan (id, code, request_id, warehouse_id, status, calculated_at, confirmed_at, confirmed_by,
+                                   consolidation_allowed)
 VALUES (md5('qa65:plan')::uuid, 'LP-QA-65', gen_random_uuid(), md5('demo:wh:HCM')::uuid, 'CONFIRMED', NOW(), NOW(),
-        md5('demo:user:editor')::uuid);
+        md5('demo:user:editor')::uuid, TRUE);
 INSERT INTO fulfillment.load_plan_vehicle (id, load_plan_id, seq, vehicle_type_id, vehicle_code, vehicle_kind,
                                            inner_length_mm, inner_width_mm, inner_height_mm, max_payload_kg)
 SELECT md5('qa65:veh')::uuid, md5('qa65:plan')::uuid, 1, t.id, t.code, t.kind, t.inner_length_mm, t.inner_width_mm,

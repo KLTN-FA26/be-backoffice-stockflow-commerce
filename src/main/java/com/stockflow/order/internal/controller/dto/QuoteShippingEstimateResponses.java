@@ -54,14 +54,74 @@ public final class QuoteShippingEstimateResponses {
                                         String computedByName, boolean cutOff) {
     }
 
-    @Schema(description = "What was kept when a revision was sent: the sent lines' figures, and the vehicles Sales "
-            + "asked for on exactly those lines and batches, else null")
+    @Schema(description = "What was kept when a revision was sent. method VEHICLES (sent before the budget): the sent "
+            + "lines' figures and the vehicles Sales asked for on exactly those lines and batches, else null. method "
+            + "BUDGET: the budget estimate the revision was sent with, the fee sent, each line's surcharge, and the "
+            + "difference from the budget (VC-2, shown, never refused)")
     public record QuoteShippingSnapshot(int revision, int plannedDeliveryBatches, QuoteShippingTotals totals,
                                         List<VehicleOption> whole, List<VehicleOption> perBatch, Instant sentAt,
-                                        String sentByName) {
+                                        String sentByName, String method, String status, String notPricedReason,
+                                        String routeKind, BigDecimal contingencyPercent, BigDecimal estimatedCost,
+                                        BigDecimal budget, List<BudgetBatch> batches, List<BudgetLine> lines,
+                                        BigDecimal shippingFee, List<SentSurcharge> surcharges, BigDecimal difference,
+                                        BigDecimal differencePercent) {
     }
 
-    @Schema(description = "SE3: the quote's latest on-demand estimate (or null) and its sent snapshots, newest first")
-    public record QuoteShippingEstimates(QuoteShippingVehicles latestOnDemand, List<QuoteShippingSnapshot> sent) {
+    @Schema(description = "SE3 / Q4: the quote's latest on-demand vehicle estimate (or null), its sent snapshots, "
+            + "newest first, and its latest budget estimate (or null)")
+    public record QuoteShippingEstimates(QuoteShippingVehicles latestOnDemand, List<QuoteShippingSnapshot> sent,
+                                         QuoteShippingBudgetResponse latestBudget) {
+    }
+
+    @Schema(description = "Q3: the cartons, m³ and kg of the lines that can be measured, and the lines left out")
+    public record BudgetTotals(long cartons, BigDecimal volumeM3, BigDecimal weightKg, List<Missing> missing) {
+    }
+
+    @Schema(description = "The vehicle type chosen for a batch and how many")
+    public record ChosenVehicle(UUID vehicleTypeId, String code, String name, int vehicles,
+                                int lastVehicleFillPercent) {
+    }
+
+    @Schema(description = "One delivery batch priced (VC-5, VC-10): status PRICED or NOT_PRICED (notPricedReason "
+            + "TIMED_OUT, NO_PRICED_VEHICLE, TOO_MANY_CARTONS, NO_VEHICLE_TYPE, TOO_MANY_COMPOSITIONS, "
+            + "NOTHING_ESTIMABLE); priceSource AHAMOVE_ESTIMATE or "
+            + "RENTAL_PRICE; carrierPriceMissing why the carrier did not price it (NO_ADDRESS, NO_API_CARRIER, "
+            + "NO_PICKUP_POINT, INTER_PROVINCE, NO_SERVICE_CODE, CARRIER_REFUSED, CARRIER_NO_ANSWER). Prices are of one "
+            + "vehicle, VND; costExclVat = vehicles x unitPriceExclVat. carrierEnvironment PRODUCTION, STAGING or FAKE "
+            + "(the fake Ahamove answered by its own formula) when the carrier priced it, else null: anything but "
+            + "PRODUCTION is a test price")
+    public record BudgetBatch(int batchNo, int cartons, BigDecimal volumeM3, BigDecimal weightKg, String status,
+                              String notPricedReason, ChosenVehicle chosen, List<VehicleOption> options,
+                              String priceSource, String carrierPriceMissing, String carrierCode,
+                              String carrierEnvironment, String carrierRefusalCode, String serviceCode,
+                              BigDecimal unitPriceInclVat,
+                              BigDecimal unitVat, BigDecimal unitPriceExclVat, BigDecimal costExclVat) {
+    }
+
+    @Schema(description = "One line's share of the budget by volume (VC-3): budgetPerCarton (4 dp) and the suggested "
+            + "surcharge per carton (whole VND, rounded up); null for a line that cannot be measured (missingReason) or "
+            + "when nothing was priced")
+    public record BudgetLine(String sku, int cartons, List<Integer> batchCartons, BigDecimal cartonVolumeM3,
+                             BigDecimal volumeM3, boolean estimable, String missingReason, BigDecimal budgetShare,
+                             BigDecimal budgetPerCarton, BigDecimal suggestedSurchargePerCarton) {
+    }
+
+    @Schema(description = "One line's surcharge as it was sent (VC-2)")
+    public record SentSurcharge(String sku, int cartons, BigDecimal surchargePerCarton, BigDecimal lineFee) {
+    }
+
+    @Schema(description = "Q3: the shipping budget of an offer (VC-4) - sum over the batches of vehicles x price excl. "
+            + "VAT, plus the contingency in force - with each line's share and suggestion. status NOT_PRICED (with "
+            + "notPricedReason) still answers 200: Sales type the surcharges and may send. routeKind INTRA_PROVINCE, "
+            + "INTER_PROVINCE, PROVINCE_ONLY or UNKNOWN (an address, but no API carrier pickup point at the origin "
+            + "warehouse). suggestedFee sums the lines that have a suggestion. estimateId null when no quote was named. "
+            + "Staff only, never shown to the customer")
+    public record QuoteShippingBudgetResponse(UUID estimateId, UUID quoteId, Instant computedAt, String computedByName,
+                                              UUID originWarehouseId, String deliveryProvinceCode, String routeKind,
+                                              BigDecimal contingencyPercent, String status, String notPricedReason,
+                                              BudgetTotals totals, List<BudgetBatch> batches,
+                                              BigDecimal estimatedCost, BigDecimal budget, List<BudgetLine> lines,
+                                              BigDecimal suggestedFee, BigDecimal suggestedDifference,
+                                              String fingerprint) {
     }
 }

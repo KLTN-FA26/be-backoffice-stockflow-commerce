@@ -1381,7 +1381,7 @@ class Trip:
             warehouse_id=WID[p], source_type="ORDER", selection_mode="SINGLE_TYPE", status="PLANNED",
             calculated_at=when, calculated_by=manager,
             solver_meta={"algorithm": "extreme-points", "elapsedMs": 140, "budgetExhausted": False},
-            revised_at=when)
+            revised_at=when, consolidation_allowed=True)
         ins("fulfillment.load_plan_vehicle_type", when, id=uid("plan-vt:" + key), load_plan_id=self.plan,
             vehicle_type_id=vt, sort_order=0)
         self.vehicle = uid("plan-vehicle:" + key)

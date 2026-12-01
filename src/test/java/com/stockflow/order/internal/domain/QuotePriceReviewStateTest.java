@@ -22,7 +22,7 @@ class QuotePriceReviewStateTest {
     private static Quote.Offer offer(Instant validUntil) {
         QuoteLine line = QuoteLine.carton(UUID.randomUUID(), 1, new Sku("LY12-ACME-01"), UUID.randomUUID(), 50, 20,
                 List.of(PriceTier.of(10, new BigDecimal("900"))), null, null, "STANDARD", BigDecimal.TEN);
-        return new Quote.Offer(validUntil, null, List.of(line));
+        return DeliverableOffers.of(new Quote.Offer(validUntil, null, List.of(line)));
     }
 
     private static Quote draft() {

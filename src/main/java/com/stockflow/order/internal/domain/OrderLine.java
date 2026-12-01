@@ -70,6 +70,14 @@ public final class OrderLine {
     private java.math.BigDecimal taxRate;
     private Money taxAmount;
 
+    /**
+     * VC-11 (HOP-DONG-API §1.9): the shipping budget of one carton of the line, copied at conversion from the quote line
+     * as sent, so that a booking can weigh a vehicle's price against the budget share of the goods on board. Null: a line
+     * converted before the budget existed, or whose carton could not be measured. Only a line ordered in cartons has
+     * one ({@code ck_order_line_freight_budget}).
+     */
+    private java.math.BigDecimal freightBudgetPerCarton;
+
     public OrderLine(UUID id, Sku sku, int quantity, Money unitPrice,
                      UUID designSnapshotId, List<UUID> reservationIds, int cancelledQuantity) {
         this(id, sku, quantity, unitPrice, designSnapshotId, reservationIds);
@@ -233,6 +241,31 @@ public final class OrderLine {
         this.taxAmount = tax;
         return this;
     }
+
+    /**
+     * The line's shipping budget per carton (VC-11), fixed when the order is placed from its quote, or read back. Only a
+     * line ordered in cartons has one, so {@link #withCartons} comes first; never negative; set once.
+     *
+     * @param perCarton null for none (the line keeps none)
+     */
+    public OrderLine withFreightBudgetPerCarton(java.math.BigDecimal perCarton) {
+        if (perCarton == null) {
+            return this;
+        }
+        if (cartons == null || perCarton.signum() < 0) {
+            throw new IllegalArgumentException("Only a line ordered in cartons has a shipping budget per carton, and it is "
+                    + "not negative");
+        }
+        java.math.BigDecimal scaled = perCarton.setScale(4, java.math.RoundingMode.HALF_UP);
+        if (freightBudgetPerCarton != null && freightBudgetPerCarton.compareTo(scaled) != 0) {
+            throw new IllegalStateException("An order line's shipping budget per carton is fixed when it is placed");
+        }
+        this.freightBudgetPerCarton = scaled;
+        return this;
+    }
+
+    /** The line's shipping budget per carton (VC-11), 4 decimals; null for none. */
+    public java.math.BigDecimal freightBudgetPerCarton() { return freightBudgetPerCarton; }
 
     /** The VAT rate fixed on the line; null for a line without VAT. */
     public java.math.BigDecimal taxRate() { return taxRate; }

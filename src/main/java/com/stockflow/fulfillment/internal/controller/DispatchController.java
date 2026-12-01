@@ -27,6 +27,8 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import com.stockflow.fulfillment.internal.controller.dto.CarrierEstimateResponse;
 import com.stockflow.fulfillment.internal.service.CarrierEstimatePreview;
+import com.stockflow.fulfillment.internal.controller.dto.FreightBudgetResponse;
+import com.stockflow.fulfillment.internal.service.FreightOverrunReviews;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -37,6 +39,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -58,11 +61,13 @@ class DispatchController {
     private final com.stockflow.fulfillment.internal.service.Bookings bookings;
     private final DispatchWebMapper mapper;
     private final CarrierEstimatePreview estimatePreview;
+    private final FreightOverrunReviews freight;
 
     DispatchController(Dispatching dispatching, com.stockflow.fulfillment.internal.service.Bookings bookings,
                        DispatchWebMapper mapper,
-                       CarrierEstimatePreview estimatePreview) {
+                       CarrierEstimatePreview estimatePreview, FreightOverrunReviews freight) {
         this.estimatePreview = estimatePreview;
+        this.freight = freight;
         this.dispatching = dispatching;
         this.bookings = bookings;
         this.mapper = mapper;
@@ -157,14 +162,30 @@ class DispatchController {
             + "through its API: give pickupAt and the stops' order, not the plate, driver or number - 422 "
             + "CARRIER_PICKUP_NOT_CONFIGURED, CARRIER_SERVICE_NOT_CONFIGURED, CARRIER_STOP_OUT_OF_AREA, "
             + "CARRIER_BOOKING_FAILED (the carrier's reason); 409 CARRIER_BOOKING_IN_PROGRESS; 502 when it does not "
-            + "answer")
+            + "answer. The price (VC-11): agreedPrice, whole VND excluding VAT, is required for a carrier booked by "
+            + "hand (400 VALIDATION_FAILED) and refused for an API carrier, whose estimate of the planned vehicle at "
+            + "booking time is taken. It is recorded with the trip's budget; at or above the budget plus the threshold "
+            + "409 FREIGHT_OVERRUN_APPROVAL_REQUIRED (fieldErrors/details: price, budget, overrunPercent, "
+            + "thresholdPercent) until an approval of this load, carrier and budget covers it (VC-12); 409 "
+            + "FREIGHT_PRICE_UNAVAILABLE when the API carrier gave no price for a trip with a budget")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "dispatch-load", resourceId = "#loadId")
     public ApiResponse<LoadResponse> book(@PathVariable UUID loadId, @Valid @RequestBody BookingRequest request,
                                           @AuthenticatedUser CurrentUser actor) {
         return ApiResponse.ok(mapper.toResponse(bookings.book(loadId, new com.stockflow.fulfillment.internal.service
                 .Bookings.Request(request.carrierId(), request.vehiclePlate(), request.driverName(),
-                request.driverPhone(), request.waybillNo(), request.pickupAt(), request.stopShipmentIds()), actor)));
+                request.driverPhone(), request.waybillNo(), request.pickupAt(), request.stopShipmentIds(),
+                request.agreedPrice()), actor)));
+    }
+
+    @GetMapping("/{loadId}/freight-budget")
+    @Operation(summary = "F3: the trip's budget (VC-11) - the per-carton budgets of the cartons on the vehicle, FULL, "
+            + "PARTIAL (cartons without one count 0) or NONE (no budget: the price is not checked) - the threshold, the "
+            + "price from which the Sales Manager must approve, the orders on it, and its overrun reviews: the one "
+            + "waiting, the approved ones usable now (same budget) and the last rejection. 404 LOAD_NOT_FOUND")
+    @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
+    public ApiResponse<FreightBudgetResponse> freightBudget(@PathVariable UUID loadId) {
+        return ApiResponse.ok(mapper.toResponse(freight.budget(loadId)));
     }
 
     @GetMapping("/{loadId}/carrier-estimate")
@@ -172,19 +193,25 @@ class DispatchController {
             + "for every vehicle type mapped in the pickup's province, for the points the booking would send and the "
             + "pickup time (ISO instant; none: now). The planned vehicle type's row is flagged - it is the one booked. "
             + "Writes nothing but the carrier's call log. Never an error for the carrier: a refusal, no answer, a carrier "
-            + "booked outside the system or what would make the booking fail is available=false with the reason. 404 "
-            + "for an unknown load or carrier")
+            + "booked outside the system or what would make the booking fail is available=false with the reason. Each "
+            + "row has priceExclVat (totalPrice - vatFee: what a booking now records, VC-11) and needsApproval (at or "
+            + "above the trip's budget plus the threshold, VC-12); freight is the trip's budget (as GET "
+            + ".../freight-budget). 404 for an unknown load or carrier")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     public ApiResponse<CarrierEstimateResponse> carrierEstimate(@PathVariable UUID loadId,
             @RequestParam UUID carrierId, @RequestParam(required = false) Instant pickupAt,
             @RequestParam(required = false) List<UUID> stopShipmentIds) {
         CarrierEstimatePreview.Preview preview = estimatePreview.preview(loadId, carrierId, pickupAt, stopShipmentIds);
+        FreightOverrunReviews.BudgetView budget = freight.budget(loadId);
         return ApiResponse.ok(new CarrierEstimateResponse(preview.takenAt(), preview.available(), preview.reasonCode(),
-                preview.reason(), preview.plannedVehicleTypeId(), preview.rows().stream()
-                .map(r -> new CarrierEstimateResponse.Row(r.vehicleTypeId(), r.vehicleTypeCode(), r.vehicleTypeName(),
-                        r.serviceCode(), r.planned(), r.totalPrice(), r.distanceFee(), r.requestFee(), r.stopFee(),
-                        r.vatFee(), r.discount(), r.distance(), r.duration(), r.refusalCode(), r.refusal(),
-                        r.refusalDetail())).toList()));
+                preview.reason(), preview.plannedVehicleTypeId(), preview.rows().stream().map(r -> {
+                    BigDecimal exclVat = r.totalPrice() == null ? null
+                            : r.totalPrice().subtract(r.vatFee() == null ? BigDecimal.ZERO : r.vatFee());
+                    return new CarrierEstimateResponse.Row(r.vehicleTypeId(), r.vehicleTypeCode(), r.vehicleTypeName(),
+                            r.serviceCode(), r.planned(), r.totalPrice(), r.distanceFee(), r.requestFee(), r.stopFee(),
+                            r.vatFee(), r.discount(), r.distance(), r.duration(), r.refusalCode(), r.refusal(),
+                            r.refusalDetail(), exclVat, exclVat != null && budget.needsApproval(exclVat));
+                }).toList(), mapper.toResponse(budget)));
     }
 
     @PostMapping("/{loadId}/booking-cancellation")

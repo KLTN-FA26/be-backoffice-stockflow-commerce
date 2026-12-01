@@ -10,6 +10,7 @@ import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.persistence.Specs;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.WarehouseScope;
+import com.stockflow.fulfillment.internal.domain.DeliveryKey;
 import com.stockflow.fulfillment.internal.domain.DispatchLoad;
 import com.stockflow.fulfillment.internal.domain.LoadPlan;
 import com.stockflow.fulfillment.internal.domain.LoadPlanReleaseReason;
@@ -190,6 +191,17 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         this.wallLimit = wallLimit == null ? LoadPlanRequest.DEFAULT_WALL_LIMIT : wallLimit;
     }
 
+    /**
+     * VC-13: the consolidation switch, read when a plan is created. Setter-injected, as {@link #ridingTogether}, so the
+     * constructor every test builds is unchanged; never optional in the application.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    void consolidationSettings(ConsolidationSettings consolidationSettings) {
+        this.consolidationSettings = consolidationSettings;
+    }
+
+    private ConsolidationSettings consolidationSettings;
+
     /** For the tests: the search to run in place of the planner. */
     void solveWith(Function<LoadPlanRequest, LoadPlanResult> search) {
         this.solver = search;
@@ -216,6 +228,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         Map<UUID, OrderSummary> orders = parcels.ordersOf(waiting);
         Map<UUID, String> customerNames = parcels.customerNamesOf(orders.values());
         Map<UUID, List<UUID>> together = ridingTogether == null ? Map.of() : ridingTogether.partnersOf(waiting);
+        DeliveryKey planKey = loadPlanId == null ? null : singleKeyOf(loadPlanId);
         List<CandidateShipment> out = new ArrayList<>();
         for (ShipmentJpaEntity s : waiting) {
             List<LoadPlanParcels.Parcel> mine = described.values().stream()
@@ -234,15 +247,58 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                 }
             }
             OrderSummary order = orders.get(s.getOrderId());
+            DeliveryKey key = deliveryKey(order);
+            if (planKey != null && !planKey.equals(key)) {
+                continue;   // VC-13: the plan was created with consolidation off and holds another key's goods
+            }
+            OrderSummary.AddressSummary address = order == null ? null : order.shippingAddress();
             out.add(new CandidateShipment(s.getId(), s.getCode(), s.getOrderId(),
                     order == null ? null : order.orderNumber(), allowsPartial(order), s.getReadyAt(), free.size(),
                     mine.size() - free.size(), weight, volume,
                     free.stream().map(p -> parcelView(p, null, null)).toList(), LoadPlan.SOURCE_ORDER,
                     order == null ? null : customerNames.get(order.customerId()),
-                    order == null || order.shippingAddress() == null ? null : order.shippingAddress().provinceName(),
-                    together.getOrDefault(s.getId(), List.of())));
+                    address == null ? null : address.provinceName(),
+                    together.getOrDefault(s.getId(), List.of()), order == null ? null : order.customerId(),
+                    key == null ? null : key.value(), address == null ? null
+                            : DeliveryKey.addressLine(address.line1(), address.line2(), address.wardName(),
+                            address.provinceName())));
         }
         return out;
+    }
+
+    /**
+     * VC-13: the one delivery key a plan created with consolidation off holds, or null - for a plan that may combine
+     * keys, holds no shipment yet, or is not the caller's (the candidates are then unfiltered, as without a plan).
+     */
+    private DeliveryKey singleKeyOf(UUID loadPlanId) {
+        LoadPlanJpaEntity header = plans.findById(loadPlanId).orElse(null);
+        if (header == null || header.isConsolidationAllowed() || !WarehouseScope.restriction()
+                .map(allowed -> allowed.ids().contains(header.getWarehouseId())).orElse(true)) {
+            return null;
+        }
+        Set<UUID> held = members.findByLoadPlanIdOrderByAddedAtAscIdAsc(loadPlanId).stream()
+                .filter(LoadPlanPackageJpaEntity::isActive).map(LoadPlanPackageJpaEntity::getShipmentId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (held.isEmpty()) {
+            return null;
+        }
+        List<ShipmentJpaEntity> rows = shipments.findAllById(held);
+        Map<UUID, OrderSummary> orders = parcels.ordersOf(rows);
+        return rows.stream().findFirst().map(s -> deliveryKey(orders.get(s.getOrderId()))).orElse(null);
+    }
+
+    /**
+     * VC-13, O-15: the customer and the shipping address snapshot of the order the shipment is of - the order's own,
+     * which every shipment of it shares. Null for an order not found; an order with no address still has a key (its
+     * customer alone).
+     */
+    static DeliveryKey deliveryKey(OrderSummary order) {
+        if (order == null) {
+            return null;
+        }
+        OrderSummary.AddressSummary a = order.shippingAddress();
+        return a == null ? DeliveryKey.of(order.customerId(), null, null, null, null)
+                : DeliveryKey.of(order.customerId(), a.wardCode(), a.provinceCode(), a.line1(), a.line2());
     }
 
     /**
@@ -317,8 +373,10 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                 .orElseThrow(() -> new BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND));
         String sourceType = source(request.sourceType());
         Instant now = clock.instant();
+        // VC-13: the switch as it stands now, kept on the plan for its life (a later switch moves nothing planned).
         LoadPlan plan = LoadPlan.draft(Identifiers.newId(), numbers.next(LocalDate.ofInstant(now, BUSINESS_ZONE)),
-                request.requestId(), request.warehouseId(), mode(request.selectionMode()), request.note(), sourceType);
+                request.requestId(), request.warehouseId(), mode(request.selectionMode()), request.note(), sourceType,
+                consolidationSettings.allowed());
         boolean withInputs = request.shipmentIds() != null && !request.shipmentIds().isEmpty()
                 || request.vehicleTypeIds() != null && !request.vehicleTypeIds().isEmpty();
         if (withInputs) {
@@ -420,7 +478,9 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
 
     /**
      * Whole shipments (LP-5) of this warehouse's full truckloads waiting for dispatch, with their free parcels; the
-     * filler cargo, ticked by order line (RTM-LPGROUP; null keeps the plan's), is every parcel of those lines.
+     * filler cargo, ticked by order line (RTM-LPGROUP; null keeps the plan's), is every parcel of those lines. A plan
+     * created with consolidation off takes one delivery key only (VC-13, {@link LoadPlan#requireOneDeliveryKey}),
+     * checked under the shipments' locks before any parcel is claimed.
      */
     private void applyInputs(LoadPlan plan, List<UUID> shipmentIds, List<UUID> typeIds, String selectionMode,
                              List<UUID> fillOrderLineIds, UUID by, Instant at) {
@@ -467,6 +527,14 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
             requireNotAwaitingUnload("Shipment " + s.getCode(), free, plan.id());
             free.forEach(p -> chosen.put(p.getId(), id));
             taken.addAll(free);
+        }
+        if (!plan.consolidationAllowed()) {
+            Map<UUID, OrderSummary> orders = parcels.ordersOf(wanted.stream().map(rows::get).toList());
+            Map<UUID, DeliveryKey> keys = new LinkedHashMap<>();
+            wanted.forEach(id -> keys.put(id, Objects.requireNonNullElseGet(
+                    deliveryKey(orders.get(rows.get(id).getOrderId())),
+                    () -> new DeliveryKey("order:" + rows.get(id).getOrderId()))));
+            plan.requireOneDeliveryKey(keys);
         }
         // 08 edge case: a carton spec corrected after the check applies when the vehicle is planned. Under the tasks'
         // and shipments' locks, before the plan holds the cartons (from then tg_package_in_load_plan freezes them).
@@ -1297,7 +1365,8 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                 s.dispatchedAt(), s.cancelledAt(), s.cancelReason(), header.getCreatedAt(), header.getVersion(),
                 plan.cancelReasonCode() == null ? null : plan.cancelReasonCode().name(),
                 pendingUnloads(plan), plan.cancelReasonCode() != null || controlledCancelled(allLoads),
-                warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name());
+                warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),
+                plan.consolidationAllowed());
     }
 
     /**

@@ -96,6 +96,8 @@ class Wf02ChatToConfirmedIntegrationTest {
     @Autowired DesignProjectQuoteRequestService quoteRequests;
     @Autowired ChatCardActions cardActions;
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
     @Autowired PaymentReceiptService receipts;
@@ -161,14 +163,15 @@ class Wf02ChatToConfirmedIntegrationTest {
             assertThat(fee.amount()).as("priced by Sales").isNull();
         });
 
-        // 3. Sales type the plate fee and send: the quote's card appears where the request was.
+        // 3. Sales type the plate fee, set the cartons and send: the quote's card appears where the request was.
         Quotes.QuoteView priced = quotes.edit(sales, quoteId, drafted.version(), new Quotes.Draft(drafted.validUntil(),
-                null, List.of(new Quotes.Line(SKU, 60, List.of())), drafted.requestedDeliveryDate(),
+                null, List.of(new Quotes.Line(SKU, 100, List.of())), drafted.requestedDeliveryDate(),
                 List.of(new Quotes.Fee(FeeKind.PLATE_FEE, SKU, new BigDecimal("1500000")))));
-        assertThat(priced.proposedTotal()).as("69,000,000 + 1,500,000 + VAT (7,050,000 at 10%)")
-                .isEqualByComparingTo(new BigDecimal("70500000").add(VatOfTheDay.tax(69_000_000, rate))
+        // VC-16: Sales set the 100 cartons the customer wants on the offer - the customer accepts them as offered.
+        assertThat(priced.proposedTotal()).as("105,000,000 + 1,500,000 + VAT")
+                .isEqualByComparingTo(new BigDecimal("106500000").add(VatOfTheDay.tax(105_000_000, rate))
                         .add(VatOfTheDay.tax(1_500_000, rate)));
-        Quotes.QuoteView sent = quotes.send(sales, quoteId, priced.version());
+        Quotes.QuoteView sent = sendable().send(sales, quoteId, priced.version());
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
         UUID quoteCard = awaitCard("QUOTE", "quoteId", quoteId);
         assertThat(card(quoteCard).path("conversation").asText()).isEqualTo(CONVERSATION.toString());
@@ -177,10 +180,11 @@ class Wf02ChatToConfirmedIntegrationTest {
         UUID line = UUID.fromString(payload(quoteCard).path("lines").get(0).path("id").asText());
         long version = payload(quoteCard).path("version").asLong();
 
-        // 4. The customer accepts on the card: under the MOQ refused, the card still open; 100 cartons taken.
+        // 4. The customer accepts on the card: other cartons than offered refused (VC-16), the card still open; the
+        // 100 cartons offered taken.
         assertThatThrownBy(() -> cardActions.customerAct(portal, CONVERSATION, quoteCard, action("ACCEPT", version,
                 Map.of(line, 10)))).isInstanceOfSatisfying(BusinessException.class,
-                e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.QUOTE_BELOW_MOQ));
+                e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.QUOTE_ACCEPTANCE_CARTONS_FIXED));
         assertThat(card(quoteCard).path("state").asText()).isEqualTo("OPEN");
         cardActions.customerAct(portal, CONVERSATION, quoteCard, action("ACCEPT", version, Map.of(line, 100)));
         assertThat(card(quoteCard).path("state").asText()).isEqualTo("ACTED");
@@ -299,5 +303,13 @@ class Wf02ChatToConfirmedIntegrationTest {
 
     private JsonNode payload(UUID messageId) {
         return card(messageId).path("payload");
+    }
+
+    /**
+     * What a send needs since the shipping fee plan of 2026-12-01 - the delivery address, the origin warehouse, the
+     * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
+     */
+    private com.stockflow.support.SendableQuotes sendable() {
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
     }
 }

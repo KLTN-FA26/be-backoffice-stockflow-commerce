@@ -87,9 +87,10 @@ INSERT INTO fulfillment.shipment (id, pack_id, order_id, status, code, warehouse
 VALUES (md5('qa80:ship')::uuid, md5('qa80:pack')::uuid, md5('qa80:order')::uuid, 'READY_TO_DISPATCH', 'SO-QA-80-S1',
         md5('demo:wh:HCM')::uuid, NOW(), md5('demo:user:editor')::uuid, NOW());
 UPDATE fulfillment.package SET shipment_id = md5('qa80:ship')::uuid WHERE id IN (md5('qa80:pkg:1')::uuid, md5('qa80:pkg:2')::uuid);
-INSERT INTO fulfillment.load_plan (id, code, request_id, warehouse_id, status, calculated_at, confirmed_at, confirmed_by)
+INSERT INTO fulfillment.load_plan (id, code, request_id, warehouse_id, status, calculated_at, confirmed_at, confirmed_by,
+                                   consolidation_allowed)
 VALUES (md5('qa80:plan')::uuid, 'LP-QA-80', gen_random_uuid(), md5('demo:wh:HCM')::uuid, 'CONFIRMED', NOW(), NOW(),
-        md5('demo:user:editor')::uuid);
+        md5('demo:user:editor')::uuid, TRUE);
 INSERT INTO fulfillment.load_plan_vehicle (id, load_plan_id, seq, vehicle_type_id, vehicle_code, vehicle_kind,
                                            inner_length_mm, inner_width_mm, inner_height_mm, max_payload_kg)
 SELECT md5('qa80:veh')::uuid, md5('qa80:plan')::uuid, 1, t.id, t.code, t.kind, t.inner_length_mm, t.inner_width_mm,

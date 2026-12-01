@@ -26,6 +26,11 @@ import java.util.UUID;
  * @param plannedDeliveryBatches QF: in how many deliveries the goods are expected to go; for the customer, as the offer
  *                      was last sent (null for one sent before the plan existed); null when unset
  * @param deliveryProvinceCode QF: the province the goods are expected to go to, with its name; null when unset
+ * @param deliveryAddressId VC-7: the customer's address book entry the delivery address was taken from; null on the
+ *                      customer's copy
+ * @param originWarehouseId VC-9: staff only (null on the customer's copy), with its name
+ * @param shippingFeeDerived VC-1: every carton line carries its surcharge, so the SHIPPING_FEE line is their sum; false
+ *                      on the customer's copy
  */
 public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String status, int revision,
                             Instant validUntil, String terms,
@@ -39,7 +44,31 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
                             String createdBy, long version, String customerName, String customerCode,
                             String sentByName, String respondedByName, boolean priceReviewPending,
                             PriceReview priceReview, PriceCheck priceCheck, Integer plannedDeliveryBatches,
-                            String deliveryProvinceCode, String deliveryProvinceName) {
+                            String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
+                            DeliveryAddress deliveryAddress, UUID originWarehouseId, String originWarehouseName,
+                            boolean shippingFeeDerived, Freight freight) {
+
+    /**
+     * VC-7, VC-8: where the goods go, as the quote kept it when Sales chose it - what the customer accepts and the order
+     * is delivered to. On the customer's copy, of the offer as last sent.
+     */
+    public record DeliveryAddress(String recipientName, String phone, String line1, String line2, String wardCode,
+                                  String wardName, String provinceCode, String provinceName, String countryCode,
+                                  String postalCode, BigDecimal latitude, BigDecimal longitude, String geoSource) {
+    }
+
+    /**
+     * VC-2, VC-4 (HOP-DONG-API §3.3 Q2): the newest budget estimate of the quote beside its fee; staff only, null on the
+     * customer's copy.
+     *
+     * @param matchesOffer whether it was estimated for exactly the offer as it stands - a send needs one that is
+     * @param fee          the SHIPPING_FEE of the offer now (0 for none); {@code difference = fee - budget}
+     */
+    public record Freight(UUID estimateId, boolean matchesOffer, String status, String notPricedReason,
+                          String routeKind, BigDecimal contingencyPercent, BigDecimal estimatedCost, BigDecimal budget,
+                          BigDecimal suggestedFee, BigDecimal fee, BigDecimal difference, BigDecimal differencePercent,
+                          Instant computedAt, String computedByName) {
+    }
 
     /**
      * A line: cartons of the customer's own SKU, priced per piece (kltn-docs 14 BR-08). Ordered by the carton, shown
@@ -58,6 +87,10 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
      * @param productName      the name of the product the SKU belongs to, so a line reads as more than a code; null
      *                         for a SKU the product module does not know
      * @param variantName      the SKU's own (variant) name; null for an unknown SKU
+     * @param batchCartons     VC-10: the cartons per planned delivery batch; null on the customer's copy
+     * @param shippingSurchargePerCarton VC-2: the surcharge per carton Sales set; null on the customer's copy, who
+     *                         sees one shipping fee line
+     * @param freightBudgetPerCarton VC-11: the budget of one carton as the revision was sent; staff only
      */
     public record Line(UUID id, int lineNo, String measure, String sku, Integer cartons, Integer unitsPerCarton,
                        int units, UUID designSnapshotId, String printSpec, boolean priced, Integer moq,
@@ -65,7 +98,8 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
                        Integer acceptedCartons, Integer acceptedUnits, BigDecimal acceptedUnitPrice,
                        BigDecimal acceptedLineTotal, String taxClass, BigDecimal taxRate, BigDecimal proposedTax,
                        BigDecimal acceptedTax, String purchasability, String designName, String previewUrl,
-                       String productName, String variantName) {
+                       String productName, String variantName, List<Integer> batchCartons,
+                       BigDecimal shippingSurchargePerCarton, BigDecimal freightBudgetPerCarton) {
     }
 
     /** A fee line with its VAT (14 BR-17, BR-20, BR-21); {@code amount} null for a plate fee not priced yet. */

@@ -7,9 +7,10 @@
  * name, the customer who owns it); since the management reports (2026-11-14 plan, BE2) also payment (receivables
  * aged by due date), customer (who they are, their credit), inventory (the stock ledger's totals) and warehouse (the
  * warehouses' names); since the warehouse floor dashboard also fulfillment and procurement (what waits on the floor,
- * read through their floor queries), and inventory's. No module depends on reporting, so none of these can make a cycle. It listens to
- * {@code OrderPlaced} and {@code OrderCancelled} from {@code contracts}. Plus {@code common} and {@code contracts},
- * which are available to every module.</p>
+ * read through their floor queries), and inventory's; and since the freight P&L (VC-15) fulfillment again (what the
+ * dispatched vehicles cost and which orders' cartons they carried). No module depends on reporting, so none of these
+ * can make a cycle. It listens to {@code OrderPlaced} and {@code OrderCancelled} from {@code contracts}. Plus
+ * {@code common} and {@code contracts}, which are available to every module.</p>
  *
  * <p>The module has two packages and the split is the whole point:</p>
  * <ul>

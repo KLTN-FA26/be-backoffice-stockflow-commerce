@@ -18,7 +18,8 @@ final class QuoteWebMapper {
 
     static List<Quotes.Line> lines(List<QuoteRequests.Line> lines) {
         return lines.stream().map(line -> new Quotes.Line(line.sku(), line.cartons(), line.tiers() == null ? null
-                        : line.tiers().stream().map(t -> new Quotes.Tier(t.minQuantity(), t.unitPrice())).toList()))
+                        : line.tiers().stream().map(t -> new Quotes.Tier(t.minQuantity(), t.unitPrice())).toList(),
+                        false, line.batchCartons(), line.shippingSurchargePerCarton()))
                 .toList();
     }
 
@@ -42,7 +43,8 @@ final class QuoteWebMapper {
                         l.proposedUnitPrice(), l.proposedLineTotal(), l.acceptedCartons(), l.acceptedUnits(),
                         l.acceptedUnitPrice(), l.acceptedLineTotal(), l.taxClass(), l.taxRate(), l.proposedTax(),
                         l.acceptedTax(), l.purchasability() == null ? null : l.purchasability().name(),
-                        l.designName(), l.previewUrl(), l.productName(), l.variantName())).toList(),
+                        l.designName(), l.previewUrl(), l.productName(), l.variantName(), l.batchCartons(),
+                        l.shippingSurchargePerCarton(), l.freightBudgetPerCarton())).toList(),
                 q.fees().stream().map(f -> new QuoteResponse.Fee(f.id(), f.kind().name(), f.sku(), f.amount(),
                         f.taxClass(), f.taxRate(), f.tax())).toList(),
                 q.priced(), totals(q.proposed()), totals(q.accepted()), q.proposedTotal(), q.acceptedTotal(), q.sentAt(), q.sentBy(), q.respondedAt(), q.respondedBy(), q.customerFeedback(),
@@ -63,7 +65,21 @@ final class QuoteWebMapper {
                         checkLines(q.priceReview().lines())),
                 q.priceCheck() == null ? null : new QuoteResponse.PriceCheck(q.priceCheck().thresholdPercent(),
                         q.priceCheck().needsApproval(), checkLines(q.priceCheck().lines())),
-                q.plannedDeliveryBatches(), q.deliveryProvinceCode(), q.deliveryProvinceName());
+                q.plannedDeliveryBatches(), q.deliveryProvinceCode(), q.deliveryProvinceName(), q.deliveryAddressId(),
+                address(q.deliveryAddress()), q.originWarehouseId(), q.originWarehouseName(), q.shippingFeeDerived(),
+                freight(q.freight()));
+    }
+
+    private static QuoteResponse.DeliveryAddress address(Quotes.DeliveryAddressView a) {
+        return a == null ? null : new QuoteResponse.DeliveryAddress(a.recipientName(), a.phone(), a.line1(), a.line2(),
+                a.wardCode(), a.wardName(), a.provinceCode(), a.provinceName(), a.countryCode(), a.postalCode(),
+                a.latitude(), a.longitude(), a.geoSource());
+    }
+
+    private static QuoteResponse.Freight freight(Quotes.FreightView f) {
+        return f == null ? null : new QuoteResponse.Freight(f.estimateId(), f.matchesOffer(), f.status(),
+                f.notPricedReason(), f.routeKind(), f.contingencyPercent(), f.estimatedCost(), f.budget(),
+                f.suggestedFee(), f.fee(), f.difference(), f.differencePercent(), f.computedAt(), f.computedByName());
     }
 
     private static List<QuoteResponse.PriceCheckLine> checkLines(List<Quotes.PriceCheckLine> lines) {

@@ -6,7 +6,6 @@ import com.stockflow.common.security.PermissionCode;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.Role;
 import com.stockflow.order.internal.service.QuoteShippingEstimateService;
-import com.stockflow.order.internal.service.QuoteShippingSnapshots;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredIntegrationTest;
@@ -52,6 +51,7 @@ class QuoteShippingEstimateHttpTest {
 
     private static final String TOTALS = "/api/v1/quote-shipping-estimates/totals";
     private static final String VEHICLES = "/api/v1/quote-shipping-estimates/vehicles";
+    private static final String BUDGET = "/api/v1/quote-shipping-estimates/budget";
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
@@ -62,6 +62,7 @@ class QuoteShippingEstimateHttpTest {
     @Autowired jakarta.persistence.EntityManagerFactory entityManagerFactory;
     @Autowired QuoteShippingEstimateService snapshots;
     @Autowired com.stockflow.customer.api.SalesOwnership ownership;
+    @Autowired com.stockflow.customer.api.CustomerService customers;
     @Autowired @Qualifier("requestMappingHandlerMapping") RequestMappingHandlerMapping mappings;
 
     private SecuredMvc http;
@@ -112,6 +113,9 @@ class QuoteShippingEstimateHttpTest {
             UUID user = tx.execute(s -> ReferenceRows.user(entityManager));
             as(refused, user, posted(TOTALS, lines)).andExpect(status().isForbidden());
             as(refused, user, posted(VEHICLES, vehicles)).andExpect(status().isForbidden());
+            as(refused, user, posted(BUDGET, ("{\"originWarehouseId\":\"%s\",\"deliveryProvinceCode\":\"79\","
+                    + "\"plannedDeliveryBatches\":1,\"lines\":[{\"sku\":\"%s\",\"cartons\":2}]}")
+                    .formatted(com.stockflow.support.DemoData.WAREHOUSE_HCM, sku))).andExpect(status().isForbidden());
             as(refused, user, get(read)).andExpect(status().isForbidden());
         }
         http.anonymous(posted(TOTALS, lines)).andExpect(status().isUnauthorized());
@@ -207,22 +211,37 @@ class QuoteShippingEstimateHttpTest {
         boolean enabled = stats.isStatisticsEnabled();
         stats.setStatisticsEnabled(true);
         try {
-            snapshots.recordAtSend(quote, 1, 1, List.of(new QuoteShippingSnapshots.SentLine(sku, 2)), sales,
-                    java.time.Instant.now());
+            sentSnapshot(sales, 2);
             com.stockflow.common.security.CurrentUser reader = new com.stockflow.common.security.CurrentUser(sales,
                     "sales", java.util.Set.of(Role.SALES_STAFF), java.util.Set.of(),
                     com.stockflow.common.security.DataScope.ALL, java.util.Set.of(), java.util.Set.of());
             long withOne = quietestRead(stats, reader);
             for (int i = 0; i < 4; i++) {
                 UUID sender = tx.execute(s -> ReferenceRows.user(entityManager));
-                snapshots.recordAtSend(quote, 1, 1, List.of(new QuoteShippingSnapshots.SentLine(sku, 3 + i)), sender,
-                        java.time.Instant.now());
+                sentSnapshot(sender, 3 + i);
             }
             assertThat(snapshots.estimates(reader, quote).sent().size()).isGreaterThanOrEqualTo(5);
             assertThat(quietestRead(stats, reader)).as("flat: no statement per snapshot or sender").isEqualTo(withOne);
         } finally {
             stats.setStatisticsEnabled(enabled);
         }
+    }
+
+    @Autowired com.stockflow.order.internal.repository.QuoteShippingEstimateJpaRepository estimateRows;
+
+    /**
+     * A snapshot kept at a send, as the table holds it: a BUDGET row of the shipping fee plan (VC-14), its fee and
+     * surcharges, named by whoever sent it.
+     */
+    private void sentSnapshot(UUID sender, int cartons) {
+        tx.executeWithoutResult(s -> estimateRows.saveAndFlush(new com.stockflow.order.internal.entity
+                .QuoteShippingEstimateJpaEntity(com.stockflow.common.id.Identifiers.newId(), quote, 1, "SENT",
+                "a".repeat(64), 1, cartons, new java.math.BigDecimal("0.120"), new java.math.BigDecimal("13.0"),
+                json.valueToTree(List.of()), null, null, sender, java.time.Instant.now())
+                .budget(com.stockflow.support.DemoData.WAREHOUSE_HCM, "79", "PROVINCE_ONLY",
+                        new java.math.BigDecimal("10.00"), "PRICED", null, new java.math.BigDecimal("1000000"),
+                        new java.math.BigDecimal("1100000"), json.valueToTree(List.of()), json.valueToTree(List.of()),
+                        java.math.BigDecimal.ZERO, json.valueToTree(List.of()))));
     }
 
     /**
@@ -264,10 +283,24 @@ class QuoteShippingEstimateHttpTest {
                 .andExpect(jsonPath("$.errorCode").value("CUSTOMER_OWNED_BY_OTHER_SALES"));
         as(Role.SALES_STAFF, other, get(read)).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("CUSTOMER_OWNED_BY_OTHER_SALES"));
+        // Q3, 14 BR-25: the budget of a quote, or of the customer's goods by its address book, is the owner's too.
+        String budget = ("{\"quoteId\":\"%s\",\"originWarehouseId\":\"%s\",\"deliveryProvinceCode\":\"79\","
+                + "\"plannedDeliveryBatches\":1,\"lines\":[{\"sku\":\"%s\",\"cartons\":2}]}")
+                .formatted(quote, com.stockflow.support.DemoData.WAREHOUSE_HCM, sku);
+        as(Role.SALES_STAFF, other, posted(BUDGET, budget)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CUSTOMER_OWNED_BY_OTHER_SALES"));
+        as(Role.SALES_STAFF, other, posted(BUDGET, ("{\"customerId\":\"%s\",\"originWarehouseId\":\"%s\","
+                + "\"deliveryAddressId\":\"%s\",\"plannedDeliveryBatches\":1,\"lines\":[{\"sku\":\"%s\","
+                + "\"cartons\":2}]}").formatted(customer, com.stockflow.support.DemoData.WAREHOUSE_HCM,
+                UUID.randomUUID(), sku))).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CUSTOMER_OWNED_BY_OTHER_SALES"));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote_shipping_estimate WHERE quote_id = ?",
                 Long.class, quote)).as("nothing stored for the refused caller").isZero();
 
         as(Role.SALES_STAFF, owner, posted(VEHICLES, body)).andExpect(status().isOk());
+        as(Role.SALES_STAFF, owner, posted(BUDGET, budget)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.routeKind").value("PROVINCE_ONLY"))
+                .andExpect(jsonPath("$.data.estimateId").isNotEmpty());
         as(Role.SALES_STAFF, owner, get(read)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.latestOnDemand.estimateId").isNotEmpty());
     }
@@ -290,6 +323,7 @@ class QuoteShippingEstimateHttpTest {
         Map<String, String> expected = Map.of(
                 "POST /api/v1/quote-shipping-estimates/totals", "sales-quote-shipping-estimates:CREATE",
                 "POST /api/v1/quote-shipping-estimates/vehicles", "sales-quote-shipping-estimates:CREATE",
+                "POST /api/v1/quote-shipping-estimates/budget", "sales-quote-shipping-estimates:CREATE",
                 "GET /api/v1/quotes/{quoteId}/shipping-estimates", "sales-quote-shipping-estimates:READ");
         expected.forEach((key, code) -> {
             assertThat(byKey).as(key).containsKey(key);
@@ -297,5 +331,56 @@ class QuoteShippingEstimateHttpTest {
             assertThat(rp).as(key + " is guarded").isNotNull();
             assertThat(PermissionCode.of(rp.resource(), rp.action())).as(key).isEqualTo(PermissionCode.parse(code));
         });
+    }
+
+    /** A PUT of the draft with one line, asking for Vietnamese, with what else {@code extra} says. */
+    private ResultActions editInVietnamese(Map<String, Object> line, Map<String, Object> extra) throws Exception {
+        long version = data(as(Role.SALES_STAFF, sales, get("/api/v1/quotes/" + quote))).path("version").asLong();
+        Map<String, Object> body = new HashMap<>(Map.of("version", version,
+                "validUntil", java.time.Instant.now().plus(java.time.Duration.ofDays(7)).toString(),
+                "lines", List.of(line)));
+        body.putAll(extra);
+        return as(Role.SALES_STAFF, sales, org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .put("/api/v1/quotes/" + quote).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(body)).header("Accept-Language", "vi"));
+    }
+
+    private Map<String, Object> line(Map<String, Object> extra) {
+        Map<String, Object> line = new HashMap<>(Map.of("sku", sku, "cartons", 6,
+                "tiers", List.of(Map.of("minQuantity", 2, "unitPrice", 3000))));
+        line.putAll(extra);
+        return line;
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01 (L-1, L-2): the shipping refusals answer in the caller's language - a typed "
+            + "shipping fee beside surcharges, a quote sent without its origin warehouse - and a split that does not add "
+            + "up names its field")
+    void refusalsInVietnamese() throws Exception {
+        editInVietnamese(line(Map.of("shippingSurchargePerCarton", 1000)), Map.of("fees",
+                List.of(Map.of("kind", "SHIPPING_FEE", "amount", 6000))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("QUOTE_SHIPPING_FEE_DERIVED"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("không nhập tay")));
+
+        editInVietnamese(line(Map.of("batchCartons", List.of(2, 2))), Map.of("plannedDeliveryBatches", 2))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("tổng thùng các đợt là 4")))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("lines[0].batchCartons"))
+                .andExpect(jsonPath("$.fieldErrors[0].message").value(org.hamcrest.Matchers.containsString(
+                        "không bằng 6")));
+
+        UUID address = customers.addAddress(customer, sales, true, new com.stockflow.customer.api.SaveAddressCommand(
+                "SHIPPING", "Nguyen Van A", "0901234567", "12 Le Loi", null, "26734", "Phuong Ben Nghe", "79",
+                "Thanh pho Ho Chi Minh", "VN", null, false, null)).addressId();
+        editInVietnamese(line(Map.of("shippingSurchargePerCarton", 0)), Map.of("deliveryAddressId", address))
+                .andExpect(status().isOk());
+        long version = data(as(Role.SALES_STAFF, sales, get("/api/v1/quotes/" + quote))).path("version").asLong();
+        as(Role.SALES_STAFF, sales, posted("/api/v1/quotes/" + quote + "/sending", "{\"version\":" + version + "}")
+                .header("Accept-Language", "vi"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.errorCode").value("QUOTE_ORIGIN_WAREHOUSE_REQUIRED"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("chưa có kho dự kiến xuất")));
     }
 }

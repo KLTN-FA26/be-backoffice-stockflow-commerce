@@ -109,6 +109,8 @@ class Wf02SalesFlowIntegrationTest {
     private long thirtyCups;
 
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
     @Autowired PaymentService payments;
@@ -187,17 +189,17 @@ class Wf02SalesFlowIntegrationTest {
         return ((BusinessException) e).fieldErrors();
     }
 
-    /** From 2 cartons at 3,000 a piece, from 4 at 2,800; 3 cartons proposed. */
+    /** From 2 cartons at 3,000 a piece, from 4 at 2,800; 4 cartons proposed (VC-16: what the customer accepts). */
     /** HOP-DONG-API-2 QF: planned in 3 deliveries to Ho Chi Minh City - the contracts below draw 2 (CT2's warning). */
     private Quotes.Draft draft(List<Quotes.Fee> fees) {
-        return new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 3, List.of(
+        return new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 4, List.of(
                 new Quotes.Tier(2, new BigDecimal("3000")), new Quotes.Tier(4, new BigDecimal("2800"))))), null, fees,
                 3, "79", "Thành phố Hồ Chí Minh");
     }
 
     /**
-     * F-03 and F-04.1: drafted (the plate fee added by the system), priced, sent, accepted at 4 cartons by the
-     * customer - 1 carton is under the MOQ - and converted: the DRAFT order of the accepted quote.
+     * F-03 and F-04.1: drafted (the plate fee added by the system), priced, sent, accepted at the 4 cartons offered by
+     * the customer - another number is refused (VC-16) - and converted: the DRAFT order of the accepted quote.
      */
     private UUID quotedAndConverted() {
         Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
@@ -205,14 +207,15 @@ class Wf02SalesFlowIntegrationTest {
         assertThat(drafted.fees()).extracting(Quotes.FeeView::kind).containsExactly(FeeKind.PLATE_FEE);
         Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), draft(List.of(
                 new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000")))));
-        Quotes.QuoteView sent = quotes.send(sales, drafted.id(), priced.version());
+        Quotes.QuoteView sent = sendable().send(sales, drafted.id(), priced.version());
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
 
         Quotes.QuoteView seen = quotes.get(portal, sent.id());
         UUID line = seen.lines().getFirst().id();
         assertThat(seen.lines().getFirst().moq()).as("the lowest tier is the MOQ, in cartons").isEqualTo(2);
         assertThatThrownBy(() -> quotes.accept(portal, sent.id(), new Quotes.Acceptance(seen.version(),
-                Map.of(line, 1)))).extracting(Wf02SalesFlowIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_BELOW_MOQ);
+                Map.of(line, 1)))).extracting(Wf02SalesFlowIntegrationTest::code)
+                .isEqualTo(ErrorCode.QUOTE_ACCEPTANCE_CARTONS_FIXED);
         Quotes.QuoteView accepted = quotes.accept(portal, sent.id(), new Quotes.Acceptance(seen.version(),
                 Map.of(line, 4)));
         assertThat(accepted.status()).isEqualTo(QuoteStatus.ACCEPTED);
@@ -499,17 +502,22 @@ class Wf02SalesFlowIntegrationTest {
     }
 
     @Test
-    @DisplayName("TC-F03-01: accepting fewer cartons than the MOQ is refused, and the refusal shows the MOQ - in "
-            + "Vietnamese to the customer, and as details for the form")
+    @DisplayName("TC-F03-01: fewer cartons than the MOQ are refused, and the refusal shows the MOQ - in Vietnamese, "
+            + "and as details for the form. Since VC-16 the customer accepts the cartons offered, so it is Sales "
+            + "writing them who meet it; the customer naming another number is refused for that")
     void belowTheMoqTheMoqIsShown() {
         Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
                 draft(List.of(new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000"))))));
-        Quotes.QuoteView sent = quotes.send(sales, drafted.id(), drafted.version());
+        Quotes.QuoteView sent = sendable().send(sales, drafted.id(), drafted.version());
         Quotes.QuoteView seen = quotes.get(portal, sent.id());
         UUID line = seen.lines().getFirst().id();
+        assertThat(code(org.assertj.core.api.Assertions.catchThrowable(() -> quotes.accept(portal, sent.id(),
+                new Quotes.Acceptance(seen.version(), Map.of(line, 1)))))).isEqualTo(
+                ErrorCode.QUOTE_ACCEPTANCE_CARTONS_FIXED);
 
-        Throwable below = org.assertj.core.api.Assertions.catchThrowable(() -> quotes.accept(portal, sent.id(),
-                new Quotes.Acceptance(seen.version(), Map.of(line, 1))));
+        Throwable below = org.assertj.core.api.Assertions.catchThrowable(() -> quotes.create(sales, new Quotes.Create(
+                UUID.randomUUID(), customerId, new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
+                List.of(new Quotes.Line(sku, 1, List.of(new Quotes.Tier(2, new BigDecimal("3000")))))))));
         assertThat(code(below)).isEqualTo(ErrorCode.QUOTE_BELOW_MOQ);
         assertThat(((BusinessException) below).details()).containsEntry("moq", 2).containsEntry("cartons", 1)
                 .containsEntry("sku", sku).containsEntry("lineNo", 1);
@@ -523,8 +531,8 @@ class Wf02SalesFlowIntegrationTest {
             org.springframework.context.i18n.LocaleContextHolder.resetLocaleContext();
         }
         assertThat(quotes.get(portal, sent.id()).status()).as("nothing changed").isEqualTo(QuoteStatus.SENT);
-        assertThat(quotes.accept(portal, sent.id(), new Quotes.Acceptance(seen.version(), Map.of(line, 2))).status())
-                .as("at the MOQ it is taken").isEqualTo(QuoteStatus.ACCEPTED);
+        assertThat(quotes.accept(portal, sent.id(), new Quotes.Acceptance(seen.version(), Map.of(line, 4))).status())
+                .as("at the cartons offered it is taken").isEqualTo(QuoteStatus.ACCEPTED);
     }
 
     @Test
@@ -536,7 +544,7 @@ class Wf02SalesFlowIntegrationTest {
         assertThatThrownBy(() -> quotes.convert(sales, drafted.id(), new Quotes.Conversion(drafted.version(), null,
                 null))).as("a draft").extracting(Wf02SalesFlowIntegrationTest::code)
                 .isEqualTo(ErrorCode.INVALID_QUOTE_TRANSITION);
-        Quotes.QuoteView sent = quotes.send(sales, drafted.id(), drafted.version());
+        Quotes.QuoteView sent = sendable().send(sales, drafted.id(), drafted.version());
         assertThatThrownBy(() -> quotes.convert(sales, sent.id(), new Quotes.Conversion(sent.version(), null, null)))
                 .as("sent, not accepted").extracting(Wf02SalesFlowIntegrationTest::code)
                 .isEqualTo(ErrorCode.INVALID_QUOTE_TRANSITION);
@@ -693,5 +701,13 @@ class Wf02SalesFlowIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT from_status || '>' || to_status FROM ordering.order_status_history "
                 + "WHERE order_id = ? AND to_status = 'CANCELLED'", String.class, orderId)).isEqualTo("DRAFT>CANCELLED");
         assertThat(reservations(orderId)).isZero();
+    }
+
+    /**
+     * What a send needs since the shipping fee plan of 2026-12-01 - the delivery address, the origin warehouse, the
+     * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
+     */
+    private com.stockflow.support.SendableQuotes sendable() {
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
     }
 }

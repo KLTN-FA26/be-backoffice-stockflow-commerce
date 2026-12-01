@@ -34,6 +34,18 @@ import java.util.UUID;
  * @param bookedByName         the display name of {@code bookedBy}; null while not booked or if unknown
  * @param warehouseCode        the code (prefix) of {@code warehouseId}; null only if the warehouse can no longer be read
  * @param driverReleasedAt     last applied carrier report that the driver gave the trip back; null otherwise
+ * @param bookedPrice          VC-11 (HOP-DONG-API F4): the price the vehicle was booked at, excluding VAT - an API
+ *                             carrier's estimate less its VAT ({@code bookedPriceVat}), or the price the dispatcher
+ *                             agreed ({@code bookedPriceSource} CARRIER_ESTIMATE or DISPATCHER); null while not booked,
+ *                             or booked before the price was recorded
+ * @param freightBudget        the trip's budget the price was checked against; null with {@code freightBudgetStatus}
+ *                             NONE (no budget: not checked)
+ * @param overrunReviewId      the approved freight overrun review that let a price at or above the threshold through
+ * @param freightCheck         whether the price was checked against the trip's budget (review fix 2026-12-01): CHECKED
+ *                             (every carton budgeted, FULL), SKIPPED_NO_BUDGET (NONE) or SKIPPED_INCOMPLETE_BUDGET
+ *                             (PARTIAL: some cartons have no budget, so the check is skipped rather than run against a
+ *                             budget that leaves them out); null while not booked or booked before the change.
+ *                             {@code bookedPriceSource} UNAVAILABLE: an API carrier gave no price for an unchecked trip
  */
 public record LoadResponse(UUID loadId, String code, UUID warehouseId, String warehouseName, String status,
                            UUID carrierId,
@@ -53,7 +65,10 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
                            @JsonInclude(JsonInclude.Include.NON_NULL) CarrierBooking carrierBooking,
                            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<HandoverWarning> handoverWarnings,
                            String loadingStartedByName, String bookedByName, String warehouseCode,
-                           @JsonInclude(JsonInclude.Include.NON_NULL) Instant driverReleasedAt) {
+                           @JsonInclude(JsonInclude.Include.NON_NULL) Instant driverReleasedAt,
+                           BigDecimal bookedPrice, BigDecimal bookedPriceVat, String bookedPriceSource,
+                           Instant bookedPriceAt, BigDecimal freightBudget, String freightBudgetStatus,
+                           BigDecimal overrunThresholdPercent, UUID overrunReviewId, String freightCheck) {
 
     /**
      * 4B-8 (kltn-docs 08 BR-11, 09 BR-18): an order on the vehicle whose goods may not leave yet, answered when loading

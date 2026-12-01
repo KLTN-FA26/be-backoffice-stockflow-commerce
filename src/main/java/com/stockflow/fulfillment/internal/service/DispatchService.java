@@ -78,7 +78,9 @@ import java.util.stream.Stream;
 
 /**
  * See {@link Dispatching}. Lock order, as everywhere in fulfillment's dispatch: the load row, then the shipments' rows
- * (id order), then the orders' rows (taken by {@code OrderService}). The order cancellation listener reaches a load only
+ * (id order), then the orders' rows (taken by {@code OrderService}). A booking by hand checks its price (VC-12) under
+ * the plan vehicle's and the load's locks and reads the trip budget and the freight overrun reviews without a lock of
+ * its own ({@link FreightOverrunReviews}): a review is locked only by its decision, which locks nothing else. The order cancellation listener reaches a load only
  * after the pick and before the shipment, and an order with a completed package is never cancelled (decision
  * 2026-10-17), so the two never cross.
  */
@@ -443,6 +445,14 @@ class DispatchService implements Dispatching {
         return new Locked(header, store.load(header), plan);
     }
 
+    /** VC-11, VC-12: setter-injected, as {@link #ridingTogether}, so the constructor every test builds is unchanged. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void freightOverrunReviews(FreightOverrunReviews freight) {
+        this.freight = freight;
+    }
+
+    private FreightOverrunReviews freight;
+
     @Override
     public LoadDetail book(UUID loadId, Booking booking, CurrentUser actor) {
         Locked locked = lockForChange(loadId);
@@ -472,8 +482,12 @@ class DispatchService implements Dispatching {
         DispatchLoadJpaEntity header = locked.header();
         String before = load.waybillNo();
         Instant now = clock.instant();
+        load.requireBookable(carrier.getId());
+        // VC-11, VC-12: under the load's locks, the agreed price against the trip's budget; a re-book replaces both.
+        DispatchLoad.BookedPrice price = freight.priceForBooking(load.id(), load.code(), carrier.getId(),
+                FreightOverrunReviews.Price.agreed(agreedPrice(booking.agreedPrice())), now);
         if (load.book(carrier.getId(), booking.vehiclePlate(), booking.driverName(), booking.driverPhone(),
-                given, actor.userId(), now)) {
+                given, actor.userId(), now, price)) {
             waybills.requireUnique(carrier.getId(), load.waybillNo(), load.id());
             DispatchLoadJpaEntity current = header;
             header = waybills.saving(() -> store.save(load, current));
@@ -482,6 +496,20 @@ class DispatchService implements Dispatching {
             log.info("Load {} booked with carrier {}", load.code(), carrier.getCode());
         }
         return detail(header, load);
+    }
+
+    /**
+     * O-8: the price agreed with a carrier booked by hand, whole VND excluding VAT - required (VC-11: a booking records
+     * what it costs), 4 decimals as the column.
+     */
+    private static BigDecimal agreedPrice(BigDecimal agreed) {
+        if (agreed == null || agreed.signum() < 0 || agreed.stripTrailingZeros().scale() > 0) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A carrier booked by hand needs the price agreed "
+                    + "with it, whole VND excluding VAT", List.of(FieldError.localized("agreedPrice",
+                    "required: the price agreed with the carrier, whole VND excluding VAT", null,
+                    "refusal.freight.agreedPriceRequired"))).localized("refusal.freight.agreedPriceRequired");
+        }
+        return agreed.setScale(4, java.math.RoundingMode.UNNECESSARY);
     }
 
     @Override
@@ -667,7 +695,7 @@ class DispatchService implements Dispatching {
 
     @Override
     public LoadDetail applyCarrierBooking(UUID loadId, UUID carrierId, UUID bookingId, String orderId,
-                                          String trackingLink, CurrentUser actor) {
+                                          String trackingLink, DispatchLoad.BookedPrice price, CurrentUser actor) {
         Locked locked = lockForChange(loadId);
         DispatchLoad load = locked.load();
         if (locked.plan() == null || load.status() != LoadStatus.PLANNED) {
@@ -693,7 +721,7 @@ class DispatchService implements Dispatching {
                     + "the carrier took the order").formatted(load.code()));
         }
         Instant now = clock.instant();
-        load.book(carrierId, null, null, null, orderId, actor.userId(), now);
+        load.book(carrierId, null, null, null, orderId, actor.userId(), now, price);
         waybills.requireUnique(carrierId, load.waybillNo(), load.id());
         DispatchLoadJpaEntity current = locked.header();
         DispatchLoadJpaEntity header = waybills.saving(() -> store.save(load, current));
@@ -1505,7 +1533,13 @@ class DispatchService implements Dispatching {
                 (header.getStatus() == LoadStatus.VEHICLE_BOOKED || header.getStatus() == LoadStatus.LOADING)
                         && header.getDriverName() == null && carrier != null
                         && "API_BOOKING".equals(carrier.getConnectionType())
-                        ? carrierEvents.lastDriverReleasedAt(header.getId()) : null);
+                        ? carrierEvents.lastDriverReleasedAt(header.getId()) : null, bookedPrice(load));
+    }
+
+    private static BookedPriceView bookedPrice(DispatchLoad load) {
+        DispatchLoad.BookedPrice p = load.bookedPrice();
+        return p == null ? null : new BookedPriceView(p.price(), p.vat(), p.source().name(), p.at(), p.freightBudget(),
+                p.budgetStatus().name(), p.thresholdPercent(), p.overrunReviewId());
     }
 
     /**
