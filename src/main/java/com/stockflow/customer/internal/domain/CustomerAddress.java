@@ -1,16 +1,31 @@
 package com.stockflow.customer.internal.domain;
 
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.common.validation.VietnamPhoneValidator;
 
 import java.util.Objects;
 import java.util.UUID;
 
-/** Immutable post-merger Vietnamese address value owned by the Customer aggregate. */
+/**
+ * Immutable post-merger Vietnamese address value owned by the Customer aggregate.
+ *
+ * <p>{@code geo} is where the address is on the map when the user picked a Goong suggestion for it, else null (kltn-docs
+ * 18 BR-13). Whether a later edit of the text keeps it is the caller's call: the form clears it when the text changes
+ * after a pick and sends none, so the server keeps what it is given and never derives a point from the text.</p>
+ */
 public record CustomerAddress(
         UUID id, AddressType type, String recipientName, String phone, String line1, String line2,
         String wardCode, String wardName, String provinceCode, String provinceName,
-        String countryCode, String postalCode, boolean defaultAddress, long version
+        String countryCode, String postalCode, boolean defaultAddress, long version, GeoPoint geo
 ) {
+    /** An address not placed on the map. */
+    public CustomerAddress(UUID id, AddressType type, String recipientName, String phone, String line1, String line2,
+                           String wardCode, String wardName, String provinceCode, String provinceName,
+                           String countryCode, String postalCode, boolean defaultAddress, long version) {
+        this(id, type, recipientName, phone, line1, line2, wardCode, wardName, provinceCode, provinceName, countryCode,
+                postalCode, defaultAddress, version, null);
+    }
+
     public CustomerAddress {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(type, "type");
@@ -29,7 +44,7 @@ public record CustomerAddress(
 
     public CustomerAddress withDefault(boolean value) {
         return new CustomerAddress(id, type, recipientName, phone, line1, line2, wardCode,
-                wardName, provinceCode, provinceName, countryCode, postalCode, value, version);
+                wardName, provinceCode, provinceName, countryCode, postalCode, value, version, geo);
     }
 
     private static String required(String value, String field, int max) {

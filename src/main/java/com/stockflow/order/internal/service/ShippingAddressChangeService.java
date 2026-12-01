@@ -339,26 +339,28 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
         }
         return new OrderAddressSnapshot(address.recipientName(), address.phone(), address.line1(), address.line2(),
                 address.wardCode(), address.wardName(), address.provinceCode(), address.provinceName(),
-                address.countryCode(), address.postalCode());
+                address.countryCode(), address.postalCode(), address.geo());
     }
 
     private static OrderAddressJpaEmbeddable toEntity(OrderAddressSnapshot address) {
         return address == null ? null : new OrderAddressJpaEmbeddable(address.recipientName(), address.phone(),
                 address.line1(), address.line2(), address.wardCode(), address.wardName(), address.provinceCode(),
-                address.provinceName(), address.countryCode(), address.postalCode());
+                address.provinceName(), address.countryCode(), address.postalCode(), address.geo());
     }
 
     private static OrderAddressSnapshot toSnapshot(OrderAddressJpaEmbeddable address) {
         return address == null || address.getRecipientName() == null ? null
                 : new OrderAddressSnapshot(address.getRecipientName(), address.getPhone(), address.getLine1(),
                         address.getLine2(), address.getWardCode(), address.getWardName(), address.getProvinceCode(),
-                        address.getProvinceName(), address.getCountryCode(), address.getPostalCode());
+                        address.getProvinceName(), address.getCountryCode(), address.getPostalCode(),
+                        address.getGeo());
     }
 
     private static OrderSummary.AddressSummary toSummary(OrderAddressJpaEmbeddable address) {
         return address == null || address.getRecipientName() == null ? null
                 : new OrderSummary.AddressSummary(address.getRecipientName(), address.getPhone(), address.getLine1(),
                         address.getLine2(), address.getWardCode(), address.getWardName(), address.getProvinceCode(),
-                        address.getProvinceName(), address.getCountryCode(), address.getPostalCode());
+                        address.getProvinceName(), address.getCountryCode(), address.getPostalCode(),
+                        address.getGeo());
     }
 }

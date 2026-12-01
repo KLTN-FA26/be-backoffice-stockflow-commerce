@@ -1,5 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.common.api.FieldError;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
@@ -32,9 +33,20 @@ import java.util.regex.Pattern;
 @Transactional
 public class CarrierPickupPoints {
 
-    /** A pickup point as shown and as saved. */
+    /**
+     * A pickup point as shown and as saved.
+     *
+     * @param geo the point of the Goong suggestion the warehouse manager picked, or null (09 BR-29, 18 BR-13): taken as
+     *            given, never derived from the address text
+     */
     public record PickupPoint(UUID warehouseId, String provinceCode, String address, String contactName,
-                              String contactPhone) { }
+                              String contactPhone, GeoPoint geo) {
+        /** A pickup point not placed on the map. */
+        public PickupPoint(UUID warehouseId, String provinceCode, String address, String contactName,
+                           String contactPhone) {
+            this(warehouseId, provinceCode, address, contactName, contactPhone, null);
+        }
+    }
 
     private static final Pattern PROVINCE = Pattern.compile("^[!-~]{1,20}$");
 
@@ -92,8 +104,8 @@ public class CarrierPickupPoints {
             if (phone != null && phone.length() > 32) {
                 errors.add(FieldError.of(at + "contactPhone", "at most 32 characters"));
             }
-            if (errors.isEmpty()) {
-                clean.add(new PickupPoint(p.warehouseId(), province, address, name, phone));
+            if (p != null && errors.isEmpty()) {
+                clean.add(new PickupPoint(p.warehouseId(), province, address, name, phone, p.geo()));
             }
         }
         if (!errors.isEmpty()) {
@@ -115,8 +127,12 @@ public class CarrierPickupPoints {
         points.deleteAll(points.findByCarrierIdOrderByWarehouseIdAsc(carrierId).stream()
                 .filter(CarrierPickupPoints::inScope).toList());
         points.flush();
-        points.saveAllAndFlush(clean.stream().map(p -> new CarrierPickupPointJpaEntity(Identifiers.newId(), carrierId,
-                p.warehouseId(), p.provinceCode(), p.address(), p.contactName(), p.contactPhone())).toList());
+        points.saveAllAndFlush(clean.stream().map(p -> {
+            CarrierPickupPointJpaEntity row = new CarrierPickupPointJpaEntity(Identifiers.newId(), carrierId,
+                    p.warehouseId(), p.provinceCode(), p.address(), p.contactName(), p.contactPhone());
+            row.applyGeo(p.geo());
+            return row;
+        }).toList());
         return list(carrierId);
     }
 
@@ -126,7 +142,7 @@ public class CarrierPickupPoints {
 
     private static PickupPoint view(CarrierPickupPointJpaEntity p) {
         return new PickupPoint(p.getWarehouseId(), p.getProvinceCode(), p.getAddress(), p.getContactName(),
-                p.getContactPhone());
+                p.getContactPhone(), p.getGeo());
     }
 
     private static String trimmed(String value) {

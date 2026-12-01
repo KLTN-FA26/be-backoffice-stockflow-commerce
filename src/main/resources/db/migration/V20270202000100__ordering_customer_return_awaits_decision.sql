@@ -57,7 +57,7 @@ ALTER TABLE ordering.order_shipment ADD CONSTRAINT ck_order_shipment_decision_fa
                                          AND owed_again_ended_at >= units_closed_at)));
 COMMENT ON COLUMN ordering.order_shipment.path_fixed_at IS
     'Redelivery spec G2, D58 (9): when the shipment''s path was fixed - its units left it at a return receipt (either '
-    'path), a lost closure or a termination; equal to units_closed_at. NULL on rows written before V20270201000100, '
+    'path), a lost closure or a termination; equal to units_closed_at. NULL on rows written before V20270202000100, '
     'which keep the rules they had (reason edits, batch delivery facts, no A1).';
 COMMENT ON COLUMN ordering.order_shipment.owed_again_ended_at IS
     'Redelivery spec R1: when units owed again for Sales'' decision stopped being owed - a termination closed them with '

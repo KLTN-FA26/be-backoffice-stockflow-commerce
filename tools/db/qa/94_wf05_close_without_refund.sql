@@ -77,7 +77,7 @@ SET LOCAL session_replication_role = origin;
 SELECT pg_temp.expect_fail('not closed while a shipment is on its way back',
     format('UPDATE ordering.customer_order SET status = ''CLOSED'', closed_at = now() WHERE id = %L', :'ord'));
 
--- Received back for a reason Sales decide (V20270201000100): the units are owed again, not settled - the order still
+-- Received back for a reason Sales decide (V20270202000100): the units are owed again, not settled - the order still
 -- owes them and is not closed (G4).
 SET LOCAL session_replication_role = replica;
 UPDATE ordering.order_shipment SET units_closed_at = coalesce(outcome_at, now()),

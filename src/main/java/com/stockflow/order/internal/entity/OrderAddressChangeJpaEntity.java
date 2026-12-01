@@ -39,7 +39,10 @@ public class OrderAddressChangeJpaEntity extends BaseEntity {
             @AttributeOverride(name = "provinceCode", column = @Column(name = "previous_province_code", length = 20, updatable = false)),
             @AttributeOverride(name = "provinceName", column = @Column(name = "previous_province_name", length = 120, updatable = false)),
             @AttributeOverride(name = "countryCode", column = @Column(name = "previous_country_code", length = 2, updatable = false)),
-            @AttributeOverride(name = "postalCode", column = @Column(name = "previous_postal_code", length = 20, updatable = false))
+            @AttributeOverride(name = "postalCode", column = @Column(name = "previous_postal_code", length = 20, updatable = false)),
+            @AttributeOverride(name = "latitude", column = @Column(name = "previous_latitude", precision = 9, scale = 6, updatable = false)),
+            @AttributeOverride(name = "longitude", column = @Column(name = "previous_longitude", precision = 9, scale = 6, updatable = false)),
+            @AttributeOverride(name = "geoSource", column = @Column(name = "previous_geo_source", length = 16, updatable = false))
     })
     private OrderAddressJpaEmbeddable previousAddress;
 
@@ -54,7 +57,10 @@ public class OrderAddressChangeJpaEntity extends BaseEntity {
             @AttributeOverride(name = "provinceCode", column = @Column(name = "new_province_code", length = 20, updatable = false)),
             @AttributeOverride(name = "provinceName", column = @Column(name = "new_province_name", length = 120, updatable = false)),
             @AttributeOverride(name = "countryCode", column = @Column(name = "new_country_code", length = 2, updatable = false)),
-            @AttributeOverride(name = "postalCode", column = @Column(name = "new_postal_code", length = 20, updatable = false))
+            @AttributeOverride(name = "postalCode", column = @Column(name = "new_postal_code", length = 20, updatable = false)),
+            @AttributeOverride(name = "latitude", column = @Column(name = "new_latitude", precision = 9, scale = 6, updatable = false)),
+            @AttributeOverride(name = "longitude", column = @Column(name = "new_longitude", precision = 9, scale = 6, updatable = false)),
+            @AttributeOverride(name = "geoSource", column = @Column(name = "new_geo_source", length = 16, updatable = false))
     })
     private OrderAddressJpaEmbeddable newAddress;
 
