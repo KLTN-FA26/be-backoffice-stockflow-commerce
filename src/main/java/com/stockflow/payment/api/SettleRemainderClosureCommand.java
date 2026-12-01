@@ -35,12 +35,31 @@ import java.util.UUID;
  *                          and its gate never come. Null when not known: nothing is carried, as before
  * @param feeBearer         who bears {@code feeAmount} (D50): required with a fee, null without one
  *                          ({@link FeeBearer#COMPANY}: the customer is charged nothing, the fee is the company's cost)
+ * @param broughtBackGoods  for a termination of returns that waited for Sales (redelivery spec R1): what the goods of
+ *                          the shipments whose failed trip waives its share of the shipping fee are worth with their
+ *                          VAT - the order module decides which (open question A1) - zero when it waives none, and
+ *                          then exactly none is waived (review money M2: the order module also turns off the Q-19
+ *                          "whole return" edge for a termination that keeps a return's share owed). Their units were
+ *                          owed again, so no shipment return settled them and this closure is where their share is
+ *                          waived; payment keeps them on the settlement for every later share (money m1). Null for any
+ *                          other closure: the rules it had before
  */
 public record SettleRemainderClosureCommand(UUID orderId, UUID closureId, BigDecimal closedAmount,
                                             BigDecimal feeAmount, String feeReason, String feeDetail, UUID closedBy,
                                             Instant closedAt, Set<UUID> handedOverBatches,
                                             SettleShipmentReturnCommand.ShippingFee shippingFee,
-                                            Set<UUID> deliveringBatches, FeeBearer feeBearer) {
+                                            Set<UUID> deliveringBatches, FeeBearer feeBearer,
+                                            BigDecimal broughtBackGoods) {
+
+    /** Waiving no share of a shipment brought back: every closure but a termination that waives one (A1). */
+    public SettleRemainderClosureCommand(UUID orderId, UUID closureId, BigDecimal closedAmount,
+                                         BigDecimal feeAmount, String feeReason, String feeDetail, UUID closedBy,
+                                         Instant closedAt, Set<UUID> handedOverBatches,
+                                         SettleShipmentReturnCommand.ShippingFee shippingFee,
+                                         Set<UUID> deliveringBatches, FeeBearer feeBearer) {
+        this(orderId, closureId, closedAmount, feeAmount, feeReason, feeDetail, closedBy, closedAt, handedOverBatches,
+                shippingFee, deliveringBatches, feeBearer, null);
+    }
 
     /** Without a fee bearer: for a closure that keeps no fee. */
     public SettleRemainderClosureCommand(UUID orderId, UUID closureId, BigDecimal closedAmount,
@@ -102,6 +121,9 @@ public record SettleRemainderClosureCommand(UUID orderId, UUID closureId, BigDec
         Objects.requireNonNull(shippingFee, "shippingFee (ShippingFee.NONE for an order without one)");
         if ((feeAmount != null) != (feeBearer != null)) {
             throw new IllegalArgumentException("A fee has its bearer, and no fee has none (D50)");
+        }
+        if (broughtBackGoods != null && broughtBackGoods.signum() < 0) {
+            throw new IllegalArgumentException("Goods brought back are worth zero or more, not " + broughtBackGoods);
         }
         handedOverBatches = handedOverBatches == null ? null : Set.copyOf(handedOverBatches);
         deliveringBatches = deliveringBatches == null ? null : Set.copyOf(deliveringBatches);

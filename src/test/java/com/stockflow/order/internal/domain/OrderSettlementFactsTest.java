@@ -97,7 +97,7 @@ class OrderSettlementFactsTest {
         legacy.restoreShipments(List.of(new OrderShipment(S1, java.util.Map.of(legacy.lines().get(0).id(), 4),
                 BigDecimal.valueOf(400_000), T0, STAFF, com.stockflow.order.api.OrderShipmentStatus.RETURNED, day(2),
                 STAFF, DeliveryFailureReason.REFUSED, null, null).restoreUnitsClosed(day(2))));
-        assertThat(legacy.shipments().getFirst().closedBeforeSettlement()).isTrue();
+        assertThat(legacy.shipments().getFirst().owedAgain()).isTrue();
         assertThat(legacy.owesUnitsOf(S1)).as("a legacy row whose units are owed again").isTrue();
     }
 

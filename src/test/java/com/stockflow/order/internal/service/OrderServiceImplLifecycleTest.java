@@ -186,13 +186,13 @@ class OrderServiceImplLifecycleTest {
         assertThat(row.getValue().getRaisedBy()).isEqualTo(STAFF);
         assertThat(row.getValue().getRaisedAt()).isEqualTo(NOW);
 
-        when(holds.findFirstByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(order.id().value()))
+        when(holds.findFirstByOrderIdAndResolvedAtIsNullAndSuspendedAtIsNullOrderByRaisedAtDesc(order.id().value()))
                 .thenReturn(Optional.of(row.getValue()));
         OrderSummary resolved = service.resolveHold(order.id().value(), "  replaced  ", STAFF);
 
         assertThat(resolved.status()).isEqualTo(OrderStatus.READY_TO_FULFILL);
         assertThat(row.getValue().getResolvedAt()).isEqualTo(NOW);
-        verify(holds, org.mockito.Mockito.times(2)).save(row.getValue());
+        verify(holds).saveAndFlush(row.getValue());
     }
 
     @Test

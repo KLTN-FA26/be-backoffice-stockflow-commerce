@@ -171,6 +171,21 @@ public class OrderOperations {
         return order;
     }
 
+    /** WF-05 redelivery spec R2: {@link DeliveryFailureService#redeliver}. */
+    public DeliveryFailureService.CaseView redeliver(UUID orderId, UUID caseId,
+                                                     DeliveryFailureService.Redeliver command, UUID by) {
+        DeliveryFailureService.CaseView view = deliveryFailures.redeliver(orderId, caseId, command, by);
+        onBehalf.record(orderId, by, OnBehalfAction.REDELIVER);
+        return view;
+    }
+
+    /** Owner decision 1: {@link DeliveryFailureService#withdrawRedelivery}. */
+    public DeliveryFailureService.CaseView withdrawRedelivery(UUID orderId, UUID caseId, String note, UUID by) {
+        DeliveryFailureService.CaseView view = deliveryFailures.withdrawRedelivery(orderId, caseId, note, by);
+        onBehalf.record(orderId, by, OnBehalfAction.REDELIVER);
+        return view;
+    }
+
     /** WF-05 §3: {@link DeliveryFailureService#cancelUndelivered}. */
     public DeliveryFailureService.CaseView cancelUndelivered(UUID orderId, UUID caseId,
                                                              DeliveryFailureService.Cancel command, UUID by) {

@@ -39,12 +39,14 @@ public interface LoadPlans {
      * {@code sourceType} is always ORDER: transfers between warehouses were removed. {@code customerName} is the
      * customer's registered name and {@code deliveryProvinceName} the province of the order's delivery address, so a
      * dispatcher tells the shipments apart without opening each order; both are what the delivery note of the same
-     * shipment already shows, and null when the order or its address is not known.
+     * shipment already shows, and null when the order or its address is not known. {@code ridesWithShipmentIds} (WF-05
+     * redelivery review round 2 N2): the shipments this one must leave with - returned goods riding with the next batch
+     * and that batch's own shipments - in the same plan, a rider on a vehicle carrying the batch; empty when none.
      */
     record CandidateShipment(UUID shipmentId, String code, UUID orderId, String orderNumber,
                              boolean allowPartialShipment, Instant readyAt, int packageCount, int packagesInOtherPlans,
                              BigDecimal weightKg, long volumeMm3, List<ParcelView> packages, String sourceType,
-                             String customerName, String deliveryProvinceName) { }
+                             String customerName, String deliveryProvinceName, List<UUID> ridesWithShipmentIds) { }
 
     /**
      * {@code shipmentCount}: the shipments of the plan; {@code sourceType} is always ORDER. {@code warehouseCode} and
@@ -59,8 +61,13 @@ public interface LoadPlans {
     record VehicleTypeChoice(UUID vehicleTypeId, String code, String name, String kind, int availableCount,
                              String status) { }
 
+    /**
+     * {@code ridesWithShipmentIds} (WF-05 redelivery review round 2 N2): the shipments this one must leave with -
+     * returned goods riding with the next batch and that batch's own shipments - in the same plan, a rider on a vehicle
+     * carrying the batch; empty when none.
+     */
     record ShipmentInPlan(UUID shipmentId, String code, UUID orderId, String orderNumber,
-                          boolean allowPartialShipment, int packageCount) { }
+                          boolean allowPartialShipment, int packageCount, List<UUID> ridesWithShipmentIds) { }
 
     /** The dispatch load a confirmed vehicle became (PLANNED until PR E books it). */
     record LoadRef(UUID loadId, String code, String status) { }

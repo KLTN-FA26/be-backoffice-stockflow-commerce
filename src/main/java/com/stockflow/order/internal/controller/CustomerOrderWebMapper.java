@@ -55,7 +55,13 @@ final class CustomerOrderWebMapper {
                 detail.charges().netTotal(), detail.charges().taxTotal(),
                 detail.charges().fees().stream().map(fee -> new CustomerOrderDetailResponse.Fee(fee.kind(), fee.sku(),
                         fee.amount(), fee.taxRate(), fee.taxAmount())).toList(),
-                extras.sourceQuoteId(), extras.sourceQuoteNumber(), detail.shippingAddressChangedAt());
+                extras.sourceQuoteId(), extras.sourceQuoteNumber(), detail.shippingAddressChangedAt(),
+                detail.deliveryFailures().stream().map(failure -> new CustomerOrderDetailResponse.DeliveryFailure(
+                        failure.shipmentId(), failure.state(), failure.decisionDueAt(), failure.redeliveryMode(),
+                        failure.travelsWithBatchSeq(), failure.redeliveryFeeNet(), failure.redeliveryFeeTax(),
+                        failure.redeliveryFeeNet() == null ? null
+                                : failure.redeliveryFeeNet().add(failure.redeliveryFeeTax()),
+                        failure.redeliveryShipmentId())).toList());
     }
 
     private static CustomerOrderDetailResponse.Line toResponse(CustomerOrders.Line line,

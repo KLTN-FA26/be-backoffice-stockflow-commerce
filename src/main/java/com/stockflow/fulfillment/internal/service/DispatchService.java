@@ -780,7 +780,7 @@ class DispatchService implements Dispatching {
         PackageJpaEntity parcel = parcelScanned(code);
         Instant now = clock.instant();
         boolean changed = locked.load().confirmUnload(parcel.getId(), parcel.getLabelCode(), actor.userId(), now);
-        return finishUnload(locked, parcel, changed, "scanned off", now);
+        return finishUnload(locked, parcel, changed, "scanned off", now, actor.userId());
     }
 
     @Override
@@ -791,11 +791,13 @@ class DispatchService implements Dispatching {
         Instant now = clock.instant();
         boolean changed = locked.load().confirmUnloadWithoutScan(parcel.getId(), parcel.getLabelCode(), note,
                 actor.userId(), now);
-        return finishUnload(locked, parcel, changed, "confirmed off without a scan (label damaged)", now);
+        return finishUnload(locked, parcel, changed, "confirmed off without a scan (label damaged)", now,
+                actor.userId());
     }
 
     /** What follows a parcel coming off: save, call the vehicle off when empty, complete the plan when that was the last. */
-    private LoadDetail finishUnload(Locked locked, PackageJpaEntity parcel, boolean changed, String how, Instant now) {
+    private LoadDetail finishUnload(Locked locked, PackageJpaEntity parcel, boolean changed, String how, Instant now,
+                                    UUID by) {
         DispatchLoad load = locked.load();
         DispatchLoadJpaEntity header = locked.header();
         if (changed) {
@@ -804,7 +806,7 @@ class DispatchService implements Dispatching {
             log.info("Load {}: package {} unloaded ({}){}", load.code(), parcel.getLabelCode(), how,
                     calledOff ? "; nothing left, the load is called off" : "");
             if (calledOff && locked.plan() != null) {
-                planVehicles.completeIfDispatched(locked.plan().header(), locked.plan().plan(), now);
+                planVehicles.completeIfDispatched(locked.plan().header(), locked.plan().plan(), now, by);
             }
         }
         return detail(header, load);
@@ -937,7 +939,7 @@ class DispatchService implements Dispatching {
             // Nothing left to carry (every order on it was cancelled; only parcels to scan off remain): no replacement,
             // as when the system calls an emptied vehicle off. It must not hold the plan back (BR-15): the plan is
             // DISPATCHED if every other vehicle left.
-            boolean planDone = planVehicles.completeIfDispatched(ctx.header(), ctx.plan(), now);
+            boolean planDone = planVehicles.completeIfDispatched(ctx.header(), ctx.plan(), now, actor.userId());
             log.info("Load {}: no shipment left on its manifest, no replacement{}", load.code(),
                     planDone ? "; plan dispatched" : "");
             return new ControlledCancelResult(detail(header, load), null);
@@ -992,7 +994,7 @@ class DispatchService implements Dispatching {
         planVehicles.requireOtherVehiclesLeft(ctx);
         requireNothingLeftSplit(ctx);
         header = store.save(load, header);
-        boolean planDone = planVehicles.drop(ctx, now);
+        boolean planDone = planVehicles.drop(ctx, now, actor.userId());
         log.info("Load {} (vehicle {} of plan {}) dropped from its plan ({}: {}){}", load.code(), ctx.vehicle().seq(),
                 ctx.plan().code(), code, LogSafe.text(note), planDone ? "; plan dispatched" : "");
         return detail(header, load);
@@ -1170,6 +1172,7 @@ class DispatchService implements Dispatching {
         }
         requireEveryOrderMayLeave(onManifest.stream().map(rows::get).filter(Objects::nonNull)
                 .map(ShipmentJpaEntity::getOrderId).collect(Collectors.toCollection(java.util.TreeSet::new)), now);
+        requireRidersWithTheirBatch(onManifest, rows, vehiclesOfShipment);
         // The parcels the plan placed on this vehicle - only those are checked against the scans (LP-3).
         Set<UUID> placedHere = ctx.placedHere();
         List<PackageJpaEntity> here = placedHere.isEmpty() ? List.of() : packages.findAllById(placedHere).stream()
@@ -1259,11 +1262,30 @@ class DispatchService implements Dispatching {
             }
         }
         header = store.save(load, header);
-        boolean planDone = planVehicles.completeIfDispatched(ctx.header(), plan, now);
+        // Round 4 R4-1 / R4-3, round 5 R5-1: only once the whole plan has left - every rider on a vehicle of it handed
+        // over with it - can goods riding with its batch have missed their ride; the plan's completion asks
+        // (PlanVehicles.completeIfDispatched -> MissedRides), never one vehicle's departure.
+        boolean planDone = planVehicles.completeIfDispatched(ctx.header(), plan, now, by);
         log.info("Load {} (vehicle {} of plan {}) dispatched: {} parcel(s), {} shipment(s) handed over{}", load.code(),
                 ctx.vehicle().seq(), plan.code(), load.activeParcels().size(), handedOver,
                 planDone ? "; plan dispatched" : "");
         return detail(header, load);
+    }
+
+    /** Setter-injected, as the order module's ports elsewhere: the constructor is the one every test builds. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void ridingTogether(RidingTogether ridingTogether) {
+        this.ridingTogether = ridingTogether;
+    }
+
+    private RidingTogether ridingTogether;
+
+    /** Round 2 N2 / round 3 R3-4: the rider rule, as the load planner checks it at confirmation. */
+    private void requireRidersWithTheirBatch(List<UUID> onManifest, Map<UUID, ShipmentJpaEntity> rows,
+                                             Map<UUID, Set<UUID>> vehiclesOfShipment) {
+        if (ridingTogether != null && !onManifest.isEmpty()) {
+            ridingTogether.requireRidersWithTheirBatch(vehiclesOfShipment);
+        }
     }
 
     /**
@@ -1431,6 +1453,8 @@ class DispatchService implements Dispatching {
                 .collect(Collectors.toMap(PickJpaEntity::getOrderId, PickJpaEntity::getOrderNumber, (a, b) -> a));
         List<LoadShipment> lines = new ArrayList<>();
         Map<UUID, UUID> tasks = context.tasks(rows.values());
+        Map<UUID, List<UUID>> together = ridingTogether == null || rows.isEmpty() ? Map.of()
+                : ridingTogether.partnersOf(rows.values());
         // Every person the load names - who started loading, booked, dispatched, scanned each parcel on - in one call.
         Set<UUID> people = new HashSet<>();
         Stream.of(header.getDispatchedBy(), header.getLoadingStartedBy(), header.getBookedBy())
@@ -1449,7 +1473,8 @@ class DispatchService implements Dispatching {
             expected += own.size();
             lines.add(new LoadShipment(row.getId(), row.getCode(), row.getOrderId(),
                     orderNumbers.get(row.getOrderId()), tasks.get(row.getId()), row.getStatus().name(), own.size(),
-                    (int) own.stream().filter(LoadParcel::loaded).count(), own));
+                    (int) own.stream().filter(LoadParcel::loaded).count(), own,
+                    together.getOrDefault(row.getId(), List.of())));
         }
         CarrierJpaEntity carrier = header.getCarrierId() == null ? null
                 : carriers.findById(header.getCarrierId()).orElse(null);

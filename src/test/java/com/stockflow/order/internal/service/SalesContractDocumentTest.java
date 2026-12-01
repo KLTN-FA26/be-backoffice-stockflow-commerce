@@ -345,4 +345,21 @@ class SalesContractDocumentTest {
         assertThat(risk.find()).as("clause 4 says when the risk passes").isTrue();
         return Integer.parseInt(risk.group(1));
     }
+
+    @Test
+    @DisplayName("redelivery spec R4: the failed-delivery point follows the storage point with the contract's own days, "
+            + "and a contract without them prints no such point")
+    void theFailedDeliveryPointCarriesTheContractsDays() throws IOException {
+        SalesContractDocument.Facts base = facts();
+        SalesContractDocument.Facts withClause = new SalesContractDocument.Facts(base.contract(), base.order(),
+                base.dated(), base.head(), base.names(), base.issued(), 9);
+
+        String printed = SalesDocumentSamples.text(document.render(withClause)).replaceAll("\\s+", " ");
+        String without = SalesDocumentSamples.text(document.render(base)).replaceAll("\\s+", " ");
+
+        assertThat(printed).containsSubsequence("Bên A giữ hàng miễn phí",
+                "giao hàng không thành công vì lý do từ phía Bên B", "trả lời trong vòng 9 ngày",
+                "Quá 9 ngày mà Bên B không trả lời", "ĐIỀU 5.");
+        assertThat(without).doesNotContain("giao hàng không thành công vì lý do từ phía Bên B");
+    }
 }

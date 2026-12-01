@@ -57,6 +57,8 @@ class InvoicingModuleTest {
     @MockitoBean com.stockflow.product.api.ProductService productServiceMock;
     @MockitoBean com.stockflow.product.api.CustomerSkus customerSkusMock;
     @MockitoBean com.stockflow.payment.api.PaymentService paymentServiceMock;
+    // Redelivery spec PR 2: order opens the redelivery fee item through payment :: api (OrderServiceImpl setter).
+    @MockitoBean com.stockflow.payment.api.RedeliveryFees redeliveryFeesMock;
     // The contract liquidation reads payment's books for the order's papers (business documents).
     @MockitoBean com.stockflow.payment.api.ContractLedger contractLedgerMock;
     // Role screens wave 2: order's delivery schedule asks payment which installments hold a batch back (BS1), and

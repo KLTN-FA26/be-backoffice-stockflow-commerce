@@ -73,6 +73,9 @@ class ProcurementModuleTest {
     com.stockflow.payment.api.CustomerInstallments customerInstallmentsMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.payment.api.PaymentService paymentServiceMock;
+    // Redelivery spec PR 2: order opens the redelivery fee item through payment :: api (OrderServiceImpl setter).
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.payment.api.RedeliveryFees redeliveryFeesMock;
     /** The contract liquidation reads payment's books for the order's papers (business documents). */
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.payment.api.ContractLedger contractLedgerMock;

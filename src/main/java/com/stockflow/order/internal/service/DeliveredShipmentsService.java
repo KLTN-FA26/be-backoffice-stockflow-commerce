@@ -62,10 +62,13 @@ class DeliveredShipmentsService implements DeliveredShipments {
     private final ProductService products;
     private final ShippingFeeWaivers waivers;
     private final ShippingAddressChanges addressChanges;
+    private final com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures;
 
     DeliveredShipmentsService(OrderRepository orders, SalesContractRepository contracts, TaxRates taxRates,
                               ProductService products, ShippingFeeWaivers waivers,
-                              ShippingAddressChanges addressChanges) {
+                              ShippingAddressChanges addressChanges,
+                              com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures) {
+        this.deliveryFailures = deliveryFailures;
         this.addressChanges = addressChanges;
         this.orders = orders;
         this.contracts = contracts;
@@ -125,7 +128,33 @@ class DeliveredShipmentsService implements DeliveredShipments {
                 contractNumber, shipmentId, shipment.carriage() == null ? null : shipment.carriage().shipmentCode(),
                 shipment.deliveryBatchId(), deliveredAt, currency(order), lines, fees, orderUnits(order),
                 units(shipment), orderGoodsValue(order), shippingFeeWaiver(order),
-                addressChangeFees(order, rates)));
+                addressChangeFees(order, rates), redeliveryFees(order, shipment, rates)));
+    }
+
+    /**
+     * WF-05 redelivery spec PR 2 (21 BR-16): the redelivery fees this delivery's invoice may carry - first those of the
+     * cases {@code shipment} carried again (opened at its handover: a fee above 0, decided since PR 2), then (owner
+     * 2026-12-01) those of the order's redeliveries that never arrived, whose trip no delivery's invoice will carry:
+     * the next goods invoice drawn takes them. Each at the day's STANDARD rate beside the rate fixed on its case; the
+     * invoice keeps each case once ({@code FeeAllocation.redeliveriesToCarry}). Cases decided before PR 2 have no
+     * {@code redelivery()} and are never invoiced (R5).
+     */
+    private List<DeliveredShipment.RedeliveryFee> redeliveryFees(Order order, OrderShipment shipment,
+                                                                Map<String, BigDecimal> rates) {
+        List<DeliveredShipment.RedeliveryFee> fees = new ArrayList<>(
+                deliveryFailures.findByRedeliveryShipment(shipment.id()).stream()
+                        .filter(c -> c.redelivery() != null && c.failedTripFee() != null && c.redelivery().charges()
+                                && c.redeliveryFeeCancelledAt() == null)
+                        .map(c -> new DeliveredShipment.RedeliveryFee(c.id(), c.redelivery().feeNet(),
+                                rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, c.redelivery().feeTaxRate()),
+                                c.redelivery().feeTaxRate(), codeOf(shipment)))
+                        .toList());
+        fees.addAll(undeliveredRedeliveryFees(order, rates));
+        return fees;
+    }
+
+    private static String codeOf(OrderShipment shipment) {
+        return shipment == null || shipment.carriage() == null ? null : shipment.carriage().shipmentCode();
     }
 
     /**
@@ -246,14 +275,15 @@ class DeliveredShipmentsService implements DeliveredShipments {
                     rateOf(taxClass, rates, fee.taxRate()), fee.taxRate(), taxClass == null));
         }
         List<DeliveredShipment.AddressChangeFee> surcharges = addressChangeFees(order, rates);
-        if (shipping.isEmpty() && plates.isEmpty() && surcharges.isEmpty()) {
+        List<DeliveredShipment.RedeliveryFee> redeliveries = undeliveredRedeliveryFees(order, rates);
+        if (shipping.isEmpty() && plates.isEmpty() && surcharges.isEmpty() && redeliveries.isEmpty()) {
             return Optional.empty();
         }
         if (shipping.isPresent()) {
             OrderShippingFee fee = shipping.get();
             return Optional.of(new OrderShippingFee(fee.orderId(), fee.orderNumber(), fee.customerId(),
                     fee.contractNumber(), fee.currency(), fee.fee(), fee.orderUnits(), fee.lastDeliveredAt(), plates,
-                    fee.shippingFeeWaiver(), surcharges));
+                    fee.shippingFeeWaiver(), surcharges, redeliveries));
         }
         Instant lastDeliveredAt = order.shipments().stream()
                 .filter(shipment -> shipment.status() == OrderShipmentStatus.DELIVERED && shipment.outcomeAt() != null)
@@ -263,7 +293,32 @@ class DeliveredShipmentsService implements DeliveredShipments {
         String contractNumber = contracts.findLiveByOrderId(orderId).map(SalesContract::contractNumber).orElse(null);
         return Optional.of(new OrderShippingFee(orderId, order.orderNumber().value(), order.customerId(),
                 contractNumber, currency(order), null, orderUnits(order), lastDeliveredAt, plates,
-                ShippingFeeWaiver.NONE, surcharges));
+                ShippingFeeWaiver.NONE, surcharges, redeliveries));
+    }
+
+    /**
+     * WF-05 redelivery spec PR 2 (21 BR-16, owner 2026-12-01): the redelivery fees charged - their fee item opened at the
+     * handover, the trip made - whose redelivery shipment never arrived: it came back (RETURNED) or its units were
+     * closed as lost. Their own trip's invoice will never be drawn, and a charged carriage needs a VAT invoice: the
+     * order's next goods invoice carries them, or, when no delivery follows, the invoice of its fee rest - at the day's
+     * STANDARD rate beside the rate fixed on the case.
+     */
+    private List<DeliveredShipment.RedeliveryFee> undeliveredRedeliveryFees(Order order,
+                                                                           Map<String, BigDecimal> rates) {
+        Map<UUID, OrderShipment> shipments = new java.util.HashMap<>();
+        order.shipments().forEach(s -> shipments.put(s.id(), s));
+        return deliveryFailures.ofOrder(order.id().value()).stream()
+                .filter(c -> c.redelivery() != null && c.redelivery().charges() && c.failedTripFee() != null
+                        && c.redeliveryFeeCancelledAt() == null)
+                .filter(c -> {
+                    OrderShipment trip = shipments.get(c.redeliveryShipmentId());
+                    return trip != null && trip.status() != OrderShipmentStatus.DELIVERED
+                            && (trip.isReturned() || trip.unitsClosedAt() != null);
+                })
+                .map(c -> new DeliveredShipment.RedeliveryFee(c.id(), c.redelivery().feeNet(),
+                        rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, c.redelivery().feeTaxRate()),
+                        c.redelivery().feeTaxRate(), codeOf(shipments.get(c.redeliveryShipmentId()))))
+                .toList();
     }
 
     private static long orderUnits(Order order) {

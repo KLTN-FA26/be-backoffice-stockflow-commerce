@@ -59,6 +59,8 @@ class ReplacementProductionOrderIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
     @Autowired TransactionTemplate tx;
+    @Autowired com.stockflow.order.internal.service.ProductionOrderLabels labels;
+    @Autowired GoodsReceipts receipts;
 
     private UUID clerk;
     private UUID manager;
@@ -157,6 +159,53 @@ class ReplacementProductionOrderIntegrationTest {
         });
         assertThat(productionOrders.lackingByBatch(goods.salesOrderId()).values().iterator().next().values())
                 .as("the replacement covers what the write-off left short").containsOnly(0);
+    }
+
+    @Test
+    @DisplayName("#526: a production order's detail names its producer's contact, the order a replacement makes up and "
+            + "the live replacements of the original, when it was accepted, and the cartons of each of its receipts")
+    void detailLinksAndCounts() {
+        UUID damaged = writeOff(lpns.getFirst(), StockAdjustmentReason.DAMAGED);
+        ProductionOrder cancelled = productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damaged), null,
+                coordinator);
+        productionOrders.cancel(cancelled.id(), cancelled.version(), "Another producer will make it", coordinator);
+        ProductionOrder live = productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damaged), null,
+                coordinator);
+        var original = productionOrders.detail(goods.productionOrderId());
+
+        var names = labels.of(List.of(original.order(), live), null);
+
+        assertThat(names.replacements(original.order().id())).as("the cancelled one is not listed")
+                .containsExactly(new ProductionOrder.ReplacementRef(live.id(), live.code(), "DRAFT"));
+        assertThat(names.replacements(live.id())).isEmpty();
+        assertThat(names.productionOrderCode(goods.productionOrderId())).isEqualTo(original.order().code());
+        var producer = names.producerLabel(original.order().producerId());
+        String[] stored = jdbc.queryForObject("SELECT code, name, channel, email, contact_name, contact_phone FROM "
+                + "ordering.producer WHERE id = ?", (rs, i) -> new String[] {rs.getString(1), rs.getString(2),
+                rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6)}, original.order().producerId());
+        assertThat(producer).isEqualTo(new com.stockflow.order.internal.domain.Producer.Contact(stored[0], stored[1],
+                stored[2], stored[3], stored[4], stored[5]));
+        java.time.Instant accepted = original.history().stream()
+                .filter(h -> h.to() == ProductionOrderStatus.ACCEPTED)
+                .map(com.stockflow.order.internal.domain.ProductionOrderRepository.HistoryEntry::at)
+                .max(java.util.Comparator.naturalOrder()).orElse(null);
+        assertThat(names.acceptedAt(original.order().id())).as("the latest ACCEPTED of its history")
+                .isEqualTo(accepted);
+        assertThat(names.acceptedAt(live.id())).as("a draft was never accepted").isNull();
+
+        ProductionOrder sent = productionOrders.send(live.id(), live.version(), coordinator);
+        ProductionOrder acceptedOrder = productionOrders.accept(sent.id(), sent.version(),
+                java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).plusDays(10), null, coordinator);
+        java.time.Instant recorded = productionOrders.detail(acceptedOrder.id()).history().stream()
+                .filter(h -> h.to() == ProductionOrderStatus.ACCEPTED)
+                .map(com.stockflow.order.internal.domain.ProductionOrderRepository.HistoryEntry::at)
+                .findFirst().orElseThrow();
+        assertThat(labels.of(List.of(acceptedOrder), null).acceptedAt(acceptedOrder.id()))
+                .as("once accepted, when it was recorded").isEqualTo(recorded);
+
+        assertThat(receipts.list(null, null, null, null, null, goods.productionOrderId(), null, 0, 20, null).items())
+                .singleElement().satisfies(row -> assertThat(row.cartons()).as("three cartons received")
+                        .isEqualTo(3));
     }
 
     @Test

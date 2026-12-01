@@ -49,7 +49,8 @@ public interface Dispatching {
      * @param taskId the fulfillment task it was checked in: where its cartons' labels are reprinted
      */
     record LoadShipment(UUID shipmentId, String code, UUID orderId, String orderNumber, UUID taskId, String status,
-                        int packageCount, int loadedCount, List<LoadParcel> packages) { }
+                        int packageCount, int loadedCount, List<LoadParcel> packages,
+                        List<UUID> ridesWithShipmentIds) { }
 
     record LoadDetail(UUID loadId, String code, UUID warehouseId, String warehouseName, String status, UUID carrierId,
                       String carrierCode, String carrierName, String vehiclePlate, String driverName,

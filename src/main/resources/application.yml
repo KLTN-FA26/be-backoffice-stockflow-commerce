@@ -843,6 +843,11 @@ stockflow:
       quantity-tolerance-percent: ${CONTRACT_QUANTITY_TOLERANCE_PERCENT:5}
       warranty-months: ${CONTRACT_WARRANTY_MONTHS:6}
       penalty-percent: ${CONTRACT_PENALTY_PERCENT:8}
+      # WF-05 redelivery spec R3 / R4: the days the customer has to answer (deliver again or terminate) after a delivery
+      # they made fail came back (1 to 60). Printed on each contract drawn up from now on and kept with it; contracts
+      # sent before the clause existed are reminded by this value. Sales are told when such goods come back and once
+      # more when the days are over (stockflow.order.follow-up.interval); nothing is decided for them.
+      failed-delivery-reply-days: ${CONTRACT_FAILED_DELIVERY_REPLY_DAYS:7}
       # Days from sending a contract to the day the customer should have signed by (1 to 60); Sales may move the day while
       # the contract is sent. Past it the contract shows "overdue to sign" and Sales is told once; nothing is cancelled.
       sign-days: ${CONTRACT_SIGN_DAYS:7}

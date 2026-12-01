@@ -12,5 +12,8 @@ public record GoodsReceiptRowResponse(UUID id, String number, UUID warehouseId, 
                                       String warehouseName, String status, String deliveryNote, Instant receivedAt,
                                       UUID receivedBy, String receivedByName, Instant confirmedAt, UUID confirmedBy,
                                       String confirmedByName, Instant closedAt, String receiptType,
-                                      UUID productionOrderId, String productionOrderCode, String producerName) {
+                                      UUID productionOrderId, String productionOrderCode, String producerName,
+                                      @io.swagger.v3.oas.annotations.media.Schema(description = "#526: the cartons "
+                                              + "labelled on it, voided ones left out")
+                                      int cartons) {
 }

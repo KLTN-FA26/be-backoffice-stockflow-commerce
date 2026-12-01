@@ -34,7 +34,8 @@ public record CustomerOrderDetailResponse(
         String statusGroup,
 
         @Schema(example = "AWAITING_CREDIT_APPROVAL", description = "Set only while the order is ON_HOLD: "
-                + "AWAITING_CREDIT_APPROVAL or UNDER_REVIEW")
+                + "AWAITING_CREDIT_APPROVAL, AWAITING_DELIVERY_DECISION (goods of a failed delivery are back; the "
+                + "customer is asked to choose - see deliveryFailures) or UNDER_REVIEW. Parse tolerantly")
         String holdReasonPublic,
 
         BigDecimal total,
@@ -88,8 +89,36 @@ public record CustomerOrderDetailResponse(
         @Schema(description = "HOP-DONG-API-2 AC: when the delivery address last changed after the contract was signed, "
                 + "with the customer's consent - the change the contract's appendix states "
                 + "(GET /orders/me/{orderId}/contract/appendix); null when it never did")
-        Instant shippingAddressChangedAt
+        Instant shippingAddressChangedAt,
+
+        @Schema(description = "WF-05 redelivery spec §5.5: the order's shipments that came back and what they wait "
+                + "for; empty when none did")
+        List<DeliveryFailure> deliveryFailures
 ) {
+
+    @Schema(name = "CustomerOrderDeliveryFailure")
+    public record DeliveryFailure(
+            @Schema(description = "The shipment that came back") UUID shipmentId,
+            @Schema(example = "AWAITING_DECISION", description = "AWAITING_DECISION (the customer is asked to choose: "
+                    + "deliver again or cancel what was not delivered), REDELIVERY_SCHEDULED, REDELIVERED, CANCELLED (the "
+                    + "undelivered rest terminated) or RETURNED (the goods came back and were settled as the carrier's "
+                    + "- nothing for the customer to decide). Parse tolerantly: more may come") String state,
+            @Schema(description = "When the customer's answer period ends (the start of the day after its last day); "
+                    + "null unless AWAITING_DECISION", nullable = true) Instant decisionDueAt,
+            @Schema(description = "How the goods are delivered again: OWN_TRIP (a trip of their own) or "
+                    + "WITH_NEXT_BATCH (with the next delivery batch); null before Sales decided",
+                    allowableValues = {"OWN_TRIP", "WITH_NEXT_BATCH"}, nullable = true) String redeliveryMode,
+            @Schema(description = "WITH_NEXT_BATCH: the seq of the batch the goods ride with", nullable = true)
+            Integer travelsWithBatchSeq,
+            @Schema(description = "The redelivery fee, VND before VAT; 0 when free; null before a redelivery decision",
+                    nullable = true) BigDecimal redeliveryFeeNet,
+            @Schema(description = "Its VAT", nullable = true) BigDecimal redeliveryFeeTax,
+            @Schema(description = "redeliveryFeeNet + redeliveryFeeTax: invoiced on the redelivery shipment's "
+                    + "e-invoice and owed as an installment from its handover", nullable = true)
+            BigDecimal redeliveryFeeTotal,
+            @Schema(description = "The shipment that carried the goods again, once handed over", nullable = true)
+            UUID redeliveryShipmentId) {
+    }
 
     @Schema(name = "CustomerOrderFee")
     public record Fee(

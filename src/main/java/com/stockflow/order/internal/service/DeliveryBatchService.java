@@ -427,6 +427,66 @@ public class DeliveryBatchService {
                 .map(next -> java.util.OptionalInt.of(next.batch().seq())).orElse(java.util.OptionalInt.empty());
     }
 
+    /**
+     * WF-05 redelivery spec R2b (17 §4.15 step 64, D58 (3)): the batch goods of {@code batchId} that came back may ride
+     * with - the earliest batch of the order's signed schedule not released yet, after {@code batchId}. Batches are
+     * released in order, so it is simply the earliest not released, when it comes after. Empty for an order without a
+     * signed schedule, or whose later batches are all released: the goods then go on a trip of their own.
+     */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    public Optional<DeliveryBatch> nextUnreleasedAfter(Order order, UUID batchId) {
+        if (batchId == null) {
+            return Optional.empty();
+        }
+        Optional<DeliveryBatch> own = batch(order, batchId);
+        return own.flatMap(of -> firstUnreleased(order).map(NextUnreleased::batch).filter(b -> b.seq() > of.seq()));
+    }
+
+    /** The earliest batch of the order's signed schedule not released, whether or not it may be released now. */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    public Optional<DeliveryBatch> nextUnreleased(Order order) {
+        return firstUnreleased(order).map(NextUnreleased::batch);
+    }
+
+    /**
+     * WF-05 redelivery review M1 / S2 (owner decision 2): the batch goods of {@code batchId} that came back to
+     * {@code goodsWarehouseId} may ride with now - {@link #nextUnreleasedAfter}, only while it can be released at once
+     * (the batch before it handed over in full: nothing of the order is on its way out to share a vehicle with) and only
+     * when it ships from the warehouse holding the goods (one vehicle cannot load at two warehouses). Empty otherwise:
+     * the goods then go on a trip of their own, or the rest is terminated.
+     */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    public Optional<DeliveryBatch> rideableAfter(Order order, UUID batchId, UUID goodsWarehouseId) {
+        if (goodsWarehouseId == null || !goodsWarehouseId.equals(order.shippingWarehouseId())) {
+            return Optional.empty();
+        }
+        return nextUnreleasedAfter(order, batchId).filter(next -> firstUnreleased(order)
+                .filter(NextUnreleased::previousHandedOver).map(n -> n.batch().id().equals(next.id())).orElse(false));
+    }
+
+    /**
+     * WF-05 redelivery review M1 / m3 (owner decision 2): the latest batch released while it is not handed over in full
+     * - goods on their way out, which a trip of its own must not be loaded with. Empty for an order without a released
+     * batch, or whose latest released batch left in full.
+     */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    public Optional<DeliveryBatch> onItsWayOut(Order order) {
+        List<DeliveryBatchRecords.Release> releases = records.releasesOf(order.id().value());
+        if (releases.isEmpty()) {
+            return Optional.empty();
+        }
+        UUID lastId = releases.getLast().batchId();
+        Map<UUID, OrderLine> lines = linesById(order);
+        return batch(order, lastId).filter(last -> handedOverUnits(order, last.id()) < unitsOf(last, lines));
+    }
+
+    /** A batch of the order's signed schedule, if it has that one. */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    public Optional<DeliveryBatch> batch(Order order, UUID batchId) {
+        return batchId == null ? Optional.empty() : signedContract(order).stream()
+                .flatMap(c -> c.schedule().stream()).filter(b -> b.id().equals(batchId)).findFirst();
+    }
+
     /** The earliest batch not released, and whether the one before it was handed over in full. */
     private record NextUnreleased(DeliveryBatch batch, int previousSeq, boolean previousHandedOver) {
     }
@@ -453,7 +513,8 @@ public class DeliveryBatchService {
 
     /**
      * 4B-8 (15 §4.1, 17 §4.5), WF-05 X-3 (BE-02; Q-3): the batches each unit of which was delivered or closed - its
-     * shipment came back and its return receipt was confirmed, or it was closed as lost - with at least one shipment
+     * shipment came back and its return receipt closed it (LOST / DAMAGED), or it was closed as lost; never units owed
+     * again for Sales' decision (redelivery spec G6) - with at least one shipment
      * delivered; each with the later of the moment its last shipment was delivered and the moment its shipments that
      * did not arrive were closed: what an installment after delivery tied to the batch counts from. A batch whose goods
      * came back counted only its delivered units before, so it never was delivered and its installment never fell due.
@@ -503,7 +564,8 @@ public class DeliveryBatchService {
         return found;
     }
 
-    private static Map<UUID, Instant> deliveredBatches(Order order, SalesContract contract) {
+    /** {@link #deliveredBatches(Order)} against a contract already read; package-private for its tests. */
+    static Map<UUID, Instant> deliveredBatches(Order order, SalesContract contract) {
         Map<UUID, Instant> delivered = new HashMap<>();
         if (contract == null) {
             return delivered;
@@ -513,7 +575,17 @@ public class DeliveryBatchService {
             int units = unitsOf(batch, lines);
             List<com.stockflow.order.internal.domain.OrderShipment> ofBatch = order.shipments().stream()
                     .filter(s -> batch.id().equals(s.deliveryBatchId())).toList();
-            int done = ofBatch.stream().filter(s -> s.status() == OrderShipmentStatus.DELIVERED || !s.holdsUnits())
+            // A shipment whose units left it (a carrier-path receipt, a lost shipment, a row backfilled before
+            // RTM-RETURNED - as on develop, D58 (9)) is done with: nothing more of it comes. One whose units wait for
+            // Sales' decision (redelivery spec R1, G6) is not - counting it would make the batch "delivered in full" at
+            // the receipt, its AFTER_DELIVERY installment due while nothing was decided. Once a decision ended the wait
+            // (a termination closed them, or a redelivery carried them) it is done again, as of that decision (review M3:
+            // a batch delivered in part and terminated keeps its delivery date). Review M3 / S4 (17 §4.15 step 65: "đợt
+            // chỉ Đã giao khi chuyến chở hàng hoàn giao thành công"): units carried again by a redelivery count through
+            // that shipment, which carries the same batch - when it is delivered, never at its handover, and not while
+            // it comes back again.
+            int done = ofBatch.stream().filter(s -> s.redeliveredAt() == null)
+                    .filter(s -> s.status() == OrderShipmentStatus.DELIVERED || !s.holdsUnits() && !s.awaitsDecision())
                     .mapToInt(s -> s.quantities().values().stream().mapToInt(Integer::intValue).sum()).sum();
             Optional<Instant> lastDelivery = ofBatch.stream()
                     .filter(s -> s.status() == OrderShipmentStatus.DELIVERED && s.outcomeAt() != null)
@@ -521,9 +593,13 @@ public class DeliveryBatchService {
             if (units > 0 && done >= units && lastDelivery.isPresent()) {
                 Instant at = lastDelivery.get();
                 for (var shipment : ofBatch) {
-                    if (shipment.status() != OrderShipmentStatus.DELIVERED && shipment.unitsClosedAt() != null
-                            && shipment.unitsClosedAt().isAfter(at)) {
-                        at = shipment.unitsClosedAt();
+                    if (shipment.redeliveredAt() != null) {
+                        continue;
+                    }
+                    Instant ended = shipment.owedAgainEndedAt() != null ? shipment.owedAgainEndedAt()
+                            : shipment.unitsClosedAt();
+                    if (shipment.status() != OrderShipmentStatus.DELIVERED && ended != null && ended.isAfter(at)) {
+                        at = ended;
                     }
                 }
                 delivered.put(batch.id(), at);

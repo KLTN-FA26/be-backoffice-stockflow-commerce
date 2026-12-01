@@ -1123,13 +1123,33 @@ class PermissionMatrixTest {
     void theDeliveryFailureEndpointsNeedTheirPermissions() {
         Map<String, Handler> byKey = new HashMap<>();
         handlers().forEach(h -> byKey.put(h.key(), h));
-        Map<String, String> expected = Map.of(
-                "GET /api/v1/orders/delivery-failures", "sales-orders:READ",
-                "GET /api/v1/orders/{orderId}/delivery-failures", "sales-orders:READ",
-                "POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/cancellation",
-                "sales-order-cancellations:UPDATE",
+        Map<String, String> expected = Map.ofEntries(
+                Map.entry("GET /api/v1/orders/delivery-failures", "sales-orders:READ"),
+                Map.entry("GET /api/v1/orders/{orderId}/delivery-failures", "sales-orders:READ"),
+                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/cancellation",
+                        "sales-order-cancellations:UPDATE"),
                 // WF-05 review F6.1: what came back with no case yet is cancelled under the same permission.
-                "POST /api/v1/orders/{orderId}/delivery-failures/cancellation", "sales-order-cancellations:UPDATE");
+                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/cancellation",
+                        "sales-order-cancellations:UPDATE"),
+                // Redelivery spec PR 2: delivering again, and the fee suggestion it may name (it writes a row).
+                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery",
+                        "sales-order-holds:UPDATE"),
+                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-fee-suggestions",
+                        "sales-order-holds:UPDATE"),
+                Map.entry("GET /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-fee-suggestions",
+                        "sales-orders:READ"),
+                // Owner decision 1: withdrawing a decision not released puts the order back on its hold.
+                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-withdrawal",
+                        "sales-order-holds:UPDATE"),
+                // Round 3/4: Accounting's worklist and record of redelivery fees paid and dropped, as every refund.
+                Map.entry("GET /api/v1/orders/delivery-failures/refunds-owed", "payment-refunds:READ"),
+                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-fee-refunds",
+                        "payment-refunds:CREATE"),
+                // Round 5 m5-3: the refunds recorded for a case, and voiding one recorded by mistake.
+                Map.entry("GET /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-fee-refunds",
+                        "payment-refunds:READ"),
+                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-fee-refunds/{refundId}/void",
+                        "payment-refunds:UPDATE"));
         expected.forEach((key, code) -> {
             assertThat(byKey).as(key).containsKey(key);
             RequiresPermission rp = byKey.get(key).rp();

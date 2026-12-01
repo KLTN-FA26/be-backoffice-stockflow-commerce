@@ -62,7 +62,8 @@ class DeliveredShipmentsServiceTest {
     private final ShippingFeeWaivers waivers = mock(ShippingFeeWaivers.class);
     private final ShippingAddressChanges addressChanges = mock(ShippingAddressChanges.class);
     private final DeliveredShipmentsService service = new DeliveredShipmentsService(orders, contracts, taxRates,
-            products, waivers, addressChanges);
+            products, waivers, addressChanges,
+            mock(com.stockflow.order.internal.domain.DeliveryFailureCases.class));
     private Order order;
 
     /**

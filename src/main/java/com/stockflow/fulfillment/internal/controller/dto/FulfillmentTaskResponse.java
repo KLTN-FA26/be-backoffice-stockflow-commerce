@@ -22,6 +22,10 @@ import java.util.UUID;
  * <p>{@code taskNumber} is the task's human number {@code PK-yyyyMMdd-nnnn} - what a screen shows and people say instead
  * of the UUID. {@code warehouseCode} and {@code warehouseName} name {@code warehouseId}, so the screen needs neither the
  * warehouse list nor {@code warehouse-warehouses:READ}; null only when the warehouse is unknown.</p>
+ *
+ * <p>{@code redeliveryCaseId}: the task picks again goods of a shipment that came back (WF-05 redelivery spec);
+ * {@code travelsWithBatchSeq}: they ride with that delivery batch of the order and are loaded on the same vehicle as
+ * its task. Both null on an ordinary task.</p>
  */
 public record FulfillmentTaskResponse(UUID taskId, UUID orderId, String orderNumber, UUID warehouseId,
                                       UUID assignedUserId, String assignedUserName, String pickStatus,
@@ -33,7 +37,8 @@ public record FulfillmentTaskResponse(UUID taskId, UUID orderId, String orderNum
                                       String destination, String stagingLocationCode, Instant stagedAt,
                                       Instant movedToDispatchAt,
                                       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean topUpAvailable,
-                                      String taskNumber, String warehouseCode, String warehouseName) {
+                                      String taskNumber, String warehouseCode, String warehouseName,
+                                      UUID redeliveryCaseId, Integer travelsWithBatchSeq) {
 
     /**
      * Set when completing the package of an order that still owes money due before the handover (G3-Q4, G2-3): the

@@ -256,6 +256,12 @@ public interface InventoryService {
     Map<UUID, List<StockPackageView>> receivingPackagesOf(Collection<UUID> receiptLineIds);
 
     /**
+     * How many cartons are labelled on each of these goods-receipt lines, voided ones left out, in one statement
+     * whatever their number (#526: a page of receipts shows its cartons); a line without one is absent.
+     */
+    Map<UUID, Integer> receivingCartonCounts(Collection<UUID> receiptLineIds);
+
+    /**
      * Move labelled cartons whole (SCRUM-473; kltn-docs 11 BR-04): each carton and its rows change location together,
      * keeping their ids, holds and sealed state; one MOVE ledger line per row names the carton. Only an
      * IN_STOCK carton moves, and all or none of them do (11 BR-07). A move a person asks for ({@link

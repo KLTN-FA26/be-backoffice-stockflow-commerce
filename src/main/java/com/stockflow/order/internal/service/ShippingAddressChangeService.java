@@ -2,8 +2,6 @@ package com.stockflow.order.internal.service;
 
 import com.stockflow.common.audit.AuditAction;
 import com.stockflow.common.audit.Auditable;
-import com.stockflow.common.domain.BusinessCalendar;
-import com.stockflow.common.domain.Money;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
@@ -29,7 +27,6 @@ import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderRepository;
 import com.stockflow.order.internal.domain.SalesContractRepository;
 import com.stockflow.order.internal.domain.TaxRates;
-import com.stockflow.order.internal.domain.Vat;
 import com.stockflow.order.internal.entity.OrderAddressChangeJpaEntity;
 import com.stockflow.order.internal.entity.OrderAddressJpaEmbeddable;
 import com.stockflow.order.internal.repository.OrderAddressChangeJpaRepository;
@@ -188,16 +185,12 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
 
     /** STANDARD on the change's day: the class and the rate the order's shipping fee line would take that day. */
     private BigDecimal surchargeTaxRate(Instant at) {
-        BigDecimal rate = taxRates.onDay(BusinessCalendar.date(at)).get(TaxRates.STANDARD);
-        if (rate == null) {
-            throw new IllegalStateException("No STANDARD VAT rate on " + BusinessCalendar.date(at));
-        }
-        return Vat.rate(rate);
+        return CarriageTax.rateOn(taxRates, at);
     }
 
     /** {@code Vat.of}: line by line, half up to the dong - exactly as {@code OrderFee.of} taxes the shipping fee. */
     static BigDecimal surchargeTax(BigDecimal surcharge, BigDecimal rate) {
-        return Vat.of(new Money(surcharge, Money.VND), rate).amount();
+        return CarriageTax.taxOf(surcharge, rate);
     }
 
     /** A request checked against the order: where the address goes, and whether the contract is signed. */
