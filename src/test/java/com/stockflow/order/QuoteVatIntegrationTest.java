@@ -57,6 +57,8 @@ class QuoteVatIntegrationTest {
     private static final Duration ASYNC = Duration.ofSeconds(15);
 
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired com.stockflow.order.internal.service.SalesContracts contracts;
     @Autowired com.stockflow.order.internal.service.CustomerOrders customerOrders;
     @Autowired OrderService orders;
@@ -154,7 +156,7 @@ class QuoteVatIntegrationTest {
             assertThat(fee.taxRate()).isEqualByComparingTo(rate);
         });
         assertThat(drafted.proposedTotal()).isNull();
-        assertThatThrownBy(() -> quotes.send(sales, drafted.id(), drafted.version()))
+        assertThatThrownBy(() -> sendable().send(sales, drafted.id(), drafted.version()))
                 .extracting(QuoteVatIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_NOT_PRICED);
 
         Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), draft(sku, List.of(
@@ -168,7 +170,7 @@ class QuoteVatIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote_fee_line WHERE quote_id = ?", Long.class,
                 drafted.id())).isEqualTo(2);
 
-        Quotes.QuoteView sent = quotes.send(sales, drafted.id(), priced.version());
+        Quotes.QuoteView sent = sendable().send(sales, drafted.id(), priced.version());
         assertThat(jdbc.queryForObject("SELECT jsonb_array_length(offer -> 'fees') FROM ordering.quote_status_history "
                 + "WHERE quote_id = ? AND to_status = 'SENT'", Integer.class, sent.id())).as("the offer as sent").isEqualTo(2);
         Quotes.QuoteView accepted = quotes.accept(portal, sent.id(), new Quotes.Acceptance(
@@ -239,11 +241,11 @@ class QuoteVatIntegrationTest {
             jdbc.update("DELETE FROM ordering.order_line WHERE sku = ?", sku);
             orders.forEach(order -> jdbc.update("DELETE FROM ordering.customer_order WHERE id = ?", order));
         });
-        assertThatThrownBy(() -> quotes.send(sales, drafted.id(), drafted.version()))
+        assertThatThrownBy(() -> sendable().send(sales, drafted.id(), drafted.version()))
                 .extracting(QuoteVatIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_PLATE_FEE_MISSING);
         Quotes.QuoteView waived = quotes.edit(sales, drafted.id(), drafted.version(), draft(sku, List.of(
                 new Quotes.Fee(FeeKind.PLATE_FEE, sku, BigDecimal.ZERO))));
-        assertThat(quotes.send(sales, drafted.id(), waived.version()).status()).isEqualTo(QuoteStatus.SENT);
+        assertThat(sendable().send(sales, drafted.id(), waived.version()).status()).isEqualTo(QuoteStatus.SENT);
     }
 
     @Test
@@ -255,11 +257,11 @@ class QuoteVatIntegrationTest {
         assertThat(drafted.fees()).as("produced for the first time").extracting(Quotes.FeeView::kind)
                 .containsExactly(FeeKind.PLATE_FEE);
         CustomerSkuRows.produced(jdbc, tx, customerId, sku);
-        assertThatThrownBy(() -> quotes.send(sales, drafted.id(), drafted.version()))
+        assertThatThrownBy(() -> sendable().send(sales, drafted.id(), drafted.version()))
                 .extracting(QuoteVatIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_PLATE_FEE_REORDER);
         Quotes.QuoteView edited = quotes.edit(sales, drafted.id(), drafted.version(), draft(sku, List.of()));
         assertThat(edited.fees()).as("the reorder has none").isEmpty();
-        assertThat(quotes.send(sales, drafted.id(), edited.version()).status()).isEqualTo(QuoteStatus.SENT);
+        assertThat(sendable().send(sales, drafted.id(), edited.version()).status()).isEqualTo(QuoteStatus.SENT);
     }
 
     @Test
@@ -281,11 +283,11 @@ class QuoteVatIntegrationTest {
         Quotes.QuoteView near = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 3,
                         List.of(new Quotes.Tier(1, new BigDecimal("3800"))))), null, List.of())));
-        assertThat(quotes.send(sales, near.id(), near.version()).status()).as("5% below is within the threshold")
+        assertThat(sendable().send(sales, near.id(), near.version()).status()).as("5% below is within the threshold")
                 .isEqualTo(QuoteStatus.SENT);
         Quotes.QuoteView deep = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
                 draft(sku, List.of())));
-        Quotes.QuoteView waiting = quotes.send(sales, deep.id(), deep.version());
+        Quotes.QuoteView waiting = sendable().send(sales, deep.id(), deep.version());
 
         assertThat(waiting.status()).isEqualTo(QuoteStatus.DRAFT);
         assertThat(waiting.priceReviewPending()).isTrue();
@@ -303,7 +305,15 @@ class QuoteVatIntegrationTest {
                 draft(sku, List.of())));
         assertThat(drafted.lines().getFirst().taxRate()).isNull();
         assertThat(drafted.proposed().tax()).isNull();
-        assertThatThrownBy(() -> quotes.send(sales, drafted.id(), drafted.version()))
+        assertThatThrownBy(() -> sendable().send(sales, drafted.id(), drafted.version()))
                 .extracting(QuoteVatIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_TAX_CLASS_MISSING);
+    }
+
+    /**
+     * What a send needs since the shipping fee plan of 2026-12-01 - the delivery address, the origin warehouse, the
+     * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
+     */
+    private com.stockflow.support.SendableQuotes sendable() {
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
     }
 }

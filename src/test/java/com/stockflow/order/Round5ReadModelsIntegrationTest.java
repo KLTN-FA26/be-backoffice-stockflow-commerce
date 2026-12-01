@@ -79,6 +79,8 @@ class Round5ReadModelsIntegrationTest {
     @Autowired EntityManager entityManager;
     @Autowired ObjectMapper json;
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired OrderService orders;
     @Autowired CustomerService customers;
 
@@ -134,7 +136,7 @@ class Round5ReadModelsIntegrationTest {
     }
 
     private Quotes.Draft draft(BigDecimal plateFee) {
-        return new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(issued.sku(), 3,
+        return new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(issued.sku(), 4,
                 List.of(new Quotes.Tier(2, new BigDecimal("3000")), new Quotes.Tier(4, new BigDecimal("2800"))))),
                 null, plateFee == null ? List.of() : List.of(new Quotes.Fee(FeeKind.PLATE_FEE, issued.sku(), plateFee)));
     }
@@ -143,7 +145,7 @@ class Round5ReadModelsIntegrationTest {
     private Quotes.QuoteView accepted() {
         Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId, draft(null)));
         Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), draft(new BigDecimal("500000")));
-        Quotes.QuoteView sent = quotes.send(sales, drafted.id(), priced.version());
+        Quotes.QuoteView sent = sendable().send(sales, drafted.id(), priced.version());
         Quotes.QuoteView seen = quotes.get(portal, sent.id());
         return quotes.accept(portal, sent.id(), new Quotes.Acceptance(seen.version(),
                 Map.of(seen.lines().getFirst().id(), 4)));
@@ -155,7 +157,7 @@ class Round5ReadModelsIntegrationTest {
     void quoteRowsAndLines() throws Exception {
         Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId, draft(null)));
         Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), draft(new BigDecimal("500000")));
-        Quotes.QuoteView sent = quotes.send(sales, drafted.id(), priced.version());
+        Quotes.QuoteView sent = sendable().send(sales, drafted.id(), priced.version());
 
         JsonNode detail = data(http.asRole(Role.SALES_STAFF, salesUser, get("/api/v1/quotes/" + sent.id())));
         // Whose quote it is, who sent it, and what its SKU is called: names, not ids.
@@ -346,5 +348,13 @@ class Round5ReadModelsIntegrationTest {
 
         http.asCustomer(portalUser, get("/api/v1/customer-skus").param("customerId", customerId.toString()))
                 .andExpect(status().isForbidden());
+    }
+
+    /**
+     * What a send needs since the shipping fee plan of 2026-12-01 - the delivery address, the origin warehouse, the
+     * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
+     */
+    private com.stockflow.support.SendableQuotes sendable() {
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
     }
 }
