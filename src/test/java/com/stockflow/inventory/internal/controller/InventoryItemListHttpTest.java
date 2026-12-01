@@ -139,10 +139,10 @@ class InventoryItemListHttpTest {
         assertThat(row.path("byStatus").path("INBOUND").asInt()).isEqualTo(2000);
         assertThat(row.path("warehouses").get(0).path("code").asText()).isEqualTo("HCM");
         assertThat(row.path("lotCount").asInt()).isEqualTo(1);
-        assertThat(row.path("lastMovementAt").isNull()).isFalse();
-        assertThat(row.path("productName").isNull()).isFalse();
+        assertThat(row.hasNonNull("lastMovementAt")).isTrue();
+        assertThat(row.hasNonNull("productName")).isTrue();
         // The fields of before #555 keep their names.
-        assertThat(row.path("id").isNull()).isFalse();
+        assertThat(row.hasNonNull("id")).isTrue();
         assertThat(row.path("unitOfMeasure").isMissingNode()).isFalse();
     }
 
@@ -174,7 +174,7 @@ class InventoryItemListHttpTest {
                 .path("items").get(0);
         assertThat(row.path("onHand").asInt()).isZero();
         assertThat(row.path("warehouses").size()).isZero();
-        assertThat(row.path("lastMovementAt").isNull()).isTrue();
+        assertThat(row.hasNonNull("lastMovementAt")).isFalse();
     }
 
     @Test
@@ -187,8 +187,8 @@ class InventoryItemListHttpTest {
         JsonNode row = data(mvc.asRole(Role.ACCOUNTANT, reader, get(ITEMS).param("sku", sku)))
                 .path("items").get(0);
         assertThat(row.path("sku").asText()).isEqualTo(sku);
-        assertThat(row.path("onHand").isNull()).isTrue();
-        assertThat(row.path("warehouses").isNull()).isTrue();
+        assertThat(row.hasNonNull("onHand")).isFalse();
+        assertThat(row.hasNonNull("warehouses")).isFalse();
         mvc.asRole(Role.ACCOUNTANT, reader, get(ITEMS).param("inStock", "true")).andExpect(status().isForbidden());
         mvc.asRole(Role.ACCOUNTANT, reader, get(ITEMS).param("sort", "onHand,desc"))
                 .andExpect(status().isForbidden());
