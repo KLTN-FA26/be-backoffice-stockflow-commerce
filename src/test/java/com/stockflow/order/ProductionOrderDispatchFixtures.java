@@ -189,12 +189,17 @@ abstract class ProductionOrderDispatchFixtures {
 
     /** An ACTIVE warehouse manager assigned to {@code warehouse} only. */
     protected UUID managerOf(Warehouse warehouse) {
+        return assignedTo(warehouse, "WAREHOUSE_MANAGER");
+    }
+
+    /** An ACTIVE user of {@code role} assigned to {@code warehouse} only. */
+    protected UUID assignedTo(Warehouse warehouse, String role) {
         UUID user = tx.execute(s -> ReferenceRows.user(entityManager));
         tx.executeWithoutResult(s -> {
             jdbc.update("""
                     INSERT INTO identity.user_role (id, user_id, role_id, version, created_at)
-                    SELECT ?, ?, r.id, 0, NOW() FROM identity.app_role r WHERE r.code = 'WAREHOUSE_MANAGER'""",
-                    Identifiers.newId(), user);
+                    SELECT ?, ?, r.id, 0, NOW() FROM identity.app_role r WHERE r.code = ?""",
+                    Identifiers.newId(), user, role);
             jdbc.update("""
                     INSERT INTO identity.user_warehouse (id, user_id, warehouse_id, version, created_at)
                     VALUES (?, ?, ?, 0, NOW())""", Identifiers.newId(), user, warehouse.id());

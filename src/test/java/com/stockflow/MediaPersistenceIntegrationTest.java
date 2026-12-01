@@ -61,8 +61,11 @@ class MediaPersistenceIntegrationTest {
     @Test void designReplacementKeepsPreviousRevisionAndInvalidatesPreflight() {
         var draftId = Identifiers.newId();
         // The customer, the people and (since C1) the product are foreign keys.
-        var draft = new DesignDraftJpaEntity(draftId, ReferenceRows.customer(em), ReferenceRows.product(em).productId(),
+        var customer = ReferenceRows.customer(em);
+        var draft = new DesignDraftJpaEntity(draftId, customer, ReferenceRows.product(em).productId(),
                 "Cup design", null, DesignStatus.DRAFT);
+        // Every design is in a project of its customer's (BR-23.1).
+        draft.joinProject(ReferenceRows.designProject(em, customer));
         em.persist(draft);
         var file = new StoredFile("design-renders/one.pdf", "one.pdf", "application/pdf", 12, Instant.EPOCH);
         var first = new DesignArtifactJpaEntity(Identifiers.newId(), draftId, file, "a".repeat(64));

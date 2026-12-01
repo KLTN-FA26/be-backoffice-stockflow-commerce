@@ -421,9 +421,10 @@ class PermissionMatrixTest {
             Map.entry("customer-payment-schedules:APPROVE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             // 4B-4, kltn-docs 14 §4.3: Sales draws up, sends and records the contract signed; accounting and the Sales
             // Manager read it.
-            // 4A-2: and the Production Coordinator, who draws production orders up from what the contract schedules.
+            // Not the Production Coordinator (V20270203000300, 00 §2.1): the production order services read the
+            // contract themselves, and the schedule is sales-order-delivery-batches:READ.
             Map.entry("sales-contracts:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
-                    Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+                    Role.SYSTEM_ADMIN)),
             Map.entry("sales-contracts:CREATE", Set.of(Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
             Map.entry("sales-contracts:UPDATE", Set.of(Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
             Map.entry("sales-contracts:APPROVE", Set.of(Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
@@ -472,6 +473,12 @@ class PermissionMatrixTest {
             Map.entry("reporting-stock-summary:READ", Set.of(Role.WAREHOUSE_MANAGER, Role.SALES_MANAGER,
                     Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             Map.entry("reporting-stock-summary:EXPORT", Set.of(Role.WAREHOUSE_MANAGER, Role.ACCOUNTANT,
+                    Role.SYSTEM_ADMIN)),
+            // The warehouse floor dashboard (V20270202000900): the floor's first screen, its sections each behind their
+            // own screen's permissions.
+            Map.entry("reporting-warehouse-floor:VIEW_PAGE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("reporting-warehouse-floor:READ", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
                     Role.SYSTEM_ADMIN)),
             // 4B-7, kltn-docs 17 §4.2 step 2: Sales chooses the shipping warehouse; those who follow the order read it.
             Map.entry("sales-order-shipping-warehouses:UPDATE", Set.of(Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
@@ -667,7 +674,6 @@ class PermissionMatrixTest {
                         + "\"projectId\":\"" + victimProject + "\"}"),
                 Map.entry("PUT /api/v1/designs/{id}/name", "{\"version\":0,\"name\":\"stolen\"}"),
                 Map.entry("POST /api/v1/designs/{id}/archive", "{\"version\":0}"),
-                Map.entry("POST /api/v1/designs/{id}/technical-review-requests", "{\"version\":0}"),
                 // A-3: a well-formed report, so only the owner check can refuse a history row on the victim's design.
                 Map.entry("POST /api/v1/designs/{id}/preflight-failures",
                         "{\"version\":0,\"issues\":[{\"rule\":\"OUTSIDE_PRINT_AREA\"}]}"),
@@ -769,14 +775,13 @@ class PermissionMatrixTest {
                     INSERT INTO customer.address (id, customer_id, type, recipient_name, phone, line1, ward, ward_code, province, province_code, country, is_default, version, created_at)
                     VALUES (?, ?, 'SHIPPING', 'Victim', '0900000000', '1 Victim St', 'Ward', '26734', 'Province', '79', 'VN', TRUE, 0, NOW())""",
                     victimAddress, victimCustomer);
-            jdbc.update("""
-                    INSERT INTO design.design_draft (id, customer_id, product_id, owner_user_id, status, created_at, current_artifacts)
-                    VALUES (?, ?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb)""", victimDesign, victimCustomer, DemoData.PRODUCT_CUP, victimUser);
-            // The victim's design project (2F-9), holding their design.
+            // The victim's design project (2F-9), holding their design: every design is in one (BR-23.1).
             jdbc.update("""
                     INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
                     VALUES (?, ?, ?, 'Victim project', 'ACTIVE', NOW())""", victimProject, victimCustomer, victimUser);
-            jdbc.update("UPDATE design.design_draft SET project_id = ? WHERE id = ?", victimProject, victimDesign);
+            jdbc.update("""
+                    INSERT INTO design.design_draft (id, customer_id, product_id, owner_user_id, status, created_at, current_artifacts, project_id)
+                    VALUES (?, ?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)""", victimDesign, victimCustomer, DemoData.PRODUCT_CUP, victimUser, victimProject);
             jdbc.update("""
                     INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, status, total_amount, currency, placed_at, version, created_at, hold_reason)
                     VALUES (?, ?, ?, ?, 'ON_HOLD', 1000, 'VND', NOW(), 0, NOW(), 'CREDIT')""",

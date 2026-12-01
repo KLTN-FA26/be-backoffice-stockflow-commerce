@@ -15,7 +15,7 @@ import java.util.List;
  *
  * <p>The list follows what reads a template when files are made and checked: the studio draws the flat print areas
  * and the 3D preview from the model, the areas and the {@code .glb} with its mesh map; the preflight
- * ({@code LayoutPreflight}) checks placement against each area's trim, safe margin and bleed, every image against the
+ * ({@code LayoutPreflight}) checks placement against each area, every image against the
  * file formats, the largest upload and the minimum resolution, and every text against the fonts; the print file is
  * stamped with the area's boxes; the production instruction prints the colour mode; and the snapshot freezes the colour
  * count with the rest. Left out on purpose: the template's name and an area's name (labels), whether the template is
@@ -30,8 +30,8 @@ public record PrintFacts(int minDpi, String colorMode, List<String> allowedFileF
                          String modelFileChecksum, List<TemplateModel3d.Surface> surfaces) {
 
     /** A print area as the files see it: everything but its name. */
-    public record Area(String code, double xMm, double yMm, double widthMm, double heightMm, double safeMarginMm,
-                       double bleedMm, PrintAreaShape shape, String meshPart) {
+    public record Area(String code, double xMm, double yMm, double widthMm, double heightMm, PrintAreaShape shape,
+                       String meshPart) {
     }
 
     public static PrintFacts of(PrintConfig config) {
@@ -42,8 +42,7 @@ public record PrintFacts(int minDpi, String colorMode, List<String> allowedFileF
     }
 
     private static Area area(PrintArea a) {
-        return new Area(a.code(), a.xMm(), a.yMm(), a.widthMm(), a.heightMm(), a.safeMarginMm(), a.bleedMm(),
-                a.shape(), a.meshPart());
+        return new Area(a.code(), a.xMm(), a.yMm(), a.widthMm(), a.heightMm(), a.shape(), a.meshPart());
     }
 
     /** The print version after {@code current}; a print version is never negative. */

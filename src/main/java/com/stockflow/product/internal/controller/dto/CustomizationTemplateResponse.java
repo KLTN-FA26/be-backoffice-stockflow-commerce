@@ -56,18 +56,17 @@ public record CustomizationTemplateResponse(
 
     /** The parametric model; only the fields of its {@code kind} are present. */
     public record Model(String kind, Double topDiameterMm, Double bottomDiameterMm, Double heightMm, Double rimMm,
-                        Double seamMm, Double bandTopOffsetMm, Double bandBottomOffsetMm, Double widthMm,
-                        Double gussetMm, Double topFoldMm, Double glueFlapMm, Double bottomFoldMm, String handle,
-                        String material) {
+                        Double bandTopOffsetMm, Double bandBottomOffsetMm, Double widthMm, Double gussetMm,
+                        Double topFoldMm, String handle, String material) {
     }
 
-    /** A computed print area; its size is the trimmed area's flat bounding box (the bleed lies outside it). */
+    /** A computed print area; its size is the area's flat bounding box. */
     public record Area(String code, String name, double xMm, double yMm, double widthMm, double heightMm,
-                       double safeMarginMm, double bleedMm, Shape shape, UvMapping uvMapping) {
+                       Shape shape, UvMapping uvMapping) {
     }
 
-    /** {@code rect}, or {@code annular-sector} with its radii, sweep and glue flap. */
-    public record Shape(String type, Double innerRadiusMm, Double outerRadiusMm, Double sweepRad, Double seamMm) {
+    /** {@code rect}, or {@code annular-sector} with its radii and sweep. */
+    public record Shape(String type, Double innerRadiusMm, Double outerRadiusMm, Double sweepRad) {
     }
 
     /** The 3D model part the area is wrapped on. */

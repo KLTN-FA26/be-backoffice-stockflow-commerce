@@ -24,7 +24,7 @@ import java.util.stream.Collectors;
  *
  * <p>The values a file determines are the ones the 3D model shows: a cup's diameters, height and printed band; a bag's
  * width, gusset and printed height (height less top fold, so the fold may move if the height moves with it); the kind
- * of model; and the mesh map. Everything else - limits, names, margins, a cup's seam and rim, material, handle - is
+ * of model; and the mesh map. Everything else - limits, names, a cup's rim, material, handle - is
  * the Sales Manager's and changes freely. Numbers are compared as stored to 0.01 mm, so a client re-sending the values
  * it read is never refused.</p>
  *

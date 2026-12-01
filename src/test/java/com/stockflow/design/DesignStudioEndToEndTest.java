@@ -140,6 +140,7 @@ class DesignStudioEndToEndTest {
     private PrintSurface surface;
     private String sku;
     private String design;
+    private String project;
 
     private void as(UUID user, Set<PermissionCode> permissions) {
         when(users.current()).thenReturn(Optional.of(new CurrentUser(user, "test-" + user, Set.of(), permissions,
@@ -191,10 +192,16 @@ class DesignStudioEndToEndTest {
                 .andExpect(status().isCreated());
     }
 
-    private ResultActions submit(String quoteRequest) throws Exception {
-        return mvc.perform(post("/api/v1/designs/" + design + "/technical-review-requests")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version()
-                        + (quoteRequest == null ? "" : ",\"quoteRequest\":" + quoteRequest) + "}"));
+    /**
+     * The design sent through its project (the only way, BR-19, 2026-12-01), with a project quote request over it for
+     * {@code cartons} when given (BR-25.1).
+     */
+    private ResultActions submit(Integer cartons) throws Exception {
+        return mvc.perform(post("/api/v1/design-projects/" + project + "/review-rounds")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"designs\":[{\"id\":\"" + design
+                        + "\",\"version\":" + version() + "}]" + (cartons == null ? ""
+                        : ",\"quoteRequest\":{\"lines\":[{\"designId\":\"" + design + "\",\"cartons\":" + cartons
+                        + "}]}") + "}"));
     }
 
     private ResultActions decide(boolean approved, String notes) throws Exception {
@@ -223,9 +230,9 @@ class DesignStudioEndToEndTest {
         JsonNode template = data(mvc.perform(TemplateModelFiles.create(base,
                 "{\"code\":\"CUP12-BODY\",\"name\":\"Ly 12oz\",\"allowedFileFormats\":[\"image/png\"],"
                         + "\"maxFileSizeMb\":20,\"model\":{\"kind\":\"parametric-cup\",\"topDiameterMm\":90,"
-                        + "\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,\"seamMm\":8,\"bandTopOffsetMm\":6,"
+                        + "\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,\"bandTopOffsetMm\":6,"
                         + "\"bandBottomOffsetMm\":8,\"material\":\"paper-white\"},\"printAreas\":[{\"code\":\"BODY\","
-                        + "\"name\":\"Thân ly\",\"safeMarginMm\":3,\"bleedMm\":2}]}")).andExpect(status().isCreated()));
+                        + "\"name\":\"Thân ly\"}]}")).andExpect(status().isCreated()));
         mvc.perform(post(base + "/" + template.get("templateId").asText() + "/activation")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + template.get("version") + "}"))
                 .andExpect(status().isOk());
@@ -245,11 +252,11 @@ class DesignStudioEndToEndTest {
         });
         as(owner, Set.of());
         // Every design is started in one of its customer's projects (BR-23.2).
-        String startedIn = data(mvc.perform(post("/api/v1/design-projects").contentType(MediaType.APPLICATION_JSON)
+        project = data(mvc.perform(post("/api/v1/design-projects").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"name\":\"Quán A\"}")).andExpect(status().isCreated())).get("id").asText();
         design = data(mvc.perform(post("/api/v1/designs/mine").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"productId\":\"" + productId + "\",\"sku\":\"" + sku
-                        + "\",\"templateCode\":\"CUP12-BODY\",\"name\":\"Ly quán A\",\"projectId\":\"" + startedIn
+                        + "\",\"templateCode\":\"CUP12-BODY\",\"name\":\"Ly quán A\",\"projectId\":\"" + project
                         + "\"}"))
                 .andExpect(status().isCreated())).get("id").asText();
 
@@ -274,18 +281,19 @@ class DesignStudioEndToEndTest {
                 .content("{\"uploadId\":\"" + slot.get("uploadId").asText() + "\"}"))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.data.widthPx").value(1000));
 
-        // Off the wall: refused, nothing sent. On it: submitted with a quote request.
+        // Off the wall: refused, nothing sent. On it: submitted with a quote request, through its project.
         layOutAndRender(logo, surface.uTo() + 500);
-        submit("{\"cartons\":20}").andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.details.issues[0].rule").exists());
+        submit(20).andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.details.designs[0].issues[0].rule").exists());
         layOutAndRender(logo, (surface.uFrom() + surface.uTo()) / 2);
-        submit("{\"cartons\":20}").andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"));
+        submit(20).andExpect(status().isCreated()).andExpect(jsonPath("$.data.quoteRequest.id").exists());
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"));
 
         // Returned, submitted again, approved.
         as(manager, REVIEWER);
         decide(false, "Logo nhỏ quá").andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DRAFT"));
         as(owner, Set.of());
-        submit(null).andExpect(status().isOk());
+        submit(null).andExpect(status().isCreated());
         as(manager, REVIEWER);
         decide(true, null).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("APPROVED"));
 
@@ -293,10 +301,11 @@ class DesignStudioEndToEndTest {
         JsonNode snapshot = data(mvc.perform(get("/api/v1/designs/" + design + "/snapshot")).andExpect(status().isOk()));
         String customerSku = snapshot.get("customerSku").asText();
         assertThat(customerSku).startsWith(code + "-" + taxCode + "-");
-        // The quote request followed the design; asked again now, it says the new numbers.
-        mvc.perform(post("/api/v1/designs/" + design + "/quote-requests").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"cartons\":30}")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.customerSku").value(customerSku));
+        // The project's quote request followed the design, returned and sent again, and now names its own SKU.
+        mvc.perform(get("/api/v1/design-projects/" + project + "/quote-requests")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].lines[0].designStatus").value("APPROVED"))
+                .andExpect(jsonPath("$.data[0].lines[0].customerSku").value(customerSku))
+                .andExpect(jsonPath("$.data[0].lines[0].cartons").value(20));
         // A revision starts from the approved layout and images.
         String revision = data(mvc.perform(post("/api/v1/designs/" + design + "/revisions")).andExpect(status().isOk()))
                 .get("id").asText();
@@ -314,7 +323,8 @@ class DesignStudioEndToEndTest {
         assertThat(download.headers().firstValue("Access-Control-Allow-Origin")).isPresent();
         try (PDDocument stamped = Loader.loadPDF(download.body())) {
             assertThat(stamped.getDocumentInformation().getCustomMetadataValue("GTS_PDFXVersion")).isEqualTo("PDF/X-4");
-            assertThat(stamped.getPage(0).getTrimBox().getWidth()).isLessThan(stamped.getPage(0).getMediaBox()
+            // The page is the print area: no bleed around it, the trim is all of it.
+            assertThat(stamped.getPage(0).getTrimBox().getWidth()).isEqualTo(stamped.getPage(0).getMediaBox()
                     .getWidth());
         }
     }

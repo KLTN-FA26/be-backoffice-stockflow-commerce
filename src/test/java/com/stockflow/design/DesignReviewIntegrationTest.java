@@ -90,9 +90,9 @@ class DesignReviewIntegrationTest {
     /** The cup template the design is drawn on; {@code CUP12-OTHER} names a second one on the same variant. */
     private static final String TEMPLATE = "{\"code\":\"CUP12-BODY\",\"name\":\"Ly 12oz\","
             + "\"allowedFileFormats\":[\"image/png\"],\"maxFileSizeMb\":20,\"model\":{\"kind\":\"parametric-cup\","
-            + "\"topDiameterMm\":90,\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,\"seamMm\":8,"
+            + "\"topDiameterMm\":90,\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,"
             + "\"bandTopOffsetMm\":6,\"bandBottomOffsetMm\":8,\"material\":\"paper-white\"},\"printAreas\":[{"
-            + "\"code\":\"BODY\",\"name\":\"Thân ly\",\"safeMarginMm\":3,\"bleedMm\":2}]}";
+            + "\"code\":\"BODY\",\"name\":\"Thân ly\"}]}";
 
     private UUID staff;
     private UUID coordinator;
@@ -100,6 +100,8 @@ class DesignReviewIntegrationTest {
     private UUID customerId;
     private String sku;
     private String design;
+    /** The review round the design waits in: a design is submitted only through its project (BR-19, 2026-12-01). */
+    private String round;
     private String templateId;
     private String templatesBase;
     private String logo;
@@ -145,11 +147,11 @@ class DesignReviewIntegrationTest {
         customerId = account[1];
         as(owner, false);
         // Every design is started in one of its customer's projects (BR-23.2).
-        String startedIn = data(mvc.perform(post("/api/v1/design-projects").contentType(MediaType.APPLICATION_JSON)
+        String project = data(mvc.perform(post("/api/v1/design-projects").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"name\":\"Quán A\"}")).andExpect(status().isCreated())).get("id").asText();
         design = data(mvc.perform(post("/api/v1/designs/mine").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"productId\":\"" + productId + "\",\"sku\":\"" + sku
-                        + "\",\"templateCode\":\"CUP12-BODY\",\"name\":\"Ly quán A\",\"projectId\":\"" + startedIn
+                        + "\",\"templateCode\":\"CUP12-BODY\",\"name\":\"Ly quán A\",\"projectId\":\"" + project
                         + "\"}"))
                 .andExpect(status().isCreated())).get("id").asText();
         logo = data(mvc.perform(multipart("/api/v1/designs/" + design + "/assets")
@@ -168,10 +170,11 @@ class DesignReviewIntegrationTest {
         upload("PRINT_READY", "print.pdf", "application/pdf", pdf(surface.flatWidth(), surface.flatHeight()),
                 checksum);
         upload("TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
-        mvc.perform(post("/api/v1/designs/" + design + "/technical-review-requests")
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version() + "}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"));
+        round = data(mvc.perform(post("/api/v1/design-projects/" + project + "/review-rounds")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"designs\":[{\"id\":\"" + design + "\",\"version\":" + version() + "}]}"))
+                .andExpect(status().isCreated())).get("roundId").asText();
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"));
     }
 
     private void as(UUID user, boolean reviewer) {
@@ -256,9 +259,10 @@ class DesignReviewIntegrationTest {
         assertThat(decisions()).last().isEqualTo("RETURNED");
         assertThat(recorded.matching(DesignReviewed.class, e -> e.designId().toString().equals(design)))
                 .singleElement().satisfies(event -> assertThat(event.outcome()).isEqualTo("RETURNED"));
-        // No longer in the queue, and the customer may change it again.
-        mvc.perform(get("/api/v1/designs/review-queue"))
-                .andExpect(jsonPath("$.data.items[?(@.id == '" + design + "')]").isEmpty());
+        // No longer waiting in its round, and the customer may change it again.
+        mvc.perform(get("/api/v1/design-review-rounds/" + round))
+                .andExpect(jsonPath("$.data.designs[?(@.designId == '" + design + "')].outcome").value("RETURNED"))
+                .andExpect(jsonPath("$.data.designs[?(@.designId == '" + design + "')].design").isEmpty());
         as(owner, false);
         // The customer learns who returned it, by name, on the design and on its history.
         String coordinatorName = jdbc.queryForObject(
@@ -306,7 +310,7 @@ class DesignReviewIntegrationTest {
         assertThat(designs.verifySnapshot(snapshotId, customerId).checksum()).isEqualTo(snapshot.get("checksum").asText());
         assertThat(designs.verifyForPrinting(snapshotId, snapshot.get("checksum").asText()).matching()).isTrue();
 
-        // The print file the press gets carries its boxes and the PDF/X-4 identification.
+        // The design file carries its boxes - the whole page, one print area - and the PDF/X-4 identification.
         String printKey = jdbc.queryForObject("SELECT storage_key FROM design.design_artifact WHERE id = ?::uuid",
                 String.class, snapshot.get("artifacts").findParents("role").stream()
                         .filter(a -> a.get("role").asText().equals("PRINT_READY")).findFirst().orElseThrow()
@@ -316,7 +320,7 @@ class DesignReviewIntegrationTest {
                     .isEqualTo("PDF/X-4");
             assertThat(stamped.getDocumentInformation().getTrapped()).isEqualTo("False");
             PDRectangle trim = stamped.getPage(0).getTrimBox();
-            assertThat((double) trim.getWidth()).isCloseTo(surface.trimBounds().width() * 72 / 25.4, within(0.01));
+            assertThat((double) trim.getWidth()).isCloseTo(surface.flatWidth() * 72 / 25.4, within(0.01));
             assertThat(stamped.getDocumentCatalog().getMetadata()).isNotNull();
             // Named by its template and design: the variant's SKU is not the customer's.
             assertThat(stamped.getDocumentInformation().getTitle()).isEqualTo("Print file CUP12-BODY, design " + design)
@@ -378,8 +382,10 @@ class DesignReviewIntegrationTest {
         String customerName = jdbc.queryForObject("SELECT full_name FROM customer.customer WHERE id = ?",
                 String.class, customerId);
         as(coordinator, true);
-        JsonNode queued = queued();
-        assertThat(queued.get("customerName").asText()).isEqualTo(customerName);
+        JsonNode roundRead = data(mvc.perform(get("/api/v1/design-review-rounds/" + round)).andExpect(status().isOk()));
+        assertThat(roundRead.get("customerName").asText()).isEqualTo(customerName);
+        JsonNode queued = roundRead.get("designs").get(0).get("design");
+        assertThat(queued.get("id").asText()).isEqualTo(design);
         assertThat(queued.get("customerSku")).as("no SKU before the approval").isNull();
 
         JsonNode approved = data(decide(version(), true, null).andExpect(status().isOk()));
@@ -394,23 +400,6 @@ class DesignReviewIntegrationTest {
                 .andExpect(jsonPath("$.data.items[?(@.id == '" + design + "')].customerSku").value(issued))
                 .andExpect(jsonPath("$.data.items[?(@.id == '" + design + "')].customerName").value(customerName));
         mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.customerSku").value(issued));
-    }
-
-    /** The design in the review queue, looked for page by page: other classes' designs may wait before it. */
-    private JsonNode queued() throws Exception {
-        for (int page = 0; page < 50; page++) {
-            JsonNode found = data(mvc.perform(get("/api/v1/designs/review-queue").param("page", "" + page)
-                    .param("size", "200")).andExpect(status().isOk()));
-            for (JsonNode item : found.get("items")) {
-                if (item.get("id").asText().equals(design)) {
-                    return item;
-                }
-            }
-            if (!found.get("hasNext").asBoolean()) {
-                break;
-            }
-        }
-        throw new AssertionError("design " + design + " is not in the review queue");
     }
 
     /**
@@ -526,15 +515,19 @@ class DesignReviewIntegrationTest {
         assertThat(decisions()).doesNotContain("APPROVED");
     }
 
-    /** Decision 1: the print area's bleed is geometry the print file is stamped with. */
+    /** Decision 1: the band's offsets place the print area the design file is drawn on. */
     @Test
     void aChangeOfThePrintAreaOutdatesTheFiles() throws Exception {
         long printVersion = template(templateId).get("printVersion").asLong();
-        edit(TEMPLATE.replace("\"bleedMm\":2", "\"bleedMm\":3"))
+        // A measurement comes with the .glb it was taken from (ModelFileRules).
+        String moved = TEMPLATE.replace("\"bandTopOffsetMm\":6", "\"bandTopOffsetMm\":7");
+        mvc.perform(TemplateModelFiles.updateWithFile(templatesBase + "/" + templateId,
+                        moved.substring(0, moved.length() - 1) + ",\"version\":" + template(templateId).get("version")
+                                + "}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.printVersion").value(printVersion + 1));
         // Its name is a label: no file depends on it.
-        edit(TEMPLATE.replace("\"bleedMm\":2", "\"bleedMm\":3").replace("Thân ly", "Thân"))
+        edit(moved.replace("Thân ly", "Thân"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.printVersion").value(printVersion + 1));
 

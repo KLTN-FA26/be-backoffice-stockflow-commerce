@@ -16,7 +16,6 @@ import org.apache.pdfbox.io.IOUtils;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDResources;
-import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.graphics.PDXObject;
 import org.apache.pdfbox.pdmodel.graphics.color.PDDeviceRGB;
 import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
@@ -48,7 +47,6 @@ import java.util.Set;
  * <h2>Warnings - the reviewer decides</h2>
  * <ul>
  *   <li>{@code RGB_COLOUR}: an RGB image, which the print shop converts to CMYK (colours shift);</li>
- *   <li>{@code NO_BLEED}: no bleed beyond the trim, so a colour running to the edge may show a white sliver;</li>
  *   <li>{@code RASTER_ARTWORK}: a JPEG/PNG/WebP file, whose print size this check cannot know - its pixel size is
  *       reported for the reviewer to judge against the product's print area.</li>
  * </ul>
@@ -111,16 +109,12 @@ public class DesignPreflight {
         try (PDDocument document = Loader.loadPDF(file.toFile(), "", null, null, IOUtils.createTempFileOnlyStreamCache())) {
             Set<String> unembedded = new LinkedHashSet<>();
             var scale = new ImageScale();
-            boolean bleed = true;
             int pageNumber = 0;
             for (PDPage page : document.getPages()) {
                 pageNumber++;
                 fonts(page.getResources(), unembedded, 0);
                 scale.page = pageNumber;
                 scale.processPage(page);
-                if (!hasBleed(page)) {
-                    bleed = false;
-                }
             }
             for (String font : unembedded) {
                 findings.add(new Finding("FONT_NOT_EMBEDDED", font, true));
@@ -130,9 +124,6 @@ public class DesignPreflight {
             }
             if (scale.rgb) {
                 findings.add(new Finding("RGB_COLOUR", "an RGB image is converted to CMYK for printing", false));
-            }
-            if (!bleed) {
-                findings.add(new Finding("NO_BLEED", "a page has no bleed beyond its trim", false));
             }
         } catch (IOException | RuntimeException | StackOverflowError unreadable) {
             // StackOverflowError too: the uploader controls the file, and a structure nested past any guard must end
@@ -180,11 +171,6 @@ public class DesignPreflight {
         }
     }
 
-    private static boolean hasBleed(PDPage page) {
-        PDRectangle bleed = page.getBleedBox();
-        PDRectangle trim = page.getTrimBox();
-        return bleed.getWidth() > trim.getWidth() + 0.5f && bleed.getHeight() > trim.getHeight() + 0.5f;
-    }
 
     /**
      * Walks a page's content tracking the transformation, to know each image's size where it is drawn. A form is drawn

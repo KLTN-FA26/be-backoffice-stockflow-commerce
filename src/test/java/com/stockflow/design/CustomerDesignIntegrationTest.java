@@ -137,9 +137,9 @@ class CustomerDesignIntegrationTest {
     private static String cupTemplate(String code) {
         return "{\"code\":\"" + code + "\",\"name\":\"Ly 12oz - thân ly\",\"allowedFileFormats\":[\"image/png\"],"
                 + "\"maxFileSizeMb\":20,\"model\":{\"kind\":\"parametric-cup\",\"topDiameterMm\":90,"
-                + "\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,\"seamMm\":8,\"bandTopOffsetMm\":6,"
+                + "\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,\"bandTopOffsetMm\":6,"
                 + "\"bandBottomOffsetMm\":8,\"material\":\"paper-white\"},"
-                + "\"printAreas\":[{\"code\":\"BODY\",\"name\":\"Thân ly\",\"safeMarginMm\":3,\"bleedMm\":2}]}";
+                + "\"printAreas\":[{\"code\":\"BODY\",\"name\":\"Thân ly\"}]}";
     }
 
     private JsonNode data(ResultActions result) throws Exception {
@@ -389,8 +389,10 @@ class CustomerDesignIntegrationTest {
         tx.executeWithoutResult(s -> {
             for (int i = 0; i < 49; i++) {
                 jdbc.update("INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, "
-                        + "current_artifacts, owner_user_id) VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)",
-                        Identifiers.newId(), customerId, productId, owner);
+                        + "current_artifacts, owner_user_id, project_id) "
+                        + "VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?, ?)",
+                        Identifiers.newId(), customerId, productId, owner,
+                        ReferenceRows.designProject(jdbc, customerId));
             }
         });
         start("Bản thứ 51").andExpect(status().isConflict())
@@ -407,8 +409,10 @@ class CustomerDesignIntegrationTest {
         tx.executeWithoutResult(s -> {
             for (int i = 0; i < 49; i++) {
                 jdbc.update("INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, "
-                        + "current_artifacts, owner_user_id) VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)",
-                        Identifiers.newId(), customerId, productId, owner);
+                        + "current_artifacts, owner_user_id, project_id) "
+                        + "VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?, ?)",
+                        Identifiers.newId(), customerId, productId, owner,
+                        ReferenceRows.designProject(jdbc, customerId));
             }
         });
         var command = new CustomerDesignService.StartDesign(productId, sku, "CUP12-BODY", "Cùng lúc",
@@ -610,8 +614,10 @@ class CustomerDesignIntegrationTest {
                     approved, "a".repeat(64), preview, staff, staff);
             for (int i = 0; i < 50; i++) {
                 jdbc.update("INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, "
-                        + "current_artifacts, owner_user_id) VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)",
-                        Identifiers.newId(), customerId, productId, owner);
+                        + "current_artifacts, owner_user_id, project_id) "
+                        + "VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?, ?)",
+                        Identifiers.newId(), customerId, productId, owner,
+                        ReferenceRows.designProject(jdbc, customerId));
             }
         });
 

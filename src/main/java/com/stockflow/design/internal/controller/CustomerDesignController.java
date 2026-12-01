@@ -72,13 +72,10 @@ class CustomerDesignController {
     record VersionRequest(@PositiveOrZero long version) {
     }
 
-    /** A submission, and the quote request it carries if any ("Gửi duyệt và yêu cầu báo giá", kltn-docs 12 §4.8). */
-    record SubmitRequest(@PositiveOrZero long version, @Valid DesignQuoteRequestController.QuoteRequestBody quoteRequest) {
-    }
-
     @PostMapping("/mine")
-    @Operation(summary = "Start a design on a variant's template, in one of the caller's open projects with room if "
-            + "one is named (a project is optional, kltn-docs 12 BR-17); the customer and owner are the caller")
+    @Operation(summary = "Start a design on a variant's template, in the caller's open project named (with room) or "
+            + "else in the customer's default project, made if needed (kltn-docs 12 BR-23.2); the customer and owner "
+            + "are the caller")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.CREATE)
     public ResponseEntity<ApiResponse<DesignDraftResponse>> start(@Valid @RequestBody StartRequest request,
                                                                   @AuthenticatedUser CurrentUser user) {
@@ -125,23 +122,6 @@ class CustomerDesignController {
     public ApiResponse<DesignDocumentResponse> saveDocument(@PathVariable UUID id, @RequestBody String body,
                                                             @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(mapper.toResponse(service.saveDocument(id, actor(user), body)));
-    }
-
-    /**
-     * Submits the draft for review (kltn-docs 12 §4.3): 422 {@code DESIGN_PREFLIGHT_FAILED} with the findings when the
-     * layout fails the print checks, 409 {@code DESIGN_FILES_OUTDATED} when the submitted files are not rendered from
-     * the current layout. A {@code quoteRequest} in the body is asked once the design is submitted - or, with a request
-     * still open on a design returned after it, that request now asks this (B40) - and refuses the submission first when
-     * it cannot be asked: 400 for its fields, 409 {@code CUSTOMER_NOT_ACTIVE}. 404 for anyone but the owner.
-     */
-    @PostMapping("/{id}/technical-review-requests")
-    @Operation(summary = "Submit the draft for review, with a quote request if any: preflight, then the Production "
-            + "Coordinator's queue")
-    @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.UPDATE)
-    public ApiResponse<DesignDraftResponse> submit(@PathVariable UUID id, @Valid @RequestBody SubmitRequest request,
-                                                   @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(drafts.toResponse(submissions.submit(id, actor(user), request.version(),
-                request.quoteRequest() == null ? null : request.quoteRequest().input())));
     }
 
     /**

@@ -94,8 +94,10 @@ class InventoryItemMasterDataIntegrationTest {
             UUID draft = Identifiers.newId();
             UUID snapshot = Identifiers.newId();
             jdbc.update("""
-                    INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts)
-                    VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb)""", draft, customer, productId);
+                    INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts,
+                        project_id)
+                    VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)""",
+                            draft, customer, productId, ReferenceRows.designProject(jdbc, customer));
             jdbc.update("""
                     INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at,
                         artifact_manifest)

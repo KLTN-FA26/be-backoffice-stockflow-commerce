@@ -28,11 +28,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.ResourceUtils;
 
 /**
- * Stamps the print file a customer submitted with what a press reads (kltn-docs 12 §4.5; plan D3): each page's
- * TrimBox from the template's geometry - a cup's print area or a bag's flat sheet, {@link PrintFileGeometry#frames} -
- * placed from the page's BleedBox, which is kept as the studio declared it; its CropBox the whole page, blank margin
- * and slug included (a tighter one would hide the bleed and the slug from the press's software) and no ArtBox (PDF/X
- * allows a page a TrimBox or an ArtBox, not both), and the PDF/X-4 identification - {@code GTS_PDFXVersion} in the
+ * Stamps the design file a customer submitted (kltn-docs 12 §4.5; plan D3): each page is one print area, exactly
+ * ({@link PrintFileGeometry}), so its TrimBox, BleedBox and CropBox are all of the page and it has no ArtBox (PDF/X
+ * allows a page a TrimBox or an ArtBox, not both); the producer builds the press's file, bleed and die-line included,
+ * from it (kltn-docs 01 §4.10, owner decision 2026-12-01). It also carries the PDF/X-4 identification - {@code GTS_PDFXVersion} in the
  * document information and in the XMP metadata, and {@code Trapped} set to {@code False} - and the PDF/X output intent ({@code GTS_PDFX}) of {@link PrintOutputIntentProperties}, which
  * replaces any PDF/X output intent the file brought with it (PDF/X allows one).
  *
@@ -95,8 +94,7 @@ class PrintReadyStamp {
      *
      * @throws BusinessException {@code DESIGN_PRINT_FILE_INVALID} when the file does not fit the template or cannot be
      *         read - PDFBox fails on a damaged file with runtime exceptions too, and with a stack overflow on a cyclic one
-     * @return the pages the stamped file has: one for a bag's flat sheet, four for a bag submitted side by side before
-     *         the sheet (FE request 2026-11-18 BE-10), one per print area for a cup
+     * @return the pages the stamped file has: one per print area
      */
     int stamp(PrintFileCopy pdf, PrintConfig template, String title, PrintFileCopy out) {
         try (PDDocument document = pdf.open()) {
@@ -104,23 +102,15 @@ class PrintReadyStamp {
             if (problem != null) {
                 throw invalid(problem);
             }
-            List<PrintFileGeometry.PageFrame> frames =
-                    PrintFileGeometry.frames(template, document.getNumberOfPages());
-            for (int i = 0; i < frames.size(); i++) {
-                PDPage page = document.getPage(i);
+            for (PDPage page : document.getPages()) {
+                // The page is the print area itself (PrintFileGeometry): trim, bleed and crop are all of it.
                 PDRectangle media = page.getMediaBox();
-                // The trim is placed from the BleedBox's origin, the artwork's frame, not the MediaBox's: the studio's
-                // page has blank paper and a slug strip around the artwork (FE request 2026-11-18 BE-2). A declared
-                // BleedBox is kept; a page without one is given the MediaBox it was measured by.
-                PDRectangle bleed = PrintFileGeometry.bleedBox(page);
-                page.setCropBox(new PDRectangle(media.getLowerLeftX(), media.getLowerLeftY(), media.getWidth(),
-                        media.getHeight()));
+                PDRectangle whole = new PDRectangle(media.getLowerLeftX(), media.getLowerLeftY(), media.getWidth(),
+                        media.getHeight());
+                page.setCropBox(whole);
+                page.setBleedBox(whole);
+                page.setTrimBox(whole);
                 page.getCOSObject().removeItem(COSName.ART_BOX);
-                if (PrintFileGeometry.declared(page, COSName.BLEED_BOX) == null) {
-                    page.setBleedBox(new PDRectangle(bleed.getLowerLeftX(), bleed.getLowerLeftY(), bleed.getWidth(),
-                            bleed.getHeight()));
-                }
-                page.setTrimBox(PrintFileGeometry.trimBox(bleed, frames.get(i).trimMm()));
             }
             Instant stampedAt = Instant.now();
             var info = document.getDocumentInformation();
@@ -134,7 +124,7 @@ class PrintReadyStamp {
             document.getDocumentCatalog().setMetadata(metadata);
             embedOutputIntent(document);
             document.save(out.path().toFile());
-            return frames.size();
+            return document.getNumberOfPages();
         } catch (BusinessException refused) {
             throw refused;
         } catch (IOException | RuntimeException | StackOverflowError unreadable) {

@@ -72,7 +72,7 @@ public class DesignDraftJpaEntity extends BaseEntity {
     private Instant reviewedAt;
     @Column(name = "archived_at")
     private Instant archivedAt;
-    @Column(name = "project_id")
+    @Column(name = "project_id", nullable = false)
     private UUID projectId;
 
     protected DesignDraftJpaEntity() {

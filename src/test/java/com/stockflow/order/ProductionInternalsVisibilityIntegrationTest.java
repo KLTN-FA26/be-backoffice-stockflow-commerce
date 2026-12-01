@@ -110,6 +110,28 @@ class ProductionInternalsVisibilityIntegrationTest extends ProductionOrderDispat
     }
 
     @Test
+    @DisplayName("#545: Warehouse Staff, who draw up goods receipts, get the producer's name alone on the detail and "
+            + "the list - no producerId, acceptance note or contacts - and still may not filter by producer")
+    void warehouseStaffGetTheProducerNameAlone() throws Exception {
+        UUID staff = assignedTo(a, "WAREHOUSE_STAFF");
+        JsonNode detail = read(Role.WAREHOUSE_STAFF, staff, get("/api/v1/production-orders/" + accepted.id()));
+        JsonNode listed = read(Role.WAREHOUSE_STAFF, staff, get("/api/v1/production-orders")
+                .param("salesOrderId", accepted.salesOrderId().toString())).path("items").get(0);
+        for (JsonNode productionOrder : List.of(detail, listed)) {
+            assertThat(productionOrder.path("producerName").asText()).isEqualTo("Xưởng in thử");
+            for (String hidden : List.of("producerId", "acceptanceNote", "producerCode", "producerEmail",
+                    "producerContactName", "producerContactPhone")) {
+                assertThat(productionOrder.has(hidden)).as(hidden).isFalse();
+            }
+            assertThat(productionOrder.toString()).doesNotContain(producer.id().toString(), NOTE);
+        }
+        http.asRole(Role.WAREHOUSE_STAFF, staff, get("/api/v1/production-orders")
+                        .param("producerId", producer.id().toString()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("OUT_OF_DATA_SCOPE"));
+    }
+
+    @Test
     @DisplayName("G-2: Sales asking the production orders or the schedule of one producer get 403 OUT_OF_DATA_SCOPE; "
             + "the coordinator filters by producer")
     void salesMayNotFilterByProducer() throws Exception {

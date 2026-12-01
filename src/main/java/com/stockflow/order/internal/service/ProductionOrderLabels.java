@@ -7,6 +7,7 @@ import com.stockflow.design.api.SkuDesigns;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.order.internal.domain.DelayAlert;
 import com.stockflow.order.internal.domain.DeliveryBatchRecords.BatchWindow;
+import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import com.stockflow.order.internal.repository.ProductionOrderReferences;
@@ -32,7 +33,9 @@ import java.util.function.Function;
  * showed eight characters of each id, or needed the order, customer, warehouse and user permissions to say more. With
  * them what tells a planner what is made (#523): each line's product name, design and preview, the delivery batch's
  * number and window in force, and the open delay flags the production schedule shows. A fixed number of reads for a
- * whole page, whatever its size - never one per production order.
+ * whole page, whatever its size - never one per production order. And what its detail page needs (#526): how to reach
+ * the producer, the code of the order a replacement makes up and the live replacements of an original, and when the
+ * producer accepted it.
  */
 @Service
 @Transactional(readOnly = true)
@@ -60,13 +63,14 @@ public class ProductionOrderLabels {
 
     /** What was found for a page of production orders; every lookup answers null for an id it does not know. */
     public record Labels(Map<UUID, String> orderNumbers, Map<UUID, CustomerLabel> customerLabels,
-                         Map<UUID, String> producerNames, Map<UUID, WarehouseView> warehouseViews,
+                         Map<UUID, Producer.Contact> producers, Map<UUID, WarehouseView> warehouseViews,
                          Map<UUID, String> people, Map<String, SkuDesign> designs,
                          Map<String, String> productNames, Map<UUID, BatchWindow> batches,
-                         Map<UUID, List<DelayAlert>> flags) {
+                         Map<UUID, List<DelayAlert>> flags, Map<UUID, String> productionOrderCodes,
+                         Map<UUID, List<ProductionOrder.ReplacementRef>> replacements, Map<UUID, java.time.Instant> accepted) {
 
         public static final Labels NONE = new Labels(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-                Map.of(), Map.of(), Map.of());
+                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
 
         public String orderNumber(UUID id) {
             return get(orderNumbers, id);
@@ -77,7 +81,29 @@ public class ProductionOrderLabels {
         }
 
         public String producer(UUID id) {
-            return get(producerNames, id);
+            Producer.Contact producer = producerLabel(id);
+            return producer == null ? null : producer.name();
+        }
+
+        /** The producer with how to reach it (#526); null for an unknown id. */
+        public Producer.Contact producerLabel(UUID id) {
+            return get(producers, id);
+        }
+
+        /** The code of a production order this page refers to (a replacement's original); null when unknown. */
+        public String productionOrderCode(UUID id) {
+            return get(productionOrderCodes, id);
+        }
+
+        /** The live replacements of a production order, oldest first; empty when none (17 §4.13). */
+        public List<ProductionOrder.ReplacementRef> replacements(UUID productionOrderId) {
+            List<ProductionOrder.ReplacementRef> found = get(replacements, productionOrderId);
+            return found == null ? List.of() : found;
+        }
+
+        /** When the producer's acceptance was last recorded; null before ACCEPTED. */
+        public java.time.Instant acceptedAt(UUID productionOrderId) {
+            return get(accepted, productionOrderId);
         }
 
         public WarehouseView warehouse(UUID id) {
@@ -137,14 +163,18 @@ public class ProductionOrderLabels {
         Map<UUID, UUID> batchOf = new LinkedHashMap<>();
         // A closed one's batch running late is no flag of its: the schedule shows open ones only.
         orders.forEach(p -> batchOf.put(p.id(), p.status().open() ? p.deliveryBatchId() : null));
+        List<UUID> productionOrderIds = ids(orders, ProductionOrder::id);
         return new Labels(references.orderNumbers(ids(orders, ProductionOrder::salesOrderId)),
                 customers.labels(ids(orders, ProductionOrder::customerId)),
-                references.producerNames(ids(orders, ProductionOrder::producerId)),
+                references.producers(ids(orders, ProductionOrder::producerId)),
                 warehouses.findWarehouses(ids(orders, ProductionOrder::receivingWarehouseId)),
                 people.isEmpty() ? Map.of() : identities.displayNames(people),
                 skus.isEmpty() ? Map.of() : designs.ofSkus(skus), productNames,
                 references.batchWindows(ids(orders, ProductionOrder::deliveryBatchId)),
-                alerts.flagsOfProductionOrders(batchOf));
+                alerts.flagsOfProductionOrders(batchOf),
+                references.productionOrderCodes(ids(orders, p -> p.replacement()
+                        .map(ProductionOrder.Replacement::replacesId).orElse(null))),
+                references.replacementsOf(productionOrderIds), references.acceptedAt(productionOrderIds));
     }
 
     private static List<UUID> ids(Collection<ProductionOrder> orders, Function<ProductionOrder, UUID> id) {

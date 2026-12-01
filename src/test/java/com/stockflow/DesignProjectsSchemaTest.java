@@ -30,12 +30,6 @@ class DesignProjectsSchemaTest {
                 UUID stranger = UUID.randomUUID();
                 UUID user = UUID.randomUUID();
                 UUID draft = UUID.randomUUID();
-                RawSql.update(db, "SET session_replication_role = replica");
-                RawSql.update(db, "INSERT INTO design.design_draft (id, customer_id, product_id, name, status, "
-                        + "created_at, current_artifacts, review_requested_at) VALUES (?, ?, gen_random_uuid(), 'D', "
-                        + "'PENDING_REVIEW', NOW(), '{}'::jsonb, NOW())", draft, customer);
-                RawSql.update(db, "SET session_replication_role = DEFAULT");
-
                 UUID project = UUID.randomUUID();
                 UUID other = UUID.randomUUID();
                 UUID strangers = UUID.randomUUID();
@@ -44,13 +38,21 @@ class DesignProjectsSchemaTest {
                     RawSql.update(db, "INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, "
                             + "created_at) VALUES (?, ?, ?, 'P', 'ACTIVE', NOW())", row[0], row[1], user);
                 }
+                // Every design is in a project (BR-23.1, V20270203000100): even with the foreign keys off, a design
+                // with none is refused.
+                RawSql.refusedBy(db, "project_id", "BR-23.1", "INSERT INTO design.design_draft (id, customer_id, "
+                        + "product_id, name, status, created_at, current_artifacts) VALUES (?, ?, gen_random_uuid(), "
+                        + "'D', 'DRAFT', NOW(), '{}'::jsonb)", UUID.randomUUID(), customer);
+                RawSql.update(db, "INSERT INTO design.design_draft (id, customer_id, product_id, name, status, "
+                        + "created_at, current_artifacts, review_requested_at, project_id) VALUES (?, ?, "
+                        + "gen_random_uuid(), 'D', 'PENDING_REVIEW', NOW(), '{}'::jsonb, NOW(), ?)", draft, customer,
+                        project);
                 RawSql.update(db, "SET session_replication_role = DEFAULT");
 
                 // Another customer's project does not take the design.
                 RawSql.refused(db, "fk_design_draft_project", "UPDATE design.design_draft SET project_id = ? "
                         + "WHERE id = ?", strangers, draft);
-                // Waiting for review, it joins a project; it neither leaves nor moves.
-                RawSql.update(db, "UPDATE design.design_draft SET project_id = ? WHERE id = ?", project, draft);
+                // Waiting for review, it neither leaves its project nor moves.
                 RawSql.refused(db, "tg_design_draft_project_while_pending", "UPDATE design.design_draft SET "
                         + "project_id = ? WHERE id = ?", other, draft);
                 RawSql.refused(db, "tg_design_draft_project_while_pending", "UPDATE design.design_draft SET "

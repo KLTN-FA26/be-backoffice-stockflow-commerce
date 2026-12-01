@@ -392,9 +392,9 @@ class ChatCardsIntegrationTest {
         UUID design = Identifiers.newId();
         tx.executeWithoutResult(s -> jdbc.update("""
                 INSERT INTO design.design_draft (id, customer_id, product_id, owner_user_id, status, created_at,
-                    current_artifacts, name)
-                VALUES (?, ?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, 'Coc logo xanh')""", design, who.customer(),
-                DemoData.PRODUCT_CUP, who.account()));
+                    current_artifacts, name, project_id)
+                VALUES (?, ?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, 'Coc logo xanh', ?)""", design, who.customer(),
+                DemoData.PRODUCT_CUP, who.account(), ReferenceRows.designProject(jdbc, who.customer())));
         return design;
     }
 

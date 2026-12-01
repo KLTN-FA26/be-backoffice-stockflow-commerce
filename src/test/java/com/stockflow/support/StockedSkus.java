@@ -50,8 +50,10 @@ public final class StockedSkus {
         UUID draft = Identifiers.newId();
         UUID snapshot = Identifiers.newId();
         jdbc.update("""
-                insert into design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts)
-                values (?, ?, ?, 'DRAFT', now(), '{}'::jsonb)""", draft, customerId, productId);
+                insert into design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts,
+                    project_id)
+                values (?, ?, ?, 'DRAFT', now(), '{}'::jsonb, ?)""", draft, customerId, productId,
+                ReferenceRows.designProject(jdbc, customerId));
         jdbc.update("""
                 insert into design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at,
                     artifact_manifest)

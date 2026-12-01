@@ -17,6 +17,9 @@ final class ReportingResources {
      */
     static final String FREIGHT_PNL = "reporting-freight-pnl";
 
+    /** The warehouse floor dashboard: one person's work in one warehouse; seeded by V20270202000900. */
+    static final String WAREHOUSE_FLOOR = "reporting-warehouse-floor";
+
     private ReportingResources() {
     }
 }

@@ -137,9 +137,9 @@ class OrderController {
                 .filter(order -> ownCustomerId != null || warehouseVisibility.visible(orderId, user))
                 .map(order -> ownCustomerId == null
                         // Staff read the customer's name on the order; a customer reads their own order as before.
-                        ? withWarehouse(withSettlement(OrderWebMapper.toResponse(order, true, OrderWebMapper.labelOf(
-                                customerService.labels(java.util.List.of(order.customerId())), order.customerId()),
-                                extras(order))))
+                        ? forReader(withWarehouse(withSettlement(OrderWebMapper.toResponse(order, true,
+                                OrderWebMapper.labelOf(customerService.labels(java.util.List.of(order.customerId())),
+                                        order.customerId()), extras(order)))), user)
                         : OrderWebMapper.toResponse(order, false, null, extras(order)))
                 .map(ApiResponse::ok)
                 .orElseThrow(() -> new BusinessException(
@@ -297,9 +297,14 @@ class OrderController {
         // D50: and for which of them the company bears a fee, for the badge.
         var companyFee = orderService.ordersWithFeeBorneByCompany(found.items().stream()
                 .map(OrderSummary::orderId).toList());
-        return ApiResponse.ok(found.map(order -> OrderWebMapper.withFeeBearerBadge(OrderWebMapper.withPayment(
-                OrderWebMapper.withWarehouse(OrderWebMapper.toResponse(order,
-                        OrderWebMapper.labelOf(labels, order.customerId())), sites), money), companyFee)));
+        return ApiResponse.ok(found.map(order -> forReader(OrderWebMapper.withFeeBearerBadge(
+                OrderWebMapper.withPayment(OrderWebMapper.withWarehouse(OrderWebMapper.toResponse(order,
+                        OrderWebMapper.labelOf(labels, order.customerId())), sites), money), companyFee), user)));
+    }
+
+    /** The order as a back-office reader may read it: without its money unless they read installments (00 §2.1). */
+    static OrderResponse forReader(OrderResponse response, CurrentUser user) {
+        return user.can(PAYMENT_INSTALLMENTS, Action.READ) ? response : response.withoutMoney();
     }
 
     @GetMapping("/{orderId}/history")
