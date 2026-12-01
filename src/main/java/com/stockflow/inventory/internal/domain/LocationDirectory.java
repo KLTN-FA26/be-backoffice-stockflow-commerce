@@ -52,6 +52,14 @@ public interface LocationDirectory {
     boolean isBin(LocationId location);
 
     /**
+     * Whether the location is an OVERFLOW area: where a carton no bin takes is put away instead, counting as put away
+     * - AVAILABLE, promised and held at once (kltn-docs 05 BR-13). False unless an adapter says otherwise.
+     */
+    default boolean isOverflowArea(LocationId location) {
+        return false;
+    }
+
+    /**
      * Where a person stands on the warehouse map to reach each location, for the choice between cartons of one receipt
      * day (nearest first); a location the map cannot place is absent.
      */

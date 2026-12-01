@@ -68,18 +68,8 @@ final class PickableStock {
     }
 
     /**
-     * The same units of one SKU, per warehouse code (review P-1): a warehouse promises - and a hold at it takes - only
-     * what a release there could allocate. Absent keys mean zero.
-     */
-    Map<String, Long> allocatableByWarehouse(Sku sku) {
-        return allocatable(List.of(sku.code())).stream().collect(Collectors.groupingBy(
-                row -> new com.stockflow.inventory.internal.domain.LocationId(row.locationCode()).warehouseCode(),
-                Collectors.summingLong(StockPackageRepository.Allocatable::units)));
-    }
-
-    /**
      * The cartons of {@code unitsPerCarton} of one SKU a release could allocate, per warehouse code (ADR-0011): the
-     * cartons of {@link #allocatableByWarehouse} that are of exactly that count, counted. A hold of cartons of
+     * cartons {@link #allocatable} returns that are of exactly that count, counted. A hold of cartons of
      * 1000 is promised - and later served - from these only; a free carton of another count is not one of them.
      * Absent keys mean none.
      */
@@ -92,10 +82,15 @@ final class PickableStock {
 
     /**
      * The cartons of one SKU a release could allocate, per warehouse code and count (ADR-0011, step 3e): the
-     * cartons of {@link #allocatableByWarehouse}, counted, for the levels' ATP in cartons. Absent keys mean none.
+     * cartons {@link #allocatable} returns, counted, for the levels' ATP in cartons. Absent keys mean none.
      */
     Map<String, Map<Integer, Long>> allocatableCartonsByWarehouseAndCount(Sku sku) {
-        return allocatable(List.of(sku.code())).stream().collect(Collectors.groupingBy(
+        return cartonsByWarehouseAndCount(allocatable(List.of(sku.code())));
+    }
+
+    /** Cartons {@link #allocatable} returned, counted per warehouse code and count. */
+    static Map<String, Map<Integer, Long>> cartonsByWarehouseAndCount(List<StockPackageRepository.Allocatable> rows) {
+        return rows.stream().collect(Collectors.groupingBy(
                 row -> new com.stockflow.inventory.internal.domain.LocationId(row.locationCode()).warehouseCode(),
                 Collectors.groupingBy(StockPackageRepository.Allocatable::units, Collectors.counting())));
     }
@@ -112,7 +107,7 @@ final class PickableStock {
 
     /**
      * WF4-COUNT-EDGE (a): the whole free cartons of {@code sku} on pickable, usable locations of {@code warehouseCode},
-     * how many of each count - {@link #allocatableByWarehouse}'s, with the cartons a recount has frozen counted in: a
+     * how many of each count - {@link #allocatable}'s, with the cartons a recount has frozen counted in: a
      * carton whose count is still pending is in doubt, not missing, and covers a hold until its own variance is decided.
      * By count because a hold is covered only by cartons of its own (ADR-0011). Absent keys mean none.
      */
@@ -131,7 +126,7 @@ final class PickableStock {
     }
 
     /** The one filter: the free cartons, less the frozen ones and those on no pickable location. */
-    private List<StockPackageRepository.Allocatable> allocatable(Collection<String> skus) {
+    List<StockPackageRepository.Allocatable> allocatable(Collection<String> skus) {
         List<StockPackageRepository.Allocatable> rows = stockPackages.findAllocatable(skus);
         if (rows.isEmpty()) {
             return List.of();

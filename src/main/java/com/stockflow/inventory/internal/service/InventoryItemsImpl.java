@@ -6,9 +6,16 @@ import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.persistence.Pages;
+import com.stockflow.common.domain.Sku;
+import com.stockflow.common.persistence.SortWhitelist;
 import com.stockflow.common.security.CurrentUserProvider;
+import com.stockflow.common.security.WarehouseScope;
+import com.stockflow.inventory.api.InventoryService;
 import com.stockflow.inventory.api.ItemLogistics;
 import com.stockflow.inventory.api.SkuRetirement;
+import com.stockflow.inventory.api.StockLevel;
+import com.stockflow.inventory.internal.domain.WarehouseDirectory;
+import com.stockflow.inventory.spi.SkuNames;
 import com.stockflow.inventory.internal.domain.ItemLogisticsRules;
 import com.stockflow.inventory.internal.repository.InventoryItemSearch;
 import com.stockflow.inventory.internal.repository.InventoryPolicyRepository;
@@ -17,8 +24,14 @@ import com.stockflow.inventory.internal.repository.InventoryPolicyRepository.Ite
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.data.domain.Sort;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -36,26 +49,101 @@ import java.util.UUID;
 @Service
 @Transactional
 class InventoryItemsImpl implements InventoryItems {
+    private static final SortWhitelist SORT = SortWhitelist.of(InventoryItemSearch.SORTABLE.toArray(String[]::new))
+            .withDefault("sku", Sort.Direction.ASC);
+
     private final InventoryPolicyRepository policies;
     private final InventoryItemSearch search;
     private final CurrentUserProvider users;
     /** Absent when the module owning SKUs is not loaded (an inventory-only module test): nothing is retired then. */
     private final ObjectProvider<SkuRetirement> retirement;
+    private final InventoryService inventory;
+    private final WarehouseDirectory warehouses;
+    /** Absent when the module owning SKUs is not loaded: the list then names nothing. */
+    private final ObjectProvider<SkuNames> skuNames;
 
     InventoryItemsImpl(InventoryPolicyRepository policies, InventoryItemSearch search, CurrentUserProvider users,
-                       ObjectProvider<SkuRetirement> retirement) {
+                       ObjectProvider<SkuRetirement> retirement, InventoryService inventory,
+                       WarehouseDirectory warehouses, ObjectProvider<SkuNames> skuNames) {
         this.policies = policies;
         this.search = search;
         this.users = users;
         this.retirement = retirement;
+        this.inventory = inventory;
+        this.warehouses = warehouses;
+        this.skuNames = skuNames;
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Two steps and a fixed number of queries, whatever the page holds (#555): one SQL statement filters, sorts and
+     * pages on what SQL can state, then the page's SKUs are read together - their levels, their units per status,
+     * their names. The levels are {@code levelsOfEach}'s, the same computation as a SKU's own levels, so the list
+     * cannot show another figure than {@code GET /inventory/stock-levels}.</p>
+     */
     @Override
     @Transactional(readOnly = true)
     public PageResponse<Summary> search(ItemQuery query) {
-        var criteria = new InventoryItemSearch.Criteria(blankToNull(query.sku()), blankToNull(query.q()));
-        return Pages.toResponse(search.items(criteria, Pages.of(query.page(), query.size()))
-                .map(r -> new Summary(r.id(), r.sku(), r.unitOfMeasure(), r.barcode())));
+        Sort sort = SORT.parse(blankToNull(query.sort()));
+        // BR-SEC-002: a limited caller's figures are those of their warehouses; asking for another is refused.
+        Collection<String> prefixes = WarehouseScope.restriction().<Collection<String>>map(a -> a.prefixes())
+                .orElse(null);
+        String warehouse = blankToNull(query.warehouse());
+        if (warehouse != null) {
+            warehouse = warehouse.toUpperCase(Locale.ROOT);
+            WarehouseScope.requirePrefix(warehouse);
+            prefixes = List.of(warehouse);
+        }
+        var stockCriteria = query.withStock()
+                ? new InventoryItemSearch.StockCriteria(prefixes, query.inStock(), query.hasHeld()) : null;
+        var criteria = new InventoryItemSearch.Criteria(blankToNull(query.sku()), blankToNull(query.q()),
+                stockCriteria);
+        var rows = search.items(criteria, Pages.of(query.page(), query.size(), sort));
+        List<String> skus = rows.getContent().stream().map(InventoryItemSearch.Row::sku).toList();
+        SkuNames names = skuNames.getIfAvailable();
+        Map<String, SkuNames.ItemNames> namesBySku = names == null || skus.isEmpty() ? Map.of()
+                : names.itemNamesOf(skus);
+        if (!query.withStock() || skus.isEmpty()) {
+            return Pages.toResponse(rows.map(r -> new Summary(r.id(), r.sku(), r.unitOfMeasure(), r.barcode(),
+                    namesBySku.get(r.sku()), null)));
+        }
+        List<Sku> page = skus.stream().map(Sku::new).toList();
+        Map<Sku, InventoryService.Levels> levels = inventory.levelsOfEach(page);
+        Map<String, Map<String, Integer>> byStatus = search.unitsByStatus(skus, prefixes);
+        Map<String, String> warehouseNames = warehouses.namesByPrefix();
+        Collection<String> shown = prefixes;
+        return Pages.toResponse(rows.map(r -> {
+            Sku sku = new Sku(r.sku());
+            InventoryService.Levels of = levels.getOrDefault(sku, new InventoryService.Levels(List.of(), 0));
+            List<StockLevel> here = of.byWarehouse().stream()
+                    .filter(level -> shown == null || shown.contains(level.warehouseCode())).toList();
+            return new Summary(r.id(), r.sku(), r.unitOfMeasure(), r.barcode(), namesBySku.get(r.sku()),
+                    stock(here, of.atpSystemWide(), byStatus.getOrDefault(r.sku(), Map.of()),
+                            warehouseNames, r.stock()));
+        }));
+    }
+
+    /**
+     * The levels summed over the warehouses shown. ATP no more than {@code systemWide}: each warehouse's ATP is capped
+     * by it already, but two warehouses' together are not, and the item cannot promise more than the system has.
+     */
+    private static Stock stock(List<StockLevel> levels, int systemWide, Map<String, Integer> byStatus,
+                               Map<String, String> warehouseNames, InventoryItemSearch.Stock read) {
+        List<WarehouseStock> byWarehouse = new ArrayList<>();
+        levels.forEach(level -> byWarehouse.add(new WarehouseStock(level.warehouseCode(),
+                warehouseNames.get(level.warehouseCode()), level.onHand(), level.atp())));
+        return new Stock(
+                levels.stream().mapToInt(StockLevel::onHand).sum(),
+                levels.stream().mapToInt(StockLevel::available).sum(),
+                levels.stream().mapToInt(StockLevel::reserved).sum(),
+                levels.stream().mapToInt(StockLevel::allocated).sum(),
+                Math.min(levels.stream().mapToInt(StockLevel::atp).sum(), systemWide),
+                levels.stream().mapToInt(StockLevel::onHandCartons).sum(),
+                levels.stream().mapToInt(StockLevel::availableCartons).sum(),
+                levels.stream().mapToInt(StockLevel::atpCartons).sum(),
+                byStatus, byWarehouse,
+                read.lotCount(), read.oldestReceivedAt(), read.lastMovementAt(), read.lastOutboundAt());
     }
 
     private static String blankToNull(String value) {

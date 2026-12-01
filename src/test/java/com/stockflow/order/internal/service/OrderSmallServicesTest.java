@@ -91,7 +91,8 @@ class OrderSmallServicesTest {
         private final FulfillmentCandidateService service = new FulfillmentCandidateService(search, customers,
                 mock(com.stockflow.order.internal.domain.DeliveryBatchRecords.class),
                 mock(com.stockflow.order.internal.domain.OrderRepository.class), mock(ShippingWarehouseService.class),
-                mock(com.stockflow.order.internal.domain.SalesContractRepository.class));
+                mock(com.stockflow.order.internal.domain.SalesContractRepository.class),
+                mock(com.stockflow.order.internal.domain.DeliveryFailureCases.class));
 
         private FulfillmentCandidate candidate(UUID customer) {
             return new FulfillmentCandidate(UUID.randomUUID(), "SO-1", customer, null, UUID.randomUUID(), NOW, NOW,

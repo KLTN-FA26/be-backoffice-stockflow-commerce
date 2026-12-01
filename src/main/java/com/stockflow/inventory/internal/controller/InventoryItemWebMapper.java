@@ -17,7 +17,19 @@ class InventoryItemWebMapper {
     }
 
     InventoryItemSummaryResponse toSummary(InventoryItems.Summary s) {
-        return new InventoryItemSummaryResponse(s.id(), s.sku(), s.unitOfMeasure(), s.barcode());
+        var n = s.names();
+        var k = s.stock();
+        return new InventoryItemSummaryResponse(s.id(), s.sku(), s.unitOfMeasure(), s.barcode(),
+                n == null ? null : n.productId(), n == null ? null : n.productName(),
+                n == null ? null : n.variantName(), n == null ? null : n.status(),
+                k == null ? null : k.onHand(), k == null ? null : k.available(),
+                k == null ? null : k.reserved(), k == null ? null : k.allocated(), k == null ? null : k.atp(),
+                k == null ? null : k.onHandCartons(), k == null ? null : k.availableCartons(),
+                k == null ? null : k.atpCartons(), k == null ? null : k.byStatus(),
+                k == null ? null : k.warehouses().stream().map(w -> new InventoryItemSummaryResponse.Warehouse(
+                        w.code(), w.name(), w.onHand(), w.atp())).toList(),
+                k == null ? null : k.lotCount(), k == null ? null : k.oldestLotReceivedAt(),
+                k == null ? null : k.lastMovementAt(), k == null ? null : k.lastOutboundAt());
     }
 
     ItemLogistics toLogistics(UpdateItemLogisticsRequest r) {

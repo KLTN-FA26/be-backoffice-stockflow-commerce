@@ -57,14 +57,19 @@ class SkuNamesAdapter implements SkuNames {
         }
         Map<String, ItemNames> names = new HashMap<>();
         for (Object[] row : customerSkus.itemNamesBySku(wanted)) {
-            names.put((String) row[0], new ItemNames((String) row[1], (String) row[2]));
+            names.put((String) row[0], itemNames(row));
         }
         List<String> rest = wanted.stream().filter(sku -> !names.containsKey(sku)).toList();
         if (!rest.isEmpty()) {
             for (Object[] row : variants.itemNamesBySku(rest)) {
-                names.put((String) row[0], new ItemNames((String) row[1], (String) row[2]));
+                names.put((String) row[0], itemNames(row));
             }
         }
         return names;
+    }
+
+    /** A row of either {@code itemNamesBySku}: sku, product name, name, product id, status (an enum of either table). */
+    private static ItemNames itemNames(Object[] row) {
+        return new ItemNames((String) row[1], (String) row[2], (java.util.UUID) row[3], String.valueOf(row[4]));
     }
 }
