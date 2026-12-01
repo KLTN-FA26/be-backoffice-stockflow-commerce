@@ -486,12 +486,14 @@ Sales deliver again (POST .../{caseId}/redelivery, PR 2): mode OWN_TRIP | WITH_N
     on its way out (DELIVERY_FAILURE_BATCH_IN_FLIGHT); WITH_NEXT_BATCH (offered only while that batch may be released
     now and ships from the warehouse holding the goods) releases every case riding with it and the batch in one step,
     and the returned goods leave in the batch's load plan, on a vehicle carrying the batch - the batch itself may use
-    several (DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER; ridesWithShipmentIds on the plan and load views)
-    → a second pick (pick.redelivery_case_id), carton check, vehicle → handover: case REDELIVERED, nothing charged →
-    the trip's outcome: delivered, or back again and Sales record a cause of the customer's on its new case →
-    FAILED_TRIP_FEE item for the fee + VAT when above 0; back LOST/DAMAGED, after a termination, or another cause →
-    the fee dropped (redelivery_fee_cancelled_at); a delivery corrected to a failure not the customer's cancels an
-    unpaid item. The
+    several (DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER at plan confirmation and departure; ridesWithShipmentIds on the
+    plan and load views); a batch vehicle leaving without them withdraws their decision (missed ride: OPEN again,
+    nothing charged, Sales decide again)
+    → a second pick (pick.redelivery_case_id), carton check, vehicle → handover: case REDELIVERED, fee PENDING →
+    re-evaluated from the trip's facts (TripFee) at every change: delivered → CHARGED (FAILED_TRIP_FEE item, fee + VAT);
+    LOST/DAMAGED, a follow-up case closed with a cause not the customer's or by the system, or the order closed while
+    pending → DROPPED; the follow-up case closed for good with the customer's cause → CHARGED; a delivery corrected to
+    a failure and back moves it again (an item undone is cancelled, what was paid owed back). The
     e-invoice line carries the rate of the invoice day, flagged against the case's.
 lost parcel (DELIVERY_FAILED, reason LOST) → Sales: POST /orders/{id}/shipments/{shipmentId}/lost-closure with the
     carrier's confirmation (sales-lost-shipment-closures:APPROVE) → closed and settled the same way, at that moment.
@@ -555,17 +557,18 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   owed again. The fee: above 0 only for a decided cause of the customer's (G10) and a contract printing the clause
   (A6, `DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT`); VAT = `CarriageTax` at the STANDARD rate of the decision day, fixed on
   the case (`DeliveryFailureCase.Redelivery`, columns written once). `FAILED_TRIP_FEE` is revived as the redelivery fee
-  item: opened at the trip's outcome (owner decision 6, review round of #540/#541) through `payment :: api
-  RedeliveryFees` - `OrderServiceImpl.recordShipmentDelivered`, or `DeliveryFailureService.settleTripFee` when Sales
-  decide the case of the trip that came back, by the cause they record (round 2 N3) - never at the decision nor at the
-  handover, never on the carrier's word; a trip back LOST/DAMAGED, or after a termination, drops it (`dropRedeliveryFee`,
-  `redelivery_fee_cancelled_at`), and a termination before the trip charges nothing. Once opened it is never lowered; it
-  is cancelled only unpaid, when the delivery that made it due is corrected to a failure that is not the customer's
-  (round 2 N4). The flight a shipment leaves on is `OrderServiceImpl.flight`:
+  item, in one explicit lifecycle per case (round 3): `redelivery_fee_state` PENDING / CHARGED / DROPPED from the
+  handover on, set only by `OrderServiceImpl.reevaluateTripFees` from `TripFee.decide` - the trip's status and reason,
+  the follow-up case's status and recorded cause, whether the order can still wait - after every event that changes
+  them; a decision or a withdrawal never settles a fee. CHARGED opens an item through `payment :: api RedeliveryFees`;
+  leaving CHARGED cancels it (`RedeliveryFees.cancel`, paid or not) and adds what was paid to
+  `redelivery_fee_refund_owed` (shown on the case; a settlement kind to make it refundable is not built). The flight a
+  shipment leaves on is `OrderServiceImpl.flight`:
   an own trip alone (never released while a batch is on its way out, `DeliveryBatchService.onItsWayOut`), else the
   latest batch with every case riding with it (`BatchInFlight.together`: the riders leave in the batch's plan on a
-  vehicle carrying it, `DispatchService.requireRidersWithTheirBatch`, `RidingTogether`; alone only when Sales allow
-  partial shipment); units owed again by returns not on the flight are not due
+  vehicle carrying it, `RidingTogether.requireRidersWithTheirBatch` at plan confirmation and departure, never alone; a
+  batch vehicle leaving without them withdraws them, `OrderService.withdrawMissedRides`); units owed again by returns
+  not on the flight are not due
   on it (`Order.unitsOwedAgainExcept`), so an undecided return never makes a batch a partial shipment. WITH_NEXT_BATCH
   is offered only while `DeliveryBatchService.rideableAfter` names the batch (releasable now, same warehouse); several
   cases may ride with it and are released with it in one step (check_delivery_failure_case: the batch's release row at
