@@ -50,6 +50,15 @@ public final class CacheNames {
     /** Warehouse, zone and bin definitions. Reference data. */
     public static final String WAREHOUSE_LAYOUT = "warehouseLayout";
 
+    /**
+     * Goong's address suggestions for a typed text, keyed by the text normalised (kltn-docs 18 BR-13). Spares the
+     * Goong quota while several people type the same industrial park; a failed call is never cached.
+     */
+    public static final String ADDRESS_SUGGESTIONS = "addressSuggestions";
+
+    /** A picked suggestion's address and point, keyed by Goong's place id (18 BR-13). */
+    public static final String ADDRESS_SUGGESTION_PLACES = "addressSuggestionPlaces";
+
     private CacheNames() {
     }
 
@@ -68,6 +77,9 @@ public final class CacheNames {
         // enough that the identity module is not queried on every single request.
         ttls.put(USER_PERMISSIONS, Duration.ofMinutes(5));
         ttls.put(WAREHOUSE_LAYOUT, Duration.ofHours(2));
+        // Briefly: a place on Goong's map rarely moves, but its quota is the reason to cache, not freshness.
+        ttls.put(ADDRESS_SUGGESTIONS, Duration.ofMinutes(10));
+        ttls.put(ADDRESS_SUGGESTION_PLACES, Duration.ofMinutes(10));
         return java.util.Collections.unmodifiableMap(ttls);
     }
 }

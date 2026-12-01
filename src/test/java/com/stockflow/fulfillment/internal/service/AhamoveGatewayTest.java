@@ -1,5 +1,7 @@
 package com.stockflow.fulfillment.internal.service;
 
+import java.math.BigDecimal;
+import com.stockflow.common.domain.GeoPoint;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.http.HttpClientProperties;
 import com.stockflow.common.http.RestClientFactory;
@@ -96,6 +98,7 @@ class AhamoveGatewayTest {
                 .andExpect(jsonPath("$.requests").isEmpty())
                 .andExpect(jsonPath("$.path[0].address").value("1 Lê Lợi, Bến Nghé, Quận 1, Hồ Chí Minh"))
                 .andExpect(jsonPath("$.path[0].tracking_number").doesNotExist())
+                .andExpect(jsonPath("$.path[0].lat").doesNotExist())
                 .andExpect(jsonPath("$.path[1].tracking_number").value("SO-1-S1"))
                 .andExpect(jsonPath("$.path[1].mobile").value("0912345678"))
                 .andRespond(withSuccess("{\"order_id\":\"24ABCD\",\"status\":\"ASSIGNING\","
@@ -114,6 +117,30 @@ class AhamoveGatewayTest {
         // The token call is logged without its key or its token.
         verify(calls).record(eq(caller.carrierId()), eq(caller.bookingId()), eq("TOKEN"),
                 eq(CarrierApiCalls.Outcome.OK), eq(200), isNull(), isNull(), isNull(), anyLong());
+    }
+
+    @Test
+    @DisplayName("09 BR-29: a point placed on the map carries lat and lng as numbers; one that is not, the address alone")
+    void sendsCoordinatesOnlyForPointsThatHaveThem() {
+        token("t1");
+        server.expect(requestTo(STAGING + "/v3/orders")).andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.path[0].address").value("Lô CN3 KCN Quang Minh, Mê Linh, Hà Nội"))
+                .andExpect(jsonPath("$.path[0].lat").value(21.180561))
+                .andExpect(jsonPath("$.path[0].lng").value(105.76239))
+                .andExpect(jsonPath("$.path[0].lat").isNumber())
+                .andExpect(jsonPath("$.path[0].lng").isNumber())
+                .andExpect(jsonPath("$.path[1].address").value("2 Hai Bà Trưng, Quận 1, Hồ Chí Minh"))
+                .andExpect(jsonPath("$.path[1].lat").doesNotExist())
+                .andExpect(jsonPath("$.path[1].lng").doesNotExist())
+                .andRespond(withSuccess("{\"order_id\":\"24ABCD\"}", MediaType.APPLICATION_JSON));
+
+        gateway.place(caller, new CarrierBookingGateway.Order("SGN-TRUCK-1000", null, List.of(
+                new CarrierBookingGateway.Stop("Lô CN3 KCN Quang Minh, Mê Linh, Hà Nội", "Kho HN", "0909000111", null,
+                        new GeoPoint(new BigDecimal("21.180561"), new BigDecimal("105.762390"), GeoPoint.Source.GOONG)),
+                new CarrierBookingGateway.Stop("2 Hai Bà Trưng, Quận 1, Hồ Chí Minh", "Lan", "0912345678", "SO-1-S1")),
+                "LD-1"));
+
+        server.verify();
     }
 
     @Test

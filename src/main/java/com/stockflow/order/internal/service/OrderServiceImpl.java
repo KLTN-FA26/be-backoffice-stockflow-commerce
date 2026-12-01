@@ -1665,7 +1665,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     private static OrderAddressSnapshot toSnapshot(CheckoutCustomer.CheckoutAddress address) {
         return new OrderAddressSnapshot(address.recipientName(), address.phone(), address.line1(),
                 address.line2(), address.wardCode(), address.wardName(), address.provinceCode(),
-                address.provinceName(), address.countryCode(), address.postalCode());
+                address.provinceName(), address.countryCode(), address.postalCode(), address.geo());
     }
 
     private static OrderSummary.AddressSummary toSummary(OrderAddressSnapshot address) {
@@ -1673,6 +1673,6 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         return new OrderSummary.AddressSummary(address.recipientName(), address.phone(),
                 address.line1(), address.line2(), address.wardCode(), address.wardName(),
                 address.provinceCode(), address.provinceName(), address.countryCode(),
-                address.postalCode());
+                address.postalCode(), address.geo());
     }
 }

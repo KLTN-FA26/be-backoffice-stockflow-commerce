@@ -49,13 +49,13 @@ compose file at the repository root keeps both for local development.
 
 | Service | Limit | Note |
 |---|---|---|
-| app | 1400 MB | heap 60% (~840 MB), the rest metaspace and stacks |
+| app | 1792 MB | heap 50% (~896 MB); metaspace up to 512 MB (~240 MB used at start), code cache, stacks |
 | postgres | 768 MB | shared_buffers 256 MB |
 | jaeger | 384 MB | in memory, at most 5,000 traces |
 | redis | 192 MB | 128 MB of cache, LRU |
 | nginx | 64 MB | |
 | dozzle | 64 MB | stores nothing; reads the rotated json-file logs through the Docker socket |
-| **total** | **~2.8 GB** | leaves ~1 GB for the OS - **add the 2 GB swap below** anyway |
+| **total** | **~3.2 GB** | leaves ~0.7 GB for the OS - **add the 2 GB swap below** anyway |
 
 Not here, on purpose: **ClamAV** by default (~1.2 GB; upload scanning is off and the application
 logs a warning saying so) and **Elasticsearch** (unused by the code).
@@ -120,6 +120,13 @@ tells a customer to transfer to (the transfer content is the order number). They
 is blank that one endpoint answers 503 `TRANSFER_INSTRUCTIONS_UNAVAILABLE` and nothing else is affected, because a
 customer must never be shown a made-up account. Check after the deploy: a customer with an unpaid order calls the
 endpoint and gets the real account.
+
+Address suggestions (kltn-docs 18 BR-13): set `GOONG_API_KEY` in `/opt/stockflow/.env` - the key of Goong's REST API
+(rsapi.goong.io; no map-tiles key is needed). The server calls Goong itself; the key never reaches a browser and is
+never logged. Optional: while it is blank the suggestion endpoints answer an empty list, every address input stays a
+plain text field, and addresses are saved without coordinates, as before. Check after the deploy: type
+"KCN Quang Minh, Mê Linh" in an address form, pick a suggestion, save - the address shows "Đã xác định vị trí trên
+bản đồ".
 
 ---
 

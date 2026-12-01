@@ -80,6 +80,10 @@ class PermissionMatrixTest {
      * checks that the answer contains none of another customer's ids.
      */
     private static final Map<String, String> OWN_DATA_ONLY = Map.ofEntries(
+            Map.entry("GET /api/v1/geo/address-suggestions", "kltn-docs 18 BR-13: Goong's suggestions for the text the "
+                    + "caller typed - no customer data, no id taken from the request"),
+            Map.entry("GET /api/v1/geo/address-suggestions/place", "18 BR-13: the address and point of a Goong place "
+                    + "the caller picked - no customer data, no id of ours taken from the request"),
             Map.entry("GET /api/v1/customers/me", "the caller's own profile (resolved from the token, no id taken from the request)"),
             Map.entry("PUT /api/v1/customers/me", "edits the caller's own profile (resolved from the token)"),
             Map.entry("GET /api/v1/customers/me/addresses", "the caller's own addresses (customer resolved from the "
@@ -495,8 +499,10 @@ class PermissionMatrixTest {
             // 4A-4, kltn-docs 13 BR-13: the customer sees and answers their own print samples on the storefront.
             Map.entry("production-samples:READ", Set.of(Role.CUSTOMER, Role.SYSTEM_ADMIN)),
             Map.entry("production-samples:APPROVE", Set.of(Role.CUSTOMER, Role.SYSTEM_ADMIN)),
+            // V20270131000800 (owner, 2026-12-01): staff receive against a production order, so they read those
+            // coming to their own warehouses (the reads filter by assigned warehouse); dispatch stays out of reach.
             Map.entry("production-orders:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER,
-                    Role.SALES_STAFF, Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
+                    Role.SALES_STAFF, Role.WAREHOUSE_MANAGER, Role.WAREHOUSE_STAFF, Role.SYSTEM_ADMIN)),
             // V20270130000100 (B6, QUYET-DINH F4): a production order's slip, dispatch log and producer - every reader
             // of production orders but Sales.
             Map.entry("production-dispatch:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER,

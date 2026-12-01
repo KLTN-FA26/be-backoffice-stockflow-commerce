@@ -1,5 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.fulfillment.internal.domain.CarrierApiEnvironment;
 
 import java.time.Instant;
@@ -36,7 +37,15 @@ public interface CarrierBookingGateway {
      *
      * @param trackingNumber our reference for the point (a shipment's code), echoed back in the carrier's events
      */
-    record Stop(String address, String name, String phone, String trackingNumber) { }
+    /**
+     * @param geo where the point is on the map, or null: the carrier then places it by its address (09 BR-29)
+     */
+    record Stop(String address, String name, String phone, String trackingNumber, GeoPoint geo) {
+        /** A point the carrier places by its address alone. */
+        Stop(String address, String name, String phone, String trackingNumber) {
+            this(address, name, phone, trackingNumber, null);
+        }
+    }
 
     /**
      * @param pickupAt null: as soon as possible

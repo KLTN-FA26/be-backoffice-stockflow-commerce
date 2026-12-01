@@ -210,7 +210,7 @@ final class OrderPersistenceMapper {
         }
         return new OrderSummary.AddressSummary(a.getRecipientName(), a.getPhone(), a.getLine1(), a.getLine2(),
                 a.getWardCode(), a.getWardName(), a.getProvinceCode(), a.getProvinceName(),
-                a.getCountryCode(), a.getPostalCode());
+                a.getCountryCode(), a.getPostalCode(), a.getGeo());
     }
 
     static void applyToEntity(Order order, OrderJpaEntity entity) {
@@ -255,7 +255,7 @@ final class OrderPersistenceMapper {
         return new OrderAddressSnapshot(address.getRecipientName(), address.getPhone(),
                 address.getLine1(), address.getLine2(), address.getWardCode(), address.getWardName(),
                 address.getProvinceCode(), address.getProvinceName(), address.getCountryCode(),
-                address.getPostalCode());
+                address.getPostalCode(), address.getGeo());
     }
 
     private static OrderAddressJpaEmbeddable toEntity(OrderAddressSnapshot address) {
@@ -263,6 +263,6 @@ final class OrderPersistenceMapper {
         return new OrderAddressJpaEmbeddable(address.recipientName(), address.phone(),
                 address.line1(), address.line2(), address.wardCode(), address.wardName(),
                 address.provinceCode(), address.provinceName(), address.countryCode(),
-                address.postalCode());
+                address.postalCode(), address.geo());
     }
 }

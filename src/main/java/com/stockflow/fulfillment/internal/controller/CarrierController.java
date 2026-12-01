@@ -1,5 +1,6 @@
 package com.stockflow.fulfillment.internal.controller;
 
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.audit.AuditAction;
@@ -86,7 +87,8 @@ class CarrierController {
             @Valid @RequestBody CarrierPickupPointsRequest request) {
         return ApiResponse.ok(pickupPoints.replace(carrierId, request.pickupPoints().stream()
                         .map(p -> new com.stockflow.fulfillment.internal.service.CarrierPickupPoints.PickupPoint(
-                                p.warehouseId(), p.provinceCode(), p.address(), p.contactName(), p.contactPhone()))
+                                p.warehouseId(), p.provinceCode(), p.address(), p.contactName(), p.contactPhone(),
+                                GeoPoint.ofNullable(p.latitude(), p.longitude(), p.geoSource())))
                         .toList())
                 .stream().map(CarrierController::toPoint).toList());
     }
@@ -94,7 +96,7 @@ class CarrierController {
     private static CarrierPickupPointsRequest.PickupPoint toPoint(
             com.stockflow.fulfillment.internal.service.CarrierPickupPoints.PickupPoint p) {
         return new CarrierPickupPointsRequest.PickupPoint(p.warehouseId(), p.provinceCode(), p.address(), p.contactName(),
-                p.contactPhone());
+                p.contactPhone(), GeoPoint.latitudeOf(p.geo()), GeoPoint.longitudeOf(p.geo()), GeoPoint.sourceOf(p.geo()));
     }
 
     @GetMapping

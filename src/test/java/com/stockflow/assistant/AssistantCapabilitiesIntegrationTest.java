@@ -155,9 +155,11 @@ class AssistantCapabilitiesIntegrationTest {
                 "findOrder", "findOrders", "findPendingAdjustments", "findProductionOrders", "findShipments",
                 "getOrderPicking", "getSalesSummary", "getStockLevels", "getStockLots", "investigateCarton",
                 "lookupScan", "searchCatalog", "searchKnowledge", "traceLot"));
-        // Floor staff read stock and their own tasks, never orders (V20270120000500).
+        // Floor staff read stock and their own tasks, never orders (V20270120000500); they read the production orders
+        // coming to their warehouses, which they receive against (V20270131000800).
         granted.put(new Persona(Role.WAREHOUSE_STAFF, true), Set.of("findFulfillmentTasks", "findGoodsReceipts",
-                "findPendingAdjustments", "findShipments", "getOrderPicking", "getStockLevels", "getStockLots",
+                "findPendingAdjustments", "findProductionOrders", "findShipments", "getOrderPicking", "getStockLevels",
+                "getStockLots",
                 "investigateCarton", "lookupScan", "searchCatalog", "searchKnowledge", "traceLot"));
         // Sales and the coordinator read the lot trace report since V20261209000300. Sales read e-invoices since
         // V20270130000100 (role screens, QUYET-DINH F5), held to the customers they act for (C-I I-3), so
