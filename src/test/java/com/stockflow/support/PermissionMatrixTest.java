@@ -473,7 +473,7 @@ class PermissionMatrixTest {
                     Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             Map.entry("reporting-stock-summary:EXPORT", Set.of(Role.WAREHOUSE_MANAGER, Role.ACCOUNTANT,
                     Role.SYSTEM_ADMIN)),
-            // The warehouse floor dashboard (V20270201000600): the floor's first screen, its sections each behind their
+            // The warehouse floor dashboard (V20270202000900): the floor's first screen, its sections each behind their
             // own screen's permissions.
             Map.entry("reporting-warehouse-floor:VIEW_PAGE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
                     Role.SYSTEM_ADMIN)),
