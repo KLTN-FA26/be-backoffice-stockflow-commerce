@@ -64,7 +64,10 @@ import java.util.UUID;
  * {@code warehouse-capacity:READ}, and {@code capacityComputed} is false without it. Sales follow their customers'
  * production without either, and asking for the production orders of one producer is refused them (403
  * {@code OUT_OF_DATA_SCOPE}): the filter would name the producer the answer leaves out. The fields are left out here,
- * by the server, for every answer - writes included - not hidden by the screen.</p>
+ * by the server, for every answer - writes included - not hidden by the screen. One exception (#545): whoever may
+ * draw up a goods receipt ({@code procurement-goods-receipts:CREATE}, the warehouse) is sent {@code producerName}
+ * alone, to match the producer's delivery note before choosing the order to receive (kltn-docs 03 §4.1 step 1) - Sales
+ * hold no such grant, so B6 still keeps the producer from them.</p>
  *
  * <p>Handler methods are public, as on {@link OrderController}: the permission aspect needs a proxied public method.</p>
  */
@@ -197,13 +200,19 @@ class ProductionOrderController {
     /**
      * What of a production order the caller may be sent beyond its progress (G-2).
      *
-     * @param producer who the producer is and its acceptance note: {@code production-dispatch:READ}
-     * @param capacity the receiving warehouse's board: {@code warehouse-capacity:READ}
+     * @param producer     who the producer is and its acceptance note: {@code production-dispatch:READ}
+     * @param producerName the producer's name alone: {@code producer}, or whoever receives the goods
+     *                     ({@code procurement-goods-receipts:CREATE}, #545) and must match the delivery note
+     * @param capacity     the receiving warehouse's board: {@code warehouse-capacity:READ}
      */
-    record Shown(boolean producer, boolean capacity) {
+    record Shown(boolean producer, boolean producerName, boolean capacity) {
+
+        /** {@code GoodsReceiptResources.GOODS_RECEIPTS}, procurement's; named here, as the notification audience is. */
+        private static final String GOODS_RECEIPTS = "procurement-goods-receipts";
 
         static Shown to(CurrentUser user) {
-            return new Shown(user.can(OrderResources.PRODUCTION_DISPATCH, Action.READ),
+            boolean producer = user.can(OrderResources.PRODUCTION_DISPATCH, Action.READ);
+            return new Shown(producer, producer || user.can(GOODS_RECEIPTS, Action.CREATE),
                     user.can(OrderResources.WAREHOUSE_CAPACITY, Action.READ));
         }
     }
@@ -252,8 +261,9 @@ class ProductionOrderController {
                                    String customerName,
                                    @Schema(description = "The code the customer is known by; set where customerName is")
                                    String customerCode,
-                                   @Schema(description = "The producer's name; null, with producerId, for a caller "
-                                           + "without production-dispatch:READ")
+                                   @Schema(description = "The producer's name; null for a caller with neither "
+                                           + "production-dispatch:READ nor procurement-goods-receipts:CREATE (#545: "
+                                           + "the warehouse gets the name alone, without producerId or contacts)")
                                    String producerName,
                                    @Schema(example = "HCM", description = "The code (prefix) of the receiving "
                                            + "warehouse")
@@ -325,7 +335,7 @@ class ProductionOrderController {
                     history == null ? null : history.stream().map(h -> new HistoryResponse(h.from(), h.to(),
                             h.reason(), h.by(), h.at(), labels.person(h.by()))).toList(),
                     p.version(), labels.orderNumber(p.salesOrderId()), customer == null ? null : customer.name(),
-                    customer == null ? null : customer.code(), shown.producer() ? labels.producer(p.producerId()) : null,
+                    customer == null ? null : customer.code(), shown.producerName() ? labels.producer(p.producerId()) : null,
                     warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),
                     labels.person(p.drawnUpBy()), labels.person(p.approvedBy()), labels.person(p.sentBy()),
                     batch == null ? null : batch.seq(), batch == null ? null : batch.windowStart(),
@@ -371,8 +381,8 @@ class ProductionOrderController {
     @Operation(summary = "Production orders, latest first; filter by receiving warehouse, status, producer, sales "
             + "order and only those with an open delay flag. A warehouse-bound caller sees those received at their "
             + "warehouses. producerId wants production-dispatch:READ (403 OUT_OF_DATA_SCOPE); without it producerId, "
-            + "producerName and acceptanceNote are absent from the answer, and without warehouse-capacity:READ "
-            + "capacity is")
+            + "acceptanceNote and the producer's contacts are absent from the answer, producerName too unless the "
+            + "caller holds procurement-goods-receipts:CREATE (#545), and without warehouse-capacity:READ capacity is")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<ProductionOrderResponse>> list(
             @RequestParam(required = false) UUID warehouseId,

@@ -24,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class DesignDraftProjectRequiredMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270202000800";
+    private static final String BEFORE = "20270202000900";
     private static final String MIGRATION = "20270203000100";
     private static final String UNFILED = "Thiết kế của tôi";
 
