@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.stockflow.common.id.Identifiers;
 import org.springframework.stereotype.Component;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -28,6 +29,7 @@ import java.util.Optional;
 class FakeAhamoveGateway implements CarrierBookingGateway {
 
     private static final String LINK = "https://fake-ahamove.invalid/track/";
+    private static final java.util.regex.Pattern TRAILING_DIGITS = java.util.regex.Pattern.compile("(\\d{1,9})$");
 
     private final FakeAhamoveOrders orders;
     private final CarrierApiCalls calls;
@@ -47,16 +49,7 @@ class FakeAhamoveGateway implements CarrierBookingGateway {
         body.put("order_time", order.pickupAt() == null ? 0 : order.pickupAt().getEpochSecond());
         ArrayNode path = body.putArray("path");
         for (Stop stop : order.route()) {
-            ObjectNode point = path.addObject();
-            point.put("address", stop.address());
-            // As Ahamove is sent them (AhamoveGateway.place; 09 BR-29): the logged request shows the point went out.
-            if (stop.geo() != null) {
-                point.put("lat", stop.geo().latitude());
-                point.put("lng", stop.geo().longitude());
-            }
-            if (stop.trackingNumber() != null) {
-                point.put("tracking_number", stop.trackingNumber());
-            }
+            putPoint(path, stop);
         }
         body.put("service_id", order.serviceCode());
         if (order.route().size() < 2) {
@@ -140,6 +133,63 @@ class FakeAhamoveGateway implements CarrierBookingGateway {
         return options;
     }
 
+    /**
+     * A deterministic price per service code (09 BR-30), for demos and tests - the same points and codes always give
+     * the same table: {@code distance} = 6 + 3.5 per drop-off, {@code duration} = 150 per distance unit, and
+     * {@code total_price} = 150,000 + 200 per kg (the code's trailing number, e.g. {@code HAN-TRUCK-1000}; 500 when it
+     * has none) + 12,000 per distance unit, rounded to the thousand. Two switches let a test or a demo see refusals:
+     * a code ending {@code -REFUSE} is refused on its own ({@code 406 INVALID_PICKUP_AREA}); a code ending
+     * {@code -FAILCALL} fails the whole call ({@code 406 SERVICE_NOT_VALID_AT_PICKUP}) unless it is the only code asked,
+     * as Ahamove may do with one bad service - the single-code retry is then priced.
+     */
+    @Override
+    public List<ServiceEstimate> estimate(Caller caller, EstimateRequest request) {
+        ObjectNode body = json.createObjectNode();
+        body.put("order_time", request.orderTime() == null ? 0 : request.orderTime().getEpochSecond());
+        // The path as place() writes it, so the call log shows what was priced next to what was booked.
+        ArrayNode path = body.putArray("path");
+        for (Stop stop : request.route()) {
+            putPoint(path, stop);
+        }
+        ArrayNode asked = body.putArray("services");
+        request.serviceCodes().forEach(asked::add);
+        if (request.route().size() < 2) {
+            throw refused(caller, "ESTIMATE", body.toString(), 400, "MISSING_PATH_INFO",
+                    "an estimate needs a pickup and at least one drop-off");
+        }
+        if (request.serviceCodes().size() > 1 && request.serviceCodes().stream().anyMatch(c -> c.endsWith("-FAILCALL"))) {
+            throw refused(caller, "ESTIMATE", body.toString(), 406, "SERVICE_NOT_VALID_AT_PICKUP",
+                    "a service is not valid at the pickup");
+        }
+        BigDecimal distance = BigDecimal.valueOf(6).add(BigDecimal.valueOf(3.5)
+                .multiply(BigDecimal.valueOf(request.route().size() - 1L)));
+        List<ServiceEstimate> estimates = new ArrayList<>();
+        ArrayNode answer = json.createArrayNode();
+        for (String code : request.serviceCodes()) {
+            ObjectNode entry = answer.addObject().put("service_id", code);
+            if (code.endsWith("-REFUSE")) {
+                entry.put("code", "INVALID_PICKUP_AREA").put("message", "pickup outside the service area");
+                estimates.add(ServiceEstimate.refused(code, "INVALID_PICKUP_AREA", "pickup outside the service area"));
+                continue;
+            }
+            long kg = trailingNumber(code);
+            BigDecimal fee = BigDecimal.valueOf(150_000 + kg * 200).add(distance.multiply(BigDecimal.valueOf(12_000)))
+                    .divide(BigDecimal.valueOf(1000), 0, java.math.RoundingMode.HALF_UP).multiply(BigDecimal.valueOf(1000));
+            BigDecimal duration = distance.multiply(BigDecimal.valueOf(150));
+            entry.putObject("data").put("distance", distance).put("duration", duration).put("distance_fee", fee)
+                    .put("total_price", fee);
+            estimates.add(new ServiceEstimate(code, fee, fee, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                    BigDecimal.ZERO, distance, duration, null, null));
+        }
+        record(caller, "ESTIMATE", 200, body.toString(), answer.toString(), null);
+        return estimates;
+    }
+
+    private static long trailingNumber(String code) {
+        java.util.regex.Matcher digits = TRAILING_DIGITS.matcher(code);
+        return digits.find() ? Long.parseLong(digits.group(1)) : 500;
+    }
+
     private CarrierCallFailed refused(Caller caller, String operation, String request, int status, String code,
                                       String words) {
         String described = status + " " + code + ": " + words;
@@ -151,5 +201,18 @@ class FakeAhamoveGateway implements CarrierBookingGateway {
         calls.record(caller.carrierId(), caller.bookingId(), operation,
                 status < 400 ? CarrierApiCalls.Outcome.OK : CarrierApiCalls.Outcome.REFUSED, status, request, response,
                 error, 0);
+    }
+
+    /** One point of the logged path, as for an order and an estimate alike (AhamoveGateway.putPoint; 09 BR-29). */
+    private static void putPoint(ArrayNode path, Stop stop) {
+        ObjectNode point = path.addObject();
+        point.put("address", stop.address());
+        if (stop.geo() != null) {
+            point.put("lat", stop.geo().latitude());
+            point.put("lng", stop.geo().longitude());
+        }
+        if (stop.trackingNumber() != null) {
+            point.put("tracking_number", stop.trackingNumber());
+        }
     }
 }

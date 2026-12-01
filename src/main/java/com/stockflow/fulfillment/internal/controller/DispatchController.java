@@ -25,6 +25,8 @@ import com.stockflow.fulfillment.internal.service.Dispatching;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import com.stockflow.fulfillment.internal.controller.dto.CarrierEstimateResponse;
+import com.stockflow.fulfillment.internal.service.CarrierEstimatePreview;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -35,6 +37,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -53,9 +57,12 @@ class DispatchController {
     private final Dispatching dispatching;
     private final com.stockflow.fulfillment.internal.service.Bookings bookings;
     private final DispatchWebMapper mapper;
+    private final CarrierEstimatePreview estimatePreview;
 
     DispatchController(Dispatching dispatching, com.stockflow.fulfillment.internal.service.Bookings bookings,
-                       DispatchWebMapper mapper) {
+                       DispatchWebMapper mapper,
+                       CarrierEstimatePreview estimatePreview) {
+        this.estimatePreview = estimatePreview;
         this.dispatching = dispatching;
         this.bookings = bookings;
         this.mapper = mapper;
@@ -158,6 +165,26 @@ class DispatchController {
         return ApiResponse.ok(mapper.toResponse(bookings.book(loadId, new com.stockflow.fulfillment.internal.service
                 .Bookings.Request(request.carrierId(), request.vehiclePlate(), request.driverName(),
                 request.driverPhone(), request.waybillNo(), request.pickupAt(), request.stopShipmentIds()), actor)));
+    }
+
+    @GetMapping("/{loadId}/carrier-estimate")
+    @Operation(summary = "The booking dialog's price table (kltn-docs 09 BR-30): an API_BOOKING carrier's reference price "
+            + "for every vehicle type mapped in the pickup's province, for the points the booking would send and the "
+            + "pickup time (ISO instant; none: now). The planned vehicle type's row is flagged - it is the one booked. "
+            + "Writes nothing but the carrier's call log. Never an error for the carrier: a refusal, no answer, a carrier "
+            + "booked outside the system or what would make the booking fail is available=false with the reason. 404 "
+            + "for an unknown load or carrier")
+    @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
+    public ApiResponse<CarrierEstimateResponse> carrierEstimate(@PathVariable UUID loadId,
+            @RequestParam UUID carrierId, @RequestParam(required = false) Instant pickupAt,
+            @RequestParam(required = false) List<UUID> stopShipmentIds) {
+        CarrierEstimatePreview.Preview preview = estimatePreview.preview(loadId, carrierId, pickupAt, stopShipmentIds);
+        return ApiResponse.ok(new CarrierEstimateResponse(preview.takenAt(), preview.available(), preview.reasonCode(),
+                preview.reason(), preview.plannedVehicleTypeId(), preview.rows().stream()
+                .map(r -> new CarrierEstimateResponse.Row(r.vehicleTypeId(), r.vehicleTypeCode(), r.vehicleTypeName(),
+                        r.serviceCode(), r.planned(), r.totalPrice(), r.distanceFee(), r.requestFee(), r.stopFee(),
+                        r.vatFee(), r.discount(), r.distance(), r.duration(), r.refusalCode(), r.refusal(),
+                        r.refusalDetail())).toList()));
     }
 
     @PostMapping("/{loadId}/booking-cancellation")
