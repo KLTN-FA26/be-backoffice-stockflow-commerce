@@ -70,7 +70,7 @@ class InventoryItemSearchAdapter implements InventoryItemSearch {
             String linesHere = prefixes == null ? "TRUE"
                     : "(" + WarehouseScope.locationsInSql("ml.from_location_code", prefixes, "fromIn", params)
                     + " OR " + WarehouseScope.locationsInSql("ml.to_location_code", prefixes, "toIn", params) + ")";
-            from.append("""
+            from.append(" ").append("""
                      LEFT JOIN LATERAL (
                         SELECT coalesce(sum(p.nominal_qty), 0) AS on_hand,
                                coalesce(sum(p.nominal_qty) FILTER (WHERE p.stock_status = 'AVAILABLE'), 0) AS available,
@@ -80,7 +80,7 @@ class InventoryItemSearchAdapter implements InventoryItemSearch {
                           FROM inventory.stock_package p
                          WHERE p.inventory_item_id = i.id AND p.status = 'IN_STOCK' AND %s) s ON TRUE"""
                     .formatted(HELD_STATUSES, cartonsHere));
-            moves = """
+            moves = " " + """
                      LEFT JOIN LATERAL (
                         SELECT max(ml.occurred_at) AS last_movement_at,
                                max(ml.occurred_at) FILTER (WHERE ml.movement_type = 'PICK') AS last_outbound_at
