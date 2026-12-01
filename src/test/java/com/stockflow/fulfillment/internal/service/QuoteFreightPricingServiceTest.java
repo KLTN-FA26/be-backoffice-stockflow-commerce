@@ -56,10 +56,12 @@ import static org.mockito.Mockito.when;
 
 /**
  * The vehicle budget of a quote's delivery batches (HOP-DONG-API §1.3, VC-5): the rental catalogue chooses the
- * vehicle, the carrier prices it when the route allows (VAT split off), the rental price otherwise, with the reason
- * recorded; a refused code passes to the next type (O-2); one carrier call for the whole estimate, at tomorrow 09:00 in
- * Vietnam, never inside a transaction; identical batches planned once. The planner and the carrier are fakes: what is
- * proved is how the service drives them.
+ * vehicle - the first candidate, the one the planner will plan - the carrier prices it when the route allows (VAT
+ * split off), its own rental price otherwise, with the reason recorded, never another type's carrier price (review fix
+ * 2026-12-01, replacing O-2); one carrier call for the whole estimate, at tomorrow 09:00 in Vietnam, never inside a
+ * transaction; identical batches planned once, on one bound shared by every call, within a deadline, at most a few
+ * compositions per call, the caller's MDC carried. The planner and the carrier are fakes: what is proved is how the
+ * service drives them.
  */
 class QuoteFreightPricingServiceTest {
 
@@ -258,7 +260,7 @@ class QuoteFreightPricingServiceTest {
         ArgumentCaptor<List<CarrierBookingGateway.Stop>> stops = ArgumentCaptor.forClass(List.class);
         ArgumentCaptor<List<String>> asked = ArgumentCaptor.forClass(List.class);
         verify(estimates).estimate(eq(aha), stops.capture(), asked.capture(), eq(TOMORROW_9_VN), isNull());
-        assertThat(asked.getValue()).containsExactly("SGN-TRUCK-500", "SGN-TRUCK-800");
+        assertThat(asked.getValue()).as("the planned type's code only").containsExactly("SGN-TRUCK-500");
         assertThat(stops.getValue()).containsExactly(
                 new CarrierBookingGateway.Stop("1 Kho Street, Thu Duc, HCM", "Kho HCM", "0900000000", null, null),
                 new CarrierBookingGateway.Stop("12 Le Loi, Ben Nghe, Ho Chi Minh", "Anh A", "0911111111",
@@ -359,15 +361,18 @@ class QuoteFreightPricingServiceTest {
         Answer noPoint = service.price(intraProvince(), List.of(batch(1, carton("A", 10))));
         assertThat(noPoint.batches().getFirst().carrierPriceMissing()).isEqualTo(CarrierPriceMissing.NO_PICKUP_POINT);
         assertThat(noPoint.pickupProvinceCode()).isNull();
+        assertThat(noPoint.routeKind()).as("no pickup point: the route is not known to leave the province")
+                .isEqualTo("UNKNOWN");
 
         aha.apply("AHA", "Ahamove", null, null, "INACTIVE");
-        assertThat(service.price(intraProvince(), List.of(batch(1, carton("A", 10)))).batches().getFirst()
-                .carrierPriceMissing()).isEqualTo(CarrierPriceMissing.NO_API_CARRIER);
+        Answer noCarrier = service.price(intraProvince(), List.of(batch(1, carton("A", 10))));
+        assertThat(noCarrier.batches().getFirst().carrierPriceMissing()).isEqualTo(CarrierPriceMissing.NO_API_CARRIER);
+        assertThat(noCarrier.routeKind()).isEqualTo("UNKNOWN");
     }
 
     @Test
-    @DisplayName("the cheapest type has no service code: its rental price, NO_SERVICE_CODE, though the carrier was "
-            + "asked for the other candidate's code in the same call")
+    @DisplayName("the cheapest type has no service code: its rental price, NO_SERVICE_CODE - never the next type's "
+            + "carrier price, and the carrier is not asked for a type that will not be planned")
     void anUnmappedCheapestTypeTakesItsRentalPrice() {
         VehicleTypeJpaEntity truck2 = type("TRUCK_2T", "600000");
         planner = cartons -> List.of(option(truck2, 3), option(truck5, 1));
@@ -379,7 +384,7 @@ class QuoteFreightPricingServiceTest {
         assertThat(b.priceSource()).isEqualTo(PriceSource.RENTAL_PRICE);
         assertThat(b.carrierPriceMissing()).isEqualTo(CarrierPriceMissing.NO_SERVICE_CODE);
         assertThat(b.costExclVat()).isEqualByComparingTo("1800000");
-        assertThat(calls).hasValue(1);
+        assertThat(calls).hasValue(0);
     }
 
     @Test
@@ -447,33 +452,31 @@ class QuoteFreightPricingServiceTest {
     }
 
     @Test
-    @DisplayName("a refused code passes to the next type even when it has a rental price (O-2); with no carrier price "
-            + "at all, the first rental price with CARRIER_REFUSED and that type's refusal code")
+    @DisplayName("review fix 2026-12-01 (replaces O-2): the planned type's code refused - its own rental price with "
+            + "CARRIER_REFUSED and the carrier's code, never the next type's carrier price")
     @SuppressWarnings("unchecked")
-    void aRefusedCodePassesToTheNextType() {
+    void aRefusedCodeKeepsThePlannedTypeAtItsRentalPrice() {
         planner = cartons -> List.of(option(truck5, 1), option(truck8, 1));
         carrierAnswers(answered(CarrierBookingGateway.ServiceEstimate.refused("SGN-TRUCK-500", "NOT_AVAILABLE",
                 "no truck"), priced("SGN-TRUCK-800", "2160000", "160000")));
-        BatchPrice next = service.price(intraProvince(), List.of(batch(1, carton("A", 10)))).batches().getFirst();
-        assertThat(next.chosen().vehicleTypeId()).isEqualTo(truck8.getId());
-        assertThat(next.priceSource()).isEqualTo(PriceSource.AHAMOVE_ESTIMATE);
-        assertThat(next.costExclVat()).isEqualByComparingTo("2000000");
 
-        carrierAnswers(answered(CarrierBookingGateway.ServiceEstimate.refused("SGN-TRUCK-500", "NOT_AVAILABLE",
-                "no truck"), CarrierBookingGateway.ServiceEstimate.refused("SGN-TRUCK-800", "OUT_OF_AREA", "far")));
-        BatchPrice rental = service.price(intraProvince(), List.of(batch(1, carton("A", 10)))).batches().getFirst();
-        assertThat(rental.chosen().vehicleTypeId()).isEqualTo(truck5.getId());
-        assertThat(rental.priceSource()).isEqualTo(PriceSource.RENTAL_PRICE);
-        assertThat(rental.carrierPriceMissing()).isEqualTo(CarrierPriceMissing.CARRIER_REFUSED);
-        assertThat(rental.carrierRefusalCode()).isEqualTo("NOT_AVAILABLE");
+        BatchPrice b = service.price(intraProvince(), List.of(batch(1, carton("A", 10)))).batches().getFirst();
+
+        assertThat(b.chosen().vehicleTypeId()).as("the truck the planner will plan").isEqualTo(truck5.getId());
+        assertThat(b.priceSource()).isEqualTo(PriceSource.RENTAL_PRICE);
+        assertThat(b.carrierPriceMissing()).isEqualTo(CarrierPriceMissing.CARRIER_REFUSED);
+        assertThat(b.carrierRefusalCode()).isEqualTo("NOT_AVAILABLE");
+        assertThat(b.serviceCode()).isEqualTo("SGN-TRUCK-500");
+        assertThat(b.costExclVat()).isEqualByComparingTo("1400000");
         ArgumentCaptor<List<String>> asked = ArgumentCaptor.forClass(List.class);
-        verify(estimates, times(2)).estimate(eq(aha), any(), asked.capture(), any(), isNull());
-        assertThat(asked.getValue()).containsExactlyInAnyOrder("SGN-TRUCK-500", "SGN-TRUCK-800");
+        verify(estimates).estimate(eq(aha), any(), asked.capture(), any(), isNull());
+        assertThat(asked.getValue()).containsExactly("SGN-TRUCK-500");
     }
 
     @Test
-    @DisplayName("a refused code with no rental price falls to the next candidate, which the carrier prices (O-2)")
-    void aRefusedCodeWithoutARentalPriceFallsToTheNextCandidate() {
+    @DisplayName("review fix 2026-12-01: the planned type refused and without a rental price - NO_PRICED_VEHICLE, "
+            + "never the next type's carrier price")
+    void aRefusedCodeWithoutARentalPriceIsNotPriced() {
         VehicleTypeJpaEntity van = type("VAN_1T", null);
         VehicleTypeJpaEntity pickupTruck = type("PICKUP_2T", null);
         codes.add(code(aha, van, HCM, "SGN-VAN"));
@@ -484,17 +487,30 @@ class QuoteFreightPricingServiceTest {
 
         BatchPrice b = service.price(intraProvince(), List.of(batch(1, carton("A", 10)))).batches().getFirst();
 
-        assertThat(b.chosen().vehicleTypeId()).isEqualTo(pickupTruck.getId());
+        assertThat(b.notPriced()).isEqualTo(NotPriced.NO_PRICED_VEHICLE);
+        assertThat(b.chosen()).isNull();
+        assertThat(b.priceSource()).isNull();
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: the planned type with no rental price but the carrier's price - the carrier's")
+    void aPlannedTypeWithoutARentalPriceTakesTheCarriersPrice() {
+        VehicleTypeJpaEntity van = type("VAN_1T", null);
+        codes.add(code(aha, van, HCM, "SGN-VAN"));
+        planner = cartons -> List.of(option(van, 2), option(truck5, 1));
+        carrierAnswers(answered(priced("SGN-VAN", "540000", "40000"), priced("SGN-TRUCK-500", "1620000", "120000")));
+
+        BatchPrice b = service.price(intraProvince(), List.of(batch(1, carton("A", 10)))).batches().getFirst();
+
+        assertThat(b.chosen().vehicleTypeId()).isEqualTo(van.getId());
         assertThat(b.priceSource()).isEqualTo(PriceSource.AHAMOVE_ESTIMATE);
-        assertThat(b.unitPriceExclVat()).isEqualByComparingTo("1000000");
         assertThat(b.costExclVat()).isEqualByComparingTo("1000000");
-        assertThat(b.carrierPriceMissing()).isNull();
     }
 
     // ------------------------------------------------------------------------------------------ batches and plans
 
     @Test
-    @DisplayName("one carrier call for every batch, asking every mapped code of every candidate")
+    @DisplayName("one carrier call for every batch, asking the mapped code of every batch's planned type")
     void oneCarrierCallForManyBatches() {
         planner = cartons -> cartons.getFirst().count() > 100 ? List.of(option(truck8, 1), option(truck5, 2))
                 : List.of(option(truck5, 1));
@@ -627,6 +643,122 @@ class QuoteFreightPricingServiceTest {
 
         assertThat(b.notPriced()).isEqualTo(NotPriced.NO_VEHICLE_TYPE);
         verify(estimates, never()).estimate(any(), any(), any(), any(), any());
+    }
+
+    // ------------------------------------------------------------- the shared bound, the deadline, the cap, the MDC
+
+    private QuoteFreightPricingService bounded(int concurrent, java.time.Duration deadline, int maxCompositions) {
+        return new QuoteFreightPricingService(estimator, carriers, bookings, serviceCodes, estimates, false,
+                Clock.fixed(NOW, ZoneOffset.UTC), transactions,
+                new QuoteFreightPricingProperties(concurrent, deadline, maxCompositions));
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: one bound for every call - several calls at once never plan more compositions "
+            + "together than the bound, a call of a single composition included")
+    void oneBoundSharedByEveryCall() throws Exception {
+        AtomicInteger now = new AtomicInteger();
+        AtomicInteger most = new AtomicInteger();
+        planner = cartons -> {
+            most.accumulateAndGet(now.incrementAndGet(), Math::max);
+            try {
+                Thread.sleep(150);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                now.decrementAndGet();
+            }
+            return List.of(option(truck5, 1));
+        };
+        QuoteFreightPricingService shared = bounded(2, java.time.Duration.ofSeconds(20), 6);
+        List<java.util.concurrent.Future<Answer>> calls = new ArrayList<>();
+        try (var callers = java.util.concurrent.Executors.newFixedThreadPool(4)) {
+            for (int call = 0; call < 4; call++) {
+                int base = call * 10;
+                calls.add(callers.submit(() -> shared.price(draft(), List.of(batch(1, carton("A", base + 1)),
+                        batch(2, carton("A", base + 2))))));
+            }
+            for (var call : calls) {
+                assertThat(call.get().batches()).allSatisfy(b -> assertThat(b.notPriced()).isNull());
+            }
+        }
+        assertThat(planned).hasSize(8);
+        assertThat(most.get()).as("compositions planning at once, across 4 calls").isLessThanOrEqualTo(2);
+
+        most.set(0);
+        planned.clear();
+        QuoteFreightPricingService single = bounded(1, java.time.Duration.ofSeconds(20), 6);
+        try (var callers = java.util.concurrent.Executors.newFixedThreadPool(3)) {
+            List<java.util.concurrent.Future<Answer>> one = new ArrayList<>();
+            for (int call = 0; call < 3; call++) {
+                int count = call + 1;
+                one.add(callers.submit(() -> single.price(draft(), List.of(batch(1, carton("A", count))))));
+            }
+            for (var call : one) {
+                call.get();
+            }
+        }
+        assertThat(most.get()).as("single-composition calls go through the bound too").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: past the call's deadline the batches still waiting or planning are "
+            + "NOT_PRICED / TIMED_OUT, and the call returns at the deadline")
+    void theDeadlineTimesOutWhatIsNotPlanned() {
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        planner = cartons -> {
+            try {
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return List.of(option(truck5, 1));
+        };
+        QuoteFreightPricingService slow = bounded(1, java.time.Duration.ofMillis(300), 6);
+        try {
+            long start = System.nanoTime();
+            Answer answer = slow.price(draft(), List.of(batch(1, carton("A", 1)), batch(2, carton("A", 2))));
+
+            assertThat(java.time.Duration.ofNanos(System.nanoTime() - start)).isLessThan(java.time.Duration.ofSeconds(3));
+            assertThat(answer.batches()).extracting(BatchPrice::notPriced)
+                    .containsExactly(NotPriced.TIMED_OUT, NotPriced.TIMED_OUT);
+        } finally {
+            release.countDown();
+        }
+        // The slots came back: a later call plans again.
+        planner = cartons -> List.of(option(truck5, 1));
+        assertThat(slow.price(draft(), List.of(batch(1, carton("A", 3)))).batches().getFirst().notPriced()).isNull();
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: a call plans at most max-compositions distinct compositions; the batches of the "
+            + "rest are NOT_PRICED / TOO_MANY_COMPOSITIONS, identical batches still sharing a plan")
+    void tooManyCompositions() {
+        QuoteFreightPricingService capped = bounded(2, java.time.Duration.ofSeconds(20), 2);
+
+        Answer answer = capped.price(draft(), List.of(batch(1, carton("A", 1)), batch(2, carton("A", 2)),
+                batch(3, carton("A", 1)), batch(4, carton("A", 3)), batch(5, carton("A", 4000))));
+
+        assertThat(planned).hasSize(2);
+        assertThat(answer.batches()).extracting(BatchPrice::notPriced).containsExactly(null, null, null,
+                NotPriced.TOO_MANY_COMPOSITIONS, NotPriced.TOO_MANY_CARTONS);
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: the waiters carry the caller's MDC, so their log lines keep the correlation id")
+    void theCallersMdcIsCarried() {
+        List<String> seen = Collections.synchronizedList(new ArrayList<>());
+        planner = cartons -> {
+            seen.add(org.slf4j.MDC.get("correlationId"));
+            return List.of(option(truck5, 1));
+        };
+        org.slf4j.MDC.put("correlationId", "corr-42");
+        try {
+            service.price(draft(), List.of(batch(1, carton("A", 1)), batch(2, carton("A", 2))));
+        } finally {
+            org.slf4j.MDC.remove("correlationId");
+        }
+        assertThat(seen).containsExactly("corr-42", "corr-42");
     }
 
     // ----------------------------------------------------------------------------------------------- transactions

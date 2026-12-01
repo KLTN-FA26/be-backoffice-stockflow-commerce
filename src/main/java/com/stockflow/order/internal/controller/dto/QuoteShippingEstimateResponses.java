@@ -83,7 +83,8 @@ public final class QuoteShippingEstimateResponses {
     }
 
     @Schema(description = "One delivery batch priced (VC-5, VC-10): status PRICED or NOT_PRICED (notPricedReason "
-            + "TIMED_OUT, NO_PRICED_VEHICLE, TOO_MANY_CARTONS, NO_VEHICLE_TYPE); priceSource AHAMOVE_ESTIMATE or "
+            + "TIMED_OUT, NO_PRICED_VEHICLE, TOO_MANY_CARTONS, NO_VEHICLE_TYPE, TOO_MANY_COMPOSITIONS, "
+            + "NOTHING_ESTIMABLE); priceSource AHAMOVE_ESTIMATE or "
             + "RENTAL_PRICE; carrierPriceMissing why the carrier did not price it (NO_ADDRESS, NO_API_CARRIER, "
             + "NO_PICKUP_POINT, INTER_PROVINCE, NO_SERVICE_CODE, CARRIER_REFUSED, CARRIER_NO_ANSWER). Prices are of one "
             + "vehicle, VND; costExclVat = vehicles x unitPriceExclVat. carrierEnvironment PRODUCTION, STAGING or FAKE "
@@ -111,8 +112,10 @@ public final class QuoteShippingEstimateResponses {
 
     @Schema(description = "Q3: the shipping budget of an offer (VC-4) - sum over the batches of vehicles x price excl. "
             + "VAT, plus the contingency in force - with each line's share and suggestion. status NOT_PRICED (with "
-            + "notPricedReason) still answers 200: Sales type the surcharges and may send. estimateId null when no quote "
-            + "was named. Staff only, never shown to the customer")
+            + "notPricedReason) still answers 200: Sales type the surcharges and may send. routeKind INTRA_PROVINCE, "
+            + "INTER_PROVINCE, PROVINCE_ONLY or UNKNOWN (an address, but no API carrier pickup point at the origin "
+            + "warehouse). suggestedFee sums the lines that have a suggestion. estimateId null when no quote was named. "
+            + "Staff only, never shown to the customer")
     public record QuoteShippingBudgetResponse(UUID estimateId, UUID quoteId, Instant computedAt, String computedByName,
                                               UUID originWarehouseId, String deliveryProvinceCode, String routeKind,
                                               BigDecimal contingencyPercent, String status, String notPricedReason,

@@ -923,6 +923,14 @@ stockflow:
       quote-estimate-budget: PT2S        # work budget per vehicle type (SE2)
       quote-estimate-wall-limit: PT3S    # real cap per vehicle type
       quote-estimate-max-vehicle-types: 4
+    quote-freight:
+      # The shipping budget of a quote (HOP-DONG-API 1.3, review fix 2026-12-01) plans its batches on the estimator pool
+      # above, which every salesperson shares. One bound for every call, not one per call: two sets of every type at
+      # once is what the pool holds; a call past its deadline answers its unplanned batches TIMED_OUT; a call asks for at
+      # most a few distinct batch compositions (the rest TOO_MANY_COMPOSITIONS), so one quote cannot hold the pool.
+      concurrent-compositions: 2
+      deadline: PT20S
+      max-compositions: 6
     ahamove:
       # live: Ahamove's real API. fake: an in-memory Ahamove that makes no network call, for demos (FakeAhamoveGateway);
       # it needs no STOCKFLOW_SECRETS_KEY, adds a remote control under /api/v1/fulfillment/dev/fake-ahamove, and the

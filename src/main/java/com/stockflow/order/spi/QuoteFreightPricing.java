@@ -63,10 +63,19 @@ public interface QuoteFreightPricing {
         CARRIER_REFUSED, CARRIER_NO_ANSWER }
 
     /**
-     * Why a batch has no price at all: every vehicle type's plan timed out, no complete option had a price, the batch is
-     * above the planner's 3000 cartons, or no vehicle type is active.
+     * Why a batch has no price at all: every vehicle type's plan timed out - or the call's deadline passed, or the shared
+     * estimator pool turned the plan away - (TIMED_OUT), no complete option had a price, the batch is above the
+     * planner's 3000 cartons, no vehicle type is active, or the call asked for more distinct batch compositions than one
+     * call may plan (TOO_MANY_COMPOSITIONS, review fix 2026-12-01: the pool is shared by every salesperson).
      */
-    enum NotPriced { TIMED_OUT, NO_PRICED_VEHICLE, TOO_MANY_CARTONS, NO_VEHICLE_TYPE }
+    enum NotPriced { TIMED_OUT, NO_PRICED_VEHICLE, TOO_MANY_CARTONS, NO_VEHICLE_TYPE, TOO_MANY_COMPOSITIONS }
+
+    /**
+     * What is known of the route (VC-5, E24): within one province, across provinces, a province alone (a draft without
+     * an address), or UNKNOWN - an address, but no carrier with a booking API picks up at the origin warehouse, so the
+     * pickup's province is not on record (review fix 2026-12-01; it used to be written INTER_PROVINCE).
+     */
+    enum RouteKind { INTRA_PROVINCE, INTER_PROVINCE, PROVINCE_ONLY, UNKNOWN }
 
     /** The vehicle type chosen for a batch and how many of it (the planner's option). */
     record Chosen(UUID vehicleTypeId, String code, String name, int vehicles, int lastVehicleFillPercent) { }
@@ -93,7 +102,7 @@ public interface QuoteFreightPricing {
     /**
      * The prices of every batch asked, in the order asked.
      *
-     * @param routeKind          {@code INTRA_PROVINCE}, {@code INTER_PROVINCE} or {@code PROVINCE_ONLY} (no address)
+     * @param routeKind          a {@link RouteKind} name
      * @param pickupProvinceCode the province of the carrier's pickup point at the origin warehouse; null without one
      * @param carrierOrderTime   the order time the carrier was asked for (tomorrow 09:00 Asia/Ho_Chi_Minh, O-3); null
      *                           when no carrier was asked

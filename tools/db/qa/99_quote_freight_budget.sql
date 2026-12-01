@@ -8,6 +8,8 @@
 --     a legacy line has none; its surcharge is whole VND 0..10 000 000 (VC-2, VC-10);
 --   - a quote moves to SENT only with its address, its origin warehouse and every carton line's batches and surcharge
 --     (tg_quote_send_ready), and then does;
+--   - review fix 2026-12-01 (ordering_quote_budget_unknown_route_and_compositions): route kind UNKNOWN and the reason
+--     TOO_MANY_COMPOSITIONS are allowed, nothing else new;
 --   - a BUDGET estimate row has its warehouse and figures, PRICED has a budget and NOT_PRICED none, only a SENT budget
 --     row carries the fee and surcharges, a VEHICLES row none of it, and rows are append-only (VC-4, VC-14).
 -- Each rule is attacked by the statement that breaks only it (expect_fail_by names the rule). Needs the demo seed's
@@ -151,13 +153,14 @@ CREATE FUNCTION pg_temp.estimate(kind TEXT DEFAULT 'ON_DEMAND', method TEXT DEFA
                                  warehouse TEXT DEFAULT md5('demo:wh:HCM'), status TEXT DEFAULT 'PRICED',
                                  reason TEXT DEFAULT NULL, cost TEXT DEFAULT '1000000', budget TEXT DEFAULT '1100000',
                                  fee TEXT DEFAULT NULL, surcharges TEXT DEFAULT NULL, whole TEXT DEFAULT NULL,
-                                 id UUID DEFAULT gen_random_uuid()) RETURNS TEXT LANGUAGE sql AS $$
+                                 id UUID DEFAULT gen_random_uuid(), route TEXT DEFAULT 'INTRA_PROVINCE')
+    RETURNS TEXT LANGUAGE sql AS $$
     SELECT format('INSERT INTO ordering.quote_shipping_estimate (id, quote_id, revision, kind, lines_fingerprint, '
         || 'planned_delivery_batches, cartons, volume_m3, weight_kg, whole_vehicles, computed_by, computed_at, method, '
         || 'origin_warehouse_id, delivery_province_code, route_kind, contingency_percent, status, not_priced_reason, '
         || 'estimated_cost, budget, batches, line_budgets, shipping_fee, surcharges) VALUES (%L, %L, 1, %L, %L, 2, '
         || '20, 1.2, 130, %s, (SELECT id FROM identity.app_user LIMIT 1), NOW(), %L, %s, ''79'', '
-        || CASE WHEN method = 'BUDGET' THEN '''INTRA_PROVINCE'', 10, ' ELSE 'NULL, NULL, ' END
+        || CASE WHEN method = 'BUDGET' THEN quote_literal(route) || ', 10, ' ELSE 'NULL, NULL, ' END
         || '%s, %L, %s, %s, %s, %s, %s, %s)',
         id, md5('qa:qfb:quote')::uuid, kind, repeat('a', 64), coalesce(quote_literal(whole) || '::jsonb', 'NULL'),
         method, coalesce(quote_literal(warehouse) || '::uuid', 'NULL'),
@@ -192,6 +195,12 @@ SELECT pg_temp.expect_fail_by('E12 an on-demand VEHICLES row without vehicles', 
     pg_temp.estimate(method => 'VEHICLES', warehouse => NULL, cost => NULL, budget => NULL));
 SELECT pg_temp.expect_ok('E13 an on-demand VEHICLES row as before',
     pg_temp.estimate(method => 'VEHICLES', warehouse => NULL, cost => NULL, budget => NULL, whole => '[]'));
+SELECT pg_temp.expect_ok('E15 an address with no API pickup point: the route is UNKNOWN (review fix 2026-12-01)',
+    pg_temp.estimate(route => 'UNKNOWN'));
+SELECT pg_temp.expect_fail_by('E16 a route kind that does not exist', 'ck_quote_shipping_estimate_budget_shape',
+    pg_temp.estimate(route => 'OVERSEAS'));
+SELECT pg_temp.expect_ok('E17 too many distinct batch compositions for one call (review fix 2026-12-01)',
+    pg_temp.estimate(status => 'NOT_PRICED', reason => 'TOO_MANY_COMPOSITIONS', cost => NULL, budget => NULL));
 SELECT pg_temp.expect_fail_by('E14 a budget row updated (append-only)', 'append-only', $q$
     UPDATE ordering.quote_shipping_estimate SET budget = 1 WHERE id = md5('qa:qfb:est')::uuid $q$);
 
