@@ -499,8 +499,10 @@ class PermissionMatrixTest {
             // 4A-4, kltn-docs 13 BR-13: the customer sees and answers their own print samples on the storefront.
             Map.entry("production-samples:READ", Set.of(Role.CUSTOMER, Role.SYSTEM_ADMIN)),
             Map.entry("production-samples:APPROVE", Set.of(Role.CUSTOMER, Role.SYSTEM_ADMIN)),
+            // V20270131000800 (owner, 2026-12-01): staff receive against a production order, so they read those
+            // coming to their own warehouses (the reads filter by assigned warehouse); dispatch stays out of reach.
             Map.entry("production-orders:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER,
-                    Role.SALES_STAFF, Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
+                    Role.SALES_STAFF, Role.WAREHOUSE_MANAGER, Role.WAREHOUSE_STAFF, Role.SYSTEM_ADMIN)),
             // V20270130000100 (B6, QUYET-DINH F4): a production order's slip, dispatch log and producer - every reader
             // of production orders but Sales.
             Map.entry("production-dispatch:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER,
