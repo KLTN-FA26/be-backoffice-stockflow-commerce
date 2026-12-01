@@ -13,7 +13,7 @@ Module gồm:
 - **Danh mục dùng chung (master lists)** — cây danh mục (category), thương hiệu (brand), từ điển thuộc tính (attribute dictionary) kèm mẫu thuộc tính gợi ý theo danh mục.
 - **Sản phẩm & quy cách (Product / Variant)** — loại ly / bao bì nhận in: định danh, danh mục, thương hiệu, nhóm thuế, thuộc tính, các **quy cách** (biến thể theo trục), hình ảnh.
 - **SKU thành phẩm theo mẫu của khách (customer-exclusive SKU)** — SKU riêng của một khách, do hệ thống sinh khi Điều phối sản xuất duyệt bản thiết kế khách tự làm (*✅ Chốt lại 2026-11-20*) ở [12](../../ecommerce/12-product-design/README.md) (§4.8).
-- **Cấu hình in của quy cách** — khuôn 2D, vùng in, lề an toàn, lề tràn, model 3D, ràng buộc file để khách tự thiết kế ở [12](../../ecommerce/12-product-design/README.md) (§4.10).
+- **Cấu hình in của quy cách** — model 3D, kích thước, khoảng không in, khuôn 2D và vùng in (hệ thống dựng), ràng buộc file để khách tự thiết kế ở [12](../../ecommerce/12-product-design/README.md) (§4.10).
 - **Hàng tồn kho (Inventory Item)** — hồ sơ hàng vật lý của từng SKU: đơn vị tính, quy đổi, **quy cách thùng**, mã vạch, cờ cho phép xoay, chính sách tồn.
 - **Duyệt và vòng đời** — gửi duyệt, duyệt bốn mắt, tạm ngưng, ngừng kinh doanh, lịch sử thay đổi.
 
@@ -40,7 +40,7 @@ Hai lớp dữ liệu liên kết **1:1** theo từng SKU (quy cách và SKU ri�
 
 | Actor | Vai trò trong module |
 |-------|----------------------|
-| **Quản lý kinh doanh (Sales Manager)** | Toàn quyền trên sản phẩm, quy cách và từ điển thuộc tính: tạo, sửa, gửi duyệt; **duyệt / từ chối** sản phẩm của người khác; kích hoạt / ngừng dùng biến thể; **đăng ảnh** do người khác tải lên; **xuất bản / ẩn** sản phẩm trên catalog; xoá sản phẩm nháp. Quản lý danh mục, thương hiệu, thuộc tính; sửa **slug / SEO** ([13](../../ecommerce/13-catalog/README.md) §4.1) — cùng System Admin là người duy nhất làm các việc này (BR-22, *✅ 2026-11-29*). **Khai báo cấu hình in** của quy cách (khuôn 2D, vùng in, lề, model 3D, ràng buộc file — §4.10). Khoá / ngừng dùng SKU riêng. Khai báo **giá chuẩn** của quy cách ở [13](../../ecommerce/13-catalog/README.md) §4.2 — module này không lưu giá (BR-06, *✅ Đã chốt 2026-11-26*). |
+| **Quản lý kinh doanh (Sales Manager)** | Toàn quyền trên sản phẩm, quy cách và từ điển thuộc tính: tạo, sửa, gửi duyệt; **duyệt / từ chối** sản phẩm của người khác; kích hoạt / ngừng dùng biến thể; **đăng ảnh** do người khác tải lên; **xuất bản / ẩn** sản phẩm trên catalog; xoá sản phẩm nháp. Quản lý danh mục, thương hiệu, thuộc tính; sửa **slug / SEO** ([13](../../ecommerce/13-catalog/README.md) §4.1) — cùng System Admin là người duy nhất làm các việc này (BR-22, *✅ 2026-11-29*). **Khai báo cấu hình in** của quy cách (model 3D, khoảng không in, ràng buộc file — §4.10). Khoá / ngừng dùng SKU riêng. Khai báo **giá chuẩn** của quy cách ở [13](../../ecommerce/13-catalog/README.md) §4.2 — module này không lưu giá (BR-06, *✅ Đã chốt 2026-11-26*). |
 | **Nhân viên Sale (Sales Staff)** | Tạo, sửa và **gửi duyệt** sản phẩm; thêm, sửa, khoá quy cách; tải ảnh; xem từ điển thuộc tính; xem SKU riêng của khách mình phụ trách. Không duyệt, không xuất bản. *(✅ Đã chốt 2026-11-29)* **Không** quản lý danh mục, thương hiệu, từ điển thuộc tính — chỉ chọn giá trị đang hoạt động khi tạo / sửa sản phẩm; **không** sửa slug / SEO (BR-22). |
 | **Quản trị hệ thống (System Admin)** | Mọi quyền trên. Thêm: **tạm ngưng / tiếp tục / ngừng kinh doanh** sản phẩm (chỉ System Admin). |
 | **Quản lý kho (Warehouse Manager)** | Cập nhật **quy cách thùng** (kích thước → thể tích thùng), **mã vạch** và **cờ cho phép xoay** trên Inventory Item ([20](../20-inventory-control/README.md)). Chính sách tồn cố định — luôn theo lô (§4.7), không cấu hình |
@@ -63,7 +63,7 @@ Hai lớp dữ liệu liên kết **1:1** theo từng SKU (quy cách và SKU ri�
 | **Thuộc tính biến thể (variant axes)** | Product / Variant | Chọn từ từ điển thuộc tính loại `SELECT` hoặc `COLOR` (ví dụ Dung tích × Chất liệu) → tổ hợp sinh ra các **quy cách** | Không (không có trục → một quy cách mặc định) |
 | **Thuộc tính mô tả (descriptive)** | Product | Giá trị các thuộc tính khác (đường kính miệng, độ dày…) theo kiểu dữ liệu của thuộc tính | Không |
 | **Hình ảnh** | Variant | Ảnh JPEG / PNG / WebP ≤ 10 MB, ≤ 25 megapixel; tối đa 20 ảnh mỗi biến thể; một **ảnh bìa** | Có ít nhất một ảnh đã đăng trước khi xuất bản |
-| **Cấu hình in (print config)** | Variant (quy cách) | **Khuôn 2D** (bản trải phẳng theo kích thước thật), **vùng in**, **lề an toàn**, **lề tràn**, **model 3D**, **ràng buộc file** (độ phân giải tối thiểu, định dạng, dung lượng) — §4.10 | Khuôn 2D + vùng in: có thì khách mới thiết kế được; model 3D không bắt buộc |
+| **Cấu hình in (print config)** | Variant (quy cách) | **Model 3D** (kích thước thật, đo được kích thước), **khoảng không in**, **ràng buộc file** (độ phân giải tối thiểu, định dạng, dung lượng); **khuôn 2D** và **vùng in** do hệ thống dựng — §4.10 | Có thì khách mới thiết kế được; model 3D bắt buộc *(✅ Chốt lại 2026-12-01)* |
 | **Thiết kế đã duyệt** | Variant (SKU riêng) | Sự kiện bản thiết kế được Điều phối sản xuất duyệt ở [12](../../ecommerce/12-product-design/README.md): khách sở hữu, quy cách, design snapshot | Có (để sinh SKU riêng) |
 | **Đơn vị cơ sở (base UoM)** | Inventory Item | Đơn vị ghi tồn, mặc định `EACH` (cái) | Có (mặc định) |
 | **Đơn vị quy đổi (UoM conversion)** | Inventory Item | Đơn vị đóng gói kèm **hệ số nguyên ≥ 1** quy về đơn vị cơ sở (ví dụ *thùng* = 1.000 cái). Mỗi SKU có **đúng một đơn vị đang dùng** — chính là đơn vị thùng (BR-03); hàng được nhập, bán và giao theo đơn vị đó, nên không còn chọn "đơn vị giao mặc định" (*✅ Chốt lại 2026-11-25*) | Có đơn vị *thùng* (cho quy cách thùng) |
@@ -79,7 +79,7 @@ Hai lớp dữ liệu liên kết **1:1** theo từng SKU (quy cách và SKU ri�
 |---------|-------|---------------|
 | **Product record** | Sản phẩm + danh sách biến thể, trạng thái, phiên bản, lịch sử thay đổi | Toàn hệ thống |
 | **Quy cách (Variant)** | Khuôn để khách thiết kế và sinh SKU riêng; hiển thị trên catalog (không giá) | 12, 13 |
-| **Cấu hình in** | Khuôn 2D, vùng in, lề, model 3D, ràng buộc file của quy cách (§4.10): trình thiết kế, xem trước 3D, preflight và xuất file in PDF/X dùng | 12, 13 |
+| **Cấu hình in** | Model 3D, kích thước, khuôn 2D, vùng in, ràng buộc file của quy cách (§4.10): trình thiết kế, xem trước 3D, preflight và file mô tả thiết kế dùng | 12, 13 |
 | **SKU riêng** | SKU thành phẩm của một khách, gắn design snapshot; mã hàng hoá nhỏ nhất dùng trên mọi chứng từ kho và bán hàng; tồn, nhập, xuất theo SKU này | 03, 05, 07, 08, 09, 11, 13, 14, 17, 20 |
 | **Inventory Item** | Hồ sơ hàng vật lý của biến thể (1:1), **tạo tự động** khi sinh biến thể; với SKU riêng: quy cách thùng dùng cho nhập theo thùng, cất, nhãn giao và xếp xe; **thể tích thùng** dùng kiểm còn chỗ khi cất và tính bảng sức chứa kho ([06](../06-warehouse-map-slotting/README.md)) | 03, 05, 06, 07, 08, 09, 11, 20; 13 (ATP); 17 (thể tích Đơn sản xuất) |
 | **Tình trạng bán được** | Hệ thống trả lời một SKU riêng có được đưa vào báo giá / đơn / Đơn sản xuất không (và có đúng khách sở hữu không), kèm lý do (`PRODUCT_NOT_APPROVED`, `PRODUCT_INACTIVE`, `PRODUCT_DISCONTINUED`, `VARIANT_NOT_ACTIVE`) | 13, 14, 17 |
@@ -176,7 +176,7 @@ Hai lớp dữ liệu liên kết **1:1** theo từng SKU (quy cách và SKU ri�
 
 ### 4.8. Sinh SKU thành phẩm theo mẫu của khách
 
-1. **Kích hoạt** — khi **Điều phối sản xuất duyệt** (*✅ Chốt lại 2026-11-20*) một bản thiết kế khách tự làm ở [12](../../ecommerce/12-product-design/README.md) (thiết kế → `Approved`), hệ thống xuất bộ file, sinh **design snapshot** và **một SKU riêng** trong **cùng một bước**, trong sản phẩm `CUSTOMIZABLE` của thiết kế.
+1. **Kích hoạt** — khi **Điều phối sản xuất duyệt** (*✅ Chốt lại 2026-11-20*) một bản thiết kế khách tự làm ở [12](../../ecommerce/12-product-design/README.md) (thiết kế → `Approved`), hệ thống chốt bộ file (file mô tả thiết kế), sinh **design snapshot** và **một SKU riêng** trong **cùng một bước**, trong sản phẩm `CUSTOMIZABLE` của thiết kế.
 2. **Dữ liệu của SKU:**
    - **khách sở hữu** (owner) — khách chủ sở hữu bản thiết kế;
    - **design snapshot** — tham chiếu bất biến tới bản thiết kế chốt;
@@ -205,58 +205,29 @@ Hai lớp dữ liệu liên kết **1:1** theo từng SKU (quy cách và SKU ri�
 ### 4.10. Cấu hình in của quy cách (print config)
 
 > ✅ Đã chốt 2026-11-05 (khách tự thiết kế): cấu hình in **vào phạm vi hiện tại** — là "khuôn" để khách tự thiết kế trên app ở [12](../../ecommerce/12-product-design/README.md). Xem [open-questions B8, B18](../../open-questions/README.md).
+>
+> ✅ Chốt lại 2026-12-01 *(thay bảng cấu hình in có lề an toàn, lề tràn của 2026-11-05 và tấm trải phẳng túi giấy — mép dán, gấp đáy — của 2026-11-18)*: cửa hàng **không phải bên sản xuất**. Cấu hình in chỉ để khách **thiết kế trên khuôn 2D** và **xem trước 3D**, rồi cửa hàng giao **file mô tả thiết kế** (hình nằm ở đâu trên sản phẩm) cho đơn vị sản xuất. **Lề tràn, lề an toàn, mép dán, đường bế, tấm trải phẳng của túi, tách màu** là việc **đơn vị sản xuất** làm khi dựng bản in ([12](../../ecommerce/12-product-design/README.md) §3). **Model 3D bắt buộc**. Xem [open-questions B35, B36, B48](../../open-questions/README.md).
 
 1. Với mỗi **quy cách** của sản phẩm `CUSTOMIZABLE`, **Quản lý kinh doanh** khai báo **cấu hình in**:
 
    | Thành phần | Mô tả | Bắt buộc |
    |------------|-------|----------|
-   | **Khuôn 2D (template 2D)** | Bản trải phẳng bề mặt in theo **kích thước thật** của quy cách | Có (để khách thiết kế) |
-   | **Vùng in (print area)** | Vùng được in trên khuôn 2D (toạ độ, kích thước) | Có (để khách thiết kế) |
-   | **Lề an toàn (safe zone)** | Khoảng lùi vào trong mép vùng in; chữ, logo phải nằm trong lề này | Có |
-   | **Lề tràn (bleed)** | Phần nới ra ngoài mép vùng in để nền in tràn, không hở mép sau khi in | Có |
-   | **Model 3D** | Mô hình 3D của quy cách để khách **xem trước 3D** | Không |
-   | **Ràng buộc file** | **Độ phân giải tối thiểu** ở kích thước in thật, **định dạng** ảnh tải lên, **dung lượng tối đa** mỗi file | Có (hệ thống điền mặc định, Quản lý kinh doanh chỉnh được) |
+   | **Model 3D** | File 3D (glTF nhị phân `.glb`) của quy cách, dựng **đúng kích thước thật**, đơn vị **mét** (theo chuẩn glTF); mỗi vùng in là một lưới riêng. Dùng để khách **xem trước 3D** và để **đo kích thước** sản phẩm | Có |
+   | **Kích thước sản phẩm** | **Đo từ hình học** của model 3D (toạ độ đỉnh — không lấy từ UV, vì UV không mang đơn vị đo): ly — đường kính miệng, đường kính đáy, chiều cao; túi — rộng mặt, hông, cao (gồm phần gấp miệng) | Có (đo từ model) |
+   | **Khoảng không in** | Phần của sản phẩm không đặt hình: ly — dải sát miệng và sát đáy (đo từ lưới vùng in của model); túi — **phần gấp miệng** (Quản lý kinh doanh nhập) | Có |
+   | **Khuôn 2D (template 2D)** | Bản trải phẳng thân sản phẩm theo **kích thước thật**, **hệ thống dựng** từ kích thước: ly — **hình quạt** (thân ly côn trải phẳng, khép đúng một vòng, không có mép dán); túi — **từng mặt** hình chữ nhật (trước, hông phải, sau, hông trái) | Hệ thống dựng |
+   | **Vùng in (print area)** | Phần khuôn 2D được đặt hình = thân sản phẩm trừ khoảng không in | Hệ thống dựng |
+   | **Ràng buộc file** | **Độ phân giải tối thiểu** ở kích thước thật, **định dạng** ảnh tải lên, **dung lượng tối đa** mỗi file | Có (hệ thống điền mặc định, Quản lý kinh doanh chỉnh được) |
 
-   > ⚠️ Giả định: mặc định **300 DPI** ở kích thước in thật; định dạng tải lên **PNG / JPG / SVG / PDF**; dung lượng tối đa **50 MB mỗi file**. Xem [open-questions B34](../../open-questions/README.md).
-
-   **Túi giấy** — khách vẫn thiết kế **từng mặt** (4 vùng in rời: trước, hông phải, sau, hông trái), nhưng file in là **một tấm trải phẳng** (bế, gấp ống, dán mép, gấp đáy) do hệ thống ghép 4 mặt khi xuất ([12 §3](../../ecommerce/12-product-design/README.md)). Vì vậy cấu hình in của quy cách túi giấy có thêm các thông số tạo hình (mm):
-
-   | Thông số | Ký hiệu | Mô tả | Ràng buộc |
-   |----------|---------|-------|-----------|
-   | Rộng mặt túi | `W` | Chiều rộng mặt trước / sau | — |
-   | Hông túi | `g` | Chiều rộng mặt hông | — |
-   | Cao túi | `H` | Chiều cao túi, **đã gồm** phần gấp miệng | — |
-   | Gấp miệng | `T` | Phần gấp vào ở miệng túi | — |
-   | **Mép dán** | `G` | Mép dán dọc để dán ống túi | `0 ≤ G ≤ 100`; sửa được |
-   | **Phần gấp đáy** | `B` | Độ sâu phần gấp đáy | `0 ≤ B ≤ g`; sửa được |
-
-   Mép dán và phần gấp đáy **không phụ thuộc model 3D**: sửa hai số này không cần tải lại model.
-
-   > ✅ Đã chốt 2026-11-18: túi giấy in **một tấm liền** (bế, gấp ống, dán mép, gấp đáy) như ngoài xưởng; vùng in vẫn là 4 mặt rời.
-
-   > ⚠️ Giả định: khi Quản lý kinh doanh chưa khai báo (kể cả quy cách túi đã có từ trước), hệ thống điền mặc định **mép dán 20 mm** và **phần gấp đáy = 0,6 × hông túi** (làm tròn 0,01 mm); chờ xưởng xác nhận. Xem [open-questions B48](../../open-questions/README.md).
-
-   **Kích thước tấm trải phẳng của túi** — `P = H − T` (chiều cao in được của một mặt), `b` = lề tràn lớn nhất của 4 vùng in; toạ độ tính từ góc trên-trái của tấm theo đường cắt, trục y hướng xuống:
-
-   | Đại lượng | Giá trị |
-   |-----------|---------|
-   | Tấm theo đường cắt (trim) | Rộng `Wt = G + 2W + 2g`; cao `Ht = T + P + B` |
-   | Tấm kèm lề tràn (bleed box) | `(Wt + 2b) × (Ht + 2b)`; đường cắt lùi vào `b` ở mỗi cạnh |
-   | Vị trí từng mặt (góc trên-trái) | Trước `(G, T)`; hông phải `(G + W, T)`; sau `(G + W + g, T)`; hông trái `(G + 2W + g, T)` — kích thước như vùng in (`W × P` hoặc `g × P`) |
-   | Đường bế | Chữ nhật theo đường cắt `(0, 0, Wt, Ht)` |
-   | Nếp gấp dọc | `G`; `G + W`; `G + W + g/2`; `G + W + g`; `G + 2W + g`; `G + 2W + 1,5g` |
-   | Nếp gấp ngang | `T` (gấp miệng); `T + P` (gấp đáy) |
-
-   Ví dụ: `W 260`, `g 120`, `H 320`, `T 40`, `G 20`, `B 72`, `b 3` → `P 280`; tấm **780 × 392 mm**, kèm lề tràn **786 × 398 mm**.
-2. File khuôn và model 3D tải lên phải qua **quét virus** như ảnh sản phẩm (BR-18).
-3. Quy cách **chưa có khuôn** (khuôn 2D + vùng in) thì khách **không bắt đầu thiết kế được** trên quy cách đó (không có nút "Thiết kế" — [13](../../ecommerce/13-catalog/README.md)). Quy cách vẫn hiện trên catalog; xuất bản sản phẩm **không kiểm** cấu hình in (§4.5).
-
-   > ⚠️ Giả định: quy cách **thiếu model 3D** thì khách chỉ xem trước 2D, vẫn thiết kế và gửi duyệt được. Xem [open-questions B36](../../open-questions/README.md).
-4. Trình thiết kế, xem trước 3D, **preflight** (độ phân giải, vùng in / lề an toàn, định dạng, dung lượng) và **xuất file in PDF/X** ở [12](../../ecommerce/12-product-design/README.md) đều dựa trên cấu hình in này. Quy cách thùng vẫn bắt buộc trước khi gửi duyệt thiết kế (§4.8, [open-questions B25](../../open-questions/README.md)).
-5. **Sửa cấu hình in** không ảnh hưởng bản thiết kế đã duyệt và SKU riêng (snapshot bất biến — [12](../../ecommerce/12-product-design/README.md) BR-08).
+   > ⚠️ Giả định: mặc định **300 DPI** ở kích thước thật; định dạng tải lên **PNG / JPEG / WEBP** *(cập nhật 2026-12-01 cho khớp hệ thống)*; dung lượng tối đa **50 MB mỗi file**. Xem [open-questions B34](../../open-questions/README.md).
+2. **Khuôn 2D chỉ hiện hai đường** *(✅ Chốt lại 2026-12-01)*: đường **thân sản phẩm** và đường **vùng in** (màu đỏ); phần ngoài vùng in được phủ mờ. Khuôn 2D cuộn lại đúng thành thân sản phẩm của bản xem trước 3D, nên hình khách đặt trên 2D nằm đúng chỗ đó trên 3D.
+3. File model 3D tải lên phải qua **quét virus** như ảnh sản phẩm (BR-18).
+4. Quy cách **chưa có cấu hình in** (model 3D + kích thước) thì khách **không bắt đầu thiết kế được** trên quy cách đó (không có nút "Thiết kế" — [13](../../ecommerce/13-catalog/README.md)). Quy cách vẫn hiện trên catalog; xuất bản sản phẩm **không kiểm** cấu hình in (§4.5).
+5. Trình thiết kế, xem trước 3D, **preflight** (độ phân giải, phần tử nằm trong vùng in, định dạng, dung lượng) và **file mô tả thiết kế** ở [12](../../ecommerce/12-product-design/README.md) đều dựa trên cấu hình in này. Quy cách thùng vẫn bắt buộc trước khi gửi duyệt thiết kế (§4.8, [open-questions B25](../../open-questions/README.md)).
+6. **Sửa cấu hình in** không ảnh hưởng bản thiết kế đã duyệt và SKU riêng (snapshot bất biến — [12](../../ecommerce/12-product-design/README.md) BR-08).
 
    > ⚠️ Giả định: bản thiết kế chưa duyệt (`Draft`, `Pending Review`) theo cấu hình in **hiện hành**; preflight chạy lại theo cấu hình mới khi khách gửi duyệt. Xem [open-questions B39](../../open-questions/README.md).
-6. **Phạm vi sau:** **kỹ thuật in** (print method); hệ màu, số màu, font bắt buộc; tự tách màu theo kỹ thuật in.
+7. **Ngoài phạm vi (đơn vị sản xuất làm):** bản in sẵn sàng in — lề tràn, lề an toàn, đường bế, mép dán, tấm trải phẳng của túi, lót trắng cho ly trong, tách màu theo **kỹ thuật in**. **Phạm vi sau:** kỹ thuật in (print method); hệ màu, số màu, font bắt buộc.
 
 ---
 
@@ -342,7 +313,7 @@ stateDiagram-v2
 - **BR-18:** Ảnh phải qua quét virus; máy quét không chạy được thì ảnh không được nhận là sạch.
 - **BR-19:** **Một loại sản phẩm** *(Đã chốt 2026-11-04)*: mọi sản phẩm là `CUSTOMIZABLE`. **Quy cách chỉ là khuôn để in**: không tồn, không giá bán (chỉ có giá chuẩn nội bộ làm giá tham chiếu — BR-06, *✅ Chốt lại 2026-11-26*), không báo giá / đặt trực tiếp. Tồn, nhập, xuất, báo giá và đặt **chỉ qua SKU riêng**.
 - **BR-20:** **SKU riêng** *(Đã chốt 2026-11-04; cập nhật 2026-11-05)*: sinh tự động khi bản thiết kế được duyệt ở [12](../../ecommerce/12-product-design/README.md); gắn **đúng một khách** và **đúng một design snapshot**, không đổi được. Chỉ khách sở hữu thấy; chỉ báo giá / đơn / Đơn sản xuất của khách sở hữu được dùng SKU này. Mỗi lần một bản thiết kế được duyệt (kể cả bản sửa) sinh một SKU mới; nhiều SKU riêng được phép có cùng giá trị trục trong một sản phẩm.
-- **BR-21:** **Cấu hình in** *(✅ Đã chốt 2026-11-05)*: do **Quản lý kinh doanh** khai báo theo từng quy cách (khuôn 2D, vùng in, lề an toàn, lề tràn, model 3D, ràng buộc file — §4.10). Quy cách chưa có khuôn 2D + vùng in thì khách không thiết kế được; sửa cấu hình in không làm đổi snapshot / SKU riêng đã sinh. Kỹ thuật in là phạm vi sau.
+- **BR-21:** **Cấu hình in** *(✅ Đã chốt 2026-11-05)*: do **Quản lý kinh doanh** khai báo theo từng quy cách (model 3D bắt buộc, khoảng không in, ràng buộc file; khuôn 2D và vùng in hệ thống dựng từ kích thước đo trên model — §4.10). Cấu hình in chỉ mô tả **hình nằm ở đâu** trên sản phẩm; lề tràn, lề an toàn, mép dán, đường bế là việc của đơn vị sản xuất *(✅ Chốt lại 2026-12-01)*. Quy cách chưa có cấu hình in thì khách không thiết kế được; sửa cấu hình in không làm đổi snapshot / SKU riêng đã sinh. Kỹ thuật in là phạm vi sau.
 - **BR-22:** **Quyền ghi danh mục, thương hiệu, thuộc tính và nội dung sàn** *(✅ Đã chốt 2026-11-29)*. Tạo / sửa danh mục, thương hiệu (kể cả chuyển cha) và **slug / SEO** ([13](../../ecommerce/13-catalog/README.md) BR-18) chỉ **Quản lý kinh doanh / System Admin** làm, bằng quyền ghi riêng — **không** đi theo quyền tạo / sửa sản phẩm. Từ điển thuộc tính vốn đã có quyền riêng của Quản lý kinh doanh / System Admin, giữ như cũ. Khi tách quyền, mọi vai trò làm được các việc này trước khi tách (kể cả vai trò tự tạo) **giữ** quyền mới, **trừ Sale**. Sale vẫn tạo, sửa, gửi duyệt sản phẩm nháp và đọc các danh mục dùng chung để chọn giá trị; bốn mắt khi duyệt sản phẩm giữ nguyên (BR-12).
 
 ### Edge case cần lưu ý
@@ -361,10 +332,10 @@ stateDiagram-v2
 | Đơn vị sản xuất đổi quy cách thùng (1.000 → 500 cái/thùng) | Khai báo đơn vị thùng mới trên quy cách, ngưng đơn vị cũ (BR-10). SKU riêng đã có tồn / chứng từ giữ số cái / thùng cũ; dùng quy cách thùng mới thì cần SKU riêng mới (✅ đã chốt 2026-11-05, BR-10) |
 | Thùng sản xuất về có số cái khác số chuẩn của SKU | Không nhận thùng đó; trả lại đơn vị sản xuất ([03](../03-receipt/README.md)) |
 | Quy cách chưa có quy cách thùng khi khách gửi duyệt thiết kế | Preflight không đạt, chặn gửi duyệt; Quản lý kho khai báo quy cách thùng trước (✅ đã chốt 2026-11-05, §4.8) |
-| Quy cách chưa có khuôn in (khuôn 2D + vùng in) | Khách không bắt đầu thiết kế được trên quy cách đó; Quản lý kinh doanh khai báo cấu hình in (§4.10, BR-21) |
-| Quy cách có khuôn nhưng chưa có model 3D | Khách chỉ xem trước 2D, vẫn thiết kế được (⚠️ giả định §4.10) |
-| Đổi khuôn / vùng in / ràng buộc file khi quy cách đã có bản thiết kế | Bản `Approved` và SKU riêng không ảnh hưởng (snapshot bất biến); bản chưa duyệt theo cấu hình mới (⚠️ giả định §4.10) |
-| Quy cách túi giấy chưa khai báo mép dán / phần gấp đáy (kể cả quy cách có từ trước) | Hệ thống dùng mặc định mép dán 20 mm, gấp đáy = 0,6 × hông túi; Quản lý kinh doanh sửa được. Mép dán > 100 mm hoặc gấp đáy > hông túi → từ chối lưu cấu hình in (⚠️ giả định §4.10) |
+| Quy cách chưa có khuôn in (cấu hình in: model 3D + kích thước) | Khách không bắt đầu thiết kế được trên quy cách đó; Quản lý kinh doanh khai báo cấu hình in (§4.10, BR-21) |
+| Quy cách chưa có model 3D | Chưa có cấu hình in — khách không thiết kế được; Quản lý kinh doanh tải model 3D lên (§4.10, *✅ Chốt lại 2026-12-01*) |
+| Đổi model 3D / khoảng không in / ràng buộc file khi quy cách đã có bản thiết kế | Bản `Approved` và SKU riêng không ảnh hưởng (snapshot bất biến); bản chưa duyệt theo cấu hình mới (⚠️ giả định §4.10) |
+| Model 3D sai kích thước thật (ví dụ dựng theo cm) hoặc thiếu lưới vùng in | Từ chối lưu cấu hình in, báo lỗi cụ thể; Quản lý kinh doanh tải lại file đúng (§4.10) |
 | Ảnh nhiễm virus / máy quét không chạy | Ảnh bị từ chối, tải lại sau |
 | Người tải ảnh tự đăng ảnh của mình | Từ chối; người khác đăng |
 | Tạm ngưng rồi tiếp tục sản phẩm đang hiển thị | Về `Approved`, phải xuất bản lại mới hiện trên catalog |
@@ -385,7 +356,7 @@ stateDiagram-v2
 | [08 · Outbound Check & Labeling](../08-packing/README.md) | Kích thước / khối lượng thùng từ quy cách thùng in trên nhãn giao hàng |
 | [09 · Shipping](../09-shipping/README.md) | Kế hoạch xếp xe 3D dùng kích thước / khối lượng thùng và cờ xoay |
 | [11 · Intra-warehouse Transfer](../11-intra-warehouse-transfer/README.md) | Di chuyển nguyên thùng trong kho tham chiếu SKU riêng |
-| [12 · Design Management](../../ecommerce/12-product-design/README.md) | Khách tự thiết kế trên **cấu hình in** của quy cách (khuôn 2D, vùng in, lề, model 3D, ràng buộc file — §4.10); quy cách thùng là điều kiện gửi duyệt; Điều phối sản xuất duyệt thiết kế → sinh SKU riêng gắn design snapshot (§4.8) |
+| [12 · Design Management](../../ecommerce/12-product-design/README.md) | Khách tự thiết kế trên **cấu hình in** của quy cách (khuôn 2D, vùng in, model 3D, ràng buộc file — §4.10); quy cách thùng là điều kiện gửi duyệt; Điều phối sản xuất duyệt thiết kế → sinh SKU riêng gắn design snapshot (§4.8) |
 | [13 · Catalog](../../ecommerce/13-catalog/README.md) | Nội dung catalog, slug, trạng thái `Published`; hiển thị quy cách cho mọi khách, nút "Thiết kế" trên quy cách có khuôn in; sàn không hiển thị giá; bảng giá riêng nội bộ cho SKU riêng và **giá chuẩn của quy cách** (giá gợi ý / giá tham chiếu cho Sale); chỉ khách sở hữu thấy SKU riêng; ATP tính trên Inventory Item |
 | [14 · Quote, Order & Contract](../../ecommerce/14-cart-and-order/README.md) | Báo giá / đơn chỉ nhận SKU riêng bán được, của đúng khách sở hữu; số lượng theo **số thùng**, đơn giá theo cái (BR-11) |
 | [16 · Sales Chat](../../ecommerce/16-sales-chat/README.md) | Khách gửi yêu cầu báo giá từ bản thiết kế đã duyệt (SKU riêng) qua chat với Sale ([12](../../ecommerce/12-product-design/README.md) §4.8) |

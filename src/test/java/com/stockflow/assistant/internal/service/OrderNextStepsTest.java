@@ -10,6 +10,7 @@ import com.stockflow.common.security.PermissionCode;
 import com.stockflow.common.security.Role;
 import com.stockflow.fulfillment.api.OrderPicking;
 import com.stockflow.fulfillment.api.OrderPickingQueries;
+import com.stockflow.order.api.ContractProgress;
 import com.stockflow.order.api.HandoverBlock;
 import com.stockflow.order.api.HoldReason;
 import com.stockflow.order.api.ListOrdersQuery;
@@ -62,8 +63,9 @@ class OrderNextStepsTest {
     private final ProductionOrderQueries productionOrders = mock(ProductionOrderQueries.class);
     private final OrderStockCoverage stockCoverage = mock(OrderStockCoverage.class);
     private final OrderPickingQueries picking = mock(OrderPickingQueries.class);
-    private final OrderBlockers blockers = new OrderBlockers(orders, productionOrders, stockCoverage, picking,
-            Clock.fixed(NOW, ZoneOffset.UTC));
+    private final ContractProgress contracts = mock(ContractProgress.class);
+    private final OrderBlockers blockers = new OrderBlockers(orders, contracts, productionOrders, stockCoverage,
+            picking, Clock.fixed(NOW, ZoneOffset.UTC));
     private final OrderNextSteps nextSteps = new OrderNextSteps(blockers, bundles());
 
     @BeforeEach
@@ -276,17 +278,133 @@ class OrderNextStepsTest {
     }
 
     @Test
-    @DisplayName("an unsigned draft waits on Sales, one sent and not signed on the customer")
-    void contractByStatus() {
-        CurrentUser sales = staff(Role.SALES_STAFF, "sales-orders:READ");
-        OrderSummary draft = found(order(OrderStatus.DRAFT, null));
-        assertThat(nextSteps.of(draft.orderNumber(), sales).blockers().getFirst().waitingOn()).isEqualTo("SALES");
+    @DisplayName("an order with no contract waits on Sales to draw one up")
+    void noContract() {
+        OrderNextSteps.Step step = contractStep(OrderStatus.DRAFT, null);
 
-        OrderSummary sent = found(order(OrderStatus.PENDING_CONTRACT, null));
-        OrderNextSteps.Step unsigned = nextSteps.of(sent.orderNumber(), sales).blockers().getFirst();
-        assertThat(unsigned.code()).isEqualTo("CONTRACT_NOT_SIGNED");
-        assertThat(unsigned.waitingOn()).isEqualTo("CUSTOMER");
-        assertThat(unsigned.title()).isEqualTo("Chờ khách ký hợp đồng");
+        assertThat(step.code()).isEqualTo("CONTRACT_NOT_DRAWN_UP");
+        assertThat(step.waitingOn()).isEqualTo("SALES");
+        assertThat(step.title()).isEqualTo("Chưa lập hợp đồng");
+    }
+
+    @Test
+    @DisplayName("a draft nothing else waits on is Sales' to send")
+    void draftNotSent() {
+        OrderNextSteps.Step step = contractStep(OrderStatus.DRAFT, progress("DRAFT", false, null, "NONE", null));
+
+        assertThat(step.code()).isEqualTo("CONTRACT_NOT_SENT");
+        assertThat(step.waitingOn()).isEqualTo("SALES");
+        assertThat(step.title()).isEqualTo("Hợp đồng chưa được gửi");
+    }
+
+    @Test
+    @DisplayName("a draft whose credit check failed waits on the accountant, on the credit review page - not on Sales")
+    void creditReviewPending() {
+        OrderNextSteps.Step step = contractStep(OrderStatus.DRAFT, progress("DRAFT", true, "PENDING", "NONE", null));
+
+        assertThat(step.code()).isEqualTo("CONTRACT_CREDIT_REVIEW_PENDING");
+        assertThat(step.waitingOn()).isEqualTo("ACCOUNTANT");
+        assertThat(step.href()).isEqualTo("/admin/orders/credit-holds");
+        assertThat(step.title()).isEqualTo("Hợp đồng chờ kế toán duyệt công nợ");
+    }
+
+    @Test
+    @DisplayName("a draft whose latest credit review was refused is Sales' to change and send again")
+    void creditRejected() {
+        OrderNextSteps.Step step = contractStep(OrderStatus.DRAFT, progress("DRAFT", false, "REJECTED", "NONE",
+                null));
+
+        assertThat(step.code()).isEqualTo("CONTRACT_CREDIT_REJECTED");
+        assertThat(step.waitingOn()).isEqualTo("SALES");
+        assertThat(step.nextStep()).contains("kế hoạch thanh toán");
+    }
+
+    @Test
+    @DisplayName("a draft whose non-standard terms wait for approval waits on the Sales Manager")
+    void termsReviewPending() {
+        OrderNextSteps.Step step = contractStep(OrderStatus.DRAFT, progress("DRAFT", false, null, "PENDING", null));
+
+        assertThat(step.code()).isEqualTo("CONTRACT_TERMS_REVIEW_PENDING");
+        assertThat(step.waitingOn()).isEqualTo("SALES_MANAGER");
+        assertThat(step.href()).startsWith("/admin/orders/");
+    }
+
+    @Test
+    @DisplayName("a draft whose terms the manager refused is Sales' to change")
+    void termsRejected() {
+        OrderNextSteps.Step step = contractStep(OrderStatus.DRAFT, progress("DRAFT", false, null, "REJECTED", null));
+
+        assertThat(step.code()).isEqualTo("CONTRACT_TERMS_REJECTED");
+        assertThat(step.waitingOn()).isEqualTo("SALES");
+    }
+
+    @Test
+    @DisplayName("a sent contract waits on the customer, with the day to sign by")
+    void awaitingCustomer() {
+        OrderNextSteps.Step step = contractStep(OrderStatus.PENDING_CONTRACT,
+                progress("SENT", false, null, "NONE", LocalDate.parse("2026-11-20")));
+
+        assertThat(step.code()).isEqualTo("CONTRACT_AWAITING_CUSTOMER_SIGNATURE");
+        assertThat(step.waitingOn()).isEqualTo("CUSTOMER");
+        assertThat(step.title()).isEqualTo("Chờ khách ký hợp đồng");
+        assertThat(step.detail()).contains("20/11/2026");
+    }
+
+    @Test
+    @DisplayName("a sent contract without a day to sign by still waits on the customer, and names no day")
+    void awaitingCustomerWithoutDeadline() {
+        OrderNextSteps.Step step = contractStep(OrderStatus.PENDING_CONTRACT,
+                progress("SENT", false, null, "NONE", null));
+
+        assertThat(step.code()).isEqualTo("CONTRACT_AWAITING_CUSTOMER_SIGNATURE");
+        assertThat(step.waitingOn()).isEqualTo("CUSTOMER");
+        assertThat(step.detail()).isEqualTo("Hợp đồng đã gửi nhưng khách chưa ký.");
+    }
+
+    @Test
+    @DisplayName("a contract past its day to sign by is Sales' call: chase, extend or cancel")
+    void signByPassed() {
+        OrderNextSteps.Step step = contractStep(OrderStatus.PENDING_CONTRACT,
+                progress("SENT", false, null, "NONE", LocalDate.parse("2026-11-10")));
+
+        assertThat(step.code()).isEqualTo("CONTRACT_SIGN_BY_PASSED");
+        assertThat(step.waitingOn()).isEqualTo("SALES");
+        assertThat(step.detail()).contains("10/11/2026");
+    }
+
+    @Test
+    @DisplayName("a contract the customer signed waits on the company's signer, a Sales Manager - not on the customer")
+    void awaitingCompany() {
+        OrderNextSteps.Step step = contractStep(OrderStatus.PENDING_CONTRACT,
+                progress("CUSTOMER_SIGNED", false, null, "NONE", LocalDate.parse("2026-11-20")));
+
+        assertThat(step.code()).isEqualTo("CONTRACT_AWAITING_COMPANY_SIGNATURE");
+        assertThat(step.waitingOn()).isEqualTo("SALES_MANAGER");
+        assertThat(step.title()).isEqualTo("Chờ công ty ký hợp đồng");
+    }
+
+    @Test
+    @DisplayName("the English bundle carries the contract sentences too")
+    void contractInEnglish() {
+        LocaleContextHolder.setLocale(Locale.ENGLISH);
+        OrderNextSteps.Step step = contractStep(OrderStatus.DRAFT, progress("DRAFT", true, "PENDING", "NONE", null));
+
+        assertThat(step.title()).isEqualTo("Contract waiting for credit approval");
+        assertThat(step.nextStep()).startsWith("Accounting approves or refuses it");
+    }
+
+    @Test
+    @DisplayName("a contract that cannot be read is named not checked, never read as moving normally")
+    void contractNotRead() {
+        OrderSummary order = found(order(OrderStatus.DRAFT, null));
+        when(contracts.of(order.orderId())).thenThrow(new IllegalStateException("down"));
+
+        OrderNextSteps.NextSteps steps = nextSteps.of(order.orderNumber(), staff(Role.SALES_STAFF,
+                "sales-orders:READ"));
+
+        assertThat(steps.blockers()).isEmpty();
+        assertThat(steps.notChecked()).containsExactly(OrderBlockers.CONTRACT);
+        assertThat(steps.movingNormally()).isFalse();
     }
 
     @Test
@@ -307,6 +425,24 @@ class OrderNextStepsTest {
     }
 
     // ------------------------------------------------------------------------------------------------------------
+
+    /** The one reason of an order of {@code status} whose live contract is {@code contract} (null: none). */
+    private OrderNextSteps.Step contractStep(OrderStatus status, ContractProgress.Progress contract) {
+        OrderSummary order = found(order(status, null));
+        when(contracts.of(order.orderId())).thenReturn(Optional.ofNullable(contract));
+        OrderNextSteps.NextSteps steps = nextSteps.of(order.orderNumber(), staff(Role.SALES_STAFF,
+                "sales-orders:READ"));
+        assertThat(steps.blockers()).hasSize(1);
+        assertThat(steps.notChecked()).isEmpty();
+        assertThat(steps.movingNormally()).isFalse();
+        return steps.blockers().getFirst();
+    }
+
+    private static ContractProgress.Progress progress(String status, boolean creditReviewPending,
+                                                      String latestCreditReview, String termsReview,
+                                                      LocalDate signBy) {
+        return new ContractProgress.Progress(status, creditReviewPending, latestCreditReview, termsReview, signBy);
+    }
 
     private OrderSummary found(OrderSummary order) {
         when(orders.list(any())).thenReturn(PageResponse.of(List.of(order), 0, 20, 1));

@@ -17,6 +17,7 @@ import com.stockflow.fulfillment.api.OrderPickingQueries;
 import com.stockflow.order.api.CancellationFeeBearer;
 import com.stockflow.order.api.CancellationReasonCode;
 import com.stockflow.order.api.DeliveryFailureReason;
+import com.stockflow.order.api.ContractProgress;
 import com.stockflow.order.api.HandoverBlock;
 import com.stockflow.order.api.HoldReason;
 import com.stockflow.order.api.OrderService;
@@ -87,8 +88,10 @@ class FindOrderToolTest {
     private final PaymentService payments = mock(PaymentService.class);
     private final ProductionOrderQueries productionOrders = mock(ProductionOrderQueries.class);
     private final OrderStockCoverage stockCoverage = mock(OrderStockCoverage.class);
+    private final ContractProgress contracts = mock(ContractProgress.class);
     private final FindOrderTool tool = new FindOrderTool(orders, picking, currentUsers, payments,
-            new OrderBlockers(orders, productionOrders, stockCoverage, picking, Clock.fixed(NOW, ZoneOffset.UTC)));
+            new OrderBlockers(orders, contracts, productionOrders, stockCoverage, picking,
+                    Clock.fixed(NOW, ZoneOffset.UTC)));
     /** The standings a test set; every other order has none. */
     private final Map<UUID, InstallmentStanding> standings = new HashMap<>();
 
@@ -605,10 +608,14 @@ class FindOrderToolTest {
         as(SALES_MANAGER);
         OrderSummary order = order(OrderStatus.PENDING_CONTRACT, lifecycle(null, null, List.of(), false),
                 List.of(line(UUID.randomUUID(), "CUP-12OZ", true)));
+        when(contracts.of(order.orderId())).thenReturn(Optional.of(new ContractProgress.Progress("SENT", false, null,
+                "NONE", LocalDate.parse("2026-11-20"))));
 
         OrderBlockers.Blockers blockers = find(order, List.of()).blockers();
 
-        assertThat(blockers.reasons()).extracting(OrderBlockers.Blocker::code).containsExactly("CONTRACT_NOT_SIGNED");
+        assertThat(blockers.reasons()).extracting(OrderBlockers.Blocker::code)
+                .containsExactly("CONTRACT_AWAITING_CUSTOMER_SIGNATURE");
+        assertThat(blockers.reasons().getFirst().signBy()).isEqualTo(LocalDate.parse("2026-11-20"));
         assertThat(blockers.notChecked()).isEmpty();
         verifyNoInteractions(stockCoverage, productionOrders);
     }

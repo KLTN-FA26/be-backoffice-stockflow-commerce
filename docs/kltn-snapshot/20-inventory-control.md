@@ -149,6 +149,7 @@ Các module khác **ghi** tồn: nhận thành phẩm theo Đơn sản xuất v�
 2. Khi phiếu được xác nhận, mỗi thùng **quay lại tồn ở khu `QUARANTINE`**: trạng thái tồn `Quarantine`, thùng `In Stock`, **giữ lô gốc** (BR-22), ghi một dòng sổ `RECEIPT`. Hàng hoàn **không cộng thẳng vào tồn khả dụng**, không thuộc ATP.
 3. **Quản lý kho** quyết định từng thùng như §4.8 bước 3: gỡ cách ly → mở nhiệm vụ cất về bin ([05](../05-putaway/README.md)), thùng vẫn `Quarantine` tới khi cất xong mới thành `Available`; hoặc ghi giảm cả thùng bằng điều chỉnh có duyệt (§4.3).
 4. Thùng hoàn về là **SKU riêng của khách**: sau khi gỡ cách ly, nó là tồn khả dụng của kho đó và được phân bổ cho đơn sau của chính khách theo FIFO như mọi thùng khác.
+5. *(✅ Chốt lại 2026-12-01 — [open-questions D58](../../open-questions/README.md))* Ngoại lệ: thùng của shipment hoàn về **không do lỗi hãng** (mọi lý do trừ thất lạc, hư hỏng) trong lúc ca giao thất bại còn mở, cất xong được **giữ (theo SKU) cho chuyến giao lại** của đơn (không thành tồn tự do), theo quyết định của Sale ([17](../../ecommerce/17-order-management/README.md) §4.15). *(✅ 2026-12-01 theo backend)* Ca chỉ giữ tồn khác của SKU **sau khi chính các thùng hoàn về của ca đã gỡ cách ly và cất xong**, và chỉ giữ **số thực đã về** — thùng nguyên, làm tròn xuống; không tính hàng còn trên đường về hay thùng không nhập lại tồn. Phiếu hàng hoàn chỉ ghi tồn, không động tới tiền. Sale **chấm dứt** thì khoản giữ được nhả: thùng là **tồn tự do của SKU riêng của khách**, phân bổ cho đơn sau của chính khách như bước 4. Chuyến giao lại **không đi một phần**: thiếu thùng thì chờ tới khi tồn của SKU đủ.
 
 > ✅ Đã chốt 2026-11-05: thùng hàng hoàn **giữ nguyên mã LPN** đã giao; thùng đang `Consumed` quay về `In Stock` khi phiếu Hàng hoàn được xác nhận (§5.5); ngày nhập dùng cho FIFO là ngày nhập lại. Xem [open-questions](../../open-questions/README.md).
 
@@ -404,7 +405,7 @@ Giữ hàng có hai tầng, đều **chỉ trên tồn của kho xuất** của 
   - không cảnh báo tồn thấp: SKU thành phẩm theo mẫu của khách sản xuất theo đơn, phần thiếu do Điều phối sản xuất lập Đơn sản xuất ([17](../../ecommerce/17-order-management/README.md));
   - không theo dõi hạn dùng: ly / bao bì không có hạn dùng.
 - **BR-14 — Nguyên thùng.** Mọi tồn nằm trong thùng LPN. Cất, di chuyển, lấy, cách ly, kiểm kê và điều chỉnh đều theo **nguyên thùng**; kho không mở thùng, không lấy hoặc điều chỉnh một phần thùng, không có hàng nằm ngoài thùng.
-- **BR-15 — Hàng hoàn vào cách ly.** Hàng hoàn (RTO hoặc khách trả) chỉ nhập lại kho qua phiếu loại **Hàng hoàn** của [03](../03-receipt/README.md), chỉ nhận thùng thuộc shipment / đơn được tham chiếu, và **luôn vào `Quarantine`**; không cộng thẳng vào tồn khả dụng. Quản lý kho quyết định gỡ cách ly hoặc ghi giảm có duyệt (§4.4).
+- **BR-15 — Hàng hoàn vào cách ly.** Hàng hoàn (RTO hoặc khách trả) chỉ nhập lại kho qua phiếu loại **Hàng hoàn** của [03](../03-receipt/README.md), chỉ nhận thùng thuộc shipment / đơn được tham chiếu, và **luôn vào `Quarantine`**; không cộng thẳng vào tồn khả dụng. Quản lý kho quyết định gỡ cách ly hoặc ghi giảm có duyệt (§4.4). *(✅ 2026-12-01)* Hàng hoàn không do lỗi hãng cất xong được giữ (theo SKU) cho chuyến giao lại trong lúc ca còn mở — chỉ sau khi thùng của chính ca cất xong, đúng số đã về (§4.4 bước 5).
 - **BR-16 — Loại biến động.**
 
   | Loại | Ý nghĩa |
@@ -444,7 +445,7 @@ Giữ hàng có hai tầng, đều **chỉ trên tồn của kho xuất** của 
 | Tồn đầu kỳ không có phiếu nhận | Thùng mang lô `UNTRACED`; truy xuất lô ghi nguồn gốc `UNTRACED`, không truy được về Đơn sản xuất (⚠️ giả định — [open-questions C45](../../open-questions/README.md)). |
 | Phát hiện thùng lỗi trong bin sau khi đã nhập kho | Quản lý kho cách ly nguyên thùng sang khu `QUARANTINE` (§4.8); thùng lỗi ghi giảm `DAMAGED` qua duyệt; hệ thống báo Điều phối sản xuất, lập Đơn sản xuất bù nếu đơn bán còn thiếu ([17 §4.13](../../ecommerce/17-order-management/README.md)); chi phí / đổi trả với đơn vị sản xuất ngoài hệ thống. |
 | Thùng lỗi nằm trong phần đang giữ cho đơn | Không cách ly thẳng được (BR-21); Quản lý kho nhả / phân bổ lại cho đơn ([07](../07-picking/README.md)) rồi mới cách ly. |
-| Hàng hoàn về nguyên vẹn | Nhập qua phiếu Hàng hoàn vào `Quarantine`; Quản lý kho gỡ cách ly, cất về bin (05) → `Available`; dùng được cho đơn sau của chính khách (§4.4). |
+| Hàng hoàn về nguyên vẹn | Nhập qua phiếu Hàng hoàn vào `Quarantine`; Quản lý kho gỡ cách ly, cất về bin (05) → `Available`; dùng được cho đơn sau của chính khách (§4.4). Hàng hoàn **không do lỗi hãng**: trong lúc ca còn mở, cất xong giữ (theo SKU) cho chuyến giao lại — chỉ sau khi thùng của chính ca cất xong, đúng số đã về; chấm dứt thì thành tồn tự do (§4.4 bước 5, *✅ 2026-12-01*). |
 | Hàng hoàn về hư hỏng | Giữ ở `Quarantine`; ghi giảm cả thùng bằng điều chỉnh `DAMAGED` qua duyệt. |
 | Phiếu Hàng hoàn quét thùng không thuộc shipment / đơn được tham chiếu | Không nhận thùng đó ([03](../03-receipt/README.md)); Quản lý kho xử lý ngoài hệ thống. |
 | Kho khác còn thùng dư của cùng SKU khi kho xuất thiếu | Không dùng cho đơn (BR-17); phần thiếu đi Đơn sản xuất với kho nhận = kho xuất. |
