@@ -106,8 +106,13 @@ final class WorkLinks {
         return "/admin/production-orders/" + productionOrderId;
     }
 
+    /**
+     * The whole e-invoice list, no status: the list (and {@code GET /einvoices} behind it) filters by one status only,
+     * so no link can ask for DRAFT, SUBMITTING and REJECTED together; it already lists those still to issue first,
+     * nearest deadline first; and narrowing to DRAFT would hide the REJECTED ones, the invoices that need fixing.
+     */
     static String einvoicesToIssue() {
-        return "/admin/invoicing/einvoices?status=DRAFT&status=SUBMITTING&status=REJECTED";
+        return "/admin/invoicing/einvoices";
     }
 
     /** The carton list searched by the LPN: there is no page of one carton. */

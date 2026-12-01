@@ -35,9 +35,9 @@ class WorkLinksTest {
     }
 
     @Test
-    @DisplayName("e-invoices: unchanged, until the owner decides which statuses the link keeps")
-    void einvoicesUnchanged() {
-        assertThat(WorkLinks.einvoicesToIssue())
-                .isEqualTo("/admin/invoicing/einvoices?status=DRAFT&status=SUBMITTING&status=REJECTED");
+    @DisplayName("e-invoices: the whole list, which reads one status only and puts those still to issue first; "
+            + "DRAFT alone would hide the REJECTED ones")
+    void einvoicesWholeList() {
+        assertThat(WorkLinks.einvoicesToIssue()).isEqualTo("/admin/invoicing/einvoices");
     }
 }

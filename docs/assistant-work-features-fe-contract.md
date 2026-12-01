@@ -289,9 +289,10 @@ Deterministic, no model. `/today` stays for the assistant panel. Own rate limit 
   wire codes, so `heldOrders` is `/admin/orders?status=On%20Hold`, `awaitingPayment`
   `/admin/orders?status=Pending%20Payment`, `awaitingStock` `/admin/orders?status=Awaiting%20Stock`, and
   `receiptsToPutAway` `/admin/receipts?status=In%20Putaway` (no warehouse: the receipt list reads none, and is read
-  under the user's own scope). `einvoicesToIssue` stays
-  `/admin/invoicing/einvoices?status=DRAFT&status=SUBMITTING&status=REJECTED` until it is decided which statuses it
-  keeps: the e-invoice list reads one `status`, so today it opens filtered on `DRAFT` only.
+  under the user's own scope). `einvoicesToIssue` is
+  the whole list, `/admin/invoicing/einvoices`, no status: `GET /einvoices` (and the list on it) takes one status
+  only, so no link can ask for DRAFT, SUBMITTING and REJECTED together; the whole list already puts the invoices still
+  to issue first, nearest deadline first; and filtering on DRAFT alone would hide the REJECTED ones, which need fixing.
 - Amounts in `detail` and `label` are whole VND, grouped ("50.000.000 VND").
 
 A morning digest of the same sections is posted to each user's inbox at `stockflow.assistant.digest.cron` (default
