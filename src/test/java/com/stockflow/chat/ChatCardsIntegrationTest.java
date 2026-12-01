@@ -107,14 +107,16 @@ class ChatCardsIntegrationTest {
     }
 
     @Test
-    @DisplayName("TC-F13-02: a quote request card is the system's; Sales draw up a quote from it only once the design is approved")
+    @DisplayName("TC-F13-02: a quote request card is the system's; Sales draw up a quote from it only once every design "
+            + "on it is approved")
     void quoteRequestCard() throws Exception {
+        UUID project = project(alice);
         UUID design = design(alice);
         UUID requestId = Identifiers.newId();
-        when(quoteRequests.designRequest(requestId)).thenReturn(Optional.of(request(requestId, design, alice,
-                "PENDING_REVIEW", null)));
-        documentCards.designQuoteRequested(requestId);
-        documentCards.designQuoteRequested(requestId);
+        when(quoteRequests.projectRequest(requestId)).thenReturn(Optional.of(oneLine(requestId, project, design,
+                alice, "PENDING_REVIEW", null)));
+        documentCards.projectQuoteRequested(requestId);
+        documentCards.projectQuoteRequested(requestId);
 
         List<Map<String, Object>> posted = jdbc.queryForList("SELECT id, conversation_id, sender_type, sender_id,"
                 + " card_state FROM chat.message WHERE card_kind = 'QUOTE_REQUEST' AND conversation_id IN"
@@ -134,8 +136,9 @@ class ChatCardsIntegrationTest {
         verify(quotes, never()).draft(any(), any());
 
         // Approved (the design module's decision): the card follows, and Sales draw up the draft from it.
-        when(quoteRequests.designRequest(requestId)).thenReturn(Optional.of(request(requestId, design, alice,
-                "APPROVED", "ACME-CUP-01")));
+        when(quoteRequests.projectRequest(requestId)).thenReturn(Optional.of(oneLine(requestId, project, design,
+                alice, "APPROVED", "ACME-CUP-01")));
+        when(quoteRequests.openProjectRequestOf(design)).thenReturn(Optional.of(requestId));
         documentCards.designChanged(design);
         UUID quote = quoteRow(alice);
         when(quotes.draft(any(), any())).thenReturn(quoteCard(quote, alice, "DRAFT", 1));
@@ -147,11 +150,11 @@ class ChatCardsIntegrationTest {
         ArgumentCaptor<QuoteCards.Draft> drafted = ArgumentCaptor.forClass(QuoteCards.Draft.class);
         verify(quotes).draft(any(), drafted.capture());
         assertThat(drafted.getValue().requestId()).as("a retried click, or the request inbox, draws up the same quote")
-                .isEqualTo(draftId("DESIGN", requestId));
+                .isEqualTo(draftId("PROJECT", requestId));
         assertThat(drafted.getValue().customerId()).isEqualTo(alice.customer());
         assertThat(drafted.getValue().lines()).containsExactly(new QuoteCards.DraftLine("ACME-CUP-01", 40));
         assertThat(drafted.getValue().requestedDeliveryDate()).isEqualTo(LocalDate.now().plusDays(30));
-        verify(quoteRequests).close(requestId, sales);
+        verify(quoteRequests).closeProject(requestId, sales);
         assertThat(log(conversation)).contains("CARD_SENT", "CARD_ACTION");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation_context WHERE conversation_id = ?"
                 + " AND quote_id = ?", Long.class, conversation, quote)).as("the quote's card will land here").isEqualTo(1L);
@@ -165,11 +168,11 @@ class ChatCardsIntegrationTest {
     @DisplayName("AUTH-2: a supervisor in charge of the conversation but without sales-quotes:CREATE draws up nothing "
             + "from the card -> 403; the request stays open")
     void quoteRequestCardNeedsQuoteCreate() throws Exception {
-        UUID design = design(alice);
+        UUID project = project(alice);
         UUID requestId = Identifiers.newId();
-        when(quoteRequests.designRequest(requestId)).thenReturn(Optional.of(request(requestId, design, alice,
-                "APPROVED", "ACME-CUP-01")));
-        documentCards.designQuoteRequested(requestId);
+        when(quoteRequests.projectRequest(requestId)).thenReturn(Optional.of(oneLine(requestId, project,
+                design(alice), alice, "APPROVED", "ACME-CUP-01")));
+        documentCards.projectQuoteRequested(requestId);
         Map<String, Object> posted = jdbc.queryForMap("SELECT id, conversation_id FROM chat.message WHERE"
                 + " card_kind = 'QUOTE_REQUEST' AND card_payload ->> 'requestId' = ?", requestId.toString());
         UUID conversation = (UUID) posted.get("conversation_id");
@@ -179,7 +182,24 @@ class ChatCardsIntegrationTest {
         cardAction(Role.SALES_MANAGER, manager, conversation, (UUID) posted.get("id"), "{\"action\":\"CREATE_QUOTE\"}")
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.errorCode").value("FORBIDDEN"));
         verify(quotes, never()).draft(any(), any());
-        verify(quoteRequests, never()).close(any(), any());
+        verify(quoteRequests, never()).closeProject(any(), any());
+    }
+
+    @Test
+    @DisplayName("owner decision 2026-12-01: an old card of a single design's request (scope DESIGN), still open, draws "
+            + "up nothing -> 409 DESIGN_QUOTE_REQUEST_CLOSED")
+    void anOldCardOfADesignsRequestDrawsUpNothing() throws Exception {
+        UUID conversation = openAsCustomer(alice, "Bao gia coc giay");
+        UUID card = systemCard(conversation, CardKind.QUOTE_REQUEST, "{\"scope\":\"DESIGN\",\"requestId\":\""
+                + Identifiers.newId() + "\",\"designId\":\"" + design(alice) + "\",\"requestStatus\":\"OPEN\","
+                + "\"cartons\":40}");
+        claim(sales, conversation);
+
+        cardAction(Role.SALES_STAFF, sales, conversation, card, "{\"action\":\"CREATE_QUOTE\"}")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_QUOTE_REQUEST_CLOSED"));
+        verify(quotes, never()).draft(any(), any());
+        verify(quoteRequests, never()).closeProject(any(), any());
     }
 
     @Test
@@ -212,9 +232,8 @@ class ChatCardsIntegrationTest {
         assertThat(drafted.getValue().lines()).as("one quote line per design of the project").containsExactly(
                 new QuoteCards.DraftLine("ACME-CUP-01", 40), new QuoteCards.DraftLine("ACME-CUP-02", 60));
         verify(quoteRequests).closeProject(requestId, sales);
-        verify(quoteRequests, never()).close(any(), any());
 
-        // Another card of a request already closed (by Sales on the design's own page): nothing is drawn up from it.
+        // Another card of a request already closed (by Sales from the request inbox): nothing is drawn up from it.
         UUID closedId = Identifiers.newId();
         when(quoteRequests.projectRequest(closedId)).thenReturn(Optional.of(projectRequest(closedId, project, alice,
                 "OPEN")));
@@ -413,6 +432,14 @@ class ChatCardsIntegrationTest {
                 new QuoteRequests.ProjectLine(Identifiers.newId(), "Coc logo do", "APPROVED", "ACME-CUP-02", 60)));
     }
 
+    /** An open request of one line: {@code design} at 40 cartons, as it is now, with its SKU once approved. */
+    private static QuoteRequests.ProjectRequest oneLine(UUID id, UUID project, UUID design, Portal who,
+                                                        String designStatus, String sku) {
+        return new QuoteRequests.ProjectRequest(id, project, "Bo nhan dien quan", who.customer(),
+                LocalDate.now().plusDays(30), Instant.now(), "OPEN", List.of(
+                new QuoteRequests.ProjectLine(design, "Coc logo xanh", designStatus, sku, 40)));
+    }
+
     private UUID quoteRow(Portal who) {
         UUID quote = Identifiers.newId();
         tx.executeWithoutResult(s -> jdbc.update("""
@@ -432,11 +459,6 @@ class ChatCardsIntegrationTest {
                 "SO-20991231-%06d".formatted(ThreadLocalRandom.current().nextInt(1_000_000)), who.customer(),
                 UUID.randomUUID()));
         return order;
-    }
-
-    private static QuoteRequests.DesignRequest request(UUID id, UUID design, Portal who, String status, String sku) {
-        return new QuoteRequests.DesignRequest(id, design, "Coc logo xanh", status, who.customer(), "CUP-12OZ", sku,
-                null, 40, LocalDate.now().plusDays(30), "OPEN", Instant.now(), null);
     }
 
     private static QuoteCards.Card quoteCard(UUID id, Portal who, String status, int revision) {

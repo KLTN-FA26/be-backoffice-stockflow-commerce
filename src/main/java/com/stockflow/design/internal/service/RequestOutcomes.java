@@ -13,9 +13,10 @@ import org.springframework.stereotype.Component;
 /**
  * How a closed quote request ended (R5-5), so the customer who reads "closed" also reads the quote that answered it:
  * {@code QUOTED} when Sales drew a quote from it, {@code CLOSED_BY_STAFF} when a salesperson closed it without one.
- * A request closed by the system (its design deleted or archived) has no outcome, and neither has a request whose quote
- * the chat card drew before quotes named their request (PR #390, 2026-11-20): it is not found and reads
- * {@code CLOSED_BY_STAFF}, a database rebuilt since holds none.
+ * A request that closed because it was emptied (the customer dropped its last line, or deleted the last design on it)
+ * has no outcome. A request whose quote the chat card drew before quotes named their request (PR #390, 2026-11-20) is
+ * not found and reads {@code CLOSED_BY_STAFF}; a database rebuilt since holds none. Only project quote requests have
+ * outcomes: the request on a single design is gone (owner decision 2026-12-01).
  *
  * <p>The customer is given the quote only once it was sent: before that it is Sales' working copy, which they cannot
  * open; the outcome still reads {@code QUOTED}. A draft cancelled before it was ever sent answered nothing: the request
@@ -43,25 +44,15 @@ public class RequestOutcomes {
         this.quotes = quotes;
     }
 
-    /** By request id, for requests on one design; one statement for all of them. */
-    public Map<UUID, Outcome> ofDesignRequests(Collection<Closed> requests, boolean forCustomer) {
-        return outcomes(requests, forCustomer, false);
-    }
-
-    /** By request id, for project quote requests. */
+    /** By request id, for project quote requests; one statement for all of them. */
     public Map<UUID, Outcome> ofProjectRequests(Collection<Closed> requests, boolean forCustomer) {
-        return outcomes(requests, forCustomer, true);
-    }
-
-    private Map<UUID, Outcome> outcomes(Collection<Closed> requests, boolean forCustomer, boolean project) {
         List<UUID> closed = requests.stream().filter(r -> r.status() == QuoteRequestStatus.CLOSED)
                 .map(Closed::requestId).distinct().toList();
         if (closed.isEmpty()) {
             return Map.of();
         }
         RequestQuotes source = quotes.getIfAvailable();
-        Map<UUID, RequestQuotes.Answer> answers = source == null ? Map.of()
-                : project ? source.ofProjectRequests(closed) : source.ofDesignRequests(closed);
+        Map<UUID, RequestQuotes.Answer> answers = source == null ? Map.of() : source.ofProjectRequests(closed);
         Map<UUID, Outcome> outcomes = new HashMap<>();
         for (Closed request : requests) {
             if (request.status() != QuoteRequestStatus.CLOSED) {

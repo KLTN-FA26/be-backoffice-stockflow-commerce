@@ -3,8 +3,6 @@ package com.stockflow.notification.internal.service;
 import com.stockflow.common.logging.LogSafe;
 import com.stockflow.contracts.DesignProjectQuoteRequestReady;
 import com.stockflow.contracts.DesignProjectQuoteRequested;
-import com.stockflow.contracts.DesignQuoteRequested;
-import com.stockflow.contracts.DesignReviewed;
 import com.stockflow.identity.api.StaffContact;
 import com.stockflow.notification.api.InboxMessage;
 import com.stockflow.notification.api.InboxSeverity;
@@ -19,24 +17,25 @@ import org.springframework.modulith.events.ApplicationModuleListener;
 import org.springframework.stereotype.Component;
 
 /**
- * Tells Sales of a customer's quote request on a design (kltn-docs 12 §4.8; 16 §4.2 step 5), and again when the
- * coordinator decides a design one is open on (12 §4.5 step 17: approved, it can be quoted now; returned, the request
- * stays open and follows the design - B40). The recipients are whoever looks after the customer today (00 §6, 14 §4.1
- * step 1 as changed on 2026-11-28; {@link SalesNotices}): its owner or the owner's cover; a customer with no active
- * owner reaches the Sales Managers only, marked "cần phân công" - the manager assigns a salesperson, who then draws the
- * quote up. No longer every holder of {@value #SALES}: a general inbox where the quickest took the customer was the
- * hole the plan closed.
+ * Tells Sales of a customer's quote request on a project (kltn-docs 12 §4.11, BR-25; 16 §4.2 step 5) - the only quote
+ * request there is: a quote is no longer asked on a single design. The recipients are whoever looks after the customer
+ * today (00 §6, 14 §4.1 step 1 as changed on 2026-11-28; {@link SalesNotices}): its owner or the owner's cover; a
+ * customer with no active owner reaches the Sales Managers only, marked "cần phân công" - the manager assigns a
+ * salesperson, who then draws the quote up. No longer every holder of {@value #SALES}: a general inbox where the
+ * quickest took the customer was the hole the plan closed.
  *
- * <p>Delivered as every staff notice ({@link StaffNotices}): in-app first, one inbox row per person per ask or
- * decision - asking again on an open request is a new ask, with what it asks now - then e-mail best effort to the
- * people newly told, so a redelivered event tells nobody twice. System text only: SKUs and numbers, never the design's
- * name, which the customer typed.</p>
+ * <p>A project's request may name designs not approved yet (12 BR-25): its notice says how many are, and a second one
+ * tells the staff when the last is - the request can be quoted now ({@link DesignProjectQuoteRequestReady}). That
+ * second notice is why a coordinator's decision on one design tells Sales nothing of its own: what Sales act on is the
+ * request becoming quotable, not each design on it moving.</p>
+ *
+ * <p>Delivered as every staff notice ({@link StaffNotices}): in-app first, one inbox row per person per ask - asking
+ * again on an open request is a new ask, with what it asks now - then e-mail best effort to the people newly told, so
+ * a redelivered event tells nobody twice. System text only: SKUs and numbers, never a design's or project's name,
+ * which the customer typed.</p>
  *
  * <p>Who may <i>read</i> the request is unchanged: every holder of {@value #SALES} still sees the cards (14 BR-25);
  * drawing the quote up is for whoever may act for the customer.</p>
- *
- * <p>A project's request may name designs not approved yet (12 BR-25): its notice says how many are, and a second one
- * tells the staff when the last is - the request can be quoted now ({@link DesignProjectQuoteRequestReady}).</p>
  */
 @Component
 class DesignQuoteRequestNotificationListener {
@@ -44,10 +43,11 @@ class DesignQuoteRequestNotificationListener {
     private static final Logger log = LoggerFactory.getLogger(DesignQuoteRequestNotificationListener.class);
 
     static final String CATEGORY = "DESIGN_QUOTE_REQUEST";
-    static final String SOURCE_TYPE = "DESIGN";
-    /** Who answers a quote request (DesignQuoteRequestController). */
+    /**
+     * Who answers a quote request: the permission's code stayed {@code design-quote-requests} when the per-design
+     * request went, so the roles granted it did not change (DesignProjectController).
+     */
     static final String SALES = "design-quote-requests:READ";
-    static final String LINK = "/admin/design-quote-requests";
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("dd/MM/yyyy");
     static final String PROJECT_LINK = "/admin/design-project-quote-requests";
     static final String PROJECT_SOURCE_TYPE = "DESIGN_PROJECT";
@@ -60,21 +60,6 @@ class DesignQuoteRequestNotificationListener {
         this.sender = sender;
         this.sales = sales;
         this.notices = notices;
-    }
-
-    @ApplicationModuleListener
-    public void on(DesignQuoteRequested event) {
-        tell(sales.audiences().ofCustomer(event.customerId()).orElse(null), message(event),
-                "Quote request " + event.requestId());
-    }
-
-    @ApplicationModuleListener
-    public void on(DesignReviewed event) {
-        if (event.openQuoteRequestId() == null) {
-            return;
-        }
-        tell(sales.audiences().ofCustomerAccount(event.ownerUserId()).orElse(null), message(event),
-                "Decision on design " + event.designId());
     }
 
     /** One quote asked over designs of a project (kltn-docs 12 §4.11, BR-25): one notice, every line in it. */
@@ -104,21 +89,6 @@ class DesignQuoteRequestNotificationListener {
                 audience.needsAssignment() ? " (the customer needs an owner)" : "", told);
     }
 
-    static InboxMessage message(DesignQuoteRequested event) {
-        ResourceBundle texts = texts();
-        boolean approved = "APPROVED".equals(event.designStatus());
-        String sku = LogSafe.text(event.customerSku() != null ? event.customerSku() : event.sku());
-        String body = texts.getString(approved ? "inbox.design.quote.body.approved" : "inbox.design.quote.body.pending")
-                .formatted(sku, event.cartons());
-        if (event.desiredDeliveryDate() != null) {
-            body += " " + texts.getString("inbox.design.quote.delivery")
-                    .formatted(DATE.format(event.desiredDeliveryDate()));
-        }
-        return new InboxMessage(CATEGORY, InboxSeverity.INFO, texts.getString("inbox.design.quote.title").formatted(sku),
-                body, LINK, SOURCE_TYPE, event.designId().toString(),
-                "design-quote:%s:%d".formatted(event.requestId(), event.requestedAt().toEpochMilli()));
-    }
-
     static InboxMessage message(DesignProjectQuoteRequested event) {
         ResourceBundle texts = texts();
         // A design not approved yet has no SKU of its own: it reads as waiting (BR-25).
@@ -136,7 +106,7 @@ class DesignQuoteRequestNotificationListener {
         return new InboxMessage(CATEGORY, InboxSeverity.INFO, texts.getString("inbox.design.projectQuote.title")
                 .formatted(event.lines().size()), body, PROJECT_LINK, PROJECT_SOURCE_TYPE,
                 // Keyed by the ask, not the request: an open request asked again differently tells the staff what it
-                // asks now, as a design's does; the same ask clicked twice publishes nothing the second time.
+                // asks now; the same ask clicked twice publishes nothing the second time.
                 event.projectId().toString(), "design-project-quote:%s:%d".formatted(event.requestId(),
                 event.requestedAt().toEpochMilli()));
     }
@@ -154,17 +124,6 @@ class DesignQuoteRequestNotificationListener {
     /** The short name staff read a request by: "YC-" and the first eight hex digits of its id. */
     static String label(java.util.UUID requestId) {
         return requestId.toString().replace("-", "").substring(0, 8).toUpperCase(Locale.ROOT);
-    }
-
-    static InboxMessage message(DesignReviewed event) {
-        ResourceBundle texts = texts();
-        boolean approved = "APPROVED".equals(event.outcome());
-        String sku = LogSafe.text(event.sku());
-        String key = approved ? "inbox.design.quote.approved" : "inbox.design.quote.returned";
-        return new InboxMessage(CATEGORY, approved ? InboxSeverity.INFO : InboxSeverity.WARN,
-                texts.getString(key + ".title").formatted(sku), texts.getString(key + ".body").formatted(sku), LINK,
-                SOURCE_TYPE, event.designId().toString(), "design-quote-decision:%s:%d".formatted(
-                        event.openQuoteRequestId(), event.decidedAt().toEpochMilli()));
     }
 
     private static ResourceBundle texts() {

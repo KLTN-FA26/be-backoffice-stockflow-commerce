@@ -50,6 +50,7 @@ before they press a button.
 
 - A customer holds at most 50 drafts (B37).
 - Projects are `ACTIVE` or `ARCHIVED`. A project closes for good once none of its designs waits for review (BR-22).
+  A closed project still asks a quote over its **approved** designs (owner decision 2026-12-01; see Quote requests).
 
 ---
 
@@ -96,7 +97,7 @@ allowedFontCodes?, model, printAreas, hasCartonSpec, model3d?}`. Filter `templat
 | `GET /api/v1/designs` | `?status=&page&size` | The caller's own designs, `ARCHIVED` excluded |
 | `GET /api/v1/designs/{id}` | | The design (§6) |
 | `PUT /api/v1/designs/{id}/name` | `{version, name}` | Drafts only, otherwise 409 `DESIGN_NOT_DRAFT` - checked before `version`, so a design submitted from another tab says so rather than 409 `CONFLICT`; the same for the archive and the layout save |
-| `POST /api/v1/designs/{id}/archive` | `{version}` | Deletes a draft. An open quote request on it closes |
+| `POST /api/v1/designs/{id}/archive` | `{version}` | Deletes a draft. It leaves its project's open quote request; a request left with no line closes |
 | `POST /api/v1/designs/{id}/revisions` | | From an approved design: copies its approved layout and images; counts against the 50 drafts. Body `{projectId?}`, optional. Written into a project (BR-23.3): `projectId` when given (an open project of the caller's with room: 404 when not theirs, 409 `DESIGN_PROJECT_ARCHIVED` / `DESIGN_PROJECT_FULL`); else the source's project while it is open and has room; else 409 `DESIGN_PROJECT_ARCHIVED` / `DESIGN_PROJECT_FULL` with `details.projectId` = the source's project, and nothing is written. A source in no project needs `projectId` (400 `VALIDATION_FAILED`). Never standalone |
 | `POST /api/v1/designs/{id}/clones` | `{variantSku, document, projectId?}`; header `Idempotency-Key` **required** | 201 `{design}`. A new draft of the source (any of the caller's designs but an archived one) on another ACTIVE variant of the same product, with the active template `document.templateCode` names; `document` is the layout fitted to that template (checked as a layout save, at most 1,000,000 bytes) and may place only the source's images. The clone gets the source's images **with the same `assetId`s**, so the layout needs no rewriting. Name `"<source name> · <sku>"`. Written into a project exactly as a revision is (BR-23.3, owner decision 2026-11-25): `projectId` when given, else the source's open project with room, else 409 `DESIGN_PROJECT_ARCHIVED` / `DESIGN_PROJECT_FULL` with `details.projectId`; never standalone. `notInProject` is no longer sent (it would always be null). A `projectId` that is not a UUID is 400 `VALIDATION_FAILED`. 409 `DESIGN_CLONE_TARGET_INVALID` (same variant, another product, a variant that cannot be designed on), `DESIGN_DRAFT_LIMIT_REACHED`, `PRODUCT_NOT_CUSTOMIZABLE`; 404 `PRINT_CONFIG_NOT_FOUND`; 400 `VALIDATION_FAILED`; 413. Same key and body again: the first answer; same key, other body: 422 `IDEMPOTENCY_KEY_REUSED` |
 | `GET /api/v1/designs/{id}/history` | `?page&size` | Decision history, newest first (§7) |
@@ -170,14 +171,20 @@ a quote asked with a submission is the project's request (BR-25.1). For each des
 3. **On success** every design of the round is `PENDING_REVIEW` and locked; the answer is 201 `{roundId, project,
    quoteRequest?}`.
 
-### Quote requests (12 §4.8)
-| Endpoint | Body | Notes |
-|---|---|---|
-| `POST /api/v1/designs/{id}/quote-requests` | `{cartons, desiredDeliveryDate?}` | Approved designs only (409 `DESIGN_NOT_APPROVED`). 201 for a new request; 200 when the open one now asks this |
-| `GET /api/v1/designs/{id}/quote-requests` | | The design's requests, newest first |
+### Quote requests (12 §4.8, §4.11)
+**Only the project asks a quote** (owner decision 2026-12-01). The single design's request is gone:
+`POST/GET /api/v1/designs/{id}/quote-requests`, `/api/v1/design-quote-requests/**` and
+`POST /api/v1/design-quote-requests/{id}/quote` answer 404. The button on a design ("Thêm vào yêu cầu báo giá của dự
+án") and the one on the project call the same endpoint, which **adds** lines; see Projects below.
 
-- One request per design is open at a time.
-- It closes when a salesperson has answered it, or when the draft is deleted. Asking after that opens a new one.
+- One request per project is open at a time (`uk_design_project_quote_request_open`). Once a quote answers it, or Sales
+  or the customer close it, the next ask opens a new one.
+- A line names a design waiting for review, returned for changes, or approved (BR-25); Sales quote it once
+  `approvedCount == lineCount`. A draft never submitted is 409 `DESIGN_NOT_APPROVED`.
+- **A closed (`ARCHIVED`) project** asks too, over **approved designs only**, on every line of its request (kept and
+  added): anything else is 409 `DESIGN_PROJECT_ARCHIVED` with `details.designIds`. Submitting, moving designs and the
+  library still want an open project.
+- A request's `version` moves with every change of it or of its lines.
 
 ### Projects (12 §4.9–§4.11)
 | Endpoint | Body | Notes |
@@ -198,8 +205,9 @@ a quote asked with a submission is the project's request (BR-25.1). For each des
 | `DELETE /api/v1/design-projects/{id}/texts/{textId}` | | 204. Open projects only |
 | `POST /api/v1/design-projects/{id}/preflight-failures` | `{items: [{designId, issues: [{rule, surfaceCode?, elementId?}]}]}` | 201, one history row `{actorId, event: "BATCH_PREFLIGHT_FAILED", notes, createdAt}`. For a batch the studio's own preflight refused; nothing else changes. 1–20 items, 1–50 issues each, every field at most 64 characters; a `message` is accepted and not stored. Notes: `"<designId>: RULE SURFACE/element, ...; ..."`. 404 for a design not in the project; 409 `DESIGN_PROJECT_ARCHIVED`; 429 `RATE_LIMITED` (60 an hour) |
 | `POST /api/v1/design-projects/{id}/review-rounds` | `{designs: [{id, version}, ...], quoteRequest?}` | "Gửi duyệt" - the only submission, details below |
-| `POST /api/v1/design-projects/{id}/quote-requests` | `{lines: [{designId, cartons}], desiredDeliveryDate?}` | 201. Approved designs of an open project only, each named once |
-| `GET /api/v1/design-projects/{id}/quote-requests` | | |
+| `POST /api/v1/design-projects/{id}/quote-request-lines` | `{lines: [{designId, cartons}], desiredDeliveryDate?}` | **Adds** designs to the project's open request, or opens one. A design already on it takes the cartons sent now; every other line stays; `desiredDeliveryDate`, when sent, replaces the request's, else it is kept. 201 with a new request; 200 when added, or when it already asks exactly that (nothing written, nobody told). 1–20 lines, each design once, cartons 1..max, date today or later (400); 404 for a design not of the project or a project not the caller's; 409 `DESIGN_NOT_APPROVED` (`details.designIds`), `DESIGN_PROJECT_ARCHIVED` (`details.designIds`), `CUSTOMER_NOT_ACTIVE`. Answers the request (`DesignProjectQuoteRequestResponse`, with `version`) |
+| `POST /api/v1/design-projects/{id}/quote-requests` | `{lines: [{designId, cartons}], desiredDeliveryDate?, requestId?, version?}` | **Replaces every line**: the customer's edit of the request (drop a line, change cartons or the date); a line left out is dropped, an empty `lines` closes the open request. Use `quote-request-lines` to add. `version` (optional): the request's `version` as read, **sent together with that request's `requestId`** (400 without it: versions count per request, a new request starts at 0 again); when the request changed since (a line added by another tab, a submission or the add button), 409 `CONFLICT` and nothing changes; not sent, the old behaviour. 201 new / 200 open one; 409 `QUOTE_REQUEST_ALREADY_QUOTED`, `DESIGN_QUOTE_REQUEST_CLOSED` for a `requestId` no longer open, `DESIGN_NOT_APPROVED`, `DESIGN_PROJECT_ARCHIVED`, `CUSTOMER_NOT_ACTIVE` |
+| `GET /api/v1/design-projects/{id}/quote-requests` | | The project's requests, newest first, each with `version` |
 
 **Batch submission (`review-rounds`):**
 - at least 1 draft (one alone is a round of one), all or none (BR-19; before 2026-12-01 at least 2);
@@ -228,9 +236,9 @@ a quote asked with a submission is the project's request (BR-25.1). For each des
 | `POST /api/v1/designs/{id}/reviews` | `design-designs:APPROVE` | `{version, approved, notes}`, details below |
 | `GET /api/v1/design-review-rounds`, `/{id}` | `design-designs:APPROVE` | A project's batch as one item, with the project's name, the customer, and each design as `{designId, design?, outcome?, decidedAt?}`: `design` only while it waits or once approved, `outcome` once decided; `closedAt` once every design is decided |
 | `POST /api/v1/design-review-rounds/{id}/approvals` | `design-designs:APPROVE` | "Duyệt tất cả", details below |
-| `GET /api/v1/design-quote-requests` | `design-quote-requests:READ` | `?customerId&status=OPEN\|CLOSED&page&size`, details below |
-| `POST /api/v1/design-quote-requests/{id}/closure` | `design-quote-requests:UPDATE` | Close a request once answered |
-| `GET /api/v1/design-project-quote-requests` | `design-quote-requests:READ` | `?customerId&page&size`: project requests with the project's name and a line per design |
+| `GET /api/v1/design-project-quote-requests` | `design-quote-requests:READ` | `?customerId&status=OPEN\|CLOSED&ready&responsibleToMe&page&size`: project requests with the project's name and a line per design, details below |
+| `POST /api/v1/design-project-quote-requests/{id}/closure` | `design-quote-requests:UPDATE` | `{reason}`: close a request without a quote (BR-25.3) |
+| `POST /api/v1/design-project-quote-requests/{id}/quote` | `sales-quotes:CREATE` | Draw the DRAFT quote once every line is approved; the request closes |
 | `GET /api/v1/design-snapshots` | `design-snapshots:READ` | Approved designs and their own SKUs by customer |
 
 **Templates and their `.glb` (`/api/v1/products/{productId}/variants/{variantId}/customization-templates`):**
@@ -307,10 +315,12 @@ would leave the measurements of the file before.
 - Body `{designs: [{id, version}]}`: each design still waiting is approved in turn.
 - The answer is `{outcomes: [{designId, outcome: APPROVED|NOT_APPROVED|SKIPPED, errorCode?, message?}], round}`.
 
-**`GET /design-quote-requests`:**
-- Each request carries the design as it is now: `designStatus`, `customerSku` once approved (the only time it can be
-  quoted), and `returnReason` while it is a draft again.
-- A request is closed when it has `closedBy`.
+**`GET /design-project-quote-requests`:**
+- Each line carries the design as it is now: `designStatus`, `customerSku` once approved, and `returnReason` while it
+  is a draft again; `approvedCount` / `lineCount` say whether it can be quoted.
+- `closedOutcome` (`QUOTED`, `CLOSED_BY_STAFF`) says how a closed request ended; a request the customer emptied, or
+  whose designs were all deleted, has none.
+- The permission resource `design-quote-requests` keeps its code; its screen is `/design-project-quote-requests`.
 
 **Who reads what:**
 - A reviewer reads a design while it waits for review.
@@ -326,12 +336,12 @@ would leave the measurements of the file before.
 |---|---|---|
 | A project batch submitted | holders of `design-designs:APPROVE`, once a round | `/admin/design-review-rounds/{roundId}` |
 | A design approved or returned | the owner | the design |
-| A quote asked, or asked again | holders of `design-quote-requests:READ` | `/admin/design-quote-requests` |
-| A design with an open request decided | holders of `design-quote-requests:READ` | `/admin/design-quote-requests` |
-| A project quote asked | holders of `design-quote-requests:READ` | `/admin/design-project-quote-requests` |
+| A project quote asked, or lines added or changed | whoever looks after the customer | `/admin/design-project-quote-requests` |
+| Every design of an open project request approved | whoever looks after the customer | `/admin/design-project-quote-requests` |
 
-There is no chat module yet. The quote-request card (16 BR-11) and routing to one salesperson (16 §4.1) come with it.
-Until then every holder of the right hears.
+"Whoever looks after the customer" is its Sales owner or the owner's cover; a customer with no active owner reaches
+the Sales Managers, marked "cần phân công" (14 §4.1 step 1). The project request also has its card in the chat
+(16 BR-11).
 
 ---
 
@@ -431,7 +441,7 @@ no DPI warning level, and the minimum is the template's `minDpi` (300).
 
 **Add:**
 - deleting a draft, renaming;
-- the "Yêu cầu báo giá" box (cartons, delivery date) and "Gửi duyệt và yêu cầu báo giá";
+- "Thêm vào yêu cầu báo giá của dự án" on a design (cartons, delivery date), through `quote-request-lines`;
 - showing the open request;
 - the own SKU on an approved design.
 
@@ -446,7 +456,7 @@ no DPI warning level, and the minimum is the template's `minDpi` (300).
 
 **Backoffice:**
 - the review queue and rounds (decide per design, "Duyệt tất cả");
-- the quote request lists with the close action;
+- the project quote request list with the close action (the single design's list is gone);
 - templates.
 
 ---

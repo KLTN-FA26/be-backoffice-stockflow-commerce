@@ -33,8 +33,8 @@ import java.util.UUID;
  * then shows the result, and the action is logged on the conversation with who took it (BR-01).
  *
  * <p><b>Who acts.</b> The customer accepts or sends back a quote and answers a print sample (BR-10: "agent không duyệt
- * thay khách") - Sales are refused those, whatever the customer wrote. Sales draw up a quote from a quote request, only
- * once its design is approved (BR-11), and send transfer details, only as the system's card (BR-06). Each action is
+ * thay khách") - Sales are refused those, whatever the customer wrote. Sales draw up a quote from a project's quote request,
+ * only once every design on it is approved (BR-11), and send transfer details, only as the system's card (BR-06). Each action is
  * offered only while the card is OPEN ({@link CardActions}); a document that moved meanwhile refuses it in its module,
  * which rolls the whole action back.</p>
  *
@@ -152,26 +152,37 @@ public class ChatCardActions {
      * the conversation, so the quote's card lands here when Sales send it. A request answered already from the inbox
      * answers that quote here too.
      *
-     * @throws BusinessException {@code CHAT_CARD_ACTION_NOT_ALLOWED} for the customer's actions (BR-10, BR-11), a
-     *         card no longer open or a request closed without a quote; {@code CHAT_DESIGN_NOT_APPROVED} while a design
-     *         waits for review; {@code CHAT_NOT_ASSIGNEE}
+     * <p>Only a project's request is quoted. A card of a request asked on a single design - before quotes were asked
+     * per project only - names a request that no longer exists; the migration closed those cards, and this refuses
+     * one still reached (a stale screen, a card the migration missed) as a closed request, before any other check,
+     * so it reads the same whether the card is open or closed.</p>
+     *
+     * @throws BusinessException {@code DESIGN_QUOTE_REQUEST_CLOSED} for a single design's request card;
+     *         {@code CHAT_CARD_ACTION_NOT_ALLOWED} for the customer's actions (BR-10, BR-11), a card no longer open or
+     *         a request closed without a quote; {@code CHAT_DESIGN_NOT_APPROVED} while a design waits for review;
+     *         {@code CHAT_NOT_ASSIGNEE}
      */
     public ChatMessageView staffAct(CurrentUser user, UUID conversationId, UUID messageId, Action request) {
         Actor staff = callers.staff(user);
         Conversation c = writer.lock(conversationId);
         access.requireReadable(user, c);
         ChatMessage card = cardOf(c, messageId, Audience.STAFF);
+        JsonNode payload = cards.readPayload(card.card().payloadJson());
+        if (card.card().kind() == CardKind.QUOTE_REQUEST && !"PROJECT".equals(payload.path("scope").asText())) {
+            // Checked first: requireOffered would refuse such a card too (it offers nothing), but as "not available"
+            // when closed and "design not approved" when open - neither says why.
+            throw new BusinessException(ErrorCode.DESIGN_QUOTE_REQUEST_CLOSED,
+                    "A quote is asked per project only: this design's request is closed")
+                    .localized("refusal.design.requestNotOpen");
+        }
         String action = requireOffered(card, request, false);
         c.requireInCharge(staff, false);
         if (!CardActions.CREATE_QUOTE.equals(action) || card.card().kind() != CardKind.QUOTE_REQUEST) {
             throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED);
         }
-        JsonNode payload = cards.readPayload(card.card().payloadJson());
-        QuotesFromRequests.Scope scope = "PROJECT".equals(payload.path("scope").asText())
-                ? QuotesFromRequests.Scope.PROJECT : QuotesFromRequests.Scope.DESIGN;
         QuotesFromRequests.Drawn quote;
         try {
-            quote = fromRequests.draw(user, scope, uuid(payload, "requestId"));
+            quote = fromRequests.draw(user, QuotesFromRequests.Scope.PROJECT, uuid(payload, "requestId"));
         } catch (BusinessException refused) {
             throw onTheCard(refused);
         }

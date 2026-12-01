@@ -5,9 +5,9 @@ import com.stockflow.common.security.CurrentUser;
 import java.util.UUID;
 
 /**
- * Sales answer a customer's quote request - on one design, or over the designs of a project - with a DRAFT quote
- * (kltn-docs 14 BR-22, 16 §4.2 BR-11): the customer's own SKUs at the cartons asked, as a suggestion, and the delivery
- * date asked. One operation for every place it is pressed from - the chat's quote request card and the back office's
+ * Sales answer a customer's quote request - over the designs of a project, the only quote request there is - with a
+ * DRAFT quote (kltn-docs 14 BR-22, 16 §4.2 BR-11): the customer's own SKUs at the cartons asked, as a suggestion, and
+ * the delivery date asked. One operation for every place it is pressed from - the chat's quote request card and the back office's
  * request inbox - so the two cannot drift apart: the same checks, the same lines, the same quote.
  *
  * <p><b>Once per request.</b> The quote's request id is derived from the quote request's, so drawing it again - a
@@ -16,8 +16,13 @@ import java.util.UUID;
  */
 public interface QuotesFromRequests {
 
-    /** What the quote request is about; its id names a row of that kind. */
-    enum Scope { DESIGN, PROJECT }
+    /**
+     * What the quote request is about; its id names a row of that kind. Only a project's now: the quote request on a
+     * single design was removed (owner, 2026-12-01). The scope stays because its name is part of the quote's request
+     * id ({@code QuoteFromRequestService.quoteRequestId}) and of {@code QuoteDrawnFromRequest.scope}, so quotes already
+     * drawn keep their ids.
+     */
+    enum Scope { PROJECT }
 
     /**
      * The quote drawn up.

@@ -16,8 +16,8 @@ import java.util.UUID;
  * {@code design.design_project_quote_request}: one quote a customer asks over approved designs of a project, with one
  * delivery date (kltn-docs 12 §4.11, BR-21); its lines are {@link DesignProjectQuoteRequestLineJpaEntity}.
  *
- * <p>One is open per project at a time ({@code uk_design_project_quote_request_open}), as one is per design: while it
- * is open, asking again changes what it asks - the customer's latest wish is what the sales staff answer - and asking
+ * <p>One is open per project at a time ({@code uk_design_project_quote_request_open}): while it is open, asking
+ * again changes what it asks - the customer's latest wish is what the sales staff answer - and asking
  * the same again changes nothing. The sales staff close it once answered; then nothing changes and the project asks
  * anew. {@code ck_design_project_quote_request_closed} states the closing in the database too.</p>
  *

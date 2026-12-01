@@ -677,13 +677,13 @@ class PermissionMatrixTest {
                 // A-3: a well-formed report, so only the owner check can refuse a history row on the victim's design.
                 Map.entry("POST /api/v1/designs/{id}/preflight-failures",
                         "{\"version\":0,\"issues\":[{\"rule\":\"OUTSIDE_PRINT_AREA\"}]}"),
-                // 2F-8: a well-formed request, so only the owner check can refuse a quote on the victim's design.
-                Map.entry("POST /api/v1/designs/{id}/quote-requests", "{\"cartons\":1}"),
                 // 2F-9: well-formed writes on the victim's project and design, so only the owner check can refuse them.
                 Map.entry("POST /api/v1/design-projects", "{\"name\":\"stolen\"}"),
                 Map.entry("PUT /api/v1/design-projects/{id}", "{\"version\":0,\"name\":\"stolen\"}"),
                 Map.entry("POST /api/v1/design-projects/{id}/designs", "{\"designId\":\"" + victimDesign + "\"}"),
                 Map.entry("POST /api/v1/design-projects/{id}/quote-requests", "{\"lines\":[{\"designId\":\""
+                        + victimDesign + "\",\"cartons\":1}]}"),
+                Map.entry("POST /api/v1/design-projects/{id}/quote-request-lines", "{\"lines\":[{\"designId\":\""
                         + victimDesign + "\",\"cartons\":1}]}"),
                 Map.entry("POST /api/v1/design-projects/{id}/review-rounds", "{\"designs\":[{\"id\":\"" + victimDesign
                         + "\",\"version\":0},{\"id\":\"" + UUID.randomUUID() + "\",\"version\":0}]}"),

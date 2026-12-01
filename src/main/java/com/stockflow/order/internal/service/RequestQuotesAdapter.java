@@ -28,23 +28,13 @@ class RequestQuotesAdapter implements RequestQuotes {
 
     @Override
     @Transactional(readOnly = true)
-    public Map<UUID, Answer> ofDesignRequests(Collection<UUID> requestIds) {
-        return answers(Scope.DESIGN, requestIds);
-    }
-
-    @Override
-    @Transactional(readOnly = true)
     public Map<UUID, Answer> ofProjectRequests(Collection<UUID> requestIds) {
-        return answers(Scope.PROJECT, requestIds);
-    }
-
-    private Map<UUID, Answer> answers(Scope scope, Collection<UUID> requestIds) {
         if (requestIds == null || requestIds.isEmpty()) {
             return Map.of();
         }
         Map<UUID, UUID> askedBy = new HashMap<>();
         requestIds.stream().filter(Objects::nonNull).distinct()
-                .forEach(id -> askedBy.put(QuoteFromRequestService.quoteRequestId(scope, id), id));
+                .forEach(id -> askedBy.put(QuoteFromRequestService.quoteRequestId(Scope.PROJECT, id), id));
         Map<UUID, Answer> answers = new HashMap<>();
         quotes.byRequestIds(askedBy.keySet()).forEach(found -> answers.put(askedBy.get(found.requestId()),
                 new Answer(found.quoteId(), found.quoteNumber(), found.sentAt() != null,

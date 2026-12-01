@@ -26,8 +26,9 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * {@link QuotesFromRequests}: the one place a quote request becomes a DRAFT quote (kltn-docs 14 BR-22, 16 BR-11), for
- * the chat's card and the back office's request inbox alike. It lives here, not in the chat, because the quote is this
+ * {@link QuotesFromRequests}: the one place a project's quote request becomes a DRAFT quote (kltn-docs 14 BR-22, 16
+ * BR-11) - a quote is asked over a project, never on a single design (owner, 2026-12-01) - for the chat's card and
+ * the back office's request inbox alike. It lives here, not in the chat, because the quote is this
  * module's and the request is read through {@code design :: api}, which this module already depends on; the chat calls
  * it and then does what only the chat can (its card, its conversation), the inbox's controller answers with the quote.
  *
@@ -87,7 +88,7 @@ public class QuoteFromRequestService implements QuotesFromRequests {
             }
             return new Drawn(earlier.get().id(), earlier.get().quoteNumber(), earlier.get().customerId(), false);
         }
-        Asked asked = scope == Scope.PROJECT ? project(requestId) : design(requestId);
+        Asked asked = project(requestId);
         // 14 BR-25: the request card shows to every salesperson; drawing the quote up is for whoever may act for the
         // customer - refused before the request is closed. It claims nobody (D43).
         ownership.requireMayActFor(staff, asked.customerId());
@@ -96,14 +97,10 @@ public class QuoteFromRequestService implements QuotesFromRequests {
         QuoteCards.Card quote = quotes.draft(staff, new QuoteCards.Draft(quoteRequestId, asked.customerId(),
                 asked.lines(), asked.wanted() == null || asked.wanted().isBefore(today) ? null : asked.wanted(),
                 now.plus(validity)));
-        // Answered by this quote, the request closes - a project's as a design's (14 BR-22: one quote of every design
-        // on it) - so it no longer reads as waiting in the request lists, and the next order asks again. Closing
-        // publishes the request's own event, which the chat's card and the notifications follow.
-        if (scope == Scope.PROJECT) {
-            requests.closeProject(requestId, staff.userId());
-        } else {
-            requests.close(requestId, staff.userId());
-        }
+        // Answered by this quote - one quote of every design on the request (14 BR-22) - the request closes, so it no
+        // longer reads as waiting in the request lists, and the next order asks again. Closing publishes the request's
+        // own event, which the chat's card and the notifications follow.
+        requests.closeProject(requestId, staff.userId());
         events.publishEvent(new QuoteDrawnFromRequest(quote.id(), quote.number(), asked.customerId(), scope.name(),
                 requestId, staff.userId(), now));
         return new Drawn(quote.id(), quote.number(), asked.customerId(), true);
@@ -111,7 +108,9 @@ public class QuoteFromRequestService implements QuotesFromRequests {
 
     /**
      * The quote's request id for a quote request: the same request always names the same quote, from whichever
-     * screen. The scope is in it because a design's and a project's requests are rows of different tables.
+     * screen. The scope's name stays in what is hashed - quote requests on a single design were once rows of another
+     * table, answered by the same derivation - so the id of a quote already drawn from a project's request does not
+     * change; dropping it would let the same request draw a second quote.
      */
     static UUID quoteRequestId(Scope scope, UUID requestId) {
         return UUID.nameUUIDFromBytes(("quote-from-request:" + scope.name() + ":" + requestId)
@@ -119,17 +118,6 @@ public class QuoteFromRequestService implements QuotesFromRequests {
     }
 
     private record Asked(UUID customerId, List<QuoteCards.DraftLine> lines, LocalDate wanted) {
-    }
-
-    private Asked design(UUID requestId) {
-        QuoteRequests.DesignRequest asked = requests.designRequest(requestId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        if (!"APPROVED".equals(asked.designStatus()) || asked.customerSku() == null) {
-            throw notApproved();
-        }
-        requireOpen(asked.status());
-        return new Asked(asked.customerId(), List.of(new QuoteCards.DraftLine(asked.customerSku(), asked.cartons())),
-                asked.desiredDeliveryDate());
     }
 
     /**
@@ -150,12 +138,6 @@ public class QuoteFromRequestService implements QuotesFromRequests {
         }
         return new Asked(asked.customerId(), asked.lines().stream()
                 .map(l -> new QuoteCards.DraftLine(l.customerSku(), l.cartons())).toList(), asked.desiredDeliveryDate());
-    }
-
-    private static BusinessException notApproved() {
-        return new BusinessException(ErrorCode.DESIGN_NOT_APPROVED,
-                "A design of the request is not approved yet; a quote follows its approval")
-                .localized("refusal.quote.requestDesignNotApproved");
     }
 
     private static void requireOpen(String status) {

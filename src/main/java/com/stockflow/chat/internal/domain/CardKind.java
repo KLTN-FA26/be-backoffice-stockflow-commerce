@@ -6,7 +6,10 @@ package com.stockflow.chat.internal.domain;
  * {@code EnumType.STRING}; {@code ck_message_card_kind} holds the same list.
  */
 public enum CardKind {
-    /** A quote request from the customer's design or design project (BR-11). */
+    /**
+     * A quote request on the customer's design project (BR-11). Older cards of a request on a single design keep this
+     * kind, closed: a quote is asked per project only now.
+     */
     QUOTE_REQUEST,
     /** A quote the customer accepts or asks to change on the card (16 §4.3 step 7). */
     QUOTE,

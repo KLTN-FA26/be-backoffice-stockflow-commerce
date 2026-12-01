@@ -7,9 +7,11 @@ import java.time.LocalDate;
 import java.util.List;
 
 /**
- * The rules of a customer's quote request on a design (kltn-docs 12 §4.8, 16 §4.2 step 5, B40). Each is stated in the
- * table too ({@code design_quote_request}). One request per design is open at a time: asking again while it is open
- * changes what it asks - it is the one the sales staff answer, and it follows a returned design (B40).
+ * What a customer's quote request asks, line by line (kltn-docs 12 §4.11, BR-25; 16 §4.2 step 5): since 2026-12-01 a
+ * quote is asked only over a design project ({@code DesignProjectQuoteRequestService}), and these are its lines' and
+ * its delivery date's rules. The lower bounds are stated in the tables too
+ * ({@code ck_design_project_quote_request_line_cartons}, {@code ck_design_project_quote_request_delivery_date});
+ * {@link #MAX_CARTONS} is a guard of the service's alone.
  */
 public final class QuoteRequestRules {
 
@@ -34,14 +36,6 @@ public final class QuoteRequestRules {
         if (desiredDeliveryDate != null && desiredDeliveryDate.isBefore(today)) {
             throw invalid(field + "desiredDeliveryDate", "desiredDeliveryDate must be today or later",
                     "FutureOrPresent", "refusal.design.desiredDatePast");
-        }
-    }
-
-    /** Asked on its own, a quote is asked on an approved design; a draft asks with its submission (§4.8). */
-    public static void requireApproved(DesignStatus status) {
-        if (status != DesignStatus.APPROVED) {
-            throw new BusinessException(ErrorCode.DESIGN_NOT_APPROVED,
-                    "This design is " + status + "; ask for a quote on an approved design, or with a submission").localized("refusal.design.notApprovedForQuote", status);
         }
     }
 

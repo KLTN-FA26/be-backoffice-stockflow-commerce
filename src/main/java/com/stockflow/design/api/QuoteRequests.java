@@ -8,23 +8,11 @@ import java.util.UUID;
 
 /**
  * A customer's quote requests as the chat's quote request card shows them (kltn-docs 16 §4.2 step 5, BR-11): what was
- * asked and the design as it is now - its status read here, never decided in the chat (BR-03). Closing a request
+ * asked and each design on it as it is now - its status read here, never decided in the chat (BR-03). A quote is asked
+ * only over a design project (owner decision 2026-12-01; the request on a single design is gone). Closing a request
  * answered by a quote is this module's operation too.
  */
 public interface QuoteRequests {
-
-    /**
-     * A request on one design.
-     *
-     * @param designStatus DRAFT (returned, with {@code returnReason}), PENDING_REVIEW, APPROVED or ARCHIVED
-     * @param sku          the variant the design is drawn on
-     * @param customerSku  the customer's own SKU, once the design is approved; null before
-     * @param status       OPEN or CLOSED
-     */
-    record DesignRequest(UUID id, UUID designId, String designName, String designStatus, UUID customerId, String sku,
-                         String customerSku, String returnReason, int cartons, LocalDate desiredDeliveryDate,
-                         String status, Instant requestedAt, Instant closedAt) {
-    }
 
     /**
      * One design of a project request: approved, waiting for review, or returned for changes (12 BR-25).
@@ -68,8 +56,6 @@ public interface QuoteRequests {
         }
     }
 
-    Optional<DesignRequest> designRequest(UUID requestId);
-
     Optional<ProjectRequest> projectRequest(UUID requestId);
 
     /**
@@ -83,15 +69,9 @@ public interface QuoteRequests {
     Optional<UUID> openProjectRequestOf(UUID designId);
 
     /**
-     * Sales answered the request with a quote: closed, so the design asks again for its next order with a new one.
+     * Sales answered a project's request with one quote of every design on it (14 BR-22): closed, so the project asks
+     * again for its next order with a new one, and the request no longer reads as waiting in the request lists.
      * Closing a closed request changes nothing.
-     */
-    void close(UUID requestId, UUID salesUserId);
-
-    /**
-     * Sales answered a project's request with one quote of every design on it (14 BR-22): closed like a design's
-     * request, so the project asks again for its next order with a new one, and the request no longer reads as waiting
-     * in the request lists. Closing a closed request changes nothing.
      */
     void closeProject(UUID requestId, UUID salesUserId);
 }

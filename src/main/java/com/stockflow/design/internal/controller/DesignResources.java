@@ -5,7 +5,10 @@ public final class DesignResources {
     public static final String DESIGNS = "design-designs";
     /** Seeded since V20260903000100; granted to SALES_STAFF by V20261017000800. */
     public static final String SNAPSHOTS = "design-snapshots";
-    /** Customers' quote requests on their designs; seeded by V20261108001100. */
+    /**
+     * Customers' quote requests over their design projects; seeded by V20261108001100, when a request was on a single
+     * design (removed 2026-12-01). The code stayed, so the grants given since still hold.
+     */
     public static final String QUOTE_REQUESTS = "design-quote-requests";
     private DesignResources() { }
 }

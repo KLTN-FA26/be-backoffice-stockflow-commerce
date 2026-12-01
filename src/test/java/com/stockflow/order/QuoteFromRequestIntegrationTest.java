@@ -38,11 +38,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The back office's request inbox draws a quote from a customer's quote request without the chat (kltn-docs 14 BR-22,
- * 16 BR-11): {@code POST /design-quote-requests/{id}/quote} and {@code POST /design-project-quote-requests/{id}/quote},
- * over HTTP with the real security chain, on rows as the design module leaves them ({@link CustomerSkuRows}). The
- * same operation as the chat card's CREATE_QUOTE ({@code ChatCardsIntegrationTest}): one quote per request, the request
- * closed, and the request's card in the chat answered by it after commit.
+ * The back office's request inbox draws a quote from a customer's project quote request without the chat (kltn-docs 14
+ * BR-22, 16 BR-11): {@code POST /design-project-quote-requests/{id}/quote}, over HTTP with the real security chain, on
+ * rows as the design module leaves them ({@link CustomerSkuRows}). The same operation as the chat card's CREATE_QUOTE
+ * ({@code ChatCardsIntegrationTest}): one quote per request, the request closed, and the request's card in the chat
+ * answered by it after commit. A single design's request is gone (owner decision 2026-12-01): a request of one design
+ * is a project's request of one line.
  */
 @SecuredIntegrationTest
 class QuoteFromRequestIntegrationTest {
@@ -77,19 +78,18 @@ class QuoteFromRequestIntegrationTest {
     }
 
     @Test
-    @DisplayName("a design's request -> 201 DRAFT of its customer SKU at the cartons and date asked, the request closed, "
-            + "its chat card answered; again -> 200 the same quote")
-    void designRequest() throws Exception {
+    @DisplayName("a request of one design -> 201 DRAFT of its customer SKU at the cartons and date asked, the request "
+            + "closed, its chat card answered; again -> 200 the same quote")
+    void aRequestOfOneDesign() throws Exception {
         CustomerSkuRows.Issued issued = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
-        UUID design = CustomerSkuRows.designOf(jdbc, issued);
-        UUID request = designRequest(design, "OPEN");
+        UUID project = project();
+        UUID request = projectRequest(project, Map.of(inProject(CustomerSkuRows.designOf(jdbc, issued), project), 40));
         // The request's card, as the chat's listener posts it when the customer asks.
-        documentCards.designQuoteRequested(request);
+        documentCards.projectQuoteRequested(request);
         UUID card = jdbc.queryForObject("SELECT id FROM chat.message WHERE card_kind = 'QUOTE_REQUEST' AND"
                 + " card_payload ->> 'requestId' = ?", UUID.class, request.toString());
 
-        JsonNode quote = data(draw("design-quote-requests", request, Role.SALES_STAFF, sales)
-                .andExpect(status().isCreated()));
+        JsonNode quote = data(draw(request, Role.SALES_STAFF, sales).andExpect(status().isCreated()));
         assertThat(quote.path("status").asText()).isEqualTo("DRAFT");
         assertThat(quote.path("customerId").asText()).isEqualTo(customer.toString());
         assertThat(quote.path("requestedDeliveryDate").asText()).isEqualTo(wanted.toString());
@@ -99,15 +99,15 @@ class QuoteFromRequestIntegrationTest {
         assertThat(line.path("cartons").asInt()).as("the cartons asked, a suggestion").isEqualTo(40);
         assertThat(line.path("units").asInt()).isEqualTo(2000);
         UUID quoteId = UUID.fromString(quote.path("id").asText());
-        assertThat(jdbc.queryForMap("SELECT status, closed_by FROM design.design_quote_request WHERE id = ?", request))
-                .containsEntry("status", "CLOSED").containsEntry("closed_by", sales);
+        assertThat(jdbc.queryForMap("SELECT status, closed_by FROM design.design_project_quote_request WHERE id = ?",
+                request)).containsEntry("status", "CLOSED").containsEntry("closed_by", sales);
 
         // The chat follows after commit: the card shows the quote, acted on by Sales, the quote attached to its
         // conversation - as if Sales had pressed CREATE_QUOTE on it.
         Await.until("the request's card answered", ASYNC, () -> "ACTED".equals(jdbc.queryForObject(
                 "SELECT card_state FROM chat.message WHERE id = ?", String.class, card)));
         Map<String, Object> answered = jdbc.queryForMap("SELECT conversation_id, card_payload ->> 'quoteId' AS quote,"
-                + " card_payload ->> 'requestStatus' AS request FROM chat.message WHERE id = ?", card);
+                + " card_payload ->> 'status' AS request FROM chat.message WHERE id = ?", card);
         assertThat(answered).containsEntry("quote", quoteId.toString()).containsEntry("request", "CLOSED");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation_context WHERE conversation_id = ? AND"
                 + " quote_id = ?", Long.class, answered.get("conversation_id"), quoteId)).isEqualTo(1L);
@@ -115,11 +115,9 @@ class QuoteFromRequestIntegrationTest {
                 + " message_id = ?", String.class, answered.get("conversation_id"), card)).contains("CARD_ACTION");
 
         // Pressed again (or from the chat card): the same quote, nothing new drawn up.
-        JsonNode again = data(draw("design-quote-requests", request, Role.SALES_STAFF, sales)
-                .andExpect(status().isOk()));
+        JsonNode again = data(draw(request, Role.SALES_STAFF, sales).andExpect(status().isOk()));
         assertThat(again.path("id").asText()).isEqualTo(quoteId.toString());
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote WHERE customer_id = ?", Long.class,
-                customer)).isEqualTo(1L);
+        assertThat(quotes()).isEqualTo(1L);
     }
 
     @Test
@@ -132,13 +130,11 @@ class QuoteFromRequestIntegrationTest {
         UUID approvedB = inProject(CustomerSkuRows.designOf(jdbc, second), project);
         UUID request = projectRequest(project, Map.of(approvedA, 20, approvedB, 30));
 
-        JsonNode quote = data(draw("design-project-quote-requests", request, Role.SALES_STAFF, sales)
-                .andExpect(status().isCreated()));
+        JsonNode quote = data(draw(request, Role.SALES_STAFF, sales).andExpect(status().isCreated()));
         assertThat(quote.path("lines")).extracting(l -> l.path("sku").asText() + "x" + l.path("cartons").asInt())
                 .containsExactlyInAnyOrder(first.sku() + "x20", second.sku() + "x30");
-        assertThat(jdbc.queryForObject("SELECT status FROM design.design_project_quote_request WHERE id = ?",
-                String.class, request)).isEqualTo("CLOSED");
-        data(draw("design-project-quote-requests", request, Role.SALES_STAFF, sales).andExpect(status().isOk()));
+        assertThat(requestStatus(request)).isEqualTo("CLOSED");
+        data(draw(request, Role.SALES_STAFF, sales).andExpect(status().isOk()));
 
         // Another project, one of whose designs still waits for review: nothing is drawn up, the request stays open.
         UUID other = project();
@@ -151,53 +147,48 @@ class QuoteFromRequestIntegrationTest {
                 VALUES (?, ?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, 'Coc logo do', ?)""", pending, customer,
                 DemoData.PRODUCT_CUP, account, other));
         UUID refused = projectRequest(other, Map.of(approved, 20, pending, 20));
-        draw("design-project-quote-requests", refused, Role.SALES_STAFF, sales)
+        draw(refused, Role.SALES_STAFF, sales)
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("DESIGN_NOT_APPROVED"));
-        assertThat(jdbc.queryForObject("SELECT status FROM design.design_project_quote_request WHERE id = ?",
-                String.class, refused)).isEqualTo("OPEN");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote WHERE customer_id = ?", Long.class,
-                customer)).as("only the first project's").isEqualTo(1L);
+        assertThat(requestStatus(refused)).isEqualTo("OPEN");
+        assertThat(quotes()).as("only the first project's").isEqualTo(1L);
     }
 
     @Test
     @DisplayName("a request closed without a quote -> 409 DESIGN_QUOTE_REQUEST_CLOSED; none -> 404; no sales-quotes:CREATE "
             + "-> 403")
     void refusals() throws Exception {
-        UUID design = CustomerSkuRows.designOf(jdbc, CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer,
-                50));
-        UUID closed = designRequest(design, "CLOSED");
-        draw("design-quote-requests", closed, Role.SALES_STAFF, sales).andExpect(status().isConflict())
+        UUID project = project();
+        UUID design = inProject(CustomerSkuRows.designOf(jdbc, CustomerSkuRows.issueApproved(jdbc, tx, entityManager,
+                customer, 50)), project);
+        UUID closed = projectRequest(project, Map.of(design, 40));
+        closeByStaff(closed);
+        draw(closed, Role.SALES_STAFF, sales).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_QUOTE_REQUEST_CLOSED"));
-        draw("design-quote-requests", Identifiers.newId(), Role.SALES_STAFF, sales).andExpect(status().isNotFound())
+        draw(Identifiers.newId(), Role.SALES_STAFF, sales).andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.errorCode").value("NOT_FOUND"));
 
-        UUID open = designRequest(CustomerSkuRows.designOf(jdbc, CustomerSkuRows.issueApproved(jdbc, tx, entityManager,
-                customer, 50)), "OPEN");
+        UUID open = projectRequest(project, Map.of(design, 40));
         UUID warehouse = new StaffFixtures(jdbc, tx, entityManager).staff("WAREHOUSE_STAFF");
-        draw("design-quote-requests", open, Role.WAREHOUSE_STAFF, warehouse).andExpect(status().isForbidden());
-        draw("design-quote-requests", open, Role.CUSTOMER, account).andExpect(status().isForbidden());
-        assertThat(jdbc.queryForObject("SELECT status FROM design.design_quote_request WHERE id = ?", String.class,
-                open)).isEqualTo("OPEN");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote WHERE customer_id = ?", Long.class,
-                customer)).isZero();
+        draw(open, Role.WAREHOUSE_STAFF, warehouse).andExpect(status().isForbidden());
+        draw(open, Role.CUSTOMER, account).andExpect(status().isForbidden());
+        assertThat(requestStatus(open)).isEqualTo("OPEN");
+        assertThat(quotes()).isZero();
     }
 
     @Test
     @DisplayName("R5-5: a closed request says how it ended - QUOTED with its quote (to the customer once sent), or "
             + "CLOSED_BY_STAFF; an open one says nothing")
     void closedOutcome() throws Exception {
-        UUID design = CustomerSkuRows.designOf(jdbc, CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer,
-                50));
-        UUID quoted = designRequest(design, "OPEN");
-        JsonNode quote = data(draw("design-quote-requests", quoted, Role.SALES_STAFF, sales)
-                .andExpect(status().isCreated()));
-        UUID closedByStaff = designRequest(design, "CLOSED");
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_quote_request SET closed_by = ? WHERE id = ?",
-                sales, closedByStaff));
-        UUID open = designRequest(CustomerSkuRows.designOf(jdbc, CustomerSkuRows.issueApproved(jdbc, tx,
-                entityManager, customer, 50)), "OPEN");
+        UUID project = project();
+        UUID design = inProject(CustomerSkuRows.designOf(jdbc, CustomerSkuRows.issueApproved(jdbc, tx, entityManager,
+                customer, 50)), project);
+        UUID quoted = projectRequest(project, Map.of(design, 40));
+        JsonNode quote = data(draw(quoted, Role.SALES_STAFF, sales).andExpect(status().isCreated()));
+        UUID closedByStaff = projectRequest(project, Map.of(design, 40));
+        closeByStaff(closedByStaff);
+        UUID open = projectRequest(project, Map.of(design, 40));
 
-        JsonNode rows = data(http.asRole(Role.SALES_STAFF, sales, get("/api/v1/design-quote-requests")
+        JsonNode rows = data(http.asRole(Role.SALES_STAFF, sales, get("/api/v1/design-project-quote-requests")
                 .param("customerId", customer.toString()).param("size", "50"))
                 .andExpect(status().isOk())).path("items");
         assertThat(row(rows, quoted).path("closedOutcome").asText()).isEqualTo("QUOTED");
@@ -207,49 +198,33 @@ class QuoteFromRequestIntegrationTest {
         assertThat(row(rows, closedByStaff).has("quoteId")).isFalse();
         assertThat(row(rows, open).has("closedOutcome")).isFalse();
 
-        // The customer reads the outcome on their design, but not a quote Sales have not sent yet.
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET owner_user_id = ? WHERE id = ?",
-                account, design));
-        JsonNode mine = data(http.asCustomer(account, get("/api/v1/designs/" + design + "/quote-requests"))
+        // The customer reads the outcome on their project, but not a quote Sales have not sent yet.
+        JsonNode mine = data(http.asCustomer(account, get("/api/v1/design-projects/" + project + "/quote-requests"))
                 .andExpect(status().isOk()));
         assertThat(row(mine, quoted).path("closedOutcome").asText()).isEqualTo("QUOTED");
         assertThat(row(mine, quoted).has("quoteId")).as("still Sales' draft").isFalse();
-
-        // A project's request answered by a quote reads the same.
-        UUID project = project();
-        UUID projectRequest = projectRequest(project, Map.of(inProject(CustomerSkuRows.designOf(jdbc,
-                CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50)), project), 20));
-        JsonNode projectQuote = data(draw("design-project-quote-requests", projectRequest, Role.SALES_STAFF, sales)
-                .andExpect(status().isCreated()));
-        JsonNode projectRows = data(http.asRole(Role.SALES_STAFF, sales, get("/api/v1/design-project-quote-requests")
-                .param("customerId", customer.toString())).andExpect(status().isOk())).path("items");
-        assertThat(row(projectRows, projectRequest).path("closedOutcome").asText()).isEqualTo("QUOTED");
-        assertThat(row(projectRows, projectRequest).path("quoteId").asText())
-                .isEqualTo(projectQuote.path("id").asText());
     }
 
     @Test
     @DisplayName("LC-3: the request's draft cancelled before it was sent -> drawing again is 409 DESIGN_QUOTE_REQUEST_CLOSED "
-            + "with the way out, and the request reads CLOSED_BY_STAFF; a sent quote still reads QUOTED")
+            + "with the way out, and the request reads CLOSED_BY_STAFF")
     void aDraftCancelledUnsentClosesTheRequest() throws Exception {
-        UUID design = CustomerSkuRows.designOf(jdbc, CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer,
-                50));
-        UUID request = designRequest(design, "OPEN");
-        JsonNode drawn = data(draw("design-quote-requests", request, Role.SALES_STAFF, sales)
-                .andExpect(status().isCreated()));
+        UUID project = project();
+        UUID request = projectRequest(project, Map.of(inProject(CustomerSkuRows.designOf(jdbc,
+                CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50)), project), 40));
+        JsonNode drawn = data(draw(request, Role.SALES_STAFF, sales).andExpect(status().isCreated()));
         String quoteNumber = drawn.path("quoteNumber").asText();
         http.asRole(Role.SALES_STAFF, sales, post("/api/v1/quotes/" + drawn.path("id").asText() + "/cancellation")
                 .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + drawn.path("version").asLong() + ",\"reason\":\"Khach thoi mua\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CANCELLED"));
 
-        draw("design-quote-requests", request, Role.SALES_STAFF, sales).andExpect(status().isConflict())
+        draw(request, Role.SALES_STAFF, sales).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_QUOTE_REQUEST_CLOSED"))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString(quoteNumber)));
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote WHERE customer_id = ?", Long.class,
-                customer)).as("nothing new drawn up").isEqualTo(1L);
+        assertThat(quotes()).as("nothing new drawn up").isEqualTo(1L);
 
-        JsonNode rows = data(http.asRole(Role.SALES_STAFF, sales, get("/api/v1/design-quote-requests")
+        JsonNode rows = data(http.asRole(Role.SALES_STAFF, sales, get("/api/v1/design-project-quote-requests")
                 .param("customerId", customer.toString()).param("size", "50"))
                 .andExpect(status().isOk())).path("items");
         assertThat(row(rows, request).path("closedOutcome").asText()).isEqualTo("CLOSED_BY_STAFF");
@@ -265,16 +240,6 @@ class QuoteFromRequestIntegrationTest {
             }
         }
         throw new AssertionError("no row " + id + " in " + rows);
-    }
-
-    private UUID designRequest(UUID design, String status) {
-        UUID id = Identifiers.newId();
-        tx.executeWithoutResult(s -> jdbc.update("""
-                INSERT INTO design.design_quote_request (id, draft_id, requested_by, cartons, desired_delivery_date,
-                    status, closed_at, created_at)
-                VALUES (?, ?, ?, 40, ?, ?, CASE WHEN ? = 'CLOSED' THEN NOW() END, NOW())""", id, design, account,
-                wanted, status, status));
-        return id;
     }
 
     private UUID project() {
@@ -304,8 +269,24 @@ class QuoteFromRequestIntegrationTest {
         return id;
     }
 
-    private ResultActions draw(String path, UUID request, Role role, UUID user) throws Exception {
-        return http.asRole(role, user, post("/api/v1/" + path + "/" + request + "/quote"));
+    /** Sales closed the request without a quote, with a reason (12 BR-25.3), as the closure leaves it. */
+    private void closeByStaff(UUID request) {
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_project_quote_request SET status = 'CLOSED', "
+                + "closed_at = NOW(), closed_by = ?, close_reason = 'Khach dat qua kenh khac' WHERE id = ?", sales,
+                request));
+    }
+
+    private String requestStatus(UUID request) {
+        return jdbc.queryForObject("SELECT status FROM design.design_project_quote_request WHERE id = ?", String.class,
+                request);
+    }
+
+    private long quotes() {
+        return jdbc.queryForObject("SELECT count(*) FROM ordering.quote WHERE customer_id = ?", Long.class, customer);
+    }
+
+    private ResultActions draw(UUID request, Role role, UUID user) throws Exception {
+        return http.asRole(role, user, post("/api/v1/design-project-quote-requests/" + request + "/quote"));
     }
 
     private JsonNode data(ResultActions result) throws Exception {

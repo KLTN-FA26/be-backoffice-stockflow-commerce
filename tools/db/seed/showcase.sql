@@ -2469,10 +2469,11 @@ SET CONSTRAINTS ALL DEFERRED;
 
 -- ---------------------------------------------------------------------------------------------
 -- dpc.7 Quote requests (12 §4.8, §4.11; 16 §4.2). The evening before Sales drew each customer's first quote, the
---       customer asked for it from the studio: a project customer as one project request over the designs it names, the
---       others one request per design. Sales closed each as answered when they drew the quote that morning
---       (DesignQuoteRequestService.close / DesignProjectQuoteRequestService.close). No quote is referenced.
---       A few requests are open now, for the Sales inbox.
+--       customer asked for it from the studio as one request of the project that holds the designs it names - a named
+--       project, or the customer's default one (every design is in a project since V20270203000100; a request is only
+--       ever a project's since V20270205000100). Sales closed each as answered when they drew the quote that morning
+--       (DesignProjectQuoteRequestService.close). No quote is referenced. A few requests are open now, for the Sales
+--       inbox.
 -- ---------------------------------------------------------------------------------------------
 CREATE TEMP TABLE x_dpc_firstq ON COMMIT DROP AS
 SELECT DISTINCT ON (q.customer_id) q.id, q.customer_id, q.created_at, q.created_by::uuid AS sales_id,
@@ -2482,7 +2483,7 @@ SELECT DISTINCT ON (q.customer_id) q.id, q.customer_id, q.created_at, q.created_
 
 CREATE TEMP TABLE x_dpc_asked ON COMMIT DROP AS
 SELECT c.code, c.idx, fq.customer_id, pg_temp.sid('user:' || c.username) AS owner, fq.sales_id, l.line_no,
-       d.id AS draft_id, l.sku, l.cartons, d.current_artifact_id,
+       d.id AS draft_id, d.project_id, l.sku, l.cartons, d.current_artifact_id,
        fq.created_at - interval '17 hours' + l.line_no * interval '1 minute' AS asked_at, fq.created_at AS closed_at,
        fq.requested_delivery_date
   FROM x_dpc_firstq fq
@@ -2490,14 +2491,14 @@ SELECT c.code, c.idx, fq.customer_id, pg_temp.sid('user:' || c.username) AS owne
   JOIN ordering.quote_line l ON l.quote_id = fq.id
   JOIN design.design_draft d ON d.id = pg_temp.sid('design:' || l.sku) AND d.status = 'APPROVED';
 
--- Project requests, closed.
+-- Project requests, closed: one per customer, in the project its designs are in (a customer's designs share one).
 CREATE TEMP TABLE x_dpc_preq ON COMMIT DROP AS
-SELECT p.code, p.id AS project_id, a.owner, pg_temp.sid('dpc:project-quote-request:' || p.code || ':1') AS id,
+SELECT a.code, a.project_id, a.owner, pg_temp.sid('dpc:project-quote-request:' || a.code || ':1') AS id,
        min(a.asked_at) AS asked_at, min(a.closed_at) AS closed_at, (array_agg(a.sales_id))[1] AS closed_by,
        min(a.requested_delivery_date) AS wanted, 'CLOSED'::text AS status,
        string_agg(a.draft_id || ' x' || a.cartons, ', ' ORDER BY a.line_no) AS asked
-  FROM x_dpc_proj p JOIN x_dpc_asked a ON a.code = p.code
- GROUP BY p.code, p.id, a.owner;
+  FROM x_dpc_asked a
+ GROUP BY a.code, a.project_id, a.owner;
 UPDATE x_dpc_preq SET wanted = NULL WHERE wanted < (asked_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
 
 INSERT INTO design.design_project_quote_request (id, project_id, requested_by, desired_delivery_date, version,
@@ -2519,23 +2520,6 @@ SELECT pg_temp.sid('dpc:project-event:' || code || ':quote-requested:1'), projec
        'Request ' || id || ': ' || asked || coalesce('; delivery by ' || wanted, ''), 0, asked_at, owner::text
   FROM x_dpc_preq;
 
--- Design requests, closed (customers without a project).
-INSERT INTO design.design_quote_request (id, draft_id, requested_by, cartons, desired_delivery_date, status, closed_at,
-                                         closed_by, version, created_at, created_by)
-SELECT pg_temp.sid('dpc:design-quote-request:' || a.sku || ':1'), a.draft_id, a.owner, a.cartons,
-       CASE WHEN a.requested_delivery_date >= (a.asked_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-            THEN a.requested_delivery_date END,
-       'OPEN', NULL, NULL, 0, a.asked_at, a.owner::text
-  FROM x_dpc_asked a
- WHERE a.idx % 3 <> 1;
-
-INSERT INTO design.design_decision (id, draft_id, artifact_id, actor_id, decision, notes, draft_version, version,
-                                    created_at, created_by)
-SELECT pg_temp.sid('dpc:design-decision:' || a.sku || ':quote:1'), a.draft_id, a.current_artifact_id, a.owner,
-       'QUOTE_REQUESTED', r.cartons || ' carton(s)' || coalesce(', delivery by ' || r.desired_delivery_date, ''), 2, 0,
-       a.asked_at, a.owner::text
-  FROM x_dpc_asked a JOIN design.design_quote_request r ON r.id = pg_temp.sid('dpc:design-quote-request:' || a.sku || ':1');
-
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
@@ -2545,15 +2529,11 @@ UPDATE design.design_project_quote_request r
        last_modified_at = x.closed_at, last_modified_by = x.closed_by::text
   FROM x_dpc_preq x WHERE r.id = x.id;
 
-UPDATE design.design_quote_request r
-   SET status = 'CLOSED', closed_at = a.closed_at, closed_by = a.sales_id, version = 1,
-       last_modified_at = a.closed_at, last_modified_by = a.sales_id::text
-  FROM x_dpc_asked a WHERE r.id = pg_temp.sid('dpc:design-quote-request:' || a.sku || ':1');
-
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
--- Open now: projects ranked 7-10 over all their approved designs, and one design each of six other customers.
+-- Open now: projects ranked 7-10 over all their approved designs, and six other customers over one approved design
+-- each, in the default project that holds it (one line; a day wanted only for every other one).
 CREATE TEMP TABLE x_dpc_open_line ON COMMIT DROP AS
 SELECT p.code, p.id AS project_id, p.owner, m.draft_id, m.sku, m.current_artifact_id, m.n,
        15 + pg_temp.pick('dpc:open-cartons:' || m.sku, 0, 13) AS cartons,
@@ -2561,7 +2541,19 @@ SELECT p.code, p.id AS project_id, p.owner, m.draft_id, m.sku, m.current_artifac
        pg_temp.day(-pg_temp.pick('dpc:open-wanted:' || p.code, 28, 45)) AS wanted,
        pg_temp.sid('dpc:project-quote-request:' || p.code || ':2') AS request_id
   FROM x_dpc_proj p JOIN x_dpc_member m ON m.code = p.code
- WHERE p.rk BETWEEN 7 AND 10;
+ WHERE p.rk BETWEEN 7 AND 10
+UNION ALL
+SELECT one.* FROM (
+    SELECT DISTINCT ON (c.code) c.code, d.project_id, pg_temp.sid('user:' || c.username) AS owner, d.id AS draft_id,
+           k.sku, d.current_artifact_id, 1 AS n, 12 + pg_temp.pick('dpc:open-cartons:' || k.sku, 0, 18) AS cartons,
+           pg_temp.at(pg_temp.pick('dpc:open-day:' || c.code, 1, 4), '10:30') AS asked_at,
+           CASE WHEN c.idx % 2 = 0 THEN pg_temp.day(-pg_temp.pick('dpc:open-wanted:' || c.code, 25, 40)) END AS wanted,
+           pg_temp.sid('dpc:project-quote-request:' || c.code || ':2') AS request_id
+      FROM s_customer c
+      JOIN s_sku k ON k.cust = c.code
+      JOIN design.design_draft d ON d.id = pg_temp.sid('design:' || k.sku) AND d.status = 'APPROVED'
+     WHERE c.idx % 3 = 2 AND c.idx <= 17
+     ORDER BY c.code, k.sku DESC) one;
 
 INSERT INTO design.design_project_quote_request (id, project_id, requested_by, desired_delivery_date, version,
                                                  created_at, created_by, status, closed_at, closed_by)
@@ -2575,39 +2567,15 @@ SELECT request_id, draft_id, cartons FROM x_dpc_open_line;
 INSERT INTO design.design_decision (id, draft_id, artifact_id, actor_id, decision, notes, draft_version, version,
                                     created_at, created_by)
 SELECT pg_temp.sid('dpc:design-decision:' || sku || ':project-quote:2'), draft_id, current_artifact_id, owner,
-       'QUOTE_REQUESTED', cartons || ' carton(s), delivery by ' || wanted || ', project request ' || request_id, 2, 0,
-       asked_at, owner::text
+       'QUOTE_REQUESTED', cartons || ' carton(s)' || coalesce(', delivery by ' || wanted, '')
+       || ', project request ' || request_id, 2, 0, asked_at, owner::text
   FROM x_dpc_open_line;
 
 INSERT INTO design.design_project_event (id, project_id, actor_id, event, notes, version, created_at, created_by)
 SELECT pg_temp.sid('dpc:project-event:' || code || ':quote-requested:2'), project_id, owner, 'PROJECT_QUOTE_REQUESTED',
        'Request ' || request_id || ': ' || string_agg(draft_id || ' x' || cartons, ', ' ORDER BY n)
-       || '; delivery by ' || min(wanted), 0, min(asked_at), owner::text
+       || coalesce('; delivery by ' || min(wanted), ''), 0, min(asked_at), owner::text
   FROM x_dpc_open_line GROUP BY code, project_id, owner, request_id;
-
-CREATE TEMP TABLE x_dpc_open_design ON COMMIT DROP AS
-SELECT DISTINCT ON (c.code) c.code, pg_temp.sid('user:' || c.username) AS owner, d.id AS draft_id, k.sku,
-       d.current_artifact_id, 12 + pg_temp.pick('dpc:open-cartons:' || k.sku, 0, 18) AS cartons,
-       pg_temp.at(pg_temp.pick('dpc:open-day:' || c.code, 1, 4), '10:30') AS asked_at,
-       CASE WHEN c.idx % 2 = 0 THEN pg_temp.day(-pg_temp.pick('dpc:open-wanted:' || c.code, 25, 40)) END AS wanted
-  FROM s_customer c
-  JOIN s_sku k ON k.cust = c.code
-  JOIN design.design_draft d ON d.id = pg_temp.sid('design:' || k.sku) AND d.status = 'APPROVED'
- WHERE c.idx % 3 = 2 AND c.idx <= 17
- ORDER BY c.code, k.sku DESC;
-
-INSERT INTO design.design_quote_request (id, draft_id, requested_by, cartons, desired_delivery_date, status, closed_at,
-                                         closed_by, version, created_at, created_by)
-SELECT pg_temp.sid('dpc:design-quote-request:' || sku || ':2'), draft_id, owner, cartons, wanted, 'OPEN', NULL, NULL, 0,
-       asked_at, owner::text
-  FROM x_dpc_open_design;
-
-INSERT INTO design.design_decision (id, draft_id, artifact_id, actor_id, decision, notes, draft_version, version,
-                                    created_at, created_by)
-SELECT pg_temp.sid('dpc:design-decision:' || sku || ':quote:2'), draft_id, current_artifact_id, owner,
-       'QUOTE_REQUESTED', cartons || ' carton(s)' || coalesce(', delivery by ' || wanted, ''), 2, 0, asked_at,
-       owner::text
-  FROM x_dpc_open_design;
 
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;

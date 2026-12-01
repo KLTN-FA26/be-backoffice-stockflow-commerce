@@ -20,9 +20,9 @@ public interface RequestQuotes {
     record Answer(UUID quoteId, String quoteNumber, boolean sent, boolean withdrawn) {
     }
 
-    /** The quote drawn from each of {@code requestIds} (requests on one design), by request id; none is absent. */
-    Map<UUID, Answer> ofDesignRequests(Collection<UUID> requestIds);
-
-    /** The same for project quote requests. */
+    /**
+     * The quote drawn from each of {@code requestIds} (project quote requests, the only kind since 2026-12-01), by
+     * request id; none is absent.
+     */
     Map<UUID, Answer> ofProjectRequests(Collection<UUID> requestIds);
 }

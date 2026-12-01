@@ -39,7 +39,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Role screens §C-Q in the design module (Q-3, Q-4): the sales staff's quote request inbox, kept to the customers the
+ * Role screens §C-Q in the design module (Q-4): the sales staff's project quote request inbox, kept to the customers the
  * caller owns or covers today ({@code responsibleToMe}, QUYET-DINH B4) and split into the requests Sales can quote now
  * ({@code ready=true}) and those waiting for a design ({@code ready=false}), over HTTP with the real security chain.
  *
@@ -49,13 +49,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * without the query: the query refuses an empty set of customers.</p>
  *
  * <p>The designs, projects and requests are written as the design module leaves them, by SQL (as
- * {@code QuoteFromRequestIntegrationTest} does): a design APPROVED or still PENDING_REVIEW, in a project or alone.</p>
+ * {@code QuoteFromRequestIntegrationTest} does): a design APPROVED or still PENDING_REVIEW, in a project. The Q-3 list
+ * of a single design's requests went with them (owner decision 2026-12-01: a quote is asked only per project).</p>
  */
 @SecuredProductionReceiptTest
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class DesignWorkQueueFilterIntegrationTest {
 
-    private static final String SINGLE = "/api/v1/design-quote-requests";
     private static final String PROJECT = "/api/v1/design-project-quote-requests";
 
     @Autowired MockMvc mvc;
@@ -75,10 +75,6 @@ class DesignWorkQueueFilterIntegrationTest {
     private UUID otherSale;
     private UUID manager;
 
-    private UUID singleReady;
-    private UUID singleWaiting;
-    private UUID singleClosed;
-    private UUID theirSingleReady;
     private UUID projectReady;
     private UUID projectWaiting;
     private UUID theirProjectWaiting;
@@ -104,13 +100,6 @@ class DesignWorkQueueFilterIntegrationTest {
                 today.minusDays(5), today.minusDays(3), owner);
         UUID account = people.account("CUSTOMER");
 
-        // Q-3: a single design's request on an approved design, one on a design still waiting for review, one
-        // already answered, and the other Sale's.
-        singleReady = singleRequest(design(mine, account, "APPROVED", null), account, "OPEN");
-        singleWaiting = singleRequest(design(mine, account, "PENDING_REVIEW", null), account, "OPEN");
-        singleClosed = singleRequest(design(mine, account, "APPROVED", null), account, "CLOSED");
-        theirSingleReady = singleRequest(design(theirs, account, "APPROVED", null), account, "OPEN");
-
         // Q-4: a project whose every design is approved (approvedCount == lineCount), one with a design still
         // waiting, and the other Sale's with a design waiting.
         UUID ready = project(mine, account);
@@ -127,33 +116,6 @@ class DesignWorkQueueFilterIntegrationTest {
     @BeforeEach
     void signIn() {
         http = new SecuredMvc(mvc, decoder);
-    }
-
-    @Test
-    @DisplayName("Q-3 design quote requests responsibleToMe: the owner and the stand-in in force see the owner's "
-            + "customer's requests, the stand-in whose cover ended and the other Sale do not, a manager sees none")
-    void singleRequestsResponsibleToMeFollowsOwnerAndCoverOfToday() throws Exception {
-        Set<String> ours = ids(singleReady, singleWaiting, singleClosed);
-
-        assertThat(rows(Role.SALES_STAFF, owner, SINGLE, mine())).isEqualTo(ours);
-        assertThat(rows(Role.SALES_STAFF, standIn, SINGLE, mine())).isEqualTo(ours);
-        assertThat(rows(Role.SALES_STAFF, formerStandIn, SINGLE, mine())).isEmpty();
-        assertThat(rows(Role.SALES_STAFF, otherSale, SINGLE, mine())).isEqualTo(ids(theirSingleReady));
-        assertThat(rows(Role.SALES_MANAGER, manager, SINGLE, mine())).isEmpty();
-    }
-
-    @Test
-    @DisplayName("Q-3 ready=true keeps the requests on an APPROVED design, ready=false those whose design is not "
-            + "approved yet")
-    void singleRequestsReadySplitsOnTheDesignApproval() throws Exception {
-        assertThat(rows(Role.SALES_STAFF, owner, SINGLE, Map.of("ready", List.of("true"),
-                "responsibleToMe", List.of("true")))).isEqualTo(ids(singleReady, singleClosed));
-        assertThat(rows(Role.SALES_STAFF, owner, SINGLE, Map.of("ready", List.of("false"),
-                "responsibleToMe", List.of("true")))).isEqualTo(ids(singleWaiting));
-        assertThat(rows(Role.SALES_STAFF, otherSale, SINGLE, Map.of("ready", List.of("false"),
-                "responsibleToMe", List.of("true")))).isEmpty();
-        assertThat(rows(Role.SALES_STAFF, standIn, SINGLE, Map.of("ready", List.of("true"),
-                "responsibleToMe", List.of("true")))).isEqualTo(ids(singleReady, singleClosed));
     }
 
     @Test
@@ -189,18 +151,15 @@ class DesignWorkQueueFilterIntegrationTest {
     }
 
     @Test
-    @DisplayName("Q-3, Q-4 tiles - count equals list: status=OPEN&ready=true|false&responsibleToMe=true on both lists")
+    @DisplayName("Q-4 tiles - count equals list: status=OPEN&ready=true|false&responsibleToMe=true")
     void requestTilesCountEqualsList() throws Exception {
         Map<String, List<String>> openReady = Map.of("status", List.of("OPEN"), "ready", List.of("true"),
                 "responsibleToMe", List.of("true"));
         Map<String, List<String>> openWaiting = Map.of("status", List.of("OPEN"), "ready", List.of("false"),
                 "responsibleToMe", List.of("true"));
 
-        assertTile(owner, SINGLE, openReady, ids(singleReady));
-        assertTile(owner, SINGLE, openWaiting, ids(singleWaiting));
         assertTile(owner, PROJECT, openReady, ids(projectReady));
         assertTile(owner, PROJECT, openWaiting, ids(projectWaiting));
-        assertTile(otherSale, SINGLE, openReady, ids(theirSingleReady));
         assertTile(otherSale, PROJECT, openWaiting, ids(theirProjectWaiting));
     }
 
@@ -267,16 +226,6 @@ class DesignWorkQueueFilterIntegrationTest {
                 VALUES (?, ?, ?, ?, ?, NOW(), '{}'::jsonb, 'Coc logo', ?)""", id, customerId, DemoData.PRODUCT_CUP,
                 account, status, projectId != null ? projectId
                         : tx.execute(s -> ReferenceRows.designProject(entityManager, customerId)));
-        return id;
-    }
-
-    private UUID singleRequest(UUID design, UUID account, String status) {
-        UUID id = Identifiers.newId();
-        sql("""
-                INSERT INTO design.design_quote_request (id, draft_id, requested_by, cartons, status, closed_at,
-                    created_at)
-                VALUES (?, ?, ?, 40, ?, CASE WHEN ? = 'CLOSED' THEN NOW() END, NOW())""", id, design, account,
-                status, status);
         return id;
     }
 

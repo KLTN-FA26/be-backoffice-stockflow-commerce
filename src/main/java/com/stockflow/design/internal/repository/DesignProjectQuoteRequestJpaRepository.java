@@ -7,14 +7,12 @@ import com.stockflow.design.internal.entity.DesignDraftJpaEntity;
 import com.stockflow.design.internal.entity.DesignProjectJpaEntity;
 import com.stockflow.design.internal.entity.DesignProjectQuoteRequestJpaEntity;
 import com.stockflow.design.internal.entity.DesignProjectQuoteRequestLineJpaEntity;
-import jakarta.persistence.LockModeType;
 import jakarta.persistence.criteria.Predicate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.domain.Specification;
-import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -28,11 +26,6 @@ public interface DesignProjectQuoteRequestJpaRepository extends BaseJpaRepositor
     @Query("select r from DesignProjectQuoteRequestJpaEntity r where r.projectId = :projectId "
             + "and r.status = com.stockflow.design.internal.domain.QuoteRequestStatus.OPEN")
     Optional<DesignProjectQuoteRequestJpaEntity> findOpen(@Param("projectId") UUID projectId);
-
-    /** The request, locked - after its project's - and read as it is now. */
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select r from DesignProjectQuoteRequestJpaEntity r where r.id = :id")
-    Optional<DesignProjectQuoteRequestJpaEntity> lockById(@Param("id") UUID id);
 
     /**
      * The open request whose lines name the design, if any: at most one, since a design is in one project and a project
@@ -58,9 +51,8 @@ public interface DesignProjectQuoteRequestJpaRepository extends BaseJpaRepositor
 
     /**
      * The sales staff's list: every customer's requests or one customer's - the project's, read in the design schema
-     * itself - in any status or one, as {@link DesignQuoteRequestJpaRepository#listed} lists a single design's. A
-     * specification rather than {@code (:x is null or ...)}: an absent filter then binds no parameter, whose type
-     * PostgreSQL could not infer, and the page's count is taken after the filter.
+     * itself - in any status or one. A specification rather than {@code (:x is null or ...)}: an absent filter then
+     * binds no parameter, whose type PostgreSQL could not infer, and the page's count is taken after the filter.
      */
     static Specification<DesignProjectQuoteRequestJpaEntity> listed(UUID customerId, QuoteRequestStatus status) {
         return listed(customerId, status, null, null);

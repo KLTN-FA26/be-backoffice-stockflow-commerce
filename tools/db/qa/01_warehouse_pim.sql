@@ -305,33 +305,8 @@ SELECT pg_temp.expect_fail('P16x an approved layout without its checksum', $q$
                                         artifact_manifest, document, assets, template)
     VALUES (gen_random_uuid(), md5('qa:design:CUP')::uuid, repeat('a', 64), 'design-renders/qa.pdf', NOW(), NOW(),
             '[]'::jsonb, '{}', '[]'::jsonb, '{}'::jsonb) $q$);
-SELECT pg_temp.expect_fail('P16y a quote request for no carton', $q$
-    INSERT INTO design.design_quote_request (id, draft_id, requested_by, cartons, status, created_at)
-    SELECT gen_random_uuid(), md5('qa:design:CUP')::uuid, u.id, 0, 'OPEN', NOW()
-    FROM identity.app_user u ORDER BY u.id LIMIT 1 $q$);
--- 18:00 UTC on 8 November is 01:00 on 9 November in Vietnam: the day it was asked is the 9th.
-SELECT pg_temp.expect_fail('P16z a quote request wanting delivery before the day it was asked, in Vietnam', $q$
-    INSERT INTO design.design_quote_request (id, draft_id, requested_by, cartons, desired_delivery_date, status,
-                                             created_at)
-    SELECT gen_random_uuid(), md5('qa:design:CUP')::uuid, u.id, 1, DATE '2026-11-08', 'OPEN',
-           TIMESTAMPTZ '2026-11-08 18:00Z'
-    FROM identity.app_user u ORDER BY u.id LIMIT 1 $q$);
-SELECT pg_temp.expect_ok('P16z a quote request wanting delivery the day it was asked', $q$
-    INSERT INTO design.design_quote_request (id, draft_id, requested_by, cartons, desired_delivery_date, status,
-                                             created_at)
-    SELECT md5('qa:quote-request:CUP')::uuid, md5('qa:design:CUP')::uuid, u.id, 1, DATE '2026-11-09', 'OPEN',
-           TIMESTAMPTZ '2026-11-08 18:00Z'
-    FROM identity.app_user u ORDER BY u.id LIMIT 1 $q$);
-SELECT pg_temp.expect_fail('P16aa a second open quote request on one design', $q$
-    INSERT INTO design.design_quote_request (id, draft_id, requested_by, cartons, status, created_at)
-    SELECT gen_random_uuid(), md5('qa:design:CUP')::uuid, u.id, 3, 'OPEN', NOW()
-    FROM identity.app_user u ORDER BY u.id LIMIT 1 $q$);
-SELECT pg_temp.expect_fail('P16ab a closed quote request without when it closed', $q$
-    UPDATE design.design_quote_request SET status = 'CLOSED' WHERE id = md5('qa:quote-request:CUP')::uuid $q$);
-SELECT pg_temp.expect_fail('P16ac an open quote request naming who closed it', $q$
-    UPDATE design.design_quote_request SET closed_by = requested_by WHERE id = md5('qa:quote-request:CUP')::uuid $q$);
-SELECT pg_temp.expect_fail('P16ad a quote request for more cartons than anyone orders', $q$
-    UPDATE design.design_quote_request SET cartons = 1000001 WHERE id = md5('qa:quote-request:CUP')::uuid $q$);
+-- P16y-P16ad checked a single design's quote request (design.design_quote_request), dropped by V20270205000100: a
+-- quote is asked only over a project (P16aj on). 99_design_quote_request_drop.sql checks that it is gone.
 SELECT pg_temp.expect_ok('P16ae a design project of the design''s customer', $q$
     INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
     SELECT md5('qa:project:CUP')::uuid, d.customer_id, u.id, 'QA', 'ACTIVE', NOW()

@@ -132,8 +132,8 @@ class RoleScreensPermissionsIntegrationTest {
     }
 
     @Test
-    @DisplayName("KE-HOACH §3.5: the Sales Manager no longer creates or edits designs, nor closes a design quote "
-            + "request (403)")
+    @DisplayName("KE-HOACH §3.5: the Sales Manager no longer creates or edits designs, nor closes a design project "
+            + "quote request (403)")
     void theSalesManagerNoLongerWritesDesigns() throws Exception {
         as("SALES_MANAGER", json(post("/api/v1/designs/mine"), "{\"productId\":\"" + DemoData.PRODUCT_CUP
                 + "\",\"sku\":\"" + DemoData.BLANK_CUP + "\",\"templateCode\":\"T1\",\"name\":\"Role screens\","
@@ -141,7 +141,8 @@ class RoleScreensPermissionsIntegrationTest {
                 .andExpect(status().isForbidden());
         as("SALES_MANAGER", json(put("/api/v1/designs/" + UUID.randomUUID() + "/name"),
                 "{\"version\":0,\"name\":\"Role screens\"}")).andExpect(status().isForbidden());
-        as("SALES_MANAGER", post("/api/v1/design-quote-requests/" + UUID.randomUUID() + "/closure"))
+        as("SALES_MANAGER", json(post("/api/v1/design-project-quote-requests/" + UUID.randomUUID() + "/closure"),
+                "{\"reason\":\"Role screens\"}"))
                 .andExpect(status().isForbidden());
     }
 
