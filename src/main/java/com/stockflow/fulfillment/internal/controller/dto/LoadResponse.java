@@ -84,9 +84,13 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
                                 @JsonInclude(JsonInclude.Include.NON_NULL) String reasonCode) {
     }
 
-    /** @param taskId the fulfillment task its cartons were checked and labelled in */
+    /**
+     * @param taskId the fulfillment task its cartons were checked and labelled in
+     * @param ridesWithShipmentIds WF-05 redelivery round 2 N2: the shipments this one leaves with - returned goods riding
+     *                             with the next batch and that batch's shipments; empty when none
+     */
     public record Shipment(UUID shipmentId, String code, UUID orderId, String orderNumber, UUID taskId, String status,
-                           int packageCount, int loadedCount, List<Parcel> packages) {
+                           int packageCount, int loadedCount, List<Parcel> packages, List<UUID> ridesWithShipmentIds) {
     }
 
     /**

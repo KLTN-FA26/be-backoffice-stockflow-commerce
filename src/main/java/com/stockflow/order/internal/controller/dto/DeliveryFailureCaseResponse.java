@@ -135,8 +135,8 @@ public record DeliveryFailureCaseResponse(
         boolean noticeAllowed,
         @Schema(description = "CANCELLED by Sales: the cancellation fee the termination kept, VND (the order's "
                 + "closure); null otherwise", nullable = true) BigDecimal terminationFee,
-        @Schema(description = "Who bears that fee", nullable = true, allowableValues = {"CUSTOMER", "COMPANY"})
-        String terminationFeeBearer,
+        @Schema(description = "Who bears that fee (D50): the customer is charged it, or the company bears it", nullable = true)
+        com.stockflow.order.api.CancellationFeeBearer terminationFeeBearer,
         @Schema(description = "When the redelivery fee was dropped: the trip delivering the goods again came back "
                 + "LOST, DAMAGED or for a cause not the customer's - never charged nor invoiced", nullable = true)
         Instant redeliveryFeeCancelledAt) {

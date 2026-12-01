@@ -1162,7 +1162,22 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
         log.info("Order {}: shipment {} corrected to not delivered ({}), order {}", order.orderNumber(), shipmentId,
                 reason, order.status());
-        return saved(order);
+        OrderSummary summary = saved(order);
+        // Review round 2 N4: a redelivery whose delivery made its fee due did not arrive after all. Not the customer's
+        // doing: the fee item is cancelled while unpaid and the case records the drop - invoicing carries a dropped fee
+        // nowhere, and reverses an invoice of the corrected delivery as for any corrected delivery. The customer's: the
+        // trip failed through them, and the fee stands.
+        if (reason == null || !reason.customerAttributable()) {
+            deliveryFailures.findByRedeliveryShipment(shipmentId).stream()
+                    .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::redeliveryFeeCharged)
+                    .filter(failure -> redeliveryFees.cancelUnpaid(orderId, failure.feeInstallmentId(), at))
+                    .forEach(failure -> {
+                        // Paid something already: the item and its invoice stand, and Accounting refunds by hand.
+                        failure.dropChargedRedeliveryFee(at);
+                        deliveryFailures.save(failure);
+                    });
+        }
+        return summary;
     }
 
     @Override

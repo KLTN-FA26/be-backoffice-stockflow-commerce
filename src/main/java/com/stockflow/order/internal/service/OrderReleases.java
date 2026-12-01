@@ -72,9 +72,11 @@ public interface OrderReleases {
      * @param blockedBy         the error code the release would answer now - DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT,
      *                          DELIVERY_FAILURE_DECISION_PENDING, DELIVERY_FAILURE_BATCH_IN_FLIGHT, DELIVERY_BATCH_NOT_NEXT,
      *                          DELIVERY_BATCH_ALL_RELEASED - or null; a hold, stock or warehouse refusal is not foretold
+     * @param warehouseId       review round 2 N2: the warehouse to release from - the one the returned goods came back
+     *                          to for a redelivery, the order's shipping warehouse otherwise; null when none is chosen
      */
     record ReleasePlan(String kind, UUID deliveryBatchId, Integer batchSeq, java.util.List<UUID> redeliveryCaseIds,
-                       java.util.List<String> receiptNumbers, String blockedBy) {
+                       java.util.List<String> receiptNumbers, String blockedBy, UUID warehouseId) {
         public static final String ORDER = "ORDER";
         public static final String BATCH = "BATCH";
         public static final String REDELIVERY = "REDELIVERY";

@@ -18,18 +18,19 @@ import static com.stockflow.order.internal.service.OrderFixtures.codeOf;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * WF-05 redelivery review M4 (owner decision 4; 17 §4.15 step 64 "phải lên cùng một xe"): goods that came back riding
- * with the batch in flight leave with it on one vehicle - a handover of part of that flight is refused
- * ({@code DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER}) even when Sales allowed partial shipments; the same handover of a
- * flight nothing rides with stays a partial shipment Sales allowed.
+ * WF-05 redelivery review round 2 N2 / N10 (owner decision 4, read as "no extra trip for the returned goods"): a joint
+ * flight - goods that came back riding with the batch in flight - is not forced whole onto one handover. The batch may
+ * need several vehicles, and dispatch ties each rider to a vehicle carrying the batch ({@code RidingTogether}); at the
+ * order, the flight leaves short only as any flight does: when Sales allowed partial shipments, else
+ * {@code ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED}.
  */
 class JointFlightHandoverTest {
 
     private static final UUID BATCH = UUID.randomUUID();
 
-    private static Order packed() {
+    private static Order packed(boolean partial) {
         Order order = OrderFixtures.released();
-        order.decidePartialShipment(true);
+        order.decidePartialShipment(partial);
         order.startPicking(STAFF, NOW);
         order.markPacked(NOW, STAFF);
         return order;
@@ -41,22 +42,22 @@ class JointFlightHandoverTest {
     }
 
     @Test
-    @DisplayName("a joint flight leaves on one vehicle, whatever the partial-shipment setting")
-    void aJointFlightIsNotHandedOverInPart() {
-        Order order = packed();
+    @DisplayName("N10: a joint flight short after a short pick leaves when Sales allowed partial shipments")
+    void aJointFlightMayLeaveShortWhenSalesAllowIt() {
+        Order order = packed(true);
         BatchInFlight joint = new BatchInFlight(BATCH, 1, null, 0, true);
 
-        assertThat(codeOf(() -> order.recordHandover(partOf(order), BigDecimal.ZERO, joint, LocalDate.of(2026, 10, 27))))
-                .isEqualTo(ErrorCode.DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER);
+        assertThat(order.recordHandover(partOf(order), BigDecimal.ZERO, joint, LocalDate.of(2026, 10, 27))).isTrue();
+        assertThat(order.unitsDueTogether(joint)).isEqualTo(5);
     }
 
     @Test
-    @DisplayName("a flight nothing rides with may leave in part when Sales allowed it")
-    void anOrdinaryFlightMayLeaveInPart() {
-        Order order = packed();
-        BatchInFlight alone = new BatchInFlight(BATCH, 1, null, 0);
+    @DisplayName("N10: otherwise it is refused with the ordinary partial-shipment error")
+    void aJointFlightShortWithoutPartialShipmentIsRefused() {
+        Order order = packed(false);
+        BatchInFlight joint = new BatchInFlight(BATCH, 1, null, 0, true);
 
-        assertThat(order.recordHandover(partOf(order), BigDecimal.ZERO, alone, LocalDate.of(2026, 10, 27))).isTrue();
-        assertThat(order.unitsDueTogether(alone)).isEqualTo(5);
+        assertThat(codeOf(() -> order.recordHandover(partOf(order), BigDecimal.ZERO, joint, LocalDate.of(2026, 10, 27))))
+                .isEqualTo(ErrorCode.ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED);
     }
 }

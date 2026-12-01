@@ -16,8 +16,9 @@ package com.stockflow.payment.internal.domain;
  * customer's, opened by {@code RedeliveryFeeService} when that trip has its outcome (delivered, or back again for a
  * cause of the customer's) - a decision withdrawn, or a trip the carrier lost or damaged, charges nothing. Q-19 had stopped making it because no contract clause allowed the charge (Luật Thương mại 2005 Điều
  * 300-304); the failed-delivery clause (R4) now does, and a contract without it takes a fee of 0. Its rules are those
- * the database always had for it: a fee item, never lowered by a closure, never cancelled, never refunded, its money
- * its own. Rows written before Q-19 - charged at the old decision - stay as they are.</p>
+ * the database always had for it: a fee item, never lowered by a closure, never refunded, its money
+ * its own; cancelled only unpaid, when the delivery that made it due is corrected to a failure that is
+ * not the customer's (review round 2 N4). Rows written before Q-19 - charged at the old decision - stay as they are.</p>
  *
  * <p>{@code ADDRESS_CHANGE_FEE} is the shipping surcharge agreed when the delivery address of a signed contract's order
  * changed (HOP-DONG-API-2 §C3.1, QUYET-DINH C3): opened at once by {@code AddressChangeFeeService}, for the surcharge

@@ -96,6 +96,23 @@ class OrderRemainderClosedListener {
     private static final String DELIVERY_FAILED = "DELIVERY_FAILED";
 
     private void cancelWhole(com.stockflow.fulfillment.internal.entity.PickJpaEntity pick, OrderRemainderClosed event) {
+        if (pick.getStatus() == PickStatus.CANCELLED) {
+            return;
+        }
+        Optional<PackJpaEntity> packed = packs.findByPickId(pick.getId());
+        if (packed.isPresent() && cartonChecks.goodsLeft(packed.get())) {
+            // WF-05 redelivery review round 2 N1: goods of this task left - a batch delivered, a shipment that came back
+            // and was received since. The task is not cancelled (its put-back would book stock that is with the
+            // customer, or back already); only what still waits - a shipment at dispatch, cartons not shipped - is
+            // stopped, those cartons going to the put-back queue on their own.
+            cartonChecks.cancelForOrder(pick, packed.get(),
+                    com.stockflow.fulfillment.internal.domain.CartonCheck.RemovalReason.REMAINDER_CLOSED,
+                    event.closedBy());
+            pickLists.cancelOpenLines(pick);
+            log.info("Order {} terminated after a failed delivery: task {} kept, its goods left; what waited is "
+                    + "stopped", event.orderNumber(), pick.getId());
+            return;
+        }
         if (!pick.cancel(clock.instant())) {
             return;
         }

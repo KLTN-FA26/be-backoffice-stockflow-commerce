@@ -17,6 +17,15 @@ import java.util.UUID;
 public interface RedeliveryFees {
 
     /**
+     * Review round 2 N4: the delivery that made redelivery fee item {@code feeInstallmentId} due was corrected to a
+     * failure that is not the customer's - the item is cancelled while nothing was paid on it. Something paid already:
+     * it stays, and the caller leaves the refund to Accounting.
+     *
+     * @return whether it was cancelled now
+     */
+    boolean cancelUnpaid(UUID orderId, UUID feeInstallmentId, java.time.Instant at);
+
+    /**
      * Opens the FAILED_TRIP_FEE item of the order's contract, due at once, for {@code net + taxAmount}; returns its id.
      * The case must name the item and that amount in the same transaction
      * ({@code payment.check_delivery_failure_fee_item}, checked at commit).

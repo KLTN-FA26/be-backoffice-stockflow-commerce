@@ -159,7 +159,9 @@ public final class Installment {
     /**
      * The redelivery fee's item (WF-05 redelivery spec PR 2, 15 §4.10): the fee of a delivery failure case with the VAT
      * fixed at Sales' decision ({@code owed}), due at once from the outcome of the trip that delivered again
-     * (delivered, or back again for a cause of the customer's). A fee item like a cancellation fee's: never lowered by a closure, never cancelled ({@code ck_installment_fee_item}) - the trip was made.
+     * (delivered, or back again for a cause of the customer's). A fee item like a cancellation fee's: never lowered by
+     * a closure ({@code ck_installment_fee_item}) - the trip was made; cancelled only unpaid, when the delivery that
+     * made it due is corrected to a failure that is not the customer's ({@link #cancelUnpaidFailedTripFee}).
      *
      * @param seq the contract's next free fee item number, {@link #FIRST_FEE_SEQ} to {@link #LAST_FEE_SEQ}
      */
@@ -359,6 +361,23 @@ public final class Installment {
      *
      * @return whether it was cancelled now
      */
+    /**
+     * WF-05 redelivery review round 2 N4: a redelivery fee item whose trip turned out not to have arrived (the delivery
+     * that made it due corrected to a failure that is not the customer's) is cancelled while unpaid - the one way a
+     * {@code FAILED_TRIP_FEE} item stops being owed ({@code ck_installment_fee_item} allows it unpaid only).
+     *
+     * @return whether it was cancelled now; false when paid something or not that kind of item
+     */
+    public boolean cancelUnpaidFailedTripFee(Instant at) {
+        if (milestone != InstallmentMilestone.FAILED_TRIP_FEE || status == InstallmentStatus.CANCELLED
+                || status == InstallmentStatus.PAID || paidAmount.signum() > 0) {
+            return false;
+        }
+        this.status = InstallmentStatus.CANCELLED;
+        this.cancelledAt = Objects.requireNonNull(at, "at");
+        return true;
+    }
+
     public boolean cancel(Instant at) {
         if (status == InstallmentStatus.PAID || status == InstallmentStatus.CANCELLED
                 || !milestone.followsCancellation()) {

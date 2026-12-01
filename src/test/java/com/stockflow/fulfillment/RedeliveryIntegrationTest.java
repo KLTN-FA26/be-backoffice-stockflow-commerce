@@ -380,6 +380,8 @@ class RedeliveryIntegrationTest {
         OrderSummary order = ftlOrder(2, customer);
         UUID orderId = order.orderId();
         UUID caseId = decidedOwnTrip(order, "200000");
+        UUID firstTask = jdbc.queryForObject("SELECT id FROM fulfillment.pick WHERE order_id = ? "
+                + "AND redelivery_case_id IS NULL", UUID.class, orderId);
         release(orderId);
         UUID task = taskOf(orderId);
         packer(post(BASE + "/tasks/" + task + "/picking-start")).andExpect(status().isOk());
@@ -404,6 +406,16 @@ class RedeliveryIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT needs_put_back FROM fulfillment.pick WHERE id = ?", Boolean.class, task))
                 .isTrue();
         assertThat(feeItems(orderId)).as("no trip, no fee").isEmpty();
+        // Round 2 N1: the first trip's task, whose goods left (handed over, came back on a receipt), is never cancelled
+        // and none of its lines waits to be put back - that would book stock that is already in.
+        Await.until("the remainder closure handled", ASYNC, () -> jdbc.queryForObject(
+                "SELECT count(*) FROM fulfillment.pick WHERE order_id = ? AND status = 'CANCELLED'", Long.class,
+                orderId) >= 1);
+        assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.pick WHERE id = ?", String.class, firstTask))
+                .isNotEqualTo("CANCELLED");
+        JsonNode queue = data(packer(get(BASE + "/put-backs?warehouseId=" + HCM + "&size=200"))
+                .andExpect(status().isOk()));
+        assertThat(queue.findValuesAsText("taskId")).doesNotContain(firstTask.toString()).contains(task.toString());
     }
 
     @Test
@@ -417,6 +429,8 @@ class RedeliveryIntegrationTest {
         UUID caseId = decidedOwnTrip(order, "200000");
         assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
         String withdrawal = failures(orderId) + "/" + caseId + "/redelivery-withdrawal";
+        assertThat(data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0).path("decisionOptions")
+                .toString()).as("round 2 N7").contains("WITHDRAW").contains("TERMINATE");
         sales(body(post(withdrawal), "{\"note\":\" \"}")).andExpect(status().isBadRequest());
 
         JsonNode open = data(sales(body(post(withdrawal), "{\"note\":\"Customer asks to wait\"}"))
@@ -570,6 +584,33 @@ class RedeliveryIntegrationTest {
     // ---- a redelivery that comes back again ------------------------------------------------------------------------
 
     @Test
+    @DisplayName("Review round 2 N4: the redelivery delivered charges its fee; the delivery corrected to a failure that "
+            + "is not the customer's cancels the unpaid item and drops the fee, never invoiced")
+    void aDeliveryCorrectedToAFailureDropsTheChargedFee() throws Exception {
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        OrderSummary order = ftlOrder(2, customer);
+        UUID orderId = order.orderId();
+        UUID caseId = decidedOwnTrip(order, "300000");
+        UUID[] trip = handedOver(release(orderId), ghtk);
+        oc(body(post(BASE + "/shipments/" + trip[0] + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
+                .andExpect(status().isOk());
+        assertThat(feeItems(orderId)).singleElement().satisfies(fee -> assertThat(fee.get("status")).isEqualTo("DUE"));
+
+        oc(body(post(BASE + "/shipments/" + trip[0] + "/delivery-outcome-correction"),
+                "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"OTHER\",\"note\":\"driver no-show\","
+                        + "\"reason\":\"the driver never came\"}"))
+                .andExpect(status().isOk());
+        assertThat(feeItems(orderId)).singleElement()
+                .satisfies(fee -> assertThat(fee.get("status")).isEqualTo("CANCELLED"));
+        Map<String, Object> row = caseRow(caseId);
+        assertThat(row.get("redelivery_fee_cancelled_at")).isNotNull();
+        assertThat(row.get("failed_trip_fee")).as("the figure charged stays on record").isNotNull();
+        assertThat(context.getBean(com.stockflow.order.api.DeliveredShipments.class)
+                .orderFees(orderId, java.time.Instant.now()).map(f -> f.redeliveryFees()).orElse(List.of()))
+                .as("a dropped fee is never invoiced").isEmpty();
+    }
+
+    @Test
     @DisplayName("Owner decision 6b (review money M4): the redelivery trip comes back DAMAGED by the carrier - its fee is "
             + "dropped, never charged nor invoiced")
     void aRedeliveryTheCarrierDamagedChargesNothing() throws Exception {
@@ -610,12 +651,13 @@ class RedeliveryIntegrationTest {
         UUID secondCase = receivedBack(trip[0]);
         assertThat(secondCase).isNotEqualTo(firstCase);
         assertThat(caseRow(firstCase)).containsEntry("status", "REDELIVERED");
-        assertThat(feeItems(orderId)).as("back again for a cause of the customer's: owed").singleElement()
-                .satisfies(fee -> assertThat(fee.get("status")).isEqualTo("DUE"));
+        assertThat(feeItems(orderId)).as("round 2 N3: never on the carrier's word at the receipt").isEmpty();
         assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
 
         sales(body(post(failures(orderId) + "/" + secondCase + "/cancellation"),
                 "{\"note\":\"Customer cancels\",\"cause\":\"REFUSED\",\"basis\":\"AGREED\"}")).andExpect(status().isOk());
+        assertThat(feeItems(orderId)).as("Sales recorded the customer's cause on the trip's case: owed")
+                .singleElement().satisfies(fee -> assertThat(fee.get("status")).isEqualTo("DUE"));
         assertThat(jdbc.queryForObject("SELECT SUM(cancelled_quantity) FROM ordering.order_line WHERE order_id = ?",
                 Integer.class, orderId)).as("closed once").isEqualTo(4);
         UUID rest = awaitDraft(orderId, "the rest invoice", "type = 'ORIGINAL' AND shipment_id IS NULL");

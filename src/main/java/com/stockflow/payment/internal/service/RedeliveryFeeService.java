@@ -85,6 +85,24 @@ public class RedeliveryFeeService implements RedeliveryFees {
         return fee.id();
     }
 
+    /** Under the order's installments' lock, as {@link #charge}. */
+    @Override
+    public boolean cancelUnpaid(UUID orderId, UUID feeInstallmentId, java.time.Instant at) {
+        Installment fee = installments.lockOfOrder(Objects.requireNonNull(orderId, "orderId")).stream()
+                .filter(i -> i.id().equals(feeInstallmentId)).findFirst()
+                .orElseThrow(() -> new IllegalStateException("Order %s has no fee item %s".formatted(orderId,
+                        feeInstallmentId)));
+        if (!fee.cancelUnpaidFailedTripFee(at)) {
+            log.warn("Order {}: redelivery fee item {} was paid something or is closed; it stays, for Accounting",
+                    fee.orderNumber(), fee.seq());
+            return false;
+        }
+        installments.save(fee);
+        log.info("Order {}: redelivery fee item {} cancelled - its trip did not arrive after all", fee.orderNumber(),
+                fee.seq());
+        return true;
+    }
+
     private static boolean whole(BigDecimal amount) {
         return amount.stripTrailingZeros().scale() <= 0;
     }

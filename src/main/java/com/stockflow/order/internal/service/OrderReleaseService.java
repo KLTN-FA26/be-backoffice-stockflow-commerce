@@ -338,7 +338,7 @@ class OrderReleaseService implements OrderReleases {
             var own = batches.batch(order, failure.deliveryBatchId());
             return new OrderReleases.ReleasePlan(OrderReleases.ReleasePlan.REDELIVERY, failure.deliveryBatchId(),
                     own.map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null),
-                    List.of(failure.id()), List.of(failure.receiptNumber()), blocked);
+                    List.of(failure.id()), List.of(failure.receiptNumber()), blocked, failure.warehouseId());
         }
         if (!awaiting.isEmpty()) {
             UUID partnerId = awaiting.getFirst().redelivery().travelsWithBatchId();
@@ -350,7 +350,8 @@ class OrderReleaseService implements OrderReleases {
             }
             return new OrderReleases.ReleasePlan(OrderReleases.ReleasePlan.REDELIVERY_WITH_NEXT_BATCH, partnerId, seq,
                     riders.stream().map(DeliveryFailureCase::id).toList(),
-                    riders.stream().map(DeliveryFailureCase::receiptNumber).toList(), blocked);
+                    riders.stream().map(DeliveryFailureCase::receiptNumber).toList(), blocked,
+                    order.shippingWarehouseId());
         }
         if (order.paidByContract() && batches.scheduled(order)) {
             var next = batches.nextUnreleased(order);
@@ -361,8 +362,9 @@ class OrderReleaseService implements OrderReleases {
             return new OrderReleases.ReleasePlan(OrderReleases.ReleasePlan.BATCH,
                     next.map(com.stockflow.order.internal.domain.DeliveryBatch::id).orElse(null),
                     next.map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null), List.of(), List.of(),
-                    blocked);
+                    blocked, order.shippingWarehouseId());
         }
-        return new OrderReleases.ReleasePlan(OrderReleases.ReleasePlan.ORDER, null, null, List.of(), List.of(), blocked);
+        return new OrderReleases.ReleasePlan(OrderReleases.ReleasePlan.ORDER, null, null, List.of(), List.of(), blocked,
+                order.shippingWarehouseId());
     }
 }

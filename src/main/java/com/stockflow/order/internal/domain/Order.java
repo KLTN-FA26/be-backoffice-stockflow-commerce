@@ -1387,14 +1387,6 @@ public final class Order extends AggregateRoot {
         // PACK-PARTIAL (lead's decision 2026-10-21): goods left behind - not in this shipment nor in the others signed
         // over with it - make this a partial shipment, which Sales decides on the order, not the warehouse.
         int leavingWith = quantitiesOf(handover.leavingWith()).values().stream().mapToInt(Integer::intValue).sum();
-        if (batch != null && batch.together() && together > leaving + leavingWith) {
-            // WF-05 redelivery review M4 (owner decision 4; 17 §4.15 step 64 "phải lên cùng một xe"): goods delivered
-            // again with the next batch leave on one vehicle with it, whatever Sales allowed for partial shipments -
-            // the fee charged was for that shared trip.
-            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER, ("Order %s: %d unit(s) of "
-                    + "the goods delivered again and of the batch they ride with are not on this vehicle; both leave "
-                    + "together").formatted(orderNumber, together - leaving - leavingWith));
-        }
         if (!allowPartialShipment && together > leaving + leavingWith) {
             throw new BusinessException(ErrorCode.ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED,
                     "Order %s does not allow partial shipments: %d unit(s) would stay behind. Hand everything over "
@@ -3099,7 +3091,7 @@ public final class Order extends AggregateRoot {
     /** 4B-8: units of the batches not released yet are not the plan's to carry ({@link #unitsDueTogether}). */
     public void requirePlanCarriesTheRest(Map<UUID, Integer> inPlan, BatchInFlight batch) {
         requireNotCancelled("its goods are not loaded");
-        if (inPlan == null || allowPartialShipment && (batch == null || !batch.together())) {
+        if (inPlan == null || allowPartialShipment) {
             return;
         }
         int carried = inPlan.values().stream().mapToInt(Integer::intValue).sum();

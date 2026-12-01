@@ -725,10 +725,10 @@ public enum ErrorCode {
     DELIVERY_FAILURE_BATCH_IN_FLIGHT("A delivery batch of this order is on its way out; goods delivered again on a trip "
             + "of their own are released once it is handed over", 409),
     /**
-     * WF-05 redelivery review M4 (owner decision 4, 17 §4.15 step 64 "phải lên cùng một xe"): goods delivered again with
-     * the next batch leave on the same vehicle as it, whatever the order's partial-shipment setting.
+     * WF-05 redelivery review M4 / round 2 N2 (owner decision 4, 17 §4.15 step 64 "phải lên cùng một xe", read as "no
+     * extra trip"): goods delivered again with the next batch leave in that batch's load plan, on a vehicle carrying it.
      */
-    DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER("Goods delivered again with the next batch leave on the same vehicle as "
+    DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER("Goods delivered again with the next batch leave on a vehicle carrying "
             + "that batch", 409),
     /** G4-Q5: an order with shipments records its delivery outcome per shipment, not for the whole order. */
     ORDER_DELIVERY_VIA_SHIPMENT("This order's delivery is recorded per shipment", 409),

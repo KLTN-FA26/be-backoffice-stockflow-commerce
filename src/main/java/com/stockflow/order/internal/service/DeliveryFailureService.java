@@ -222,6 +222,8 @@ public class DeliveryFailureService {
     static final String OWN_TRIP = RedeliveryMode.OWN_TRIP.name();
     static final String WITH_NEXT_BATCH = RedeliveryMode.WITH_NEXT_BATCH.name();
     static final String TERMINATE = "TERMINATE";
+    /** Round 2 N7: a decision to deliver again not released yet may be withdrawn (POST .../redelivery-withdrawal). */
+    static final String WITHDRAW = "WITHDRAW";
 
     private final OrderRepository orders;
     private final DeliveryFailureCases cases;
@@ -525,6 +527,7 @@ public class DeliveryFailureService {
         failure.redeliver(new DeliveryFailureCase.Redelivery(command.mode(), travelsWith, net, rate, tax,
                 command.feeSuggestionId(), suggested), command.cause(), command.note(), by, now);
         cases.save(failure);
+        settleTripFee(failure, command.cause(), by, now);
         if (order.heldForDeliveryFailure() && !decisionsWait(order, cases.ofOrder(orderId))) {
             orderService.resumeAfterDeliveryFailure(orderId, command.note(), by, now);
         }
@@ -555,6 +558,9 @@ public class DeliveryFailureService {
         DeliveryFailureCase failure = load(orderId, caseId);
         failure.withdrawRedelivery();
         cases.save(failure);
+        // Review round 2 N6: as OPEN the case wants only its own cartons put away - stock held beyond that for the
+        // decision (substitutes first) goes back to the other orders.
+        shippingWarehouses.releaseBeyondWanted(order, failure);
         Instant now = now();
         Order.HoldForDecision hold = order.holdAgainForDecision(failure.shipmentId(), now, by);
         orderService.recordDeliveryFailureHold(order, hold, by, now);
@@ -629,6 +635,7 @@ public class DeliveryFailureService {
             }
             failure.cancel(command.note(), command.cause(), command.basis(), by, now());
             cases.save(failure);
+            settleTripFee(failure, failure.decidedCause(), by, now());
             log.info("Order {}: the delivery failure case of receipt {} recorded goods owed to nobody; closed",
                     order.orderNumber(), failure.receiptNumber());
             // Review lifecycle m2: the record may have been all that kept the DELIVERY_FAILED hold on.
@@ -761,6 +768,7 @@ public class DeliveryFailureService {
         for (DeliveryFailureCase each : undecided) {
             each.cancel(command.note(), command.causeOf(each, named), command.basis(), by, now);
             cases.save(each);
+            settleTripFee(each, each.decidedCause(), by, now);
         }
         if (held) {
             orderService.closeUndelivered(orderId, command.note(), command.agreedFee(), returns, by, now);
@@ -786,10 +794,18 @@ public class DeliveryFailureService {
      * customer's answer; goods with no case are not back.
      */
     private boolean noticeAllowed(Order order, List<DeliveryFailureCase> undecided) {
+        return noticeAllowed(order, undecided, replyDays.of(order.id().value()));
+    }
+
+    /**
+     * The same rule the termination applies, so the case's {@code noticeAllowed} never says yes to a refusal (round 2
+     * N7). Round 2 N5 (owner): a withdrawal does not restart the period - it counts from the receipt.
+     */
+    private boolean noticeAllowed(Order order, List<DeliveryFailureCase> undecided,
+                                  FailedDeliveryReplyDays.ReplyDays days) {
         if (undecided.isEmpty() || !uncased(order, undecided).isEmpty()) {
             return false;
         }
-        FailedDeliveryReplyDays.ReplyDays days = replyDays.of(order.id().value());
         return undecided.stream().allMatch(c -> noticeAllowed(c, days));
     }
 
@@ -849,21 +865,40 @@ public class DeliveryFailureService {
     }
 
     /**
-     * Owner decision 6 (review lifecycle m1, money M4): the return receipt of a trip that delivered goods again is that
-     * trip's outcome - its fee falls due when it came back for a cause of the customer's (absent, refused, wrong
-     * address), and is dropped when the carrier lost or damaged the goods or the cause is not the customer's. Once.
+     * Owner decision 6 (review money M4, round 2 N3 / N9): the return receipt of a trip that delivered goods again drops
+     * its fee when the carrier lost or damaged the goods, or when the order can no longer wait for a decision (its rest
+     * was terminated meanwhile: the return is settled as the carrier's, so its trip is not charged as the customer's).
+     * Otherwise the fee waits for Sales' decision on the new case of that trip, which records the real cause
+     * ({@link #settleTripFee}) - never the carrier's word at the receipt.
      */
     private void settleRedeliveryFee(Order order, OrderShipment shipment, UUID by, Instant at) {
+        DeliveryFailureReason reason = shipment.failureReason();
+        boolean decided = reason != null && reason.waitsForSalesDecision() && order.canAwaitDecision();
+        if (decided) {
+            return;
+        }
         cases.findByRedeliveryShipment(shipment.id()).stream().filter(DeliveryFailureCase::redeliveryFeePending)
                 .forEach(failure -> {
-                    DeliveryFailureReason reason = shipment.failureReason();
-                    if (reason != null && reason.customerAttributable()) {
-                        orderService.chargeRedeliveryFee(failure, by, at);
+                    failure.dropRedeliveryFee(at);
+                    cases.save(failure);
+                    log.info("Order {}: the trip delivering again the goods of receipt {} came back ({}); its fee is "
+                            + "dropped", order.orderNumber(), failure.receiptNumber(), reason);
+                });
+    }
+
+    /**
+     * Review round 2 N3 (D58 (1), G10): Sales decided {@code decided} - the case of a trip that delivered goods again
+     * and came back - with {@code cause}: that trip's fee, waiting for this, falls due when the cause is the
+     * customer's, and is dropped otherwise. Under the order's lock, in the decision's transaction.
+     */
+    private void settleTripFee(DeliveryFailureCase decided, DeliveryFailureReason cause, UUID by, Instant at) {
+        cases.findByRedeliveryShipment(decided.shipmentId()).stream()
+                .filter(DeliveryFailureCase::redeliveryFeePending).forEach(trip -> {
+                    if (cause != null && cause.customerAttributable()) {
+                        orderService.chargeRedeliveryFee(trip, by, at);
                     } else {
-                        failure.dropRedeliveryFee(at);
-                        cases.save(failure);
-                        log.info("Order {}: the trip delivering again the goods of receipt {} came back ({}); its fee is "
-                                + "dropped", order.orderNumber(), failure.receiptNumber(), reason);
+                        trip.dropRedeliveryFee(at);
+                        cases.save(trip);
                     }
                 });
     }
@@ -1087,6 +1122,14 @@ public class DeliveryFailureService {
         FailedDeliveryReplyDays.ReplyDays days(UUID orderId) {
             return days.computeIfAbsent(orderId, replyDays::of);
         }
+
+        private final Map<UUID, List<DeliveryFailureCase>> undecided = new java.util.HashMap<>();
+
+        /** The order's cases not closed, as a termination would decide them. */
+        List<DeliveryFailureCase> undecided(UUID orderId) {
+            return undecided.computeIfAbsent(orderId, id -> cases.ofOrder(id).stream()
+                    .filter(c -> !c.status().isClosed()).toList());
+        }
     }
 
     private CaseView view(DeliveryFailureCase failure, Reads reads) {
@@ -1119,6 +1162,9 @@ public class DeliveryFailureService {
                 || failure.status() == DeliveryFailureCase.Status.REDELIVERY) {
             // A stray OPEN record, or a redelivery not handed over yet - picked or not (owner decision 1): terminating
             // withdraws it. One not released may also be withdrawn back to OPEN (POST .../redelivery-withdrawal).
+            if (failure.awaitingRelease() && failure.redelivery() != null) {
+                options.add(WITHDRAW);
+            }
             options.add(TERMINATE);
         }
         UUID travelsWith = failure.redelivery() == null ? null : failure.redelivery().travelsWithBatchId();
@@ -1133,7 +1179,8 @@ public class DeliveryFailureService {
                 && failure.terminationBasis() != null;
         return new CaseView(failure, order.orderNumber().value(), order.customerId(), order.status(), held, ready,
                 awaiting, awaiting ? days.days() : null, due, due != null && !due.isAfter(clock.instant()),
-                days.printed(), next, travelsWithSeq, options, source, awaiting && noticeAllowed(failure, days),
+                days.printed(), next, travelsWithSeq, options, source,
+                awaiting && noticeAllowed(order, reads.undecided(order.id().value()), days),
                 terminated ? order.lastClosureFeeAmount() : null, terminated ? order.lastClosureFeeBearer() : null);
     }
 

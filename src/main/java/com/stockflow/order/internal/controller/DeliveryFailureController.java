@@ -343,7 +343,7 @@ class DeliveryFailureController {
                 view.nextBatch() == null ? null : new DeliveryFailureCaseResponse.NextBatch(view.nextBatch().id(),
                         view.nextBatch().seq(), view.nextBatch().windowStart(), view.nextBatch().windowEnd()),
                 view.decisionOptions(), view.noticeAllowed(), view.terminationFee(),
-                view.terminationFeeBearer() == null ? null : view.terminationFeeBearer().name(),
+                view.terminationFeeBearer(),
                 c.redeliveryFeeCancelledAt());
     }
 }

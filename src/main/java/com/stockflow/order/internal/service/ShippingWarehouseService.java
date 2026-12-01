@@ -634,6 +634,50 @@ public class ShippingWarehouseService {
         return more;
     }
 
+    /**
+     * WF-05 redelivery review round 2 N6: a decision to deliver again was withdrawn - the case is OPEN again and wants
+     * only its own cartons out of quarantine and put away ({@code DeliveryFailureCase.unitsWanted}). Its holds above that
+     * go back to stock for the other orders: holds on other cartons (substitutes held for the decision) first, never
+     * one that would take the case below what it still wants. Released holds stay on record, as every released hold.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void releaseBeyondWanted(Order order, com.stockflow.order.internal.domain.DeliveryFailureCase failure) {
+        List<com.stockflow.order.internal.domain.DeliveryFailureCases.Hold> taken =
+                deliveryFailures.holdsOf(failure.id());
+        if (taken.isEmpty()) {
+            return;
+        }
+        Set<String> putAway = putAwayCartons(List.of(failure));
+        Set<String> own = new java.util.HashSet<>();
+        failure.cartons().forEach(carton -> own.add(carton.lpn()));
+        Map<UUID, UUID> lineOf = new HashMap<>();
+        taken.forEach(hold -> lineOf.put(hold.reservationId(), hold.orderLineId()));
+        Map<UUID, List<HoldView>> live = new HashMap<>();
+        inventory.holds(lineOf.keySet()).stream().filter(hold -> hold.status() == HoldView.Status.HELD)
+                .forEach(hold -> live.computeIfAbsent(lineOf.get(hold.reservationId()), k -> new ArrayList<>())
+                        .add(hold));
+        Map<UUID, OrderLine> lines = linesById(order);
+        live.forEach((lineId, holds) -> {
+            OrderLine line = lines.get(lineId);
+            if (line == null) {
+                return;
+            }
+            int wanted = failure.unitsWanted(lineId, line.sku().code(), putAway);
+            int held = holds.stream().mapToInt(HoldView::quantity).sum();
+            List<HoldView> byPreference = new ArrayList<>(holds);
+            byPreference.sort(Comparator.comparing((HoldView hold) -> hold.lpn() != null && own.contains(hold.lpn())));
+            for (HoldView hold : byPreference) {
+                if (held - hold.quantity() < wanted) {
+                    continue;
+                }
+                inventory.release(hold.reservationId(), "MANUAL_OVERRIDE"); // Sales withdrew their decision
+                held -= hold.quantity();
+                log.info("Order {}: hold {} of {} released - the decision to deliver again was withdrawn",
+                        order.orderNumber(), hold.reservationId(), line.sku());
+            }
+        });
+    }
+
     /** The LPNs of the OPEN cases' cartons that left quarantine and were put away (none to ask: an empty set). */
     private Set<String> putAwayCartons(List<com.stockflow.order.internal.domain.DeliveryFailureCase> wanting) {
         List<String> lpns = wanting.stream()

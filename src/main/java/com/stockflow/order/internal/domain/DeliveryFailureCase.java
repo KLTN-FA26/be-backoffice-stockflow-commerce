@@ -482,6 +482,28 @@ public final class DeliveryFailureCase {
     }
 
     /**
+     * Review round 2 N4: the delivery that made the fee due was corrected to a failure that is not the customer's - the
+     * trip did not arrive after all. The fee item is cancelled (payment, while unpaid) and the case records the drop;
+     * the figure charged stays on the case as written, so the record shows what was charged and then dropped.
+     *
+     * @throws IllegalStateException when no fee was charged, or it was dropped already
+     */
+    public void dropChargedRedeliveryFee(Instant at) {
+        if (status != Status.REDELIVERED || failedTripFee == null || redelivery == null
+                || redeliveryFeeCancelledAt != null) {
+            throw new IllegalStateException("Delivery failure case of receipt " + receiptNumber
+                    + ": no redelivery fee charged to drop");
+        }
+        this.redeliveryFeeCancelledAt = Objects.requireNonNull(at, "at");
+    }
+
+    /** Whether a redelivery fee was charged and stands: neither pending nor dropped. */
+    public boolean redeliveryFeeCharged() {
+        return status == Status.REDELIVERED && redelivery != null && failedTripFee != null
+                && redeliveryFeeCancelledAt == null;
+    }
+
+    /**
      * Review C1 (owner decision 1): Sales withdraw a decision to deliver again before it is released - REDELIVERY → OPEN.
      * Nothing was charged (the fee falls due only at the trip's outcome), so the decision is simply undone: cause, mode,
      * batch and fee cleared, for Sales to decide again. The audit log keeps who decided and who withdrew.

@@ -143,7 +143,8 @@ class DeliveredShipmentsService implements DeliveredShipments {
                                                                 Map<String, BigDecimal> rates) {
         List<DeliveredShipment.RedeliveryFee> fees = new ArrayList<>(
                 deliveryFailures.findByRedeliveryShipment(shipment.id()).stream()
-                        .filter(c -> c.redelivery() != null && c.failedTripFee() != null && c.redelivery().charges())
+                        .filter(c -> c.redelivery() != null && c.failedTripFee() != null && c.redelivery().charges()
+                                && c.redeliveryFeeCancelledAt() == null)
                         .map(c -> new DeliveredShipment.RedeliveryFee(c.id(), c.redelivery().feeNet(),
                                 rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, c.redelivery().feeTaxRate()),
                                 c.redelivery().feeTaxRate(), codeOf(shipment)))
@@ -307,7 +308,8 @@ class DeliveredShipmentsService implements DeliveredShipments {
         Map<UUID, OrderShipment> shipments = new java.util.HashMap<>();
         order.shipments().forEach(s -> shipments.put(s.id(), s));
         return deliveryFailures.ofOrder(order.id().value()).stream()
-                .filter(c -> c.redelivery() != null && c.redelivery().charges() && c.failedTripFee() != null)
+                .filter(c -> c.redelivery() != null && c.redelivery().charges() && c.failedTripFee() != null
+                        && c.redeliveryFeeCancelledAt() == null)
                 .filter(c -> {
                     OrderShipment trip = shipments.get(c.redeliveryShipmentId());
                     return trip != null && trip.status() != OrderShipmentStatus.DELIVERED

@@ -1170,7 +1170,7 @@ class DispatchService implements Dispatching {
         }
         requireEveryOrderMayLeave(onManifest.stream().map(rows::get).filter(Objects::nonNull)
                 .map(ShipmentJpaEntity::getOrderId).collect(Collectors.toCollection(java.util.TreeSet::new)), now);
-        requireRidersOnOneVehicle(onManifest, rows, vehiclesOfShipment, ctx.vehicle().id());
+        requireRidersWithTheirBatch(onManifest, rows, vehiclesOfShipment);
         // The parcels the plan placed on this vehicle - only those are checked against the scans (LP-3).
         Set<UUID> placedHere = ctx.placedHere();
         List<PackageJpaEntity> here = placedHere.isEmpty() ? List.of() : packages.findAllById(placedHere).stream()
@@ -1267,29 +1267,55 @@ class DispatchService implements Dispatching {
         return detail(header, load);
     }
 
+    /** Setter-injected, as the order module's ports elsewhere: the constructor is the one every test builds. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void ridingTogether(RidingTogether ridingTogether) {
+        this.ridingTogether = ridingTogether;
+    }
+
+    private RidingTogether ridingTogether;
+
     /**
-     * WF-05 redelivery review M4 (owner decision 4; 17 §4.15 step 64 "phải lên cùng một xe"): an order whose returned
-     * goods ride with its batch in flight sends everything of it waiting for dispatch in this plan on this one vehicle -
-     * never split over two vehicles of a plan, whatever its partial-shipment setting (a plan may span vehicles, LP-3).
-     * The order then checks at the handover that nothing it wants together stays behind
-     * ({@code DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER} as well).
+     * WF-05 redelivery review M4 / round 2 N2 (owner decision 4; 17 §4.15 step 64 "phải lên cùng một xe", read as "no
+     * extra trip for the returned goods"): returned goods riding with the batch in flight leave in the same load plan as
+     * that batch's own shipments, and every vehicle carrying them carries a shipment of that batch too. The batch's own
+     * shipments may spread over as many vehicles as it needs. A rider with nothing of its batch left in the plan - the
+     * batch left short, or without it - leaves only when Sales allowed partial shipments on the order (N10); otherwise
+     * {@code DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER}.
      */
-    private void requireRidersOnOneVehicle(List<UUID> onManifest, Map<UUID, ShipmentJpaEntity> rows,
-                                           Map<UUID, Set<UUID>> vehiclesOfShipment, UUID thisVehicle) {
+    private void requireRidersWithTheirBatch(List<UUID> onManifest, Map<UUID, ShipmentJpaEntity> rows,
+                                             Map<UUID, Set<UUID>> vehiclesOfShipment) {
         Set<UUID> ordersOnBoard = onManifest.stream().map(rows::get).filter(Objects::nonNull)
                 .map(ShipmentJpaEntity::getOrderId).collect(Collectors.toCollection(java.util.TreeSet::new));
-        if (ordersOnBoard.isEmpty()) {
+        if (ordersOnBoard.isEmpty() || ridingTogether == null) {
             return;
         }
-        Set<UUID> together = orders.leavingOnOneVehicle(ordersOnBoard);
-        for (Map.Entry<UUID, Set<UUID>> placed : vehiclesOfShipment.entrySet()) {
-            ShipmentJpaEntity row = rows.get(placed.getKey());
-            if (row != null && together.contains(row.getOrderId()) && row.getStatus() == ShipmentStatus.READY_TO_DISPATCH
-                    && !placed.getValue().equals(Set.of(thisVehicle))) {
-                throw new BusinessException(ErrorCode.DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER, ("Shipment %s of an order "
-                        + "whose returned goods ride with its next batch is placed on another vehicle of the plan; "
-                        + "load the goods delivered again and that batch on one vehicle").formatted(row.getCode()),
-                        List.of(com.stockflow.common.api.FieldError.of("shipmentCode", row.getCode())));
+        for (RidingTogether.Flight flight : ridingTogether.flightsOf(ordersOnBoard).values()) {
+            Set<UUID> batchVehicles = new HashSet<>();
+            flight.partners().forEach(id -> batchVehicles.addAll(vehiclesOfShipment.getOrDefault(id, Set.of())));
+            for (UUID rider : flight.riders()) {
+                Set<UUID> carrying = vehiclesOfShipment.get(rider);
+                if (carrying == null) {
+                    continue;
+                }
+                ShipmentJpaEntity row = rows.get(rider);
+                String code = row == null ? rider.toString() : row.getCode();
+                if (batchVehicles.isEmpty()) {
+                    OrderSummary order = orders.findById(flight.orderId()).orElse(null);
+                    if (PartialShipments.mayShipInParts(order)) {
+                        continue;
+                    }
+                    throw new BusinessException(ErrorCode.DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER, ("Shipment %s "
+                            + "carries returned goods that ride with the next batch, and no shipment of that batch is "
+                            + "in this plan; plan them together, or ask Sales to allow partial shipment")
+                            .formatted(code), List.of(com.stockflow.common.api.FieldError.of("shipmentCode", code)));
+                }
+                if (!batchVehicles.containsAll(carrying)) {
+                    throw new BusinessException(ErrorCode.DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER, ("Shipment %s "
+                            + "carries returned goods that ride with the next batch, on a vehicle that carries nothing "
+                            + "of that batch; load it on one of the batch's vehicles").formatted(code),
+                            List.of(com.stockflow.common.api.FieldError.of("shipmentCode", code)));
+                }
             }
         }
     }
@@ -1459,6 +1485,8 @@ class DispatchService implements Dispatching {
                 .collect(Collectors.toMap(PickJpaEntity::getOrderId, PickJpaEntity::getOrderNumber, (a, b) -> a));
         List<LoadShipment> lines = new ArrayList<>();
         Map<UUID, UUID> tasks = context.tasks(rows.values());
+        Map<UUID, List<UUID>> together = ridingTogether == null || rows.isEmpty() ? Map.of()
+                : ridingTogether.partnersOf(rows.values());
         // Every person the load names - who started loading, booked, dispatched, scanned each parcel on - in one call.
         Set<UUID> people = new HashSet<>();
         Stream.of(header.getDispatchedBy(), header.getLoadingStartedBy(), header.getBookedBy())
@@ -1477,7 +1505,8 @@ class DispatchService implements Dispatching {
             expected += own.size();
             lines.add(new LoadShipment(row.getId(), row.getCode(), row.getOrderId(),
                     orderNumbers.get(row.getOrderId()), tasks.get(row.getId()), row.getStatus().name(), own.size(),
-                    (int) own.stream().filter(LoadParcel::loaded).count(), own));
+                    (int) own.stream().filter(LoadParcel::loaded).count(), own,
+                    together.getOrDefault(row.getId(), List.of())));
         }
         CarrierJpaEntity carrier = header.getCarrierId() == null ? null
                 : carriers.findById(header.getCarrierId()).orElse(null);
