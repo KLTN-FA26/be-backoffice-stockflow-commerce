@@ -169,9 +169,9 @@ Deterministic.
 
 ```
 { transaction: { id, status, amount, transactionAt, content|null, reviewReason|null },
-  suggestions: [{ installmentId, contractNumber, orderNumber, customerName|null, label, transferReference, amountDue,
-                  dueDate|null, score: 0..100, reasons: ["CONTRACT_NUMBER_IN_CONTENT"|"ORDER_NUMBER_IN_CONTENT"|
-                  "INSTALLMENT_IN_CONTENT"|"TAX_CODE_IN_CONTENT"|"CUSTOMER_NAME_IN_CONTENT"|"AMOUNT_EXACT"|
+  suggestions: [{ installmentId, contractNumber, orderNumber, customerId, customerName|null, label, transferReference,
+                  amountDue, dueDate|null, score: 0..100, reasons: ["CONTRACT_NUMBER_IN_CONTENT"|
+                  "ORDER_NUMBER_IN_CONTENT"|"INSTALLMENT_IN_CONTENT"|"TAX_CODE_IN_CONTENT"|"CUSTOMER_NAME_IN_CONTENT"|"AMOUNT_EXACT"|
                   "AMOUNT_WITHIN_DUE"|"AMOUNT_ABOVE_DUE"|"OVERDUE"|"DUE_SOON"],
                   href }],
   ambiguous }
@@ -194,6 +194,8 @@ to look. 404 `BANK_TRANSACTION_NOT_FOUND`.
 - `ambiguous`: the best two score the same (e.g. several customers' installments owing exactly the amount, nothing else
   in the content). "Best first" is then no preference: show it, e.g. "khớp ngang nhau - kiểm tra khách hàng".
 - `label` is the installment's name in the plan; `transferReference` is what the content should have said.
+- `customerId` is the installment's customer (never null), so the transfer screen can open its assign dialog with the
+  customer and the installment chosen. An id, not for display.
 - `href` `/admin/payment/installments/{installmentId}`.
 
 ### 2.2 Collections - `GET /collections` and `POST /collections/{installmentId}/reminder-draft`
@@ -282,9 +284,15 @@ Deterministic, no model. `/today` stays for the assistant panel. Own rate limit 
   order's live contract counts: a contract cancelled before signing keeps its batches, which nobody owes.
 - `productionOrdersLate` has `href` null: no screen lists that set (the production schedule's delay alerts are a
   different one); each item opens its production order.
-- `href`s are the FE's routes (`/admin/orders?status=...`, `/admin/receipts?status=IN_PUTAWAY`, ...), listed in
-  `WorkLinks`; null where no screen lists the section's set. Amounts in `detail` and `label` are whole VND, grouped
-  ("50.000.000 VND").
+- `href`s are the FE's routes, listed in `WorkLinks`; null where no screen lists the section's set. A list's query
+  carries the keys and values that list reads: the order and receipt lists read `status` as their own labels, not the
+  wire codes, so `heldOrders` is `/admin/orders?status=On%20Hold`, `awaitingPayment`
+  `/admin/orders?status=Pending%20Payment`, `awaitingStock` `/admin/orders?status=Awaiting%20Stock`, and
+  `receiptsToPutAway` `/admin/receipts?status=In%20Putaway` (no warehouse: the receipt list reads none, and is read
+  under the user's own scope). `einvoicesToIssue` stays
+  `/admin/invoicing/einvoices?status=DRAFT&status=SUBMITTING&status=REJECTED` until it is decided which statuses it
+  keeps: the e-invoice list reads one `status`, so today it opens filtered on `DRAFT` only.
+- Amounts in `detail` and `label` are whole VND, grouped ("50.000.000 VND").
 
 A morning digest of the same sections is posted to each user's inbox at `stockflow.assistant.digest.cron` (default
 07:30 Mon-Sat), off unless `stockflow.assistant.digest.enabled=true`: one message per user per day (dedupe key

@@ -11,6 +11,7 @@ import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
 import com.stockflow.payment.api.BankTransferReview;
+import com.stockflow.payment.api.PayableInstallment;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -56,6 +57,30 @@ class AssistantMoneyControllerTest {
 
         assertThat(response.data().ambiguous()).isTrue();
         verify(telemetry).featureUsed(FeatureUse.MATCH_SUGGESTIONS, ACCOUNTANT);
+    }
+
+    @Test
+    @DisplayName("match suggestions: each carries its installment's customer id, so the assign dialog opens with the "
+            + "customer chosen")
+    void matchSuggestionsCarryTheCustomer() {
+        UUID id = UUID.randomUUID();
+        UUID customer = UUID.randomUUID();
+        PayableInstallment installment = new PayableInstallment(UUID.randomUUID(), customer, UUID.randomUUID(),
+                "HD-20261120-000321-1", UUID.randomUUID(), "SO-20261120-000321", 1, "Đợt 1", "ON_SIGNING", false,
+                BigDecimal.TEN, BigDecimal.TEN, "VND", LocalDate.of(2026, 11, 30), "DUE", false, 0,
+                "HD-20261120-000321-1 DOT1");
+        when(suggestions.suggest(id)).thenReturn(new MatchSuggestions.Result(new BankTransferReview.Transfer(id,
+                "NEEDS_REVIEW", BigDecimal.TEN, Instant.now(), "CK", "NO_INSTALLMENT_NAMED", null),
+                List.of(new MatchSuggestions.Suggestion(installment, "Công ty TNHH ABC", 90, List.of("AMOUNT_EXACT"))),
+                false));
+
+        var response = controller.matchSuggestions(id, ACCOUNTANT);
+
+        assertThat(response.data().suggestions()).singleElement().satisfies(s -> {
+            assertThat(s.installmentId()).isEqualTo(installment.id());
+            assertThat(s.customerId()).isEqualTo(customer);
+            assertThat(s.customerName()).isEqualTo("Công ty TNHH ABC");
+        });
     }
 
     @Test

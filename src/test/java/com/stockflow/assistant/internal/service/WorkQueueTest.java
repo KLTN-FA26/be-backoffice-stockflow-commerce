@@ -96,7 +96,9 @@ class WorkQueueTest {
                 org.assertj.core.groups.Tuple.tuple("awaitingStock", WorkQueue.Severity.INFO),
                 org.assertj.core.groups.Tuple.tuple("productionOrdersLate", WorkQueue.Severity.CRITICAL));
         assertThat(sections.getFirst().count()).isEqualTo(3);
-        assertThat(sections.getFirst().href()).isEqualTo("/admin/orders?status=ON_HOLD");
+        assertThat(sections).extracting(WorkQueue.Section::href).as("the order list's own status labels")
+                .startsWith("/admin/orders?status=On%20Hold", "/admin/orders?status=Pending%20Payment",
+                        "/admin/orders?status=Awaiting%20Stock");
     }
 
     @Test
@@ -205,7 +207,8 @@ class WorkQueueTest {
         assertThat(narrowing.getValue().warehouseId()).isEqualTo(HCM);
         assertThat(narrowing.getValue().warehousePrefix()).isEqualTo("HCM");
         assertThat(narrowing.getValue().today()).isEqualTo(LocalDate.of(2026, 11, 27));
-        assertThat(found.sections().getFirst().href()).contains("warehouseId=" + HCM);
+        assertThat(found.sections().getFirst().href()).as("the receipt list reads no warehouse; its scope narrows it")
+                .isEqualTo("/admin/receipts?status=In%20Putaway");
         verify(reads, never()).bankTransactionsToReview(any());
     }
 
