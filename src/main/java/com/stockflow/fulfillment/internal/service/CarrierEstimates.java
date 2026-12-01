@@ -1,5 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.fulfillment.internal.entity.CarrierJpaEntity;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -101,11 +102,12 @@ public class CarrierEstimates {
                                                             Instant orderTime) {
         CarrierBookingGateway.EstimateRequest request = new CarrierBookingGateway.EstimateRequest(orderTime, route,
                 codes);
-        return calls.estimate(keyOf(carrier, caller, request, clock.instant()), caller, request);
+        return calls.estimate(keyOf(carrier, caller, request, clock.instant()), caller, request).items();
     }
 
     /**
-     * The cache key: carrier, environment, a digest of the points and codes, and the pickup time rounded to
+     * The cache key: carrier, environment, a digest of the points (their coordinates included: the same text with a
+     * point picked since is priced again) and codes, and the pickup time rounded to
      * {@link #TIME_BUCKET} ("now" is its own bucket of the current time). Never the API key.
      */
     static String keyOf(CarrierJpaEntity carrier, CarrierBookingGateway.Caller caller,
@@ -113,7 +115,8 @@ public class CarrierEstimates {
         StringBuilder what = new StringBuilder();
         for (CarrierBookingGateway.Stop stop : request.route()) {
             what.append(stop.address()).append('|').append(stop.name()).append('|').append(stop.phone()).append('|')
-                    .append(stop.trackingNumber()).append('\n');
+                    .append(stop.trackingNumber()).append('|').append(GeoPoint.latitudeOf(stop.geo())).append('|')
+                    .append(GeoPoint.longitudeOf(stop.geo())).append('\n');
         }
         what.append(String.join(",", request.serviceCodes()));
         Instant at = request.orderTime() == null ? now : request.orderTime();

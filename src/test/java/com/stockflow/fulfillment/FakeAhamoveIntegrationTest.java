@@ -34,6 +34,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -443,6 +444,14 @@ class FakeAhamoveIntegrationTest {
     void priceTableBeforeBooking() throws Exception {
         UUID shipment = packed();
         String loadId = plannedLoad(shipment);
+        tx.executeWithoutResult(s -> {
+            // A drop-off with its Goong point (09 BR-29), set past the label lock as the booking test does.
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("""
+                UPDATE ordering.customer_order SET shipping_latitude = 10.773374, shipping_longitude = 106.704361,
+                    shipping_geo_source = 'GOONG'
+                 WHERE id = (SELECT order_id FROM fulfillment.shipment WHERE id = ?)""", shipment);
+        });
 
         JsonNode table = data(dispatch(get(LOADS + "/" + loadId + "/carrier-estimate")
                 .param("carrierId", carrier.toString()).param("pickupAt", "2026-12-20T02:00:00Z"))
@@ -451,19 +460,31 @@ class FakeAhamoveIntegrationTest {
         assertThat(table.path("takenAt").asText()).isNotBlank();
         assertThat(table.path("plannedVehicleTypeId").asText()).isEqualTo(truck1t25.toString());
         assertThat(table.path("rows")).hasSize(3);
-        JsonNode planned = null;
+        List<JsonNode> plannedRows = new ArrayList<>();
         for (JsonNode row : table.path("rows")) {
             assertThat(row.path("totalPrice").isNumber()).as(row.toString()).isTrue();
             if (row.path("planned").asBoolean()) {
-                assertThat(planned).as("one planned row").isNull();
-                planned = row;
+                plannedRows.add(row);
             }
         }
-        assertThat(planned).isNotNull();
+        assertThat(plannedRows).as("one planned row").hasSize(1);
+        JsonNode planned = plannedRows.get(0);
         assertThat(planned.path("serviceCode").asText()).isEqualTo("SGN-TRUCK-1000");
         assertThat(planned.path("vehicleTypeCode").asText()).isEqualTo("TRUCK-1T25");
         assertThat(planned.path("totalPrice").decimalValue()).isEqualByComparingTo("464000");
         assertThat(planned.path("distance").decimalValue()).isEqualByComparingTo("9.5");
+
+        // The same table asked again within the cache's life comes from Redis (CacheNames.CARRIER_ESTIMATES): no
+        // second call to the carrier, and the same prices read back.
+        long estimated = jdbc.queryForObject("SELECT count(*) FROM fulfillment.carrier_api_call WHERE carrier_id = ? "
+                + "AND operation = 'ESTIMATE'", Long.class, carrier);
+        JsonNode again = data(dispatch(get(LOADS + "/" + loadId + "/carrier-estimate")
+                .param("carrierId", carrier.toString()).param("pickupAt", "2026-12-20T02:00:00Z"))
+                .andExpect(status().isOk()));
+        assertThat(again.path("rows")).isEqualTo(table.path("rows"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.carrier_api_call WHERE carrier_id = ? "
+                + "AND operation = 'ESTIMATE'", Long.class, carrier)).as("the second table is the cached one")
+                .isEqualTo(estimated);
 
         book(loadId);
         String priced = jdbc.queryForObject("SELECT request_body FROM fulfillment.carrier_api_call WHERE carrier_id = ? "
@@ -472,6 +493,8 @@ class FakeAhamoveIntegrationTest {
                 + "AND operation = 'BOOK' ORDER BY called_at DESC LIMIT 1", String.class, carrier);
         assertThat(json.readTree(priced).path("path")).as("one builder (BookingRoutes) for both")
                 .isEqualTo(json.readTree(booked).path("path"));
+        assertThat(json.readTree(priced).path("path").get(1).path("lat").decimalValue())
+                .as("the drop-off's point is priced as it is booked").isEqualByComparingTo("10.773374");
         assertThat(json.readTree(booked).path("service_id").asText()).isEqualTo("SGN-TRUCK-1000");
 
         UUID manual = tx.execute(s -> {
@@ -480,7 +503,7 @@ class FakeAhamoveIntegrationTest {
                     INSERT INTO fulfillment.carrier (id, code, name, status, connection_type, version, created_at,
                                                      created_by)
                     VALUES (?, ?, 'Nha xe', 'ACTIVE', 'MANUAL', 0, NOW(), 'test')""", id,
-                    "MAN-" + id.toString().substring(28).toUpperCase(java.util.Locale.ROOT));
+                    "MAN-" + id.toString().substring(28).toUpperCase(Locale.ROOT));
             return id;
         });
         long before = jdbc.queryForObject("SELECT count(*) FROM fulfillment.carrier_api_call", Long.class);

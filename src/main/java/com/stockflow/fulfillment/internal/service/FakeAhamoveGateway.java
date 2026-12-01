@@ -29,7 +29,7 @@ import java.util.Optional;
 class FakeAhamoveGateway implements CarrierBookingGateway {
 
     private static final String LINK = "https://fake-ahamove.invalid/track/";
-    private static final java.util.regex.Pattern TRAILING_DIGITS = java.util.regex.Pattern.compile("(\\d+)$");
+    private static final java.util.regex.Pattern TRAILING_DIGITS = java.util.regex.Pattern.compile("(\\d{1,9})$");
 
     private final FakeAhamoveOrders orders;
     private final CarrierApiCalls calls;
@@ -49,16 +49,7 @@ class FakeAhamoveGateway implements CarrierBookingGateway {
         body.put("order_time", order.pickupAt() == null ? 0 : order.pickupAt().getEpochSecond());
         ArrayNode path = body.putArray("path");
         for (Stop stop : order.route()) {
-            ObjectNode point = path.addObject();
-            point.put("address", stop.address());
-            // As Ahamove is sent them (AhamoveGateway.place; 09 BR-29): the logged request shows the point went out.
-            if (stop.geo() != null) {
-                point.put("lat", stop.geo().latitude());
-                point.put("lng", stop.geo().longitude());
-            }
-            if (stop.trackingNumber() != null) {
-                point.put("tracking_number", stop.trackingNumber());
-            }
+            putPoint(path, stop);
         }
         body.put("service_id", order.serviceCode());
         if (order.route().size() < 2) {
@@ -158,11 +149,7 @@ class FakeAhamoveGateway implements CarrierBookingGateway {
         // The path as place() writes it, so the call log shows what was priced next to what was booked.
         ArrayNode path = body.putArray("path");
         for (Stop stop : request.route()) {
-            ObjectNode point = path.addObject();
-            point.put("address", stop.address());
-            if (stop.trackingNumber() != null) {
-                point.put("tracking_number", stop.trackingNumber());
-            }
+            putPoint(path, stop);
         }
         ArrayNode asked = body.putArray("services");
         request.serviceCodes().forEach(asked::add);
@@ -214,5 +201,18 @@ class FakeAhamoveGateway implements CarrierBookingGateway {
         calls.record(caller.carrierId(), caller.bookingId(), operation,
                 status < 400 ? CarrierApiCalls.Outcome.OK : CarrierApiCalls.Outcome.REFUSED, status, request, response,
                 error, 0);
+    }
+
+    /** One point of the logged path, as for an order and an estimate alike (AhamoveGateway.putPoint; 09 BR-29). */
+    private static void putPoint(ArrayNode path, Stop stop) {
+        ObjectNode point = path.addObject();
+        point.put("address", stop.address());
+        if (stop.geo() != null) {
+            point.put("lat", stop.geo().latitude());
+            point.put("lng", stop.geo().longitude());
+        }
+        if (stop.trackingNumber() != null) {
+            point.put("tracking_number", stop.trackingNumber());
+        }
     }
 }

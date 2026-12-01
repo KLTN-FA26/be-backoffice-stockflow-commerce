@@ -1,8 +1,10 @@
 package com.stockflow.fulfillment.internal.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.common.http.HttpClientProperties;
 import com.stockflow.common.http.RestClientFactory;
 import com.stockflow.common.security.SecretCipher;
@@ -62,6 +64,11 @@ class AhamoveEstimateWireMockTest {
     private static final List<CarrierBookingGateway.Stop> ROUTE = List.of(
             new CarrierBookingGateway.Stop("Lô CN3, KCN Quang Minh, Mê Linh, Hà Nội", "Kho HN", "0909000111", null),
             new CarrierBookingGateway.Stop("36 Trần Duy Hưng, Yên Hòa, Hà Nội", "Lan", "0912345678", "SO-1-S1"));
+    /** The same route with the pickup's Goong point (09 BR-29): the drop-off has none. */
+    private static final List<CarrierBookingGateway.Stop> ROUTE_WITH_POINT = List.of(
+            new CarrierBookingGateway.Stop("Lô CN3, KCN Quang Minh, Mê Linh, Hà Nội", "Kho HN", "0909000111", null,
+                    new GeoPoint(new BigDecimal("21.180561"), new BigDecimal("105.762390"), GeoPoint.Source.GOONG)),
+            ROUTE.get(1));
     private static final Instant PICKUP = Instant.parse("2026-12-20T02:00:00Z");
 
     private final SecretCipher cipher = new SecretCipher(new SecretCipherProperties(
@@ -131,6 +138,24 @@ class AhamoveEstimateWireMockTest {
                 .withRequestBody(matchingJsonPath("$.path[0].address", equalTo(ROUTE.get(0).address())))
                 .withRequestBody(matchingJsonPath("$.path[1].tracking_number", equalTo("SO-1-S1")))
                 .withRequestBody(matchingJsonPath("$.path[1].mobile", equalTo("0912345678"))));
+    }
+
+    @Test
+    @DisplayName("09 BR-29: a point with coordinates is priced with its lat/lng, as booking sends them; one without "
+            + "is priced by its address alone")
+    void pricesWithTheCoordinates() throws Exception {
+        AHAMOVE.stubFor(post(urlEqualTo("/v3/orders/estimates"))
+                .willReturn(okJson("[" + priced(PLANNED, 515_000, 13.47) + "]")));
+
+        gateway.estimate(caller, new CarrierBookingGateway.EstimateRequest(PICKUP, ROUTE_WITH_POINT, List.of(PLANNED)));
+
+        JsonNode path = new ObjectMapper().readTree(AHAMOVE.findAll(postRequestedFor(urlEqualTo("/v3/orders/estimates")))
+                .get(0).getBodyAsString()).path("path");
+        assertThat(path.get(0).path("lat").decimalValue()).isEqualByComparingTo("21.180561");
+        assertThat(path.get(0).path("lng").decimalValue()).isEqualByComparingTo("105.762390");
+        assertThat(path.get(1).path("address").asText()).isEqualTo(ROUTE.get(1).address());
+        assertThat(path.get(1).has("lat")).isFalse();
+        assertThat(path.get(1).has("lng")).isFalse();
     }
 
     @Test
@@ -263,5 +288,8 @@ class AhamoveEstimateWireMockTest {
         assertThat(CarrierEstimates.keyOf(carrier, caller, twoMinutesLater, now)).isEqualTo(key);
         assertThat(CarrierEstimates.keyOf(carrier, caller, anHourLater, now)).isNotEqualTo(key);
         assertThat(key).doesNotContain(API_KEY);
+        // A point picked since (09 BR-29) is a different request: priced again, not read from the text's entry.
+        assertThat(CarrierEstimates.keyOf(carrier, caller, new CarrierBookingGateway.EstimateRequest(PICKUP,
+                ROUTE_WITH_POINT, List.of(PLANNED)), now)).isNotEqualTo(key);
     }
 }
