@@ -158,18 +158,17 @@ allowedFontCodes?, model, printAreas, hasCartonSpec, model3d?}`. Filter `templat
 - **Generated at approval, never uploaded:** the stamped `PRINT_READY` and `PRODUCTION_INSTRUCTION`.
 
 ### Submission (P5)
-`POST /api/v1/designs/{id}/technical-review-requests` takes `{version, quoteRequest?: {cartons, desiredDeliveryDate?}}`.
-1. **Preflight on the saved layout.** A failure is 422 `DESIGN_PREFLIGHT_FAILED` with `details.issues: [{rule,
-   surfaceCode?, elementId?, message, values?}]` (§8). It is recorded as `PREFLIGHT_FAILED` and the version does not
-   move.
-2. **The three files must be rendered from the current layout and template.** Otherwise 409 `DESIGN_FILES_OUTDATED`
-   with `details.roles`. A template edited in place since rendering counts too.
-3. **On success** the design is `PENDING_REVIEW` and locked.
-4. **`quoteRequest`** ("Gửi duyệt và yêu cầu báo giá"):
-   - it is checked first: 400 `quoteRequest.cartons` (1 to 1,000,000), 400 `quoteRequest.desiredDeliveryDate`
-     (today or later), 409 `CUSTOMER_NOT_ACTIVE`;
-   - it is asked only once the design is submitted;
-   - a design returned after a request still has it open, and the request now asks the new numbers.
+A design is submitted **only through its project**, one or more at a time: `POST /api/v1/design-projects/{id}/review-rounds`
+(see "Batch submission" under Projects). `POST /api/v1/designs/{id}/technical-review-requests` and its
+`quoteRequest` ("Gửi duyệt và yêu cầu báo giá" on one design) are gone (owner decision 2026-12-01, kltn-docs 12 BR-19):
+a quote asked with a submission is the project's request (BR-25.1). For each design of a round:
+1. **Preflight on the saved layout.** A failure is recorded as `PREFLIGHT_FAILED` and the version does not move; the
+   round answers 422 `DESIGN_BATCH_PREFLIGHT_FAILED` with `details.designs: [{designId, issues: [{rule,
+   surfaceCode?, elementId?, message, values?}]}]` (§8).
+2. **The three files must be rendered from the current layout and template.** Otherwise the same 422 names the design
+   with `roles` instead of `issues`. A template edited in place since rendering counts too.
+3. **On success** every design of the round is `PENDING_REVIEW` and locked; the answer is 201 `{roundId, project,
+   quoteRequest?}`.
 
 ### Quote requests (12 §4.8)
 | Endpoint | Body | Notes |
@@ -198,12 +197,12 @@ allowedFontCodes?, model, printAreas, hasCartonSpec, model3d?}`. Filter `templat
 | `POST /api/v1/design-projects/{id}/texts` | `{text, style: {fontCode, sizePt, color, bold?, italic?, align, letterSpacingEm?, lineHeight, outline?: {color, widthMm}}}` | 201, the text. `text` 1–500 characters; `color` `#rgb`/`#rrggbb`/`#rrggbbaa`; `align` `left`/`center`/`right`; `sizePt`, `lineHeight`, `outline.widthMm` > 0; `bold`/`italic` default `false`, `letterSpacingEm` `0`. At most 30 texts, apart from the 30 files: 409 `DESIGN_PROJECT_LIBRARY_FULL`; closed project 409 `DESIGN_PROJECT_ARCHIVED` |
 | `DELETE /api/v1/design-projects/{id}/texts/{textId}` | | 204. Open projects only |
 | `POST /api/v1/design-projects/{id}/preflight-failures` | `{items: [{designId, issues: [{rule, surfaceCode?, elementId?}]}]}` | 201, one history row `{actorId, event: "BATCH_PREFLIGHT_FAILED", notes, createdAt}`. For a batch the studio's own preflight refused; nothing else changes. 1–20 items, 1–50 issues each, every field at most 64 characters; a `message` is accepted and not stored. Notes: `"<designId>: RULE SURFACE/element, ...; ..."`. 404 for a design not in the project; 409 `DESIGN_PROJECT_ARCHIVED`; 429 `RATE_LIMITED` (60 an hour) |
-| `POST /api/v1/design-projects/{id}/review-rounds` | `{designs: [{id, version}, ...]}` | "Gửi duyệt cả bộ", details below |
+| `POST /api/v1/design-projects/{id}/review-rounds` | `{designs: [{id, version}, ...], quoteRequest?}` | "Gửi duyệt" - the only submission, details below |
 | `POST /api/v1/design-projects/{id}/quote-requests` | `{lines: [{designId, cartons}], desiredDeliveryDate?}` | 201. Approved designs of an open project only, each named once |
 | `GET /api/v1/design-projects/{id}/quote-requests` | | |
 
 **Batch submission (`review-rounds`):**
-- at least 2 drafts, all or none;
+- at least 1 draft (one alone is a round of one), all or none (BR-19; before 2026-12-01 at least 2);
 - designs that cannot go as they are are **all** named, whichever check met them (the first read, or the locked
   check just before submitting):
   - `details.designs: [{designId, errorCode}]`, every design refused, each with its own code: `NOT_FOUND` (deleted,
@@ -225,7 +224,7 @@ allowedFontCodes?, model, printAreas, hasCartonSpec, model3d?}`. Filter `templat
 | Endpoint | Permission | Notes |
 |---|---|---|
 | `GET/POST /api/v1/products/{productId}/variants/{variantId}/customization-templates`, `PUT /{templateId}`, `POST /{templateId}/activation`, `/deactivation` | `product-customization-templates` | Templates (2F-2) |
-| `GET /api/v1/designs/review-queue` | `design-designs:APPROVE` | Designs submitted on their own, the longest waiting first |
+| `GET /api/v1/designs/review-queue` | `design-designs:APPROVE` | Designs submitted on their own **before 2026-12-01** (no new ones: every submission is a round), the longest waiting first |
 | `POST /api/v1/designs/{id}/reviews` | `design-designs:APPROVE` | `{version, approved, notes}`, details below |
 | `GET /api/v1/design-review-rounds`, `/{id}` | `design-designs:APPROVE` | A project's batch as one item, with the project's name, the customer, and each design as `{designId, design?, outcome?, decidedAt?}`: `design` only while it waits or once approved, `outcome` once decided; `closedAt` once every design is decided |
 | `POST /api/v1/design-review-rounds/{id}/approvals` | `design-designs:APPROVE` | "Duyệt tất cả", details below |
@@ -325,7 +324,6 @@ would leave the measurements of the file before.
 
 | When | Who | Link |
 |---|---|---|
-| A design submitted on its own | holders of `design-designs:APPROVE` | `/admin/designs/review-queue` |
 | A project batch submitted | holders of `design-designs:APPROVE`, once a round | `/admin/design-review-rounds/{roundId}` |
 | A design approved or returned | the owner | the design |
 | A quote asked, or asked again | holders of `design-quote-requests:READ` | `/admin/design-quote-requests` |

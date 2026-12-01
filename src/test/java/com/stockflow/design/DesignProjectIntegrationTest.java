@@ -12,7 +12,6 @@ import com.stockflow.common.storage.UploadInspection;
 import com.stockflow.contracts.DesignBatchSubmittedForReview;
 import com.stockflow.contracts.DesignProjectQuoteRequestReady;
 import com.stockflow.contracts.DesignProjectQuoteRequested;
-import com.stockflow.contracts.DesignSubmittedForReview;
 import com.stockflow.design.internal.domain.PrintSurface;
 import com.stockflow.design.internal.service.DesignProjectService;
 import com.stockflow.inventory.api.UomConversionDraft;
@@ -571,9 +570,7 @@ class DesignProjectIntegrationTest {
         assertThat(decisionsOf(alone)).isEqualTo(written);
 
         // Waiting for review, a design does not let the project close.
-        mvc.perform(post("/api/v1/designs/" + inside + "/technical-review-requests")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version(inside) + "}"))
-                .andExpect(status().isOk());
+        batch(inside).andExpect(status().isCreated());
         mvc.perform(post("/api/v1/design-projects/" + project + "/archive").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + projectVersion() + "}")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_PROJECT_HAS_PENDING"));
@@ -663,9 +660,7 @@ class DesignProjectIntegrationTest {
     void aDesignStaysInItsProjectWhileItWaitsForReviewOrOnceTheProjectIsClosed() throws Exception {
         String other = newProject("Quán B");
         String design = draft(project, middle());
-        mvc.perform(post("/api/v1/designs/" + design + "/technical-review-requests")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version(design) + "}"))
-                .andExpect(status().isOk());
+        batch(design).andExpect(status().isCreated());
         move(design, other).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_PENDING_IN_PROJECT"));
         assertThat(projectOf(design)).isEqualTo(project);
@@ -858,8 +853,8 @@ class DesignProjectIntegrationTest {
                 .contains(broken + ": OUTSIDE_PRINT_AREA", stale + ": files to render again");
         assertThat(jdbc.queryForList("SELECT decision FROM design.design_decision WHERE draft_id = ?::uuid",
                 String.class, broken)).contains("PREFLIGHT_FAILED");
-        // One draft is no batch.
-        batch(first).andExpect(status().isBadRequest());
+        // Nothing chosen is no batch; one draft alone is one (BR-19, 2026-12-01), see below.
+        batch().andExpect(status().isBadRequest());
 
         String logo = jdbc.queryForObject("SELECT id::text FROM design.design_asset WHERE draft_id = ?::uuid",
                 String.class, broken);
@@ -869,10 +864,8 @@ class DesignProjectIntegrationTest {
         assertThat(statusOf(broken)).isEqualTo("PENDING_REVIEW");
         assertThat(recorded.matching(DesignBatchSubmittedForReview.class, e -> e.roundId().toString().equals(round)))
                 .singleElement().satisfies(e -> assertThat(e.designIds()).hasSize(2));
-        assertThat(recorded.matching(DesignSubmittedForReview.class,
-                e -> e.designId().toString().equals(first) || e.designId().toString().equals(broken))).isEmpty();
 
-        // One item in the rounds' queue, none in the queue of designs submitted alone.
+        // One item in the rounds' queue, none in the queue kept for designs submitted alone before 2026-12-01.
         as(manager, REVIEWER);
         mvc.perform(get("/api/v1/designs/review-queue"))
                 .andExpect(jsonPath("$.data.items[?(@.id == '" + first + "')]").isEmpty());
@@ -895,16 +888,18 @@ class DesignProjectIntegrationTest {
         mvc.perform(get("/api/v1/design-review-rounds/" + round)).andExpect(jsonPath("$.data.closedAt").exists());
         assertThat(projectEvents()).containsSubsequence("BATCH_SUBMITTED", "BATCH_SUBMITTED", "BATCH_CLOSED");
 
-        // Returned once more and submitted alone, it is in the queue of designs submitted alone.
+        // Returned once more and sent again on its own, it is a round of one design (BR-19, 2026-12-01).
         decide(stale, false, "Màu chưa đúng").andExpect(status().isOk());
         as(owner, Set.of());
-        mvc.perform(post("/api/v1/designs/" + stale + "/technical-review-requests")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version(stale) + "}"))
-                .andExpect(status().isOk());
+        String alone = data(batch(stale).andExpect(status().isCreated())).get("roundId").asText();
+        assertThat(recorded.matching(DesignBatchSubmittedForReview.class, e -> e.roundId().toString().equals(alone)))
+                .singleElement().satisfies(e -> assertThat(e.designIds()).extracting(UUID::toString)
+                        .containsExactly(stale));
         as(manager, REVIEWER);
+        mvc.perform(get("/api/v1/design-review-rounds/" + alone))
+                .andExpect(jsonPath("$.data.designs.length()").value(1));
         mvc.perform(get("/api/v1/designs/review-queue"))
-                .andExpect(jsonPath("$.data.items[?(@.id == '" + stale + "')]").isNotEmpty())
-                .andExpect(jsonPath("$.data.items[?(@.id == '" + first + "')]").isEmpty());
+                .andExpect(jsonPath("$.data.items[?(@.id == '" + stale + "')]").isEmpty());
     }
 
     @Test
@@ -934,9 +929,7 @@ class DesignProjectIntegrationTest {
         String fresh = draft(project, middle());
         String stale = draft(project, middle());
         String submitted = draft(project, middle());
-        mvc.perform(post("/api/v1/designs/" + submitted + "/technical-review-requests")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version(submitted) + "}"))
-                .andExpect(status().isOk());
+        batch(submitted).andExpect(status().isCreated());
         String alone = draft(null, middle());
         String body = ("{\"designs\":[{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d},"
                 + "{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d}]}")
