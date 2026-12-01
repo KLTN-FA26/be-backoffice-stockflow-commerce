@@ -47,6 +47,30 @@ class DeployConfigurationTest {
     }
 
     @Test
+    @DisplayName("the assistant's settings reach the server, each with application.yml's own default: the compose file "
+            + "listed none of them, so a key set in .env never reached the application (02/12)")
+    void theAssistantSettingsReachTheServer() throws Exception {
+        String compose = Files.readString(Path.of("deploy/docker-compose.yml"), StandardCharsets.UTF_8);
+        String application = Files.readString(Path.of("src/main/resources/application.yml"), StandardCharsets.UTF_8);
+        String example = Files.readString(Path.of("deploy/.env.example"), StandardCharsets.UTF_8);
+
+        for (String variable : java.util.List.of("ASSISTANT_ENABLED", "ASSISTANT_PROVIDER", "ASSISTANT_MODEL",
+                "ANTHROPIC_API_KEY", "ASSISTANT_DAILY_LIMIT", "ASSISTANT_PSEUDONYMISE_CUSTOMERS",
+                "ASSISTANT_DIGEST_ENABLED", "ASSISTANT_DIGEST_CRON", "ASSISTANT_WATCH_ENABLED")) {
+            java.util.regex.Matcher read = java.util.regex.Pattern
+                    .compile("\\$\\{" + variable + ":([^}]*)}").matcher(application);
+            assertThat(read.find()).as("the application reads %s", variable).isTrue();
+            // An unset variable reaches Spring as "" through compose: the fallback must be the application's own.
+            assertThat(compose).as("compose passes %s with application.yml's default", variable)
+                    .contains(variable + ": ${" + variable + ":-" + read.group(1) + "}");
+        }
+        for (String variable : java.util.List.of("ASSISTANT_ENABLED", "ANTHROPIC_API_KEY", "ASSISTANT_MODEL")) {
+            assertThat(example).as(".env.example names %s for whoever sets the server up", variable)
+                    .contains("\n" + variable + "=");
+        }
+    }
+
+    @Test
     @DisplayName("SCRUM-352: the server gets the Resend settings and sends through Resend; a local dev run stays on SMTP")
     void theResendSettingsReachTheServer() throws Exception {
         String compose = Files.readString(Path.of("deploy/docker-compose.yml"), StandardCharsets.UTF_8);
