@@ -90,7 +90,8 @@ class QuoteController {
         return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.create(user, new Quotes.Create(request.requestId(),
                 request.customerId(), new Quotes.Draft(request.validUntil(), request.terms(), QuoteWebMapper.lines(request.lines()),
                 request.requestedDeliveryDate(), QuoteWebMapper.fees(request.fees()), request.plannedDeliveryBatches(),
-                request.deliveryProvinceCode(), request.deliveryProvinceName())))));
+                request.deliveryProvinceCode(), request.deliveryProvinceName(), request.deliveryAddressId(),
+                request.originWarehouseId())))));
     }
 
     @GetMapping
@@ -175,21 +176,27 @@ class QuoteController {
     }
 
     @PutMapping("/{quoteId}")
-    @Operation(summary = "Replace the offer of a DRAFT quote, requested delivery date and delivery plan included "
-            + "(omitted clears them)")
+    @Operation(summary = "Replace the offer of a DRAFT quote, requested delivery date, delivery plan, delivery address "
+            + "and origin warehouse included (omitted clears them). The SHIPPING_FEE line is computed from the lines' "
+            + "surcharges (VC-1); 400 QUOTE_SHIPPING_FEE_DERIVED when one is typed beside them")
     @RequiresPermission(resource = OrderResources.QUOTES, action = Action.UPDATE)
     public ApiResponse<QuoteResponse> edit(@PathVariable UUID quoteId, @Valid @RequestBody QuoteRequests.Edit request,
                                            @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.edit(user, quoteId, request.version(),
                 new Quotes.Draft(request.validUntil(), request.terms(), QuoteWebMapper.lines(request.lines()), request.requestedDeliveryDate(),
                         QuoteWebMapper.fees(request.fees()), request.plannedDeliveryBatches(),
-                        request.deliveryProvinceCode(), request.deliveryProvinceName()))));
+                        request.deliveryProvinceCode(), request.deliveryProvinceName(), request.deliveryAddressId(),
+                        request.originWarehouseId()))));
     }
 
     @PostMapping("/{quoteId}/sending")
     @Operation(summary = "DRAFT -> SENT: the customer sees it on the portal. A quote with a price break more than the "
             + "threshold below its reference (the customer's own price, else the variant's standard price), or with none, "
-            + "stays a DRAFT waiting for the Sales Manager instead: priceReviewPending says which (14 BR-10)")
+            + "stays a DRAFT waiting for the Sales Manager instead: priceReviewPending says which (14 BR-10). Refused "
+            + "without its delivery address (422 QUOTE_DELIVERY_ADDRESS_REQUIRED), origin warehouse (422 "
+            + "QUOTE_ORIGIN_WAREHOUSE_REQUIRED, 409 QUOTE_ORIGIN_WAREHOUSE_INACTIVE), every line's surcharge (422 "
+            + "QUOTE_SHIPPING_SURCHARGE_MISSING) or a budget estimated for exactly this offer (409 "
+            + "QUOTE_SHIPPING_ESTIMATE_STALE)")
     @RequiresPermission(resource = OrderResources.QUOTES, action = Action.UPDATE)
     public ApiResponse<QuoteResponse> send(@PathVariable UUID quoteId, @Valid @RequestBody QuoteRequests.Version request,
                                            @AuthenticatedUser CurrentUser user) {
@@ -227,7 +234,8 @@ class QuoteController {
     }
 
     @PostMapping("/{quoteId}/acceptance")
-    @Operation(summary = "The customer accepts within the validity; every new design needs a sample they approved")
+    @Operation(summary = "The customer accepts within the validity, at the cartons offered (VC-16: 409 "
+            + "QUOTE_ACCEPTANCE_CARTONS_FIXED for other cartons) and to the delivery address on the quote (VC-8)")
     @RequiresPermission(resource = OrderResources.QUOTES, action = Action.APPROVE)
     public ApiResponse<QuoteResponse> accept(@PathVariable UUID quoteId,
                                              @Valid @RequestBody QuoteRequests.Acceptance request,
@@ -270,8 +278,10 @@ class QuoteController {
     }
 
     @PostMapping("/{quoteId}/conversion")
-    @Operation(summary = "ACCEPTED -> CONVERTED: place the one sales order at the accepted quantities and prices; "
-            + "a repeat returns the same order")
+    @Operation(summary = "ACCEPTED -> CONVERTED: place the one sales order at the accepted quantities and prices, to "
+            + "the delivery address the customer accepted (VC-8; 409 QUOTE_DELIVERY_ADDRESS_FIXED for another, 422 "
+            + "QUOTE_CONVERSION_ADDRESS_REQUIRED for a quote without one and no shippingAddressId); a repeat returns "
+            + "the same order")
     // Decision 2026-10-17: converting an accepted quote is the coordinator's work as much as Sales' - its own
     // resource, so the coordinator need not hold the right to edit quotes, and no customer holds it.
     @RequiresPermission(resource = OrderResources.QUOTE_CONVERSIONS, action = Action.CREATE)

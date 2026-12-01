@@ -107,6 +107,8 @@ class CustomerPricingIntegrationTest {
     @Autowired CustomerService customers;
     @Autowired CustomerPriceService prices;
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired EntityManager entityManager;
 
     private String admin;
@@ -329,7 +331,8 @@ class CustomerPricingIntegrationTest {
         }
 
         // 20% below the customer's price: Sales sends it, and it waits for the Sales Manager - still a draft.
-        Quotes.QuoteView created = quotes.create(salesUser, quote(buyer, sku, "8000"));
+        // What a send needs of its shipping (VC-2, VC-7, VC-9, VC-14): an address, a warehouse, surcharges, a budget.
+        Quotes.QuoteView created = sendable().prepare(salesUser, quotes.create(salesUser, quote(buyer, sku, "8000")));
         assertThat(created.lines().getFirst().tiers()).extracting(t -> t.unitPrice().longValue()).containsExactly(8_000L);
         mvc.perform(post("/api/v1/quotes/" + created.id() + "/sending").header("Authorization", "Bearer " + warehouse)
                         .contentType("application/json").content("{\"version\":" + created.version() + "}"))
@@ -493,5 +496,13 @@ class CustomerPricingIntegrationTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    /**
+     * What a send needs since the shipping fee plan of 2026-12-01 - the delivery address, the origin warehouse, the
+     * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
+     */
+    private com.stockflow.support.SendableQuotes sendable() {
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
     }
 }

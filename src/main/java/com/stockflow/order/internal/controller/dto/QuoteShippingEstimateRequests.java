@@ -36,6 +36,36 @@ public final class QuoteShippingEstimateRequests {
             List<@Valid @NotNull Line> lines) {
     }
 
+    @Schema(description = "Q3: cartons of a SKU on the quote, and how they go in the planned batches")
+    public record BudgetLine(
+            @Schema(example = "LY12OZ-0312345678-01") @NotBlank(message = "sku is required") @ValidSku String sku,
+            @Min(value = 1, message = "cartons must be at least 1")
+            @Max(value = 60000, message = "cartons must be at most 60000") int cartons,
+            @Schema(description = "VC-10: one figure per planned batch, adding up to cartons; omit for the even split")
+            @Size(min = 1, max = 20, message = "batchCartons has 1 to 20 figures")
+            List<@NotNull(message = "a batch figure is required") @Min(value = 0, message = "a batch figure is not "
+                    + "negative") Integer> batchCartons) {
+    }
+
+    /**
+     * Q3 (shipping fee plan 2026-12-01, HOP-DONG-API §3.3): the shipping budget of an offer.
+     *
+     * @param quoteId    optional: the quote whose current revision the answer is stored for; absent stores nothing
+     * @param customerId required with deliveryAddressId when no quote is named; with one, absent or the quote's
+     */
+    public record Budget(
+            UUID quoteId,
+            UUID customerId,
+            @NotNull(message = "originWarehouseId is required") UUID originWarehouseId,
+            UUID deliveryAddressId,
+            @Size(max = 20, message = "deliveryProvinceCode is at most 20 characters") String deliveryProvinceCode,
+            @NotNull(message = "plannedDeliveryBatches is required")
+            @Min(value = 1, message = "plannedDeliveryBatches is 1 to 20")
+            @Max(value = 20, message = "plannedDeliveryBatches is 1 to 20") Integer plannedDeliveryBatches,
+            @NotEmpty(message = "at least one line") @Size(max = 50, message = "at most 50 lines")
+            List<@Valid @NotNull BudgetLine> lines) {
+    }
+
     /**
      * SE2: the vehicles.
      *

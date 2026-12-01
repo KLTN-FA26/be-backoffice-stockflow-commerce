@@ -1207,8 +1207,8 @@ class PermissionMatrixTest {
      * 2026-11-14 plan, BE2: each report reads with its own resource's READ and exports with its EXPORT; the receipts'
      * total reads as the list does and their file is {@code payment-receipts:EXPORT}. The stock summary keeps the
      * default scope (ALL), which is what narrows a WAREHOUSE-scoped manager to their warehouses. The customer holds
-     * none of them; a salesperson reads receivables but does not export them; the warehouse manager reads stock, not
-     * debts.
+     * none of them; a salesperson reads receivables but does not export them, nor the freight P&L (VC-15, O-17: the
+     * Sales Manager's, the accountant's and the administrator's); the warehouse manager reads stock, not debts.
      */
     @Test
     void theReportEndpointsNeedTheirPermissions() {
@@ -1219,6 +1219,7 @@ class PermissionMatrixTest {
                 "GET /api/v1/reports/receivables/export", "reporting-receivables:EXPORT",
                 "GET /api/v1/reports/stock-summary", "reporting-stock-summary:READ",
                 "GET /api/v1/reports/stock-summary/export", "reporting-stock-summary:EXPORT",
+                "GET /api/v1/reports/freight-pnl", "reporting-freight-pnl:READ",
                 "GET /api/v1/payment-receipts", "payment-receipts:READ",
                 "GET /api/v1/payment-receipts/summary", "payment-receipts:READ",
                 "GET /api/v1/payment-receipts/export", "payment-receipts:EXPORT");
@@ -1235,6 +1236,7 @@ class PermissionMatrixTest {
                 .contains(PermissionCode.parse("reporting-receivables:READ"))
                 .doesNotContain(PermissionCode.parse("reporting-receivables:EXPORT"),
                         PermissionCode.parse("reporting-stock-summary:READ"),
+                        PermissionCode.parse("reporting-freight-pnl:READ"),
                         PermissionCode.parse("payment-receipts:EXPORT"));
         assertThat(roles.resolve(List.of(Role.WAREHOUSE_MANAGER.authority())).permissions())
                 .contains(PermissionCode.parse("reporting-stock-summary:READ"),

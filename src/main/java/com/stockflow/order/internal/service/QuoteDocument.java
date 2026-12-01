@@ -190,6 +190,13 @@ class QuoteDocument {
         return new Table(SalesDocumentLines.goodsColumns(t), rows, summaries, SalesDocumentLines.AMOUNT_COLUMN);
     }
 
+    /** Who receives the goods and where, on one line: recipient, phone, street, ward, province. */
+    static String addressText(Quotes.DeliveryAddressView a) {
+        return java.util.stream.Stream.of(a.recipientName(), a.phone(), a.line1(), a.line2(), a.wardName(),
+                        a.provinceName()).filter(part -> part != null && !part.isBlank())
+                .collect(java.util.stream.Collectors.joining(", "));
+    }
+
     /** The commercial terms, in the order a buyer reads them: price, validity, payment, delivery, the print itself. */
     private List<String> terms(ResourceBundle t, Facts facts) {
         Quotes.QuoteView q = facts.quote();
@@ -209,7 +216,10 @@ class QuoteDocument {
         if (q.plannedDeliveryBatches() != null) {
             list.add(t.getString("quote.pdf.term.deliveryBatches").formatted(q.plannedDeliveryBatches()));
         }
-        if (q.deliveryProvinceName() != null) {
+        // VC-7, VC-8: the address the customer accepts with the offer, once the quote has one; before, the province.
+        if (q.deliveryAddress() != null) {
+            list.add(t.getString("quote.pdf.term.deliveryAddress").formatted(addressText(q.deliveryAddress())));
+        } else if (q.deliveryProvinceName() != null) {
             list.add(t.getString("quote.pdf.term.deliveryProvince").formatted(q.deliveryProvinceName()));
         }
         if (terms.quantityTolerancePercent() > 0) {

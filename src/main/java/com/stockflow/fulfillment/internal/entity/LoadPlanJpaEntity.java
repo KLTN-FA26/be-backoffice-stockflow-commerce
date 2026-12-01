@@ -54,6 +54,8 @@ public class LoadPlanJpaEntity extends BaseEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "cancel_reason_code", length = 20) private UnloadReasonCode cancelReasonCode;
     @Column(name = "revised_at", nullable = false) private Instant revisedAt;
+    /** VC-13: the consolidation switch as it stood when the plan was created; never changed afterwards. */
+    @Column(name = "consolidation_allowed", nullable = false, updatable = false) private boolean consolidationAllowed;
 
     protected LoadPlanJpaEntity() {
     }
@@ -64,6 +66,7 @@ public class LoadPlanJpaEntity extends BaseEntity {
         this.requestId = s.requestId();
         this.warehouseId = s.warehouseId();
         this.sourceType = s.sourceType();
+        this.consolidationAllowed = s.consolidationAllowed();
     }
 
     /** Everything that may change; {@code revisedAt} moves on every write so the version always does. */
@@ -119,4 +122,5 @@ public class LoadPlanJpaEntity extends BaseEntity {
     public String getCancelReason() { return cancelReason; }
     public UnloadReasonCode getCancelReasonCode() { return cancelReasonCode; }
     public Instant getRevisedAt() { return revisedAt; }
+    public boolean isConsolidationAllowed() { return consolidationAllowed; }
 }

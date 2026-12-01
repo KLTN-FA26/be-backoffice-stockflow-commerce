@@ -1771,13 +1771,13 @@ CREATE TEMP TABLE h_shipped ON COMMIT DROP AS SELECT * FROM h_order WHERE st >= 
 
 INSERT INTO fulfillment.load_plan (id, code, request_id, warehouse_id, source_type, selection_mode, status,
                                    calculated_at, calculated_by, solver_meta, confirmed_at, confirmed_by, revised_at,
-                                   version, created_at, created_by)
+                                   version, created_at, created_by, consolidation_allowed)
 SELECT pg_temp.sid('load-plan:' || o.key), 'LP-' || pg_temp.ymd(o.d + 1) || '-' || (7000 + o.seq),
        pg_temp.sid('load-plan-request:' || o.key), pg_temp.sid('wh:' || o.wh), 'ORDER', 'SINGLE_TYPE', 'CONFIRMED',
        pg_temp.at(o.d + 1, '10:05'), pg_temp.staff(o.mgr),
        '{"algorithm": "GRASP_KIT", "setsTotal": 0, "kitWarnings": [], "minVehicles": 1, "budgetExhausted": false}'::jsonb,
        pg_temp.at(o.d + 1, '10:10'), pg_temp.staff(o.mgr), pg_temp.at(o.d + 1, '10:10'), 2,
-       pg_temp.at(o.d + 1, '10:00'), pg_temp.staff(o.mgr)::text
+       pg_temp.at(o.d + 1, '10:00'), pg_temp.staff(o.mgr)::text, TRUE
   FROM h_shipped o;
 
 INSERT INTO fulfillment.load_plan_vehicle_type (id, load_plan_id, vehicle_type_id, sort_order, version, created_at,
@@ -4732,11 +4732,12 @@ SELECT o.key, o.seq, o.id AS order_id, o.wh, o.mgr, o.kho, o.cartons, o.order_nu
 
 INSERT INTO fulfillment.load_plan (id, code, request_id, warehouse_id, source_type, selection_mode, status,
                                    calculated_at, calculated_by, solver_meta, confirmed_at, confirmed_by, revised_at,
-                                   version, created_at, created_by)
+                                   version, created_at, created_by, consolidation_allowed)
 SELECT o.plan_id, 'LP-' || pg_temp.ymd(1) || '-' || (7000 + o.seq), pg_temp.sid('ful:load-plan-request:' || o.key),
        pg_temp.sid('wh:' || o.wh), 'ORDER', 'SINGLE_TYPE', 'CONFIRMED', o.t0 + interval '5 min', pg_temp.staff(o.mgr),
        '{"algorithm": "GRASP_KIT", "setsTotal": 0, "kitWarnings": [], "minVehicles": 1, "budgetExhausted": false}'::jsonb,
-       o.t0 + interval '10 min', pg_temp.staff(o.mgr), o.t0 + interval '10 min', 2, o.t0, pg_temp.staff(o.mgr)::text
+       o.t0 + interval '10 min', pg_temp.staff(o.mgr), o.t0 + interval '10 min', 2, o.t0, pg_temp.staff(o.mgr)::text,
+       TRUE
   FROM x_ful_pk o;
 
 INSERT INTO fulfillment.load_plan_vehicle_type (id, load_plan_id, vehicle_type_id, sort_order, version, created_at,

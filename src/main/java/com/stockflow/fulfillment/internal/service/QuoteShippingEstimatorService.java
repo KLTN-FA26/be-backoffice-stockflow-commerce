@@ -1,5 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
+import com.stockflow.common.config.ThreadContext;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.fulfillment.internal.domain.loadplanning.CargoPackage;
@@ -32,10 +33,13 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.RejectedExecutionHandler;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -137,7 +141,8 @@ class QuoteShippingEstimatorService implements QuoteShippingEstimator, Disposabl
 
     /**
      * Two sets of every type may run at once (the whole quote and an even batch); a request beyond that waits in a
-     * bounded queue, and past the queue runs on its caller's thread rather than being refused.
+     * bounded queue, and past the queue runs on its caller's thread rather than being refused - unless the caller is a
+     * virtual thread ({@link CallerRunsUnlessVirtual}).
      */
     private static ExecutorService boundedPool(int threads) {
         AtomicInteger n = new AtomicInteger();
@@ -147,7 +152,24 @@ class QuoteShippingEstimatorService implements QuoteShippingEstimator, Disposabl
             return thread;
         };
         return new ThreadPoolExecutor(threads, threads, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(64), named,
-                new ThreadPoolExecutor.CallerRunsPolicy());
+                new CallerRunsUnlessVirtual());
+    }
+
+    /**
+     * Past the queue, a plan runs on its caller's thread when that is a platform thread (a request thread: the request
+     * waits, nothing is refused), and is refused when it is a virtual one (review fix 2026-12-01). The quote budget and
+     * the even batch wait on virtual threads; seconds of CPU-bound search on one would hold its carrier - on a two-core
+     * server one of two or three - and every other virtual thread of the application behind it. The refused type is
+     * answered as not planned in time, so its batch reads {@code TIMED_OUT}. A pool shut down refuses too.
+     */
+    static final class CallerRunsUnlessVirtual implements RejectedExecutionHandler {
+        @Override
+        public void rejectedExecution(Runnable task, ThreadPoolExecutor executor) {
+            if (Thread.currentThread().isVirtual() || executor.isShutdown()) {
+                throw new RejectedExecutionException("The quote estimate pool is full");
+            }
+            task.run();
+        }
     }
 
     @Override
@@ -168,10 +190,17 @@ class QuoteShippingEstimatorService implements QuoteShippingEstimator, Disposabl
                     List.of(), KitDistribution.AUTO, false, null, SEED, properties.quoteEstimateBudget(),
                     properties.quoteEstimateWallLimit());
             AtomicLong startedAt = new AtomicLong(NOT_STARTED);
-            Future<LoadPlanResult> plan = pool.submit(() -> {
-                startedAt.compareAndSet(NOT_STARTED, System.nanoTime());
-                return planner.apply(request);
-            });
+            Future<LoadPlanResult> plan;
+            try {
+                // The caller's MDC (correlation id) and trace go with the plan to the pool's thread.
+                plan = pool.submit(ThreadContext.carry(() -> {
+                    startedAt.compareAndSet(NOT_STARTED, System.nanoTime());
+                    return planner.apply(request);
+                }));
+            } catch (RejectedExecutionException full) {
+                log.warn("Quote shipping estimate on {} turned away: the pool is full", type.getCode());
+                plan = CompletableFuture.failedFuture(full);
+            }
             plans.add(new Running(type, plan, startedAt));
         }
         long submitted = System.nanoTime();

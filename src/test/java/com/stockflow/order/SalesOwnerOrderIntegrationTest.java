@@ -61,6 +61,8 @@ class SalesOwnerOrderIntegrationTest {
     private static final long PRICE = 40_000;
 
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired SalesContracts contracts;
     @Autowired OrderOperations operations;
     @Autowired SalesWorkloadService workload;
@@ -188,7 +190,7 @@ class SalesOwnerOrderIntegrationTest {
             + "new one may; the quote keeps the owner it was drawn up under")
     void aTransferMovesWhoMayActNotWhoseSaleItWas() {
         Quotes.QuoteView drafted = quotes.create(owner, draftFor(customer, sku.sku()));
-        refused(() -> quotes.send(other, drafted.id(), drafted.version()));
+        refused(() -> sendable().send(other, drafted.id(), drafted.version()));
         refused(() -> quotes.cancel(other, drafted.id(), drafted.version(), "not ours"));
 
         owners.own(customer, other.userId());
@@ -371,5 +373,13 @@ class SalesOwnerOrderIntegrationTest {
         assertThat(mine.paused()).isFalse();
         assertThat(rows).extracting(SalesWorkloadService.Row::userId).contains(other.userId())
                 .doesNotContain(manager.userId());
+    }
+
+    /**
+     * What a send needs since the shipping fee plan of 2026-12-01 - the delivery address, the origin warehouse, the
+     * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
+     */
+    private com.stockflow.support.SendableQuotes sendable() {
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
     }
 }

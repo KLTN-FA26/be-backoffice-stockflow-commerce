@@ -267,9 +267,9 @@ SELECT pg_temp.expect_fail('F33 an open load that is no load plan''s vehicle (pa
     INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, status)
     VALUES (gen_random_uuid(), 'LD-QA-F33', gen_random_uuid(), md5('demo:wh:HCM')::uuid, 'PLANNED') $q$);
 INSERT INTO fulfillment.load_plan (id, code, request_id, warehouse_id, status, calculated_at, confirmed_at,
-                                   confirmed_by)
+                                   confirmed_by, consolidation_allowed)
 VALUES (md5('qa:plan:f34')::uuid, 'LP-QA-F34', gen_random_uuid(), md5('demo:wh:HCM')::uuid, 'CONFIRMED', NOW(), NOW(),
-        md5('demo:user:editor')::uuid);
+        md5('demo:user:editor')::uuid, TRUE);
 INSERT INTO fulfillment.load_plan_vehicle (id, load_plan_id, seq, vehicle_type_id, vehicle_code, vehicle_kind,
                                            inner_length_mm, inner_width_mm, inner_height_mm, max_payload_kg)
 SELECT md5('qa:veh:f34')::uuid, md5('qa:plan:f34')::uuid, 1, t.id, t.code, t.kind, t.inner_length_mm, t.inner_width_mm,
@@ -307,9 +307,9 @@ SELECT pg_temp.expect_ok('F38 the shipment on the manifest, its sealed parcel sc
             gen_random_uuid(), NOW(), md5('demo:user:editor')::uuid) $q$);
 SELECT pg_temp.expect_fail('F39 one shipment on the vehicles of two plans at once', $q$
     INSERT INTO fulfillment.load_plan (id, code, request_id, warehouse_id, status, calculated_at, confirmed_at,
-                                       confirmed_by)
+                                       confirmed_by, consolidation_allowed)
     VALUES (md5('qa:plan:f39')::uuid, 'LP-QA-F39', gen_random_uuid(), md5('demo:wh:HCM')::uuid, 'CONFIRMED', NOW(),
-            NOW(), md5('demo:user:editor')::uuid);
+            NOW(), md5('demo:user:editor')::uuid, TRUE);
     INSERT INTO fulfillment.load_plan_vehicle (id, load_plan_id, seq, vehicle_type_id, vehicle_code, vehicle_kind,
                                                inner_length_mm, inner_width_mm, inner_height_mm, max_payload_kg)
     SELECT md5('qa:veh:f39')::uuid, md5('qa:plan:f39')::uuid, 1, t.id, t.code, t.kind, t.inner_length_mm,

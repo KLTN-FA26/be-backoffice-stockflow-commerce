@@ -13,7 +13,8 @@ import java.util.UUID;
 
 /**
  * One quoted line: cartons of one of the customer's own SKUs, with its price breaks (kltn-docs 14 BR-04, BR-07,
- * BR-08; team plan 4B-2).
+ * BR-08; team plan 4B-2), and how its cartons are shipped: per delivery batch (VC-10), the surcharge per carton Sales
+ * charge (VC-2) and, once sent, the budget of one carton (VC-11).
  *
  * <p><b>Ordered by the carton, priced by the piece.</b> The line counts whole cartons; each carton holds
  * {@link #unitsPerCarton()} pieces - the factor of the SKU's carton unit when the line was written, fixed on the line,
@@ -27,9 +28,9 @@ import java.util.UUID;
  * one piece per "carton", so every total below is right for it too, and {@link Quote} refuses to send, accept or
  * convert a quote holding one. Sales replaces its lines with the customer's own SKUs.</p>
  *
- * <p>What the customer accepted - a number at or above the MOQ and the price of its break - is fixed on the line at
- * acceptance and never recomputed: the order is placed at that price even if the breaks were read differently
- * later.</p>
+ * <p>What the customer accepted - the cartons Sales proposed (VC-16: the customer no longer picks another number) and
+ * the price of its break - is fixed on the line at acceptance and never recomputed: the order is placed at that price
+ * even if the breaks were read differently later.</p>
  */
 public final class QuoteLine {
 
@@ -60,11 +61,18 @@ public final class QuoteLine {
     private final java.math.BigDecimal taxRate;
     private Integer acceptedQuantity;
     private Money acceptedUnitPrice;
+    /** VC-10: the line's cartons in each planned delivery batch; null on a line saved before, and on a legacy line. */
+    private final List<Integer> batchCartons;
+    /** VC-2: what Sales charge per carton for the shipping, whole VND; null until set (the quote is not sent so). */
+    private final java.math.BigDecimal shippingSurchargePerCarton;
+    /** VC-11: the budget of one carton from the estimate the revision was sent with; null before the send. */
+    private java.math.BigDecimal freightBudgetPerCarton;
 
     private QuoteLine(UUID id, int lineNo, Measure measure, Sku sku, UUID uomConversionId, int unitsPerCarton,
                       UUID designSnapshotId, String printSpec, int quantity, List<PriceTier> tiers,
                       Integer acceptedQuantity, Money acceptedUnitPrice, String taxClass,
-                      java.math.BigDecimal taxRate) {
+                      java.math.BigDecimal taxRate, List<Integer> batchCartons,
+                      java.math.BigDecimal shippingSurchargePerCarton, java.math.BigDecimal freightBudgetPerCarton) {
         this.id = Objects.requireNonNull(id, "id");
         if (lineNo < 1) {
             throw new IllegalArgumentException("Line numbers start at 1");
@@ -105,6 +113,63 @@ public final class QuoteLine {
         }
         this.taxClass = taxClass;
         this.taxRate = taxRate == null ? null : Vat.rate(taxRate);
+        if (measure == Measure.UNIT && (batchCartons != null || shippingSurchargePerCarton != null
+                || freightBudgetPerCarton != null)) {
+            throw new IllegalArgumentException("A legacy line has no batches, surcharge or budget");
+        }
+        this.batchCartons = batchCartons == null ? null : batches(lineNo, quantity, batchCartons);
+        this.shippingSurchargePerCarton = shippingSurchargePerCarton == null ? null
+                : surcharge(lineNo, shippingSurchargePerCarton);
+        this.freightBudgetPerCarton = freightBudgetPerCarton == null ? null : budget(freightBudgetPerCarton);
+    }
+
+    /** The most a carton is charged for its shipping (O-21): {@code ck_quote_line_shipping_surcharge}. */
+    public static final java.math.BigDecimal MAX_SURCHARGE = java.math.BigDecimal.valueOf(10_000_000);
+
+    /**
+     * VC-10, rule 2 of HOP-DONG-API §1.2 for one line ({@code ck_quote_line_batch_cartons}): 1 to 20 figures, none
+     * negative, adding up to the line's cartons. How many figures the quote's batch count asks for is the offer's rule.
+     */
+    private static List<Integer> batches(int lineNo, int cartons, List<Integer> split) {
+        long sum = 0;
+        boolean negative = false;
+        for (Integer figure : split) {
+            if (figure == null || figure < 0) {
+                negative = true;
+            } else {
+                sum += figure;
+            }
+        }
+        if (split.isEmpty() || split.size() > DeliveryBatchSplit.MAX_BATCHES || negative || sum != cartons) {
+            // The field the form shows it on (HOP-DONG-API §1.2): a draft numbers its lines from 1 in request order.
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Line %d: the batches add up to %d cartons, not %d"
+                    .formatted(lineNo, sum, cartons), List.of(com.stockflow.common.api.FieldError.localized(
+                    "lines[" + (lineNo - 1) + "].batchCartons", "Line %d: the batches add up to %d cartons, not %d"
+                    .formatted(lineNo, sum, cartons), "batchCartonsSum", "refusal.quote.batchCartonsSum", lineNo, sum,
+                    cartons))).localized("refusal.quote.batchCartonsSum", lineNo, sum, cartons);
+        }
+        return List.copyOf(split);
+    }
+
+    /** VC-2, O-21: whole VND, 0 to 10 000 000 ({@code ck_quote_line_shipping_surcharge}). */
+    private static java.math.BigDecimal surcharge(int lineNo, java.math.BigDecimal amount) {
+        if (amount.signum() < 0 || amount.compareTo(MAX_SURCHARGE) > 0 || amount.stripTrailingZeros().scale() > 0) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Line %d: a shipping surcharge per carton is "
+                    + "whole VND from 0 to %s").formatted(lineNo, MAX_SURCHARGE.toPlainString()),
+                    List.of(com.stockflow.common.api.FieldError.localized("lines[" + (lineNo - 1)
+                            + "].shippingSurchargePerCarton", "whole VND from 0 to " + MAX_SURCHARGE.toPlainString(),
+                            null, "refusal.quote.surchargeRange", lineNo, MAX_SURCHARGE.toPlainString())))
+                    .localized("refusal.quote.surchargeRange", lineNo, MAX_SURCHARGE.toPlainString());
+        }
+        return amount.setScale(0, java.math.RoundingMode.UNNECESSARY);
+    }
+
+    /** VC-11: not negative, to four places ({@code ck_quote_line_freight_budget}). */
+    private static java.math.BigDecimal budget(java.math.BigDecimal perCarton) {
+        if (perCarton.signum() < 0) {
+            throw new IllegalArgumentException("A budget per carton is not negative");
+        }
+        return perCarton.setScale(4, java.math.RoundingMode.HALF_UP);
     }
 
     /** A carton line without its VAT rate yet (its product has no tax class): as {@link #carton(UUID, int, Sku,
@@ -127,6 +192,22 @@ public final class QuoteLine {
     public static QuoteLine carton(UUID id, int lineNo, Sku sku, UUID uomConversionId, int unitsPerCarton, int cartons,
                                    List<PriceTier> tiers, Integer acceptedCartons, Money acceptedUnitPrice,
                                    String taxClass, java.math.BigDecimal taxRate) {
+        return carton(id, lineNo, sku, uomConversionId, unitsPerCarton, cartons, tiers, acceptedCartons,
+                acceptedUnitPrice, taxClass, taxRate, null, null, null);
+    }
+
+    /**
+     * A line of cartons of the customer's own SKU with its shipping (shipping fee plan 2026-12-01).
+     *
+     * @param batchCartons               VC-10: its cartons per planned delivery batch; null when none was set
+     * @param shippingSurchargePerCarton VC-2: whole VND 0..10 000 000; null until Sales set it
+     * @param freightBudgetPerCarton     VC-11: the budget of one carton as the revision was sent; null before
+     */
+    public static QuoteLine carton(UUID id, int lineNo, Sku sku, UUID uomConversionId, int unitsPerCarton, int cartons,
+                                   List<PriceTier> tiers, Integer acceptedCartons, Money acceptedUnitPrice,
+                                   String taxClass, java.math.BigDecimal taxRate, List<Integer> batchCartons,
+                                   java.math.BigDecimal shippingSurchargePerCarton,
+                                   java.math.BigDecimal freightBudgetPerCarton) {
         Objects.requireNonNull(uomConversionId, "uomConversionId");
         if (unitsPerCarton < 2) {
             throw new BusinessException(ErrorCode.CARTON_SPEC_MISSING,
@@ -134,7 +215,8 @@ public final class QuoteLine {
                     .localized("refusal.quote.cartonOfOne", sku.code(), unitsPerCarton);
         }
         return new QuoteLine(id, lineNo, Measure.CARTON, sku, uomConversionId, unitsPerCarton, null, null, cartons,
-                tiers, acceptedCartons, acceptedUnitPrice, taxClass, taxRate);
+                tiers, acceptedCartons, acceptedUnitPrice, taxClass, taxRate, batchCartons,
+                shippingSurchargePerCarton, freightBudgetPerCarton);
     }
 
     /** A line drafted before 4B-2, as its row keeps it: a blank, a design, units (QD-16). */
@@ -148,7 +230,7 @@ public final class QuoteLine {
                     .localized("refusal.quote.printSpecTooLong", MAX_PRINT_SPEC);
         }
         return new QuoteLine(id, lineNo, Measure.UNIT, blankSku, null, 1, designSnapshotId, spec, units, tiers,
-                acceptedUnits, acceptedUnitPrice, null, null);
+                acceptedUnits, acceptedUnitPrice, null, null, null, null, null);
     }
 
     /** Whether the line was drafted before 4B-2 on a blank and a design: kept to read (QD-16). */
@@ -237,6 +319,11 @@ public final class QuoteLine {
         acceptedUnitPrice = null;
     }
 
+    /** VC-11: the budget of one carton from the estimate the revision was sent with; null where there is none. */
+    void recordFreightBudget(java.math.BigDecimal perCarton) {
+        freightBudgetPerCarton = perCarton == null ? null : budget(perCarton);
+    }
+
     /** "cartons", or "units" on a legacy line: how messages name the line's measure. */
     public String noun() {
         return measure == Measure.CARTON ? "cartons" : "units";
@@ -270,6 +357,13 @@ public final class QuoteLine {
     public String taxClass() { return taxClass; }
     /** The VAT rate of {@link #taxClass()}, a percentage; null with it. */
     public java.math.BigDecimal taxRate() { return taxRate; }
+
+    /** VC-10: the line's cartons per planned delivery batch; null when none was set (a line saved before, legacy). */
+    public List<Integer> batchCartons() { return batchCartons; }
+    /** VC-2: the shipping surcharge per carton Sales set, whole VND; null until set. */
+    public java.math.BigDecimal shippingSurchargePerCarton() { return shippingSurchargePerCarton; }
+    /** VC-11: the budget of one carton as the revision was sent; null before, or without a measure or a budget. */
+    public java.math.BigDecimal freightBudgetPerCarton() { return freightBudgetPerCarton; }
 
     /** The VAT of {@code net}, the line's total at some price; null while the line has no rate. */
     public Money taxOf(Money net) {

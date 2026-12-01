@@ -67,6 +67,7 @@ class InvoicingModuleTest {
     // ... and an address change after signing opens its surcharge's fee item in payment (AC3).
     @MockitoBean com.stockflow.payment.api.AddressChangeFees addressChangeFeesMock;
     @MockitoBean com.stockflow.order.spi.QuoteShippingEstimator quoteShippingEstimatorMock;
+    @MockitoBean com.stockflow.order.spi.QuoteFreightPricing quoteFreightPricingMock;
     @MockitoBean com.stockflow.catalog.api.CatalogService catalogServiceMock;
     @MockitoBean com.stockflow.identity.api.IdentityService identityServiceMock;
     @MockitoBean com.stockflow.identity.api.PortalAccountService portalAccountServiceMock;

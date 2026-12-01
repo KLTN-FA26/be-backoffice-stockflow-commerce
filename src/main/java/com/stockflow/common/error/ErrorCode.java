@@ -1038,6 +1038,49 @@ public enum ErrorCode {
     QUOTE_SHIPPING_ESTIMATE_NOTHING_ESTIMABLE("No line has a carton with a size and weight to estimate", 422),
     QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE("No active vehicle type to estimate with", 409),
     QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS("Too many cartons to estimate at once", 422),
+    // ---- The shipping fee from the vehicle budget (shipping fee plan 2026-12-01, HOP-DONG-API §3.1; VC-1 .. VC-15)
+    /** VC-7: a quote is sent only with the delivery address the customer will accept with it. */
+    QUOTE_DELIVERY_ADDRESS_REQUIRED("Choose the delivery address before sending the quote", 422),
+    /** VC-7, O-22: the order needs a recipient, a phone and a ward ({@code OrderAddressSnapshot}), so the quote does. */
+    QUOTE_DELIVERY_ADDRESS_INCOMPLETE("The delivery address needs a recipient, a phone number and a ward", 422),
+    /** VC-9: the warehouse the goods should leave from gives the route the vehicles are priced on. */
+    QUOTE_ORIGIN_WAREHOUSE_REQUIRED("Choose the warehouse the goods should leave from before sending the quote", 422),
+    QUOTE_ORIGIN_WAREHOUSE_INACTIVE("The warehouse chosen is no longer active", 409),
+    /** VC-1, VC-2: the fee line is the sum of the lines' surcharges per carton, so it is never typed beside them. */
+    QUOTE_SHIPPING_FEE_DERIVED("The shipping fee is the sum of the per-carton surcharges of the lines; it is not typed",
+            400),
+    /** VC-2: every carton line carries its surcharge (0 allowed) before the quote is sent. */
+    QUOTE_SHIPPING_SURCHARGE_MISSING("Every line needs its shipping surcharge per carton (0 is allowed) before sending",
+            422),
+    /** VC-14, HOP-DONG-API §1.8: the budget snapshotted at send must be of the offer as it is. */
+    QUOTE_SHIPPING_ESTIMATE_STALE("Estimate the shipping budget again: the lines, the batches, the address or the "
+            + "warehouse changed since", 409),
+    /**
+     * VC-16: the customer accepts the offer at the cartons Sales set, or asks for a revision; the shipping fee and its
+     * budget were reckoned on exactly those cartons and batches.
+     */
+    QUOTE_ACCEPTANCE_CARTONS_FIXED("The quantities are set by Sales: accept the quote as sent, or ask Sales to revise "
+            + "it", 409),
+    /** VC-8: the customer accepted the address on the quote; the order goes there. */
+    QUOTE_DELIVERY_ADDRESS_FIXED("The order goes to the address the customer accepted on the quote; change it once the "
+            + "order exists", 409),
+    /** VC-8: a quote sent before it had an address names the order's shipping address by hand; no default is taken. */
+    QUOTE_CONVERSION_ADDRESS_REQUIRED("This quote has no delivery address: choose the customer's shipping address for "
+            + "the order", 422),
+    /** VC-11, O-7: an API carrier's price for the planned vehicle is what the trip budget is checked against. */
+    FREIGHT_PRICE_UNAVAILABLE("The carrier gave no price for the planned vehicle just now; try again in a moment", 409),
+    /** VC-12: a price at or above the trip budget plus the threshold waits for the Sales Manager. */
+    FREIGHT_OVERRUN_APPROVAL_REQUIRED("The price is over the trip's budget by the threshold or more: the Sales Manager "
+            + "must approve it", 409),
+    FREIGHT_OVERRUN_NOT_NEEDED("This price is under the approval threshold: book the vehicle directly", 409),
+    FREIGHT_OVERRUN_REVIEW_PENDING("A request for this trip is already waiting for approval", 409),
+    FREIGHT_OVERRUN_REVIEW_NOT_PENDING("The request is no longer waiting for a decision", 409),
+    /** VC-12: four eyes - whoever asked does not decide. */
+    FREIGHT_OVERRUN_REVIEW_SELF("Someone other than whoever asked approves or rejects the request", 403),
+    FREIGHT_OVERRUN_REVIEW_NOT_FOUND("Freight overrun request not found", 404),
+    /** VC-13: with the switch off a load plan carries one customer's goods to one address. */
+    LOAD_PLAN_CONSOLIDATION_OFF("Orders are not combined on a vehicle now: a plan carries the goods of one customer to "
+            + "one address", 409),
     VEHICLE_TYPE_INACTIVE("This vehicle type is no longer in use", 409),
     INVALID_LOAD_TRANSITION("The load cannot do that in its current status", 409),
     // ---- SCRUM-287 PR D load plans (kltn-docs 09 §4.2, §5, BR-09..BR-15)

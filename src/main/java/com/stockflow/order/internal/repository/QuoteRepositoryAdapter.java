@@ -100,6 +100,13 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 quote.respondedBy(), quote.customerFeedback(), quote.cancellationReason(), quote.convertedOrderId(),
                 quote.convertedAt(), offer.requestedDeliveryDate());
         entity.deliveryPlan(offer.plannedDeliveryBatches(), offer.deliveryProvinceCode(), offer.deliveryProvinceName());
+        com.stockflow.order.internal.domain.QuoteDeliveryAddress address = offer.deliveryAddress();
+        entity.deliveryAddress(address == null ? null : address.addressId(),
+                address == null ? null : address.recipientName(), address == null ? null : address.phone(),
+                address == null ? null : address.line1(), address == null ? null : address.line2(),
+                address == null ? null : address.wardCode(), address == null ? null : address.wardName(),
+                address == null ? null : address.countryCode(), address == null ? null : address.postalCode(),
+                address == null ? null : address.geo(), offer.originWarehouseId());
         entity.priceReview(quote.priceReviewPending());
         Map<UUID, QuoteLineJpaEntity> existing = entity.getLines().stream()
                 .collect(Collectors.toMap(QuoteLineJpaEntity::getId, Function.identity()));
@@ -126,6 +133,8 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
             } else {
                 row.applyCartons(line.lineNo(), line.sku().code(), line.uomConversionId(), line.unitsPerCarton(),
                         line.quantity(), tiers, line.acceptedQuantity(), price, line.taxClass(), line.taxRate());
+                row.applyShipping(line.batchCartons(), line.shippingSurchargePerCarton(),
+                        line.freightBudgetPerCarton());
             }
         }
         // 4B-3: the fee lines, written in place; a fee no longer on the draft goes (orphan removal).
@@ -409,10 +418,19 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 .toList();
         return Quote.restore(e.getId(), e.getQuoteNumber(), e.getRequestId(), e.getCustomerId(), e.getStatus(),
                 e.getRevision(), new Quote.Offer(e.getValidUntil(), e.getTerms(), e.getRequestedDeliveryDate(), lines, fees,
-                        e.getPlannedDeliveryBatches(), e.getDeliveryProvinceCode(), e.getDeliveryProvinceName()),
+                        e.getPlannedDeliveryBatches(), e.getDeliveryProvinceCode(), e.getDeliveryProvinceName(),
+                        deliveryAddress(e), e.getOriginWarehouseId()),
                 e.getSentAt(), e.getSentBy(), e.getRespondedAt(), e.getRespondedBy(), e.getCustomerFeedback(),
                 e.getCancellationReason(), e.getConvertedOrderId(), e.getConvertedAt(), e.isPriceReviewPending(),
                 e.getSalesOwnerId());
+    }
+
+    /** The snapshot of the delivery address (VC-7); null when the quote has none. */
+    private static com.stockflow.order.internal.domain.QuoteDeliveryAddress deliveryAddress(QuoteJpaEntity e) {
+        return e.getDeliveryLine1() == null ? null : new com.stockflow.order.internal.domain.QuoteDeliveryAddress(
+                e.getDeliveryAddressId(), e.getDeliveryRecipientName(), e.getDeliveryPhone(), e.getDeliveryLine1(),
+                e.getDeliveryLine2(), e.getDeliveryWardCode(), e.getDeliveryWardName(), e.getDeliveryProvinceCode(),
+                e.getDeliveryProvinceName(), e.getDeliveryCountryCode(), e.getDeliveryPostalCode(), e.getDeliveryGeo());
     }
 
     private static QuoteLine toDomain(QuoteLineJpaEntity l) {
@@ -424,7 +442,8 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                         l.getPrintSpec(), l.getQuantity(), tiers, l.getAcceptedQuantity(), price)
                 : QuoteLine.carton(l.getId(), l.getLineNo(), new Sku(l.getSku()), l.getUomConversionId(),
                         l.getUnitsPerCarton(), l.getCartons(), tiers, l.getAcceptedCartons(), price, l.getTaxClass(),
-                        l.getTaxRate());
+                        l.getTaxRate(), l.getBatchCartons(), l.getShippingSurchargePerCarton(),
+                        l.getFreightBudgetPerCarton());
     }
 
     /** Whole dong, as stored with four decimal places: compare and display without trailing zeros. */

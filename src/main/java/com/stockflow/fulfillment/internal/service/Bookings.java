@@ -18,9 +18,18 @@ public interface Bookings {
      * @param pickupAt        API_BOOKING: when the driver should pick up; null: as soon as possible
      * @param stopShipmentIds API_BOOKING: the load's shipments in the order they are delivered (E26: the dispatcher
      *                        confirms it); null: the manifest's order
+     * @param agreedPrice     a carrier booked by hand: the price agreed with it, whole VND excluding VAT (VC-11, O-8),
+     *                        required; an API carrier: refused, its estimate is the price
      */
     record Request(UUID carrierId, String vehiclePlate, String driverName, String driverPhone, String waybillNo,
-                   Instant pickupAt, List<UUID> stopShipmentIds) { }
+                   Instant pickupAt, List<UUID> stopShipmentIds, java.math.BigDecimal agreedPrice) {
+
+        /** Without a price: an API carrier's booking, priced by its estimate. */
+        public Request(UUID carrierId, String vehiclePlate, String driverName, String driverPhone, String waybillNo,
+                       Instant pickupAt, List<UUID> stopShipmentIds) {
+            this(carrierId, vehiclePlate, driverName, driverPhone, waybillNo, pickupAt, stopShipmentIds, null);
+        }
+    }
 
     /** A truck service of an API_BOOKING carrier in a city, to choose service codes from. */
     record Service(String id, String name, String cityId) { }
@@ -30,6 +39,8 @@ public interface Bookings {
      * load PLANNED and names the carrier's reason.
      *
      * @throws com.stockflow.common.error.BusinessException besides {@link Dispatching#book}'s:
+     *         409 {@code FREIGHT_PRICE_UNAVAILABLE} (no estimate for the planned vehicle of a trip with a budget),
+     *         {@code FREIGHT_OVERRUN_APPROVAL_REQUIRED} - both before anything is claimed or sent to the carrier;
      *         422 {@code CARRIER_PICKUP_NOT_CONFIGURED}, {@code CARRIER_SERVICE_NOT_CONFIGURED},
      *         {@code CARRIER_STOP_OUT_OF_AREA} (E24), {@code CARRIER_BOOKING_FAILED} (the carrier refused);
      *         409 {@code CARRIER_BOOKING_IN_PROGRESS}; 502 {@code EXTERNAL_SERVICE_ERROR} (the carrier did not answer)

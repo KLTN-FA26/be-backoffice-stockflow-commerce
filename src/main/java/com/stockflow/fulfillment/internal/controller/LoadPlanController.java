@@ -66,7 +66,9 @@ class LoadPlanController {
     @GetMapping("/load-plan-candidates")
     @Operation(summary = "Full-truckload shipments of the warehouse waiting for dispatch, whole, with the packages no "
             + "other live plan holds (sizes in mm, weight, rotatable, kit); loadPlanId counts that plan's own as free. "
-            + "sourceType may only be ORDER (or left out)")
+            + "sourceType may only be ORDER (or left out). Each carries customerId, deliveryKey and "
+            + "deliveryAddressLine (VC-13); with loadPlanId of a plan created while consolidation was off that holds "
+            + "shipments, only that plan's delivery key is offered")
     @RequiresPermission(resource = FulfillmentResources.LOAD_PLANS, action = Action.READ)
     public ApiResponse<List<LoadPlans.CandidateShipment>> candidates(@RequestParam UUID warehouseId,
                                                                      @RequestParam(required = false) UUID loadPlanId,
@@ -78,7 +80,9 @@ class LoadPlanController {
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Start a load plan (DRAFT), optionally with its shipments, vehicle types and mode; "
             + "idempotent by requestId; sourceType may only be ORDER (or left out). 409 "
-            + "LOAD_PLAN_PACKAGE_TAKEN, SHIPMENT_STATE_CONFLICT, SHIPMENT_NOT_FOR_LOAD, VEHICLE_TYPE_INACTIVE; "
+            + "LOAD_PLAN_PACKAGE_TAKEN, SHIPMENT_STATE_CONFLICT, SHIPMENT_NOT_FOR_LOAD, VEHICLE_TYPE_INACTIVE, "
+            + "LOAD_PLAN_CONSOLIDATION_OFF (VC-13: the plan keeps the consolidation switch as it stands now; off, a "
+            + "second customer or address is refused, field shipmentIds naming its first shipment); "
             + "422 LOAD_PLAN_PACKAGE_UNMEASURED")
     @RequiresPermission(resource = FulfillmentResources.LOAD_PLANS, action = Action.CREATE)
     @Auditable(action = AuditAction.CREATE, resourceType = "load-plan", resourceId = "#result?.data()?.loadPlanId()")
@@ -110,7 +114,8 @@ class LoadPlanController {
 
     @PutMapping("/load-plans/{loadPlanId}/inputs")
     @Operation(summary = "Replace the shipments (whole), vehicle types and mode; PLANNED goes back to DRAFT (09 §5). "
-            + "409 OPTIMISTIC_LOCK, INVALID_LOAD_PLAN_TRANSITION, LOAD_PLAN_PACKAGE_TAKEN")
+            + "409 OPTIMISTIC_LOCK, INVALID_LOAD_PLAN_TRANSITION, LOAD_PLAN_PACKAGE_TAKEN, LOAD_PLAN_CONSOLIDATION_OFF "
+            + "(a plan created while consolidation was off takes one customer to one address)")
     @RequiresPermission(resource = FulfillmentResources.LOAD_PLANS, action = Action.UPDATE)
     @Auditable(action = AuditAction.UPDATE, resourceType = "load-plan", resourceId = "#loadPlanId")
     public ApiResponse<LoadPlans.PlanDetail> setInputs(@PathVariable UUID loadPlanId,

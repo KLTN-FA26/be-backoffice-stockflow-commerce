@@ -84,6 +84,19 @@ public interface CustomerService {
     CheckoutCustomer resolveCheckout(UUID customerId, UUID shippingAddressId, UUID billingAddressId);
 
     /**
+     * {@link #resolveCheckout} for an order whose delivery address was agreed on its quote (shipping fee plan
+     * 2026-12-01, VC-8): the shipping address is {@code agreedShipping} as given - never the book's default, so no
+     * default shipping address is needed - and the billing address is the one chosen, else the default BILLING one,
+     * else the agreed shipping address. The customer must be ACTIVE, as for {@link #resolveCheckout}.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code CUSTOMER_NOT_FOUND}; {@code CONFLICT} for a customer
+     *         not ACTIVE; {@code ADDRESS_NOT_FOUND} / {@code VALIDATION_FAILED} for a billing address that is not this
+     *         customer's BILLING address
+     */
+    CheckoutCustomer resolveCheckoutWithShipping(UUID customerId, CheckoutCustomer.CheckoutAddress agreedShipping,
+                                                 UUID billingAddressId);
+
+    /**
      * The customer's credit (kltn-docs 18 §3, 15 BR-12): the limit and the days to pay after delivery; no credit when
      * none was set (SCRUM-427). Since 4B-10 nothing about payment terms: a contract's plan says how the customer pays.
      *

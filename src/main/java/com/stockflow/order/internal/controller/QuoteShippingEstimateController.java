@@ -9,6 +9,7 @@ import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.ScopeGuards;
 import com.stockflow.order.internal.controller.dto.QuoteShippingEstimateRequests;
 import com.stockflow.order.internal.controller.dto.QuoteShippingEstimateResponses;
+import com.stockflow.order.internal.service.QuoteShippingBudgetService;
 import com.stockflow.order.internal.service.QuoteShippingEstimateService;
 import com.stockflow.order.spi.QuoteShippingEstimator;
 import io.swagger.v3.oas.annotations.Operation;
@@ -39,9 +40,33 @@ import java.util.UUID;
 class QuoteShippingEstimateController {
 
     private final QuoteShippingEstimateService estimates;
+    private final QuoteShippingBudgetService budgets;
 
-    QuoteShippingEstimateController(QuoteShippingEstimateService estimates) {
+    QuoteShippingEstimateController(QuoteShippingEstimateService estimates, QuoteShippingBudgetService budgets) {
         this.estimates = estimates;
+        this.budgets = budgets;
+    }
+
+    @PostMapping("/api/v1/quote-shipping-estimates/budget")
+    @Operation(summary = "Q3: the shipping budget of an offer (VC-3, VC-4, VC-5, VC-10): each planned batch's vehicles "
+            + "priced from the carrier's estimate (Ahamove, within one province, a mapped vehicle type, a pickup point "
+            + "at the origin warehouse) or the rental price, the budget = cost excl. VAT x (1 + contingency), each line's "
+            + "share by volume and a suggested surcharge per carton. With quoteId stored as the quote's budget "
+            + "estimate (a send needs one made for exactly its offer). Never 422 for what cannot be priced: status "
+            + "NOT_PRICED. Staff only, and only who may act for the customer (14 BR-25); 400 VALIDATION_FAILED (no "
+            + "address and no province, a split that does not add up), 409 CUSTOMER_OWNED_BY_OTHER_SALES, 404 "
+            + "NOT_FOUND / ADDRESS_NOT_FOUND / WAREHOUSE_NOT_FOUND, 422 QUOTE_DELIVERY_ADDRESS_INCOMPLETE, 429 past 20 "
+            + "calls a minute")
+    @RequiresPermission(resource = OrderResources.QUOTE_SHIPPING_ESTIMATES, action = Action.CREATE)
+    @RateLimit(limit = 20, perSeconds = 60, key = RateLimit.Key.USER, bucket = "quote-shipping-budget")
+    public ApiResponse<QuoteShippingEstimateResponses.QuoteShippingBudgetResponse> budget(
+            @Valid @RequestBody QuoteShippingEstimateRequests.Budget request, @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(budget(budgets.estimate(user, new QuoteShippingBudgetService.Request(request.quoteId(),
+                request.customerId(), request.originWarehouseId(), request.deliveryAddressId(),
+                request.deliveryProvinceCode(), request.plannedDeliveryBatches(), request.lines().stream()
+                .map(l -> new QuoteShippingBudgetService.RequestLine(l.sku(), l.cartons(), l.batchCartons()))
+                .toList()))));
     }
 
     @PostMapping("/api/v1/quote-shipping-estimates/totals")
@@ -57,8 +82,10 @@ class QuoteShippingEstimateController {
         return ApiResponse.ok(totals(estimates.totals(lines(request.lines()))));
     }
 
+    @Deprecated
     @PostMapping("/api/v1/quote-shipping-estimates/vehicles")
-    @Operation(summary = "SE2: how many vehicles of each of the active vehicle types likely to cost least (at most "
+    @Operation(deprecated = true, summary = "Deprecated since the budget (use /budget; its rows never match a send). "
+            + "SE2: how many vehicles of each of the active vehicle types likely to cost least (at most "
             + "quote-estimate-max-vehicle-types, ranked by a lower bound of vehicles x rental price) the measurable "
             + "lines fill, cheapest first (complete options first; the first complete, priced one is the suggestion), "
             + "every type planned at once within a short budget - an estimate. With plannedDeliveryBatches > 1 also "
@@ -89,7 +116,39 @@ class QuoteShippingEstimateController {
         QuoteShippingEstimateService.Estimates found = estimates.estimates(user, quoteId);
         return ApiResponse.ok(new QuoteShippingEstimateResponses.QuoteShippingEstimates(
                 found.latestOnDemand() == null ? null : vehicles(found.latestOnDemand()),
-                found.sent().stream().map(QuoteShippingEstimateController::snapshot).toList()));
+                found.sent().stream().map(QuoteShippingEstimateController::snapshot).toList(),
+                found.latestBudget() == null ? null : budget(found.latestBudget())));
+    }
+
+    private static QuoteShippingEstimateResponses.QuoteShippingBudgetResponse budget(
+            QuoteShippingEstimateService.Budget b) {
+        return new QuoteShippingEstimateResponses.QuoteShippingBudgetResponse(b.estimateId(), b.quoteId(),
+                b.computedAt(), b.computedByName(), b.originWarehouseId(), b.deliveryProvinceCode(), b.routeKind(),
+                b.contingencyPercent(), b.status(), b.notPricedReason(),
+                new QuoteShippingEstimateResponses.BudgetTotals(b.totals().cartons(), b.totals().volumeM3(),
+                        b.totals().weightKg(), b.totals().missing().stream().map(m ->
+                        new QuoteShippingEstimateResponses.Missing(m.sku(), m.reason().name())).toList()),
+                batches(b.batches()), b.estimatedCost(), b.budget(), budgetLines(b.lines()), b.suggestedFee(),
+                b.suggestedDifference(), b.fingerprint());
+    }
+
+    private static List<QuoteShippingEstimateResponses.BudgetBatch> batches(
+            List<QuoteShippingEstimateService.BudgetBatch> batches) {
+        return batches == null ? null : batches.stream().map(x -> new QuoteShippingEstimateResponses.BudgetBatch(
+                x.batchNo(), x.cartons(), x.volumeM3(), x.weightKg(), x.status(), x.notPricedReason(),
+                x.chosen() == null ? null : new QuoteShippingEstimateResponses.ChosenVehicle(x.chosen().vehicleTypeId(),
+                        x.chosen().code(), x.chosen().name(), x.chosen().vehicles(),
+                        x.chosen().lastVehicleFillPercent()),
+                options(x.options()), x.priceSource(), x.carrierPriceMissing(), x.carrierCode(),
+                x.carrierEnvironment(), x.carrierRefusalCode(), x.serviceCode(), x.unitPriceInclVat(), x.unitVat(), x.unitPriceExclVat(),
+                x.costExclVat())).toList();
+    }
+
+    private static List<QuoteShippingEstimateResponses.BudgetLine> budgetLines(
+            List<QuoteShippingEstimateService.LineBudget> lines) {
+        return lines == null ? null : lines.stream().map(l -> new QuoteShippingEstimateResponses.BudgetLine(l.sku(),
+                l.cartons(), l.batchCartons(), l.cartonVolumeM3(), l.volumeM3(), l.estimable(), l.missingReason(),
+                l.budgetShare(), l.budgetPerCarton(), l.suggestedSurchargePerCarton())).toList();
     }
 
     // ---- wire format --------------------------------------------------------------------------------------------------
@@ -118,7 +177,12 @@ class QuoteShippingEstimateController {
     private static QuoteShippingEstimateResponses.QuoteShippingSnapshot snapshot(
             QuoteShippingEstimateService.Snapshot s) {
         return new QuoteShippingEstimateResponses.QuoteShippingSnapshot(s.revision(), s.plannedDeliveryBatches(),
-                totals(s.totals()), options(s.whole()), options(s.perBatch()), s.sentAt(), s.sentByName());
+                totals(s.totals()), options(s.whole()), options(s.perBatch()), s.sentAt(), s.sentByName(), s.method(),
+                s.status(), s.notPricedReason(), s.routeKind(), s.contingencyPercent(), s.estimatedCost(), s.budget(),
+                batches(s.batches()), budgetLines(s.lines()), s.shippingFee(),
+                s.surcharges() == null ? null : s.surcharges().stream().map(x ->
+                        new QuoteShippingEstimateResponses.SentSurcharge(x.sku(), x.cartons(), x.surchargePerCarton(),
+                                x.lineFee())).toList(), s.difference(), s.differencePercent());
     }
 
     private static List<QuoteShippingEstimateResponses.VehicleOption> options(

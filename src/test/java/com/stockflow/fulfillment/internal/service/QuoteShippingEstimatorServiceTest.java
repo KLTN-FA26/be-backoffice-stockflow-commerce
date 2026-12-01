@@ -279,6 +279,70 @@ class QuoteShippingEstimatorServiceTest {
     }
 
     @Test
+    @DisplayName("review fix 2026-12-01: past a full queue, a virtual caller is turned away (the type answered timed "
+            + "out, never planned on the virtual thread); a platform caller still runs the plan itself; the caller's "
+            + "MDC goes with the plan")
+    void aFullPoolTurnsAVirtualCallerAway() throws Exception {
+        type("ONLY", "1000", "ACTIVE", "100");
+        CountDownLatch busy = new CountDownLatch(1);
+        java.util.concurrent.ThreadPoolExecutor full = new java.util.concurrent.ThreadPoolExecutor(1, 1, 30,
+                TimeUnit.SECONDS, new java.util.concurrent.SynchronousQueue<>(),
+                new QuoteShippingEstimatorService.CallerRunsUnlessVirtual());
+        full.submit(() -> {
+            busy.await(10, TimeUnit.SECONDS);
+            return null;
+        });
+        List<Thread> plannedOn = java.util.Collections.synchronizedList(new ArrayList<>());
+        List<String> correlation = java.util.Collections.synchronizedList(new ArrayList<>());
+        try {
+            var service = new QuoteShippingEstimatorService(vehicleTypes, new QuoteEstimateProperties(
+                    Duration.ofSeconds(2), Duration.ofSeconds(1), 4), transactions, request -> {
+                        plannedOn.add(Thread.currentThread());
+                        correlation.add(org.slf4j.MDC.get("correlationId"));
+                        return plan(request, 1, "50", 0, false);
+                    }, full, Duration.ofMillis(100));
+
+            List<QuoteShippingEstimator.VehicleOption> fromVirtual;
+            try (ExecutorService virtual = Executors.newVirtualThreadPerTaskExecutor()) {
+                fromVirtual = virtual.submit(() -> service.estimate(cartons())).get(5, TimeUnit.SECONDS);
+            }
+            assertThat(fromVirtual).singleElement().satisfies(o -> assertThat(o.timedOut()).isTrue());
+            assertThat(plannedOn).as("nothing planned on the virtual thread").isEmpty();
+
+            org.slf4j.MDC.put("correlationId", "corr-7");
+            try {
+                List<QuoteShippingEstimator.VehicleOption> fromPlatform = service.estimate(cartons());
+                assertThat(fromPlatform).singleElement().satisfies(o -> assertThat(o.timedOut()).isFalse());
+            } finally {
+                org.slf4j.MDC.remove("correlationId");
+            }
+            assertThat(plannedOn).singleElement().satisfies(t -> assertThat(t.isVirtual()).isFalse());
+            assertThat(correlation).containsExactly("corr-7");
+        } finally {
+            busy.countDown();
+            full.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("review fix 2026-12-01: a plan run on the pool carries the caller's MDC")
+    void thePoolCarriesTheCallersMdc() {
+        type("ONLY", "1000", "ACTIVE", "100");
+        List<String> correlation = java.util.Collections.synchronizedList(new ArrayList<>());
+        var service = service(Duration.ofSeconds(2), Duration.ofSeconds(3), 4, request -> {
+            correlation.add(org.slf4j.MDC.get("correlationId"));
+            return plan(request, 1, "50", 0, false);
+        }, Duration.ofSeconds(1));
+        org.slf4j.MDC.put("correlationId", "corr-9");
+        try {
+            service.estimate(cartons());
+        } finally {
+            org.slf4j.MDC.remove("correlationId");
+        }
+        assertThat(correlation).containsExactly("corr-9");
+    }
+
+    @Test
     @DisplayName("a plan that never gets a thread is given up after the queue's patience, unstarted, and answered "
             + "timed out - the caller is not kept waiting without bound")
     void aPlanThatNeverStartsIsGivenUp() throws Exception {

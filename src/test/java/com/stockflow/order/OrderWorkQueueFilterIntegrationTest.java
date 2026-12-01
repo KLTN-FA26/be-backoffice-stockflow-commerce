@@ -80,6 +80,8 @@ class OrderWorkQueueFilterIntegrationTest {
     @Autowired ApplicationContext context;
     @Autowired ObjectMapper json;
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired SalesContracts contracts;
     @Autowired Clock clock;
 
@@ -553,8 +555,11 @@ class OrderWorkQueueFilterIntegrationTest {
     private UUID quote(CurrentUser sales, UUID customerId, CustomerSkuRows.Issued sku, Instant validUntil) {
         Quotes.Draft draft = new Quotes.Draft(validUntil, null, List.of(new Quotes.Line(sku.sku(), 3,
                 List.of(new Quotes.Tier(1, new BigDecimal("9000"))))));
-        return WithCurrentUser.call(sales, DataScope.ALL, () -> quotes.create(sales,
-                new Quotes.Create(UUID.randomUUID(), customerId, draft))).id();
+        // Made sendable (address, warehouse, batches, surcharges: VC-2, VC-7, VC-9, VC-10), because sent() moves it to
+        // SENT in SQL and tg_quote_send_ready refuses a quote without them.
+        return WithCurrentUser.call(sales, DataScope.ALL, () -> new com.stockflow.support.SendableQuotes(quotes,
+                freightBudgets, freightCustomers).ready(sales, quotes.create(sales,
+                new Quotes.Create(UUID.randomUUID(), customerId, draft)))).id();
     }
 
     /** The quote as sent by its salesperson. */

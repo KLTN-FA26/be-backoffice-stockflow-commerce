@@ -402,6 +402,25 @@ class CustomerServiceImpl implements CustomerService {
                 toCheckoutAddress(shipping), toCheckoutAddress(billing));
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public CheckoutCustomer resolveCheckoutWithShipping(UUID customerId, CheckoutCustomer.CheckoutAddress agreedShipping,
+                                                        UUID billingAddressId) {
+        java.util.Objects.requireNonNull(agreedShipping, "agreedShipping");
+        Customer customer = require(customerId);
+        if (customer.status() != CustomerStatus.ACTIVE) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Customer is not allowed to place orders");
+        }
+        // VC-8: the billing address as before - chosen, else the default BILLING one - and else the agreed shipping
+        // address, never a default SHIPPING one the customer did not agree to.
+        CheckoutCustomer.CheckoutAddress billing = billingAddressId != null
+                ? toCheckoutAddress(chosenAddress(customer, billingAddressId, AddressType.BILLING))
+                : customer.addresses().stream().filter(a -> a.type() == AddressType.BILLING && a.defaultAddress())
+                        .findFirst().map(CustomerServiceImpl::toCheckoutAddress).orElse(agreedShipping);
+        return new CheckoutCustomer(customer.id(), customer.fullName(), customer.email(), customer.phone(),
+                agreedShipping, billing);
+    }
+
     /** An address the caller named: 404 if it is not this customer's, 400 if it is the wrong kind. */
     private static CustomerAddress chosenAddress(Customer customer, UUID addressId, AddressType type) {
         CustomerAddress address = customer.address(addressId)

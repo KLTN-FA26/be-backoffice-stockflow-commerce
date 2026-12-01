@@ -72,6 +72,8 @@ class QuoteListReadsIntegrationTest {
     @Autowired EntityManager entityManager;
     @Autowired ObjectMapper json;
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired OrderService orders;
     @Autowired CustomerService customers;
     @Autowired StandardPriceService standardPrices;
@@ -134,7 +136,7 @@ class QuoteListReadsIntegrationTest {
     }
 
     private Quotes.Draft draft(BigDecimal unitPrice, BigDecimal plateFee) {
-        return new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(issued.sku(), 3,
+        return new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(issued.sku(), 4,
                 List.of(new Quotes.Tier(2, unitPrice)))), null,
                 plateFee == null ? List.of() : List.of(new Quotes.Fee(FeeKind.PLATE_FEE, issued.sku(), plateFee)));
     }
@@ -148,7 +150,7 @@ class QuoteListReadsIntegrationTest {
     /** Priced like the reference and sent; the customer sees it. */
     private Quotes.QuoteView sent() {
         Quotes.QuoteView priced = drafted(new BigDecimal("3000"));
-        Quotes.QuoteView sent = quotes.send(sales, priced.id(), priced.version());
+        Quotes.QuoteView sent = sendable().send(sales, priced.id(), priced.version());
         assertThat(sent.status()).isEqualTo(com.stockflow.order.internal.domain.QuoteStatus.SENT);
         return sent;
     }
@@ -206,7 +208,7 @@ class QuoteListReadsIntegrationTest {
         standardPrices.replace(variant, List.of(new StandardPriceService.TierInput(1, new BigDecimal("1000"))), null,
                 standardPrices.get(variant).version());
         Quotes.QuoteView cheap = drafted(BigDecimal.ONE);
-        Quotes.QuoteView waiting = quotes.send(sales, cheap.id(), cheap.version());
+        Quotes.QuoteView waiting = sendable().send(sales, cheap.id(), cheap.version());
         assertThat(waiting.priceReviewPending()).isTrue();
 
         JsonNode counts = asSales(get("/api/v1/quotes/status-counts").param("customerId", customerId.toString()));
@@ -282,5 +284,13 @@ class QuoteListReadsIntegrationTest {
         http.anonymous(get("/api/v1/quotes/status-counts")).andExpect(status().isUnauthorized());
         http.asRole(Role.SALES_MANAGER, new StaffFixtures(jdbc, tx, entityManager).staff("SALES_MANAGER"),
                 get("/api/v1/quotes/status-counts")).andExpect(status().isOk());
+    }
+
+    /**
+     * What a send needs since the shipping fee plan of 2026-12-01 - the delivery address, the origin warehouse, the
+     * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
+     */
+    private com.stockflow.support.SendableQuotes sendable() {
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
     }
 }
