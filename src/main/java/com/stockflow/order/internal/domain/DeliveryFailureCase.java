@@ -174,6 +174,10 @@ public final class DeliveryFailureCase {
      * any cause not the customer's) was dropped - never charged, never invoiced. Null otherwise.
      */
     private Instant redeliveryFeeCancelledAt;
+    /** Round 3: where the redelivery fee stands from the handover on; null without a fee above 0 handed over. */
+    private FeeState feeState;
+    /** Round 3: what was paid on fee items cancelled since - owed back to the customer; never falls. */
+    private BigDecimal feeRefundOwed = BigDecimal.ZERO;
     private final long version;
 
     /** Restores one as stored, decided before the cause was recorded. */
@@ -282,10 +286,25 @@ public final class DeliveryFailureCase {
                 null, null, null, null, null, null, null, 0L);
     }
 
-    /** Rehydration of when the fee of a redelivery that failed for a cause not the customer's was dropped. */
-    public DeliveryFailureCase restoreFeeCancelled(Instant at) {
-        this.redeliveryFeeCancelledAt = at;
+    /** Rehydration of the redelivery fee's state, when it was dropped, and the refund it owes. */
+    public DeliveryFailureCase restoreFee(FeeState state, Instant cancelledAt, BigDecimal refundOwed) {
+        this.feeState = state;
+        this.redeliveryFeeCancelledAt = cancelledAt;
+        this.feeRefundOwed = refundOwed == null ? BigDecimal.ZERO : refundOwed;
         return this;
+    }
+
+    /**
+     * WF-05 redelivery review round 3 (owner): where a redelivery fee above 0 stands from its handover on, re-evaluated
+     * from the facts of its trip every time they change ({@link TripFee#decide}) - never by a decision or a withdrawal.
+     */
+    public enum FeeState {
+        /** The trip's outcome, or the final cause on its follow-up case, is not known yet: nothing owed. */
+        PENDING,
+        /** Owed on a FAILED_TRIP_FEE item in force: the goods were delivered, or the trip failed through the customer. */
+        CHARGED,
+        /** Not owed: LOST, DAMAGED, a cause not the customer's, or the order closed while it was pending. */
+        DROPPED
     }
 
     /** Rehydration of when the goods were received back, and on what footing Sales terminated. */
@@ -420,10 +439,8 @@ public final class DeliveryFailureCase {
     }
 
     /**
-     * The goods were handed over again on {@code shipment}: REDELIVERY → REDELIVERED. Nothing is charged here (review
-     * lifecycle m1 / money M4, owner decision 6c): the fee falls due when the trip's outcome is known -
-     * {@link #chargeRedeliveryFee} when it is delivered, or comes back again for a cause of the customer's;
-     * {@link #dropRedeliveryFee} when it comes back LOST, DAMAGED or for any other cause.
+     * The goods were handed over again on {@code shipment}: REDELIVERY → REDELIVERED. Nothing is charged here: a fee
+     * above 0 is PENDING until the facts of the trip settle it ({@link TripFee}).
      */
     public void redelivered(UUID shipment, UUID by, Instant at) {
         if (!released()) {
@@ -438,75 +455,76 @@ public final class DeliveryFailureCase {
         this.redeliveredAt = Objects.requireNonNull(at, "at");
         this.closedAt = at;
         this.closedBy = by;
+        if (redelivery != null && redelivery.charges()) {
+            this.feeState = FeeState.PENDING;
+        }
     }
 
-    /**
-     * Whether the fee of the trip handed over waits for its outcome: a fee above 0, the goods handed over again, and
-     * neither charged nor dropped yet.
-     */
+    /** Where the redelivery fee stands; null without a fee above 0 handed over (or decided before PR 2). */
+    public FeeState feeState() {
+        return feeState;
+    }
+
+    /** Whether the fee waits for the facts of its trip. */
     public boolean redeliveryFeePending() {
-        return status == Status.REDELIVERED && redelivery != null && redelivery.charges() && failedTripFee == null
-                && redeliveryFeeCancelledAt == null;
+        return feeState == FeeState.PENDING;
+    }
+
+    /** Whether a redelivery fee is owed on an item in force. */
+    public boolean redeliveryFeeCharged() {
+        return feeState == FeeState.CHARGED;
+    }
+
+    /** What was paid on fee items cancelled since, owed back to the customer. */
+    public BigDecimal feeRefundOwed() {
+        return feeRefundOwed;
     }
 
     /**
-     * The trip's outcome makes the fee due (owner decision 6c): the goods were delivered, or came back again for a
-     * cause of the customer's. {@code feeGross} is the fee with the VAT fixed at the decision, owed on
-     * {@code feeInstallmentId}, opened in the same transaction.
+     * The facts make the fee due: {@code feeGross} - the fee with the VAT fixed at the decision - owed on
+     * {@code feeInstallmentId}, opened in the same transaction. From PENDING or DROPPED (a delivery corrected back).
      *
-     * @throws IllegalStateException when nothing waits to be charged; IllegalArgumentException for another figure
+     * @throws IllegalStateException when charged already; IllegalArgumentException for another figure
      */
     public void chargeRedeliveryFee(BigDecimal feeGross, UUID feeInstallmentId) {
-        if (!redeliveryFeePending()) {
+        if (feeState == null || feeState == FeeState.CHARGED) {
             throw new IllegalStateException("Delivery failure case of receipt " + receiptNumber
-                    + ": no redelivery fee waits to be charged");
+                    + ": no redelivery fee to charge");
         }
         if (feeGross == null || feeGross.compareTo(redelivery.feeGross()) != 0) {
             throw new IllegalArgumentException("Delivery failure case of receipt " + receiptNumber
                     + ": the fee item carries the fee with the VAT fixed at the decision");
         }
+        this.feeState = FeeState.CHARGED;
         this.failedTripFee = feeGross;
         this.feeInstallmentId = Objects.requireNonNull(feeInstallmentId, "feeInstallmentId");
+        this.redeliveryFeeCancelledAt = null;
     }
 
     /**
-     * Review money M4 (owner decision 6b): the trip handed over did not arrive and not through the customer - the carrier
-     * lost or damaged the goods, or the cause is not theirs - so its fee is dropped, never charged nor invoiced.
+     * The facts no longer make the fee due, or not yet: to {@code to} (PENDING or DROPPED). A charge in force is undone -
+     * its item was cancelled by payment in the same transaction, and what had been paid on it ({@code paidOnItem}) is
+     * owed back to the customer.
      */
-    public void dropRedeliveryFee(Instant at) {
-        if (!redeliveryFeePending()) {
+    public void unchargeRedeliveryFee(FeeState to, BigDecimal paidOnItem, Instant at) {
+        if (feeState == null || to == FeeState.CHARGED || to == null) {
             throw new IllegalStateException("Delivery failure case of receipt " + receiptNumber
-                    + ": no redelivery fee waits to be dropped");
+                    + ": no redelivery fee to move to " + to);
         }
-        this.redeliveryFeeCancelledAt = Objects.requireNonNull(at, "at");
-    }
-
-    /**
-     * Review round 2 N4: the delivery that made the fee due was corrected to a failure that is not the customer's - the
-     * trip did not arrive after all. The fee item is cancelled (payment, while unpaid) and the case records the drop;
-     * the figure charged stays on the case as written, so the record shows what was charged and then dropped.
-     *
-     * @throws IllegalStateException when no fee was charged, or it was dropped already
-     */
-    public void dropChargedRedeliveryFee(Instant at) {
-        if (status != Status.REDELIVERED || failedTripFee == null || redelivery == null
-                || redeliveryFeeCancelledAt != null) {
-            throw new IllegalStateException("Delivery failure case of receipt " + receiptNumber
-                    + ": no redelivery fee charged to drop");
+        if (feeState == FeeState.CHARGED) {
+            this.feeRefundOwed = feeRefundOwed.add(paidOnItem == null ? BigDecimal.ZERO : paidOnItem);
+            this.failedTripFee = null;
+            this.feeInstallmentId = null;
         }
-        this.redeliveryFeeCancelledAt = Objects.requireNonNull(at, "at");
-    }
-
-    /** Whether a redelivery fee was charged and stands: neither pending nor dropped. */
-    public boolean redeliveryFeeCharged() {
-        return status == Status.REDELIVERED && redelivery != null && failedTripFee != null
-                && redeliveryFeeCancelledAt == null;
+        this.feeState = to;
+        this.redeliveryFeeCancelledAt = to == FeeState.DROPPED ? Objects.requireNonNull(at, "at") : null;
     }
 
     /**
      * Review C1 (owner decision 1): Sales withdraw a decision to deliver again before it is released - REDELIVERY → OPEN.
-     * Nothing was charged (the fee falls due only at the trip's outcome), so the decision is simply undone: cause, mode,
-     * batch and fee cleared, for Sales to decide again. The audit log keeps who decided and who withdrew.
+     * Nothing of this case is charged before its own trip's outcome, and a decision never settles another trip's fee
+     * (round 3 R3-1), so the decision is simply undone: cause, mode, batch and fee cleared, for Sales to decide again.
+     * The audit log keeps who decided and who withdrew.
      *
      * @throws BusinessException {@code DELIVERY_FAILURE_INVALID_TRANSITION} for a case not decided to deliver again, or
      *         released to the warehouse already (terminate it instead: its pick is withdrawn with the rest)
@@ -523,6 +541,28 @@ public final class DeliveryFailureCase {
         this.decisionNote = null;
         this.decidedCause = null;
         this.redelivery = null;
+    }
+
+    /**
+     * Round 3 R3-4 (owner): goods riding with the next batch whose batch left without them - a short pick, or partial
+     * shipment allowed - never take a trip of their own at the ride-along fee. Their decision is withdrawn after its
+     * release: REDELIVERY → OPEN, the decision and the release cleared, nothing charged; Sales decide again.
+     *
+     * @throws IllegalStateException for a case not released to ride with a batch
+     */
+    public void missedTheRide() {
+        if (!released() || redelivery == null || redelivery.mode() != RedeliveryMode.WITH_NEXT_BATCH) {
+            throw new IllegalStateException("Delivery failure case of receipt " + receiptNumber
+                    + " does not ride with a batch released");
+        }
+        this.status = Status.OPEN;
+        this.decidedBy = null;
+        this.decidedAt = null;
+        this.decisionNote = null;
+        this.decidedCause = null;
+        this.redelivery = null;
+        this.releasedAt = null;
+        this.releasedBy = null;
     }
 
     /** Whether it is delivered again on a trip of its own (decided since PR 2). */

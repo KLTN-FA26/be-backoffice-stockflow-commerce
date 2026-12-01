@@ -1259,6 +1259,10 @@ class DispatchService implements Dispatching {
                 handedOver++;
             }
         }
+        // Round 3 R3-4: riders handed over above are REDELIVERED; any other left behind missed its ride. Vehicles still
+        // to leave are "not gone" here: this one has left.
+        withdrawMissedRides(ordersOnBoard, vehiclesOfShipment, v -> v.equals(thisVehicle)
+                || live.get(v) != null && live.get(v).getStatus() == LoadStatus.DISPATCHED, thisVehicle, by, now);
         header = store.save(load, header);
         boolean planDone = planVehicles.completeIfDispatched(ctx.header(), plan, now);
         log.info("Load {} (vehicle {} of plan {}) dispatched: {} parcel(s), {} shipment(s) handed over{}", load.code(),
@@ -1275,48 +1279,39 @@ class DispatchService implements Dispatching {
 
     private RidingTogether ridingTogether;
 
-    /**
-     * WF-05 redelivery review M4 / round 2 N2 (owner decision 4; 17 §4.15 step 64 "phải lên cùng một xe", read as "no
-     * extra trip for the returned goods"): returned goods riding with the batch in flight leave in the same load plan as
-     * that batch's own shipments, and every vehicle carrying them carries a shipment of that batch too. The batch's own
-     * shipments may spread over as many vehicles as it needs. A rider with nothing of its batch left in the plan - the
-     * batch left short, or without it - leaves only when Sales allowed partial shipments on the order (N10); otherwise
-     * {@code DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER}.
-     */
+    /** Round 2 N2 / round 3 R3-4: the rider rule, as the load planner checks it at confirmation. */
     private void requireRidersWithTheirBatch(List<UUID> onManifest, Map<UUID, ShipmentJpaEntity> rows,
                                              Map<UUID, Set<UUID>> vehiclesOfShipment) {
-        Set<UUID> ordersOnBoard = onManifest.stream().map(rows::get).filter(Objects::nonNull)
-                .map(ShipmentJpaEntity::getOrderId).collect(Collectors.toCollection(java.util.TreeSet::new));
-        if (ordersOnBoard.isEmpty() || ridingTogether == null) {
+        if (ridingTogether != null && !onManifest.isEmpty()) {
+            ridingTogether.requireRidersWithTheirBatch(vehiclesOfShipment);
+        }
+    }
+
+    /**
+     * Round 3 R3-4 (owner): a vehicle carrying a batch's shipments left. Returned goods riding with that batch that are
+     * not on it nor on a vehicle of the same plan still to leave missed their ride - the order withdraws their decision
+     * for Sales to decide again ({@code OrderService.withdrawMissedRides}); they never take a trip of their own at the
+     * ride-along fee.
+     */
+    private void withdrawMissedRides(Set<UUID> ordersOnBoard, Map<UUID, Set<UUID>> vehiclesOfShipment,
+                                     java.util.function.Predicate<UUID> gone, UUID thisVehicle, UUID by, Instant at) {
+        if (ridingTogether == null || ordersOnBoard.isEmpty()) {
             return;
         }
         for (RidingTogether.Flight flight : ridingTogether.flightsOf(ordersOnBoard).values()) {
-            Set<UUID> batchVehicles = new HashSet<>();
-            flight.partners().forEach(id -> batchVehicles.addAll(vehiclesOfShipment.getOrDefault(id, Set.of())));
-            for (UUID rider : flight.riders()) {
-                Set<UUID> carrying = vehiclesOfShipment.get(rider);
-                if (carrying == null) {
-                    continue;
-                }
-                ShipmentJpaEntity row = rows.get(rider);
-                String code = row == null ? rider.toString() : row.getCode();
-                if (batchVehicles.isEmpty()) {
-                    OrderSummary order = orders.findById(flight.orderId()).orElse(null);
-                    if (PartialShipments.mayShipInParts(order)) {
-                        continue;
-                    }
-                    throw new BusinessException(ErrorCode.DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER, ("Shipment %s "
-                            + "carries returned goods that ride with the next batch, and no shipment of that batch is "
-                            + "in this plan; plan them together, or ask Sales to allow partial shipment")
-                            .formatted(code), List.of(com.stockflow.common.api.FieldError.of("shipmentCode", code)));
-                }
-                if (!batchVehicles.containsAll(carrying)) {
-                    throw new BusinessException(ErrorCode.DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER, ("Shipment %s "
-                            + "carries returned goods that ride with the next batch, on a vehicle that carries nothing "
-                            + "of that batch; load it on one of the batch's vehicles").formatted(code),
-                            List.of(com.stockflow.common.api.FieldError.of("shipmentCode", code)));
-                }
+            boolean batchLeft = flight.partners().stream().anyMatch(id -> vehiclesOfShipment.getOrDefault(id, Set.of())
+                    .contains(thisVehicle));
+            if (!batchLeft) {
+                continue;
             }
+            Set<UUID> stillRiding = new HashSet<>();
+            flight.riders().forEach(rider -> {
+                Set<UUID> carrying = vehiclesOfShipment.getOrDefault(rider, Set.of());
+                if (!carrying.isEmpty() && carrying.stream().anyMatch(v -> !gone.test(v))) {
+                    stillRiding.add(flight.riderCases().get(rider));
+                }
+            });
+            orders.withdrawMissedRides(flight.orderId(), stillRiding, by, at);
         }
     }
 

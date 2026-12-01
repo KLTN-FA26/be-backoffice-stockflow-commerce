@@ -413,8 +413,9 @@ class PickListService implements PickLists {
             return cb.and(cb.gt(root.<Integer>get("pickedQty"), 0), cb.not(cb.exists(leftInAShipment(root, query, cb))),
                     cb.or(
                     cb.and(root.get("status").in(PickLineStatus.PICKED, PickLineStatus.STAGED), cb.exists(task)),
-                    cb.and(cb.equal(root.get("status"), PickLineStatus.PICKED), cb.exists(removedToPutBack(root, query,
-                            cb)), cb.exists(live))));
+                    // Round 3 m-3: a STAGED carton removed too - it is moved back from the staging area.
+                    cb.and(root.get("status").in(PickLineStatus.PICKED, PickLineStatus.STAGED),
+                            cb.exists(removedToPutBack(root, query, cb)), cb.exists(live))));
         };
         // Unsorted on purpose: the specification orders the page (a sort here would replace its ordering).
         Page<PickLineJpaEntity> found = pickLines.findAll(waiting, Pages.of(page, size));
@@ -464,8 +465,8 @@ class PickListService implements PickLists {
                 .orElse(null);
 
         if (leftInAShipment(lineId)) {
-            throw new BusinessException(ErrorCode.CONFLICT, ("Pick line %s of task %s left in a shipment that was handed "
-                    + "over; its goods are not in the warehouse to be put back").formatted(lineId, taskId));
+            throw new BusinessException(ErrorCode.PUT_BACK_GOODS_LEFT, ("Pick line %s of task %s left in a shipment "
+                    + "that was handed over; its goods are not in the warehouse to be put back").formatted(lineId, taskId));
         }
         boolean damaged = removedDamaged(List.of(lineId)).contains(lineId);
         boolean toBin = removedFor(List.of(lineId), BACK_TO_A_BIN).contains(lineId);

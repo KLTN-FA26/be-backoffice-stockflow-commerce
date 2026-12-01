@@ -344,6 +344,6 @@ class DeliveryFailureController {
                         view.nextBatch().seq(), view.nextBatch().windowStart(), view.nextBatch().windowEnd()),
                 view.decisionOptions(), view.noticeAllowed(), view.terminationFee(),
                 view.terminationFeeBearer(),
-                c.redeliveryFeeCancelledAt());
+                c.redeliveryFeeCancelledAt(), c.feeState() == null ? null : c.feeState().name(), c.feeRefundOwed());
     }
 }

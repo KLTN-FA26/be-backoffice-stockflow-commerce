@@ -351,7 +351,7 @@ class OrderReleaseService implements OrderReleases {
             return new OrderReleases.ReleasePlan(OrderReleases.ReleasePlan.REDELIVERY_WITH_NEXT_BATCH, partnerId, seq,
                     riders.stream().map(DeliveryFailureCase::id).toList(),
                     riders.stream().map(DeliveryFailureCase::receiptNumber).toList(), blocked,
-                    order.shippingWarehouseId());
+                    awaiting.getFirst().warehouseId());
         }
         if (order.paidByContract() && batches.scheduled(order)) {
             var next = batches.nextUnreleased(order);

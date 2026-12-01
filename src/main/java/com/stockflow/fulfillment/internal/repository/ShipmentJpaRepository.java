@@ -64,4 +64,7 @@ public interface ShipmentJpaRepository extends BaseJpaRepository<ShipmentJpaEnti
     boolean existsByPackIdAndStatus(UUID packId, com.stockflow.fulfillment.internal.domain.ShipmentStatus status);
 
     List<ShipmentJpaEntity> findByIdIn(java.util.Collection<UUID> ids);
+
+    /** WF-05 redelivery round 3 m-5: the shipments of several orders in one read (RidingTogether). */
+    List<ShipmentJpaEntity> findByOrderIdIn(java.util.Collection<UUID> orderIds);
 }

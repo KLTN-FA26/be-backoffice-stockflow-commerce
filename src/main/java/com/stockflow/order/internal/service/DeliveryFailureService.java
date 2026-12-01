@@ -301,6 +301,18 @@ public class DeliveryFailureService {
      *         incomplete in the registry and is replayed at the next start, so a defect here is seen rather than lost
      */
     public void goodsReceived(ReturnedGoodsReceived event) {
+        receive(event);
+        // Round 3: the receipt may settle a redelivery trip's fee - LOST/DAMAGED, the order no longer waiting, its
+        // follow-up case closed by the system - re-evaluated from the facts once everything above is written.
+        reevaluateFees(event.orderId(), event.receivedBy(), event.receivedAt().truncatedTo(ChronoUnit.MICROS));
+    }
+
+    /** The order's redelivery fees where the facts of their trips put them now ({@code reevaluateTripFees}). */
+    private void reevaluateFees(UUID orderId, UUID by, Instant at) {
+        orders.findById(new OrderId(orderId)).ifPresent(order -> orderService.reevaluateTripFees(order, by, at));
+    }
+
+    private void receive(ReturnedGoodsReceived event) {
         if (event.shipmentId() == null) {
             throw new IllegalArgumentException("Return receipt %s is against no shipment".formatted(event.receiptNumber()));
         }
@@ -335,7 +347,6 @@ public class DeliveryFailureService {
             throw new IllegalStateException("Return receipt %s: shipment %s of order %s is %s, not RETURNED".formatted(
                     event.receiptNumber(), event.shipmentId(), order.orderNumber(), shipment.status()));
         }
-        settleRedeliveryFee(order, shipment, event.receivedBy(), event.receivedAt().truncatedTo(ChronoUnit.MICROS));
         Instant goodsBackAt = event.receivedAt().truncatedTo(ChronoUnit.MICROS);
         DeliveryFailureCase failure = null;
         if (existing.isPresent()) {
@@ -527,7 +538,6 @@ public class DeliveryFailureService {
         failure.redeliver(new DeliveryFailureCase.Redelivery(command.mode(), travelsWith, net, rate, tax,
                 command.feeSuggestionId(), suggested), command.cause(), command.note(), by, now);
         cases.save(failure);
-        settleTripFee(failure, command.cause(), by, now);
         if (order.heldForDeliveryFailure() && !decisionsWait(order, cases.ofOrder(orderId))) {
             orderService.resumeAfterDeliveryFailure(orderId, command.note(), by, now);
         }
@@ -635,7 +645,7 @@ public class DeliveryFailureService {
             }
             failure.cancel(command.note(), command.cause(), command.basis(), by, now());
             cases.save(failure);
-            settleTripFee(failure, failure.decidedCause(), by, now());
+            reevaluateFees(orderId, by, now());
             log.info("Order {}: the delivery failure case of receipt {} recorded goods owed to nobody; closed",
                     order.orderNumber(), failure.receiptNumber());
             // Review lifecycle m2: the record may have been all that kept the DELIVERY_FAILED hold on.
@@ -768,8 +778,10 @@ public class DeliveryFailureService {
         for (DeliveryFailureCase each : undecided) {
             each.cancel(command.note(), command.causeOf(each, named), command.basis(), by, now);
             cases.save(each);
-            settleTripFee(each, each.decidedCause(), by, now);
         }
+        // Round 3: the follow-up cases just closed settle their trips' fees before the closure's money, so what is
+        // refundable is worked out with them; what still waited is dropped once the closure leaves nothing to decide.
+        orderService.reevaluateTripFees(order, by, now);
         if (held) {
             orderService.closeUndelivered(orderId, command.note(), command.agreedFee(), returns, by, now);
         } else if (restToClose) {
@@ -782,6 +794,9 @@ public class DeliveryFailureService {
             log.info("Order {} is {} with nothing outstanding; only its delivery failure cases are cancelled",
                     order.orderNumber(), order.status());
         }
+        // Round 3: a termination closes trips' follow-up cases for good and leaves no decision to wait for - every
+        // redelivery fee of the order is settled from its facts now, after the closure's money.
+        reevaluateFees(orderId, by, now);
         // After the closure released the allocations: fulfillment stops the task picking them.
         withdrawn.forEach(released -> publisher.publishEvent(new RedeliveryWithdrawn(orderId,
                 order.orderNumber().value(), released.id(), by, now)));
@@ -856,51 +871,9 @@ public class DeliveryFailureService {
                     failure.cancel(CLOSED_BEFORE_RECEIVED, by, at);
                     cases.save(failure);
                 });
-        // Review money M4 (owner decision 6b): a redelivery trip the carrier lost charges nothing.
-        cases.findByRedeliveryShipment(shipmentId).stream().filter(DeliveryFailureCase::redeliveryFeePending)
-                .forEach(failure -> {
-                    failure.dropRedeliveryFee(at);
-                    cases.save(failure);
-                });
-    }
-
-    /**
-     * Owner decision 6 (review money M4, round 2 N3 / N9): the return receipt of a trip that delivered goods again drops
-     * its fee when the carrier lost or damaged the goods, or when the order can no longer wait for a decision (its rest
-     * was terminated meanwhile: the return is settled as the carrier's, so its trip is not charged as the customer's).
-     * Otherwise the fee waits for Sales' decision on the new case of that trip, which records the real cause
-     * ({@link #settleTripFee}) - never the carrier's word at the receipt.
-     */
-    private void settleRedeliveryFee(Order order, OrderShipment shipment, UUID by, Instant at) {
-        DeliveryFailureReason reason = shipment.failureReason();
-        boolean decided = reason != null && reason.waitsForSalesDecision() && order.canAwaitDecision();
-        if (decided) {
-            return;
-        }
-        cases.findByRedeliveryShipment(shipment.id()).stream().filter(DeliveryFailureCase::redeliveryFeePending)
-                .forEach(failure -> {
-                    failure.dropRedeliveryFee(at);
-                    cases.save(failure);
-                    log.info("Order {}: the trip delivering again the goods of receipt {} came back ({}); its fee is "
-                            + "dropped", order.orderNumber(), failure.receiptNumber(), reason);
-                });
-    }
-
-    /**
-     * Review round 2 N3 (D58 (1), G10): Sales decided {@code decided} - the case of a trip that delivered goods again
-     * and came back - with {@code cause}: that trip's fee, waiting for this, falls due when the cause is the
-     * customer's, and is dropped otherwise. Under the order's lock, in the decision's transaction.
-     */
-    private void settleTripFee(DeliveryFailureCase decided, DeliveryFailureReason cause, UUID by, Instant at) {
-        cases.findByRedeliveryShipment(decided.shipmentId()).stream()
-                .filter(DeliveryFailureCase::redeliveryFeePending).forEach(trip -> {
-                    if (cause != null && cause.customerAttributable()) {
-                        orderService.chargeRedeliveryFee(trip, by, at);
-                    } else {
-                        trip.dropRedeliveryFee(at);
-                        cases.save(trip);
-                    }
-                });
+        // Review money M4 (owner decision 6b), round 3: a redelivery trip the carrier lost charges nothing.
+        cases.findByRedeliveryShipment(shipmentId).stream().findFirst()
+                .ifPresent(trip -> reevaluateFees(trip.orderId(), by, at));
     }
 
     // ------------------------------------------------------------------ after a cancellation

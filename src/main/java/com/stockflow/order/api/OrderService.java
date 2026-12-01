@@ -357,4 +357,12 @@ public interface OrderService {
      * on a vehicle carrying it, never on a trip of their own. Read without locks, by dispatch and the load planner.
      */
     java.util.Set<UUID> leavingOnOneVehicle(java.util.Collection<UUID> orderIds);
+
+    /**
+     * WF-05 redelivery review round 3 R3-4: the order's batch left - a vehicle carrying it departed - without the
+     * returned goods riding with it, except the cases {@code stillRiding} (on a vehicle of the same plan still to leave).
+     * Every other case released to ride with a batch and not handed over has its decision withdrawn: OPEN again, nothing
+     * charged, the goods held for it again; Sales decide again. Under the order's lock, in the caller's transaction.
+     */
+    void withdrawMissedRides(UUID orderId, java.util.Set<UUID> stillRiding, UUID by, java.time.Instant at);
 }

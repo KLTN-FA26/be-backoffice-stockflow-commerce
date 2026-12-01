@@ -17,13 +17,13 @@ import java.util.UUID;
 public interface RedeliveryFees {
 
     /**
-     * Review round 2 N4: the delivery that made redelivery fee item {@code feeInstallmentId} due was corrected to a
-     * failure that is not the customer's - the item is cancelled while nothing was paid on it. Something paid already:
-     * it stays, and the caller leaves the refund to Accounting.
+     * Review round 3: the facts of its trip no longer make redelivery fee item {@code feeInstallmentId} due - the item
+     * is cancelled, paid or not, and stops being owed; what was paid on it is returned for the case to record as owed
+     * back to the customer. Already cancelled: nothing more, zero.
      *
-     * @return whether it was cancelled now
+     * @return what had been paid on the item
      */
-    boolean cancelUnpaid(UUID orderId, UUID feeInstallmentId, java.time.Instant at);
+    java.math.BigDecimal cancel(UUID orderId, UUID feeInstallmentId, java.time.Instant at);
 
     /**
      * Opens the FAILED_TRIP_FEE item of the order's contract, due at once, for {@code net + taxAmount}; returns its id.

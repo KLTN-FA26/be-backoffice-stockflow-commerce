@@ -33,8 +33,10 @@ import java.util.Optional;
  * is delivered at least once, and a closed rest leaves nothing to close again.</p>
  *
  * <p>A termination of a failed delivery (reason {@code DELIVERY_FAILED}, 17 §4.15 step 64 (c)) keeps nothing labelled:
- * the order closed every undelivered unit, so every open task is stopped as a cancelled order's is - a shipment
- * waiting at dispatch cancelled, its cartons to the put-back queue.</p>
+ * the order closed every undelivered unit. A task none of whose goods left is stopped as a cancelled order's is - a
+ * shipment waiting at dispatch cancelled, its cartons to the put-back queue. A task whose goods left (round 2 N1: a
+ * batch handed over, delivered, or come back since) is never cancelled: only what still waits is stopped, its cartons
+ * queued on their own, and a task back at PICKING is PICKED again (round 3 m-3).</p>
  */
 @Component("fulfillmentOrderRemainderClosedListener")
 class OrderRemainderClosedListener {
@@ -109,6 +111,11 @@ class OrderRemainderClosedListener {
                     com.stockflow.fulfillment.internal.domain.CartonCheck.RemovalReason.REMAINDER_CLOSED,
                     event.closedBy());
             pickLists.cancelOpenLines(pick);
+            // Round 3 m-3: a task back at PICKING for a top-up has every line picked or cancelled now - PICKED again,
+            // off the pickers' queue, as the generic closure leaves it.
+            if (pick.pickedOnClosedRest(clock.instant())) {
+                picks.save(pick);
+            }
             log.info("Order {} terminated after a failed delivery: task {} kept, its goods left; what waited is "
                     + "stopped", event.orderNumber(), pick.getId());
             return;

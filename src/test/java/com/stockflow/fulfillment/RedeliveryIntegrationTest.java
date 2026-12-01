@@ -584,8 +584,9 @@ class RedeliveryIntegrationTest {
     // ---- a redelivery that comes back again ------------------------------------------------------------------------
 
     @Test
-    @DisplayName("Review round 2 N4: the redelivery delivered charges its fee; the delivery corrected to a failure that "
-            + "is not the customer's cancels the unpaid item and drops the fee, never invoiced")
+    @DisplayName("Review round 2 N4, round 3 R3-3: the redelivery delivered charges its fee; corrected to a failure "
+            + "that is not the customer's, the item is cancelled and the fee DROPPED, never invoiced; corrected back to "
+            + "DELIVERED, it is CHARGED again on a new item")
     void aDeliveryCorrectedToAFailureDropsTheChargedFee() throws Exception {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         OrderSummary order = ftlOrder(2, customer);
@@ -603,11 +604,19 @@ class RedeliveryIntegrationTest {
         assertThat(feeItems(orderId)).singleElement()
                 .satisfies(fee -> assertThat(fee.get("status")).isEqualTo("CANCELLED"));
         Map<String, Object> row = caseRow(caseId);
+        assertThat(row).containsEntry("redelivery_fee_state", "DROPPED");
         assertThat(row.get("redelivery_fee_cancelled_at")).isNotNull();
-        assertThat(row.get("failed_trip_fee")).as("the figure charged stays on record").isNotNull();
+        assertThat(row.get("failed_trip_fee")).as("no item in force").isNull();
+        assertThat((BigDecimal) row.get("redelivery_fee_refund_owed")).as("nothing was paid").isEqualByComparingTo("0");
         assertThat(context.getBean(com.stockflow.order.api.DeliveredShipments.class)
                 .orderFees(orderId, java.time.Instant.now()).map(f -> f.redeliveryFees()).orElse(List.of()))
                 .as("a dropped fee is never invoiced").isEmpty();
+
+        // Round 3 R3-3: the carrier was right after all - corrected back to DELIVERED, the fee is charged again.
+        oc(body(post(BASE + "/shipments/" + trip[0] + "/delivery-outcome-correction"),
+                "{\"outcome\":\"DELIVERED\",\"reason\":\"the customer found the goods\"}")).andExpect(status().isOk());
+        assertThat(caseRow(caseId)).containsEntry("redelivery_fee_state", "CHARGED");
+        assertThat(feeItems(orderId)).extracting(fee -> fee.get("status")).containsExactlyInAnyOrder("CANCELLED", "DUE");
     }
 
     @Test
@@ -1108,7 +1117,8 @@ class RedeliveryIntegrationTest {
     private Map<String, Object> caseRow(UUID caseId) {
         return jdbc.queryForMap("SELECT status, failure_reason, failed_trip_fee, fee_installment_id, carrier_claim, "
                 + "released_at, redelivery_shipment_id, delivery_batch_id, closed_at, decided_cause, "
-                + "redelivery_fee_net, redelivery_fee_cancelled_at FROM ordering.delivery_failure_case "
+                + "redelivery_fee_net, redelivery_fee_cancelled_at, redelivery_fee_state, redelivery_fee_refund_owed "
+                + "FROM ordering.delivery_failure_case "
                 + "WHERE id = ?", caseId);
     }
 

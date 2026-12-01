@@ -139,7 +139,14 @@ public record DeliveryFailureCaseResponse(
         com.stockflow.order.api.CancellationFeeBearer terminationFeeBearer,
         @Schema(description = "When the redelivery fee was dropped: the trip delivering the goods again came back "
                 + "LOST, DAMAGED or for a cause not the customer's - never charged nor invoiced", nullable = true)
-        Instant redeliveryFeeCancelledAt) {
+        Instant redeliveryFeeCancelledAt,
+        @Schema(description = "Round 3: where the redelivery fee stands from the handover on, re-evaluated from the "
+                + "facts of its trip - PENDING (its outcome, or the cause Sales record on the case of its goods, not "
+                + "known yet), CHARGED (owed: failedTripFee on feeInstallmentId), DROPPED; null without a fee above 0 "
+                + "handed over", nullable = true, allowableValues = {"PENDING", "CHARGED", "DROPPED"})
+        String redeliveryFeeState,
+        @Schema(description = "Round 3: what was paid on redelivery fee items cancelled since - owed back to the "
+                + "customer, VND; 0 when none") BigDecimal redeliveryFeeRefundOwed) {
 
     /** A later delivery batch of the order. */
     public record NextBatch(UUID id, int seq, @Schema(nullable = true) java.time.LocalDate windowStart,

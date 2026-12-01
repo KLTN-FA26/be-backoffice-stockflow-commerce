@@ -40,7 +40,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             c.redelivery_shipment_id, c.redelivered_at, c.closed_at, c.closed_by, c.version, c.decided_cause,
             c.goods_back_at, c.termination_basis, c.redelivery_mode, c.travels_with_batch_id,
             c.redelivery_fee_net, c.redelivery_fee_tax_rate, c.redelivery_fee_tax, c.fee_suggestion_id,
-            c.redelivery_fee_suggested, c.redelivery_fee_cancelled_at""";
+            c.redelivery_fee_suggested, c.redelivery_fee_cancelled_at, c.redelivery_fee_state,
+            c.redelivery_fee_refund_owed""";
 
     /**
      * Review lifecycle m3: the one SQL statement of "a case Sales must decide", as {@code DeliveryFailureService} reads
@@ -131,6 +132,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                fee_suggestion_id = CAST(:suggestion AS UUID),
                                redelivery_fee_suggested = CAST(:suggested AS NUMERIC),
                                redelivery_fee_cancelled_at = CAST(:feeCancelledAt AS TIMESTAMPTZ),
+                               redelivery_fee_state = CAST(:feeState AS VARCHAR),
+                               redelivery_fee_refund_owed = :refundOwed,
                                version = version + 1
                          WHERE id = :id AND version = :version""")
                 .setParameter("mode", c.redelivery() == null ? null : c.redelivery().mode().name())
@@ -141,6 +144,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                 .setParameter("suggestion", c.redelivery() == null ? null : c.redelivery().feeSuggestionId())
                 .setParameter("suggested", c.redelivery() == null ? null : c.redelivery().feeSuggested())
                 .setParameter("feeCancelledAt", timestamp(c.redeliveryFeeCancelledAt()))
+                .setParameter("feeState", c.feeState() == null ? null : c.feeState().name())
+                .setParameter("refundOwed", c.feeRefundOwed())
                 .setParameter("status", c.status().name())
                 .setParameter("decidedBy", c.decidedBy()).setParameter("decidedAt", timestamp(c.decidedAt()))
                 .setParameter("decisionNote", c.decisionNote()).setParameter("fee", c.failedTripFee())
@@ -413,7 +418,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                 r[24] == null ? null : DeliveryFailureReason.valueOf((String) r[24]), redelivery(r),
                 ((Number) r[23]).longValue()).restoreReceiptAndBasis(instant(r[25]),
                 r[26] == null ? null : DeliveryFailureCase.TerminationBasis.valueOf((String) r[26]))
-                .restoreFeeCancelled(instant(r[34]))).toList();
+                .restoreFee(r[35] == null ? null : DeliveryFailureCase.FeeState.valueOf((String) r[35]), instant(r[34]),
+                        (BigDecimal) r[36])).toList();
     }
 
     /** Columns 27-33: a redelivery decided since PR 2, or null (OPEN, terminated, or decided before). */

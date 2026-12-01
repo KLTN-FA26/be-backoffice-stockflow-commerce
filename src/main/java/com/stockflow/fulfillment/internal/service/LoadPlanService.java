@@ -757,6 +757,19 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                         "Load plan %s has no package placed: nothing to confirm".formatted(plan.code()));
             }
             requirePartialAllowed(plan, held);
+            // Round 3 m-2 / R3-4: returned goods riding with the next batch are placed on a vehicle carrying it - caught
+            // here, before anything is loaded, not at the dock.
+            if (ridingTogether != null) {
+                Map<UUID, Set<UUID>> vehiclesOfShipment = new HashMap<>();
+                plan.activeVehicles().forEach(v -> v.placements().forEach(placement -> {
+                    LoadPlanParcels.Parcel parcel = held.get(placement.packageId());
+                    UUID shipmentId = parcel == null ? null : parcel.row().getShipmentId();
+                    if (shipmentId != null) {
+                        vehiclesOfShipment.computeIfAbsent(shipmentId, k -> new HashSet<>()).add(v.id());
+                    }
+                }));
+                ridingTogether.requireRidersWithTheirBatch(vehiclesOfShipment);
+            }
             // 09 BR-01: what leaves still waits for dispatch (locked: nothing hands it over or cancels it meanwhile).
             Set<UUID> leaving = new HashSet<>();
             plan.placedPackageIds().forEach(id -> {

@@ -142,8 +142,8 @@ class DeliveryFailureCaseRedeliveryTest {
         assertThat(charged.feeInstallmentId()).isEqualTo(item);
         assertThat(charged.redeliveryFeePending()).isFalse();
         assertThatThrownBy(() -> charged.chargeRedeliveryFee(new BigDecimal("540000"), item))
-                .as("once").isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> charged.dropRedeliveryFee(DECIDED)).isInstanceOf(IllegalStateException.class);
+                .as("not twice in a row").isInstanceOf(IllegalStateException.class);
+        assertThat(charged.feeState()).isEqualTo(DeliveryFailureCase.FeeState.CHARGED);
 
         var free = open(batch);
         free.redeliver(ownTrip(0, 0), DeliveryFailureReason.REFUSED, "note", SALES, DECIDED);
@@ -154,17 +154,48 @@ class DeliveryFailureCaseRedeliveryTest {
     }
 
     @Test
-    @DisplayName("Owner decision 6b: a trip lost, damaged or failed for a cause not the customer's drops the fee")
-    void aFailedTripDropsItsFee() {
+    @DisplayName("Round 3: the fee moves PENDING -> DROPPED -> CHARGED -> PENDING -> CHARGED as the facts change; "
+            + "undoing a charge owes back what was paid, and that never falls")
+    void theFeeFollowsTheFacts() {
         var failure = open(batch);
         failure.redeliver(ownTrip(500_000, 40_000), DeliveryFailureReason.CUSTOMER_ABSENT, "note", SALES, DECIDED);
         failure.release(SALES, DECIDED.plusSeconds(60));
         failure.redelivered(UUID.randomUUID(), SALES, DECIDED.plusSeconds(120));
-        failure.dropRedeliveryFee(DECIDED.plusSeconds(600));
+        failure.unchargeRedeliveryFee(DeliveryFailureCase.FeeState.DROPPED, BigDecimal.ZERO, DECIDED.plusSeconds(600));
+        assertThat(failure.feeState()).isEqualTo(DeliveryFailureCase.FeeState.DROPPED);
         assertThat(failure.redeliveryFeeCancelledAt()).isEqualTo(DECIDED.plusSeconds(600));
-        assertThat(failure.redeliveryFeePending()).isFalse();
-        assertThatThrownBy(() -> failure.chargeRedeliveryFee(new BigDecimal("540000"), UUID.randomUUID()))
-                .isInstanceOf(IllegalStateException.class);
+
+        UUID first = UUID.randomUUID();
+        failure.chargeRedeliveryFee(new BigDecimal("540000"), first);
+        assertThat(failure.redeliveryFeeCancelledAt()).as("charged again").isNull();
+        failure.unchargeRedeliveryFee(DeliveryFailureCase.FeeState.PENDING, new BigDecimal("100000"),
+                DECIDED.plusSeconds(900));
+        assertThat(failure.feeState()).isEqualTo(DeliveryFailureCase.FeeState.PENDING);
+        assertThat(failure.failedTripFee()).isNull();
+        assertThat(failure.feeInstallmentId()).isNull();
+        assertThat(failure.feeRefundOwed()).isEqualByComparingTo("100000");
+
+        failure.chargeRedeliveryFee(new BigDecimal("540000"), UUID.randomUUID());
+        assertThat(failure.feeInstallmentId()).as("a new item").isNotEqualTo(first);
+        assertThat(failure.feeRefundOwed()).isEqualByComparingTo("100000");
+        assertThatThrownBy(() -> failure.unchargeRedeliveryFee(DeliveryFailureCase.FeeState.CHARGED, null,
+                DECIDED)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("Round 3 R3-4: goods released to ride with a batch that left without them go back to OPEN, cleared")
+    void aMissedRideIsWithdrawn() {
+        var failure = open(batch);
+        failure.redeliver(new DeliveryFailureCase.Redelivery(RedeliveryMode.WITH_NEXT_BATCH, nextBatch,
+                BigDecimal.ZERO, BigDecimal.TEN, BigDecimal.ZERO, null, null), DeliveryFailureReason.REFUSED, "ride",
+                SALES, DECIDED);
+        assertThatThrownBy(failure::missedTheRide).as("not released").isInstanceOf(IllegalStateException.class);
+        failure.release(SALES, DECIDED.plusSeconds(60));
+        failure.missedTheRide();
+        assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.OPEN);
+        assertThat(failure.releasedAt()).isNull();
+        assertThat(failure.redelivery()).isNull();
+        assertThat(failure.feeState()).isNull();
     }
 
     @Test

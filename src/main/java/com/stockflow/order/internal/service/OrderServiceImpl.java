@@ -766,6 +766,8 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             deliveryFailures.save(failure);
             log.info("Order {}: the goods of receipt {} were handed over again on shipment {}", order.orderNumber(),
                     failure.receiptNumber(), handover.shipmentId());
+            // Round 3: this case's goods were an earlier trip's - its decision is carried out now, final for that fee.
+            reevaluateTripFees(order, handover.handedOverBy(), handover.handedOverAt());
         });
         return summary;
     }
@@ -925,8 +927,9 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      *   <li>goods delivered again on a trip of their own ({@code moving}, or the one released): that trip alone - only
      *       its units are due; it is never released while a batch is on its way out (OrderReleaseService), so it never
      *       shares a vehicle with one;</li>
-     *   <li>otherwise the latest batch released, with every redelivery released to ride with it ({@code together}: one
-     *       vehicle, whatever the partial-shipment setting); a WITH_NEXT_BATCH shipment carries its own batch.</li>
+     *   <li>otherwise the latest batch released, with every redelivery released to ride with it ({@code together}: the
+     *       riders leave on a vehicle carrying the batch - dispatch's RidingTogether - and a ride missed is withdrawn,
+     *       {@link #withdrawMissedRides}); a WITH_NEXT_BATCH shipment carries its own batch.</li>
      * </ul>
      * Units owed again by returns not riding on the flight - undecided, decided and not released, or on a trip of their
      * own - are not due on it. A case decided before PR 2 (no mode) keeps the reading it had.
@@ -1069,26 +1072,55 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
         log.info("Order {}: shipment {} delivered, order {}", order.orderNumber(), shipmentId, order.status());
         OrderSummary summary = saved(order);
-        // Owner decision 6c: a redelivery delivered makes its fee due now - order row locked above, then payment's.
-        deliveryFailures.findByRedeliveryShipment(shipmentId).stream()
-                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::redeliveryFeePending)
-                .forEach(failure -> chargeRedeliveryFee(failure, by, at));
+        reevaluateTripFees(order, by, at);
         return summary;
     }
 
     /**
-     * Redelivery spec A7 with owner decision 6c (15 §4.10 step 30): the fee of a redelivery whose trip has its outcome -
-     * delivered, or back again for a cause of the customer's - is opened as a FAILED_TRIP_FEE item, the fee with the VAT
-     * fixed at the decision, due at once. Under the order's row lock, in the caller's transaction.
+     * WF-05 redelivery review round 3 (owner): every redelivery fee of the order is set where the facts of its trip put
+     * it now ({@link com.stockflow.order.internal.domain.TripFee#decide}) - called after anything that changes them: a
+     * trip's outcome reported or corrected, its return received or closed as lost, its follow-up case closed, the order
+     * closed. CHARGED opens a FAILED_TRIP_FEE item for the fee with the VAT fixed at the decision, due at once; leaving
+     * CHARGED cancels that item and the case owes back what was paid on it. Under the order's row lock, after the
+     * order's rows are written (the case names shipments), in the caller's transaction: the order, then payment's
+     * installments.
      */
-    void chargeRedeliveryFee(com.stockflow.order.internal.domain.DeliveryFailureCase failure, UUID by, Instant at) {
-        var terms = failure.redelivery();
-        UUID feeItem = redeliveryFees.charge(new com.stockflow.payment.api.RedeliveryFees.ChargeRedelivery(
-                failure.orderId(), failure.id(), terms.feeNet(), terms.feeTax(), by, at));
-        failure.chargeRedeliveryFee(terms.feeGross(), feeItem);
-        deliveryFailures.save(failure);
-        log.info("Order {}: redelivery fee {} of the goods of receipt {} owed", failure.orderId(),
-                terms.feeGross().toPlainString(), failure.receiptNumber());
+    void reevaluateTripFees(Order order, UUID by, Instant at) {
+        UUID orderId = order.id().value();
+        java.util.List<com.stockflow.order.internal.domain.DeliveryFailureCase> cases = deliveryFailures.ofOrder(orderId);
+        for (com.stockflow.order.internal.domain.DeliveryFailureCase failure : cases) {
+            if (failure.feeState() == null || failure.redeliveryShipmentId() == null) {
+                continue;
+            }
+            var trip = order.shipments().stream().filter(s -> s.id().equals(failure.redeliveryShipmentId()))
+                    .findFirst().orElse(null);
+            if (trip == null) {
+                continue;
+            }
+            var followUp = cases.stream().filter(c -> c.shipmentId().equals(trip.id())).findFirst()
+                    .map(c -> new com.stockflow.order.internal.domain.TripFee.FollowUp(c.status(), c.decidedCause()))
+                    .orElse(null);
+            var target = com.stockflow.order.internal.domain.TripFee.decide(
+                    new com.stockflow.order.internal.domain.TripFee.Facts(trip.status(), trip.failureReason(),
+                            followUp, !order.canAwaitDecision()));
+            if (target == failure.feeState()) {
+                continue;
+            }
+            var terms = failure.redelivery();
+            if (target == com.stockflow.order.internal.domain.DeliveryFailureCase.FeeState.CHARGED) {
+                UUID feeItem = redeliveryFees.charge(new com.stockflow.payment.api.RedeliveryFees.ChargeRedelivery(
+                        orderId, failure.id(), terms.feeNet(), terms.feeTax(), by, at));
+                failure.chargeRedeliveryFee(terms.feeGross(), feeItem);
+            } else {
+                BigDecimal paid = failure.redeliveryFeeCharged()
+                        ? redeliveryFees.cancel(orderId, failure.feeInstallmentId(), at) : BigDecimal.ZERO;
+                failure.unchargeRedeliveryFee(target, paid, at);
+            }
+            deliveryFailures.save(failure);
+            log.info("Order {}: redelivery fee of the goods of receipt {} now {} (trip {} {})", order.orderNumber(),
+                    failure.receiptNumber(), target, trip.status(), trip.failureReason() == null ? ""
+                            : trip.failureReason());
+        }
     }
 
     @Override
@@ -1108,7 +1140,9 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
         log.info("Order {}: shipment {} not delivered ({}), order {}", order.orderNumber(), shipmentId, reason,
                 order.status());
-        return saved(order);
+        OrderSummary summary = saved(order);
+        reevaluateTripFees(order, by, at);
+        return summary;
     }
 
     @Override
@@ -1163,20 +1197,11 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         log.info("Order {}: shipment {} corrected to not delivered ({}), order {}", order.orderNumber(), shipmentId,
                 reason, order.status());
         OrderSummary summary = saved(order);
-        // Review round 2 N4: a redelivery whose delivery made its fee due did not arrive after all. Not the customer's
-        // doing: the fee item is cancelled while unpaid and the case records the drop - invoicing carries a dropped fee
-        // nowhere, and reverses an invoice of the corrected delivery as for any corrected delivery. The customer's: the
-        // trip failed through them, and the fee stands.
-        if (reason == null || !reason.customerAttributable()) {
-            deliveryFailures.findByRedeliveryShipment(shipmentId).stream()
-                    .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::redeliveryFeeCharged)
-                    .filter(failure -> redeliveryFees.cancelUnpaid(orderId, failure.feeInstallmentId(), at))
-                    .forEach(failure -> {
-                        // Paid something already: the item and its invoice stand, and Accounting refunds by hand.
-                        failure.dropChargedRedeliveryFee(at);
-                        deliveryFailures.save(failure);
-                    });
-        }
+        // Round 3 (R3-2, R3-3): a redelivery whose delivery made its fee due did not arrive after all - its fee is
+        // re-evaluated: the item cancelled (what was paid owed back), the fee waiting for the cause Sales record on the
+        // goods' case, or dropped for a failure that is not the customer's. An invoice of the corrected delivery is
+        // reversed as for any corrected delivery; a correction back to DELIVERED charges it again.
+        reevaluateTripFees(order, by, at);
         return summary;
     }
 
@@ -1203,6 +1228,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
         log.info("Order {}: shipment {} reported back by the carrier; order {}, its units wait for the return receipt",
                 order.orderNumber(), shipmentId, order.status());
+        reevaluateTripFees(order, by, at);
         return summary;
     }
 
@@ -1311,6 +1337,64 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     /** Saves a locked order a closure changed, and publishes what it registered. */
     OrderSummary saveClosed(Order order) {
         return saved(order);
+    }
+
+    private org.springframework.context.ApplicationEventPublisher publisher;
+    private org.springframework.beans.factory.ObjectProvider<ShippingWarehouseService> shippingWarehouses;
+
+    /** Round 3 R3-4: what a missed ride needs - set by setter, as {@link #redeliveryFees}. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void missedRides(org.springframework.context.ApplicationEventPublisher publisher,
+                     org.springframework.beans.factory.ObjectProvider<ShippingWarehouseService> shippingWarehouses) {
+        this.publisher = publisher;
+        this.shippingWarehouses = shippingWarehouses;
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>WF-05 redelivery review round 3 R3-4 (owner): "with the next batch" means no trip of their own. Each case of
+     * the order released to ride with a batch, not handed over and not in {@code stillRiding}, missed its ride: its
+     * decision is withdrawn ({@code DeliveryFailureCase.missedTheRide}: OPEN, nothing charged), its allocations not
+     * picked are released and the goods held for the case again as an OPEN case wants them, the order waits for Sales
+     * on its DELIVERY_FAILED hold, and {@code RedeliveryWithdrawn} has fulfillment cancel the task (picked goods to the
+     * put-back queue). Sales decide again: a trip of its own with its fee, or termination.</p>
+     */
+    @Override
+    public void withdrawMissedRides(UUID orderId, java.util.Set<UUID> stillRiding, UUID by, Instant at) {
+        Order order = lockOrder(orderId);
+        java.util.List<com.stockflow.order.internal.domain.DeliveryFailureCase> missed = deliveryFailures.ofOrder(orderId).stream()
+                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released)
+                .filter(c -> c.redeliveryMode() == com.stockflow.order.internal.domain.RedeliveryMode.WITH_NEXT_BATCH)
+                .filter(c -> stillRiding == null || !stillRiding.contains(c.id())).toList();
+        if (missed.isEmpty()) {
+            return;
+        }
+        for (com.stockflow.order.internal.domain.DeliveryFailureCase failure : missed) {
+            java.util.Set<UUID> ids = new java.util.LinkedHashSet<>();
+            deliveryFailures.holdsOf(failure.id()).forEach(hold -> ids.add(hold.reservationId()));
+            if (!ids.isEmpty()) {
+                inventory.holds(ids).stream().filter(hold -> hold.status() == com.stockflow.inventory.api.HoldView.Status.HELD
+                                || hold.status() == com.stockflow.inventory.api.HoldView.Status.ALLOCATED)
+                        .forEach(hold -> inventory.release(hold.reservationId(), "MANUAL_OVERRIDE"));
+            }
+            failure.missedTheRide();
+            deliveryFailures.save(failure);
+            if (order.status() == OrderStatus.PARTIALLY_FULFILLED || order.status() == OrderStatus.ON_HOLD) {
+                recordDeliveryFailureHold(order, order.holdAgainForDecision(failure.shipmentId(), at, by), by, at);
+            }
+            log.warn("Order {}: delivery batch left without the goods of return receipt {} riding with it; the decision "
+                    + "to deliver them again is withdrawn for Sales to decide again", order.orderNumber(),
+                    failure.receiptNumber());
+        }
+        ShippingWarehouseService warehouses = shippingWarehouses == null ? null : shippingWarehouses.getIfAvailable();
+        if (warehouses != null && warehouses.holdReturnedGoods(order)) {
+            repository.save(order);
+        }
+        if (publisher != null) {
+            missed.forEach(failure -> publisher.publishEvent(new com.stockflow.contracts.RedeliveryWithdrawn(orderId,
+                    order.orderNumber().value(), failure.id(), by, at)));
+        }
     }
 
     /**

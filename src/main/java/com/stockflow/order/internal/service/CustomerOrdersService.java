@@ -230,11 +230,9 @@ class CustomerOrdersService implements CustomerOrders {
             // Redelivery spec PR 2 (§5.5): how the goods come again and what the trip costs - never the note, the
             // staff or the cause Sales recorded.
             var terms = failure.redelivery();
-            // Review round 2 N8: a fee is shown only while it is or will be owed - never one dropped (the trip lost,
-            // damaged or failed through no fault of the customer's) nor one of a redelivery terminated before its trip.
-            boolean owed = terms != null && failure.redeliveryFeeCancelledAt() == null
-                    && (failure.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.REDELIVERY
-                    || failure.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.REDELIVERED);
+            // Review round 2 N8, round 3 m-4: a fee is shown only once it is owed (CHARGED) - never one waiting for the
+            // trip's outcome or the cause Sales record, nor one dropped.
+            boolean owed = terms != null && failure.redeliveryFeeCharged();
             Integer seq = terms == null || terms.travelsWithBatchId() == null || order == null || batches == null
                     ? null : batches.batch(order, terms.travelsWithBatchId())
                     .map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null);
