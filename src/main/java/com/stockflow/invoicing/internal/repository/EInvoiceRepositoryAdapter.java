@@ -182,7 +182,9 @@ class EInvoiceRepositoryAdapter implements EInvoiceRepository {
                        COALESCE(sum(l.amount) FILTER (WHERE l.kind = 'GOODS'), 0) AS goods_value,
                        COALESCE(array_agg(DISTINCT l.sku) FILTER (WHERE l.fee_kind = 'PLATE_FEE'), '{}') AS plate_skus,
                        COALESCE(array_agg(l.amount) FILTER (WHERE l.fee_kind = 'ADDRESS_CHANGE_FEE'), '{}')
-                           AS address_change_lines
+                           AS address_change_lines,
+                       COALESCE(array_agg(DISTINCT l.delivery_failure_case_id)
+                                    FILTER (WHERE l.fee_kind = 'REDELIVERY_FEE'), '{}') AS redelivery_cases
                   FROM invoicing.einvoice i
                   JOIN invoicing.einvoice_line l ON l.einvoice_id = i.id
                  WHERE i.order_id = ? AND i.type = 'ORIGINAL' AND i.status <> 'VOIDED_DRAFT'
@@ -195,7 +197,8 @@ class EInvoiceRepositoryAdapter implements EInvoiceRepository {
                         plateSkus((String[]) row.getArray("plate_skus").getArray()),
                         row.getBigDecimal("goods_value"),
                         java.util.List.of((java.math.BigDecimal[]) row.getArray("address_change_lines")
-                                .getArray())), orderId);
+                                .getArray()),
+                        java.util.Set.of((UUID[]) row.getArray("redelivery_cases").getArray())), orderId);
     }
 
     private static java.util.Set<String> plateSkus(String[] skus) {
@@ -750,17 +753,18 @@ class EInvoiceRepositoryAdapter implements EInvoiceRepository {
     private void insert(UUID invoiceId, EInvoiceLine line) {
         jdbc.update("""
                 INSERT INTO invoicing.einvoice_line (id, einvoice_id, line_no, kind, fee_kind, order_line_id, sku,
-                    item_name, unit, quantity, units_per_carton, unit_price, tax_rate, amount, tax_amount)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", line.id(), invoiceId, line.lineNo(),
+                    item_name, unit, quantity, units_per_carton, unit_price, tax_rate, amount, tax_amount,
+                    delivery_failure_case_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", line.id(), invoiceId, line.lineNo(),
                 line.kind().name(), line.feeKind() == null ? null : line.feeKind().name(), line.orderLineId(),
                 line.sku(), line.itemName(), line.unit(), line.quantity(), line.unitsPerCarton(), line.unitPrice(),
-                line.taxRate(), line.amount(), line.taxAmount());
+                line.taxRate(), line.amount(), line.taxAmount(), line.deliveryFailureCaseId());
     }
 
     private List<EInvoiceLine> lines(UUID invoiceId) {
         return jdbc.query("""
                 SELECT id, line_no, kind, fee_kind, order_line_id, sku, item_name, unit, quantity, units_per_carton,
-                       unit_price, tax_rate, amount, tax_amount
+                       unit_price, tax_rate, amount, tax_amount, delivery_failure_case_id
                   FROM invoicing.einvoice_line WHERE einvoice_id = ? ORDER BY line_no""",
                 (row, n) -> new EInvoiceLine(row.getObject("id", UUID.class), row.getInt("line_no"),
                         EInvoiceLine.Kind.valueOf(row.getString("kind")),
@@ -769,7 +773,8 @@ class EInvoiceRepositoryAdapter implements EInvoiceRepository {
                         row.getObject("order_line_id", UUID.class), row.getString("sku"), row.getString("item_name"),
                         row.getString("unit"), row.getInt("quantity"),
                         row.getObject("units_per_carton", Integer.class), row.getBigDecimal("unit_price"),
-                        row.getBigDecimal("tax_rate"), row.getBigDecimal("amount"), row.getBigDecimal("tax_amount")),
+                        row.getBigDecimal("tax_rate"), row.getBigDecimal("amount"), row.getBigDecimal("tax_amount"),
+                        row.getObject("delivery_failure_case_id", UUID.class)),
                 invoiceId);
     }
 }

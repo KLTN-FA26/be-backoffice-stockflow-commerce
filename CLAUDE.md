@@ -438,25 +438,98 @@ propose a refund per line, a second person approves, and `PaymentService.settleR
 transaction as an `order_settlement` of kind `GOODS_RETURNED`; the accountant records refunds (4B-9), and each record
 publishes `OrderRefundRecorded`.
 
-### A shipment that comes back (RTM-RETURNED; WF-05 decisions Q-2, Q-3, Q-7, Q-12)
+### A shipment that comes back (RTM-RETURNED; WF-05 decisions Q-2, Q-3, Q-7, Q-12; redelivery spec PR 1)
 
-There is no "deliver again" on the order any more: goods the customer still wants go on a new order. A shipment the
-carrier brings back moves the order's status at once, but **its units and its money move only when the warehouse
-confirms the return receipt** - the carrier's report is a word, the receipt is the goods seen (L-I8).
+A shipment the carrier brings back moves the order's status at once, but **its units and its money move only when the
+warehouse confirms the return receipt** - the carrier's report is a word, the receipt is the goods seen (L-I8). At the
+receipt the shipment's failure reason chooses one of two paths (redelivery spec r2,
+`DeliveryFailureReason.waitsForSalesDecision`), and is locked from then on (G2: `OrderShipment.correctFailureReason`,
+`tg_order_shipment_reason_locked`).
 
 ```
-carrier reports it back (needs fulfillment-delivery-outcomes:APPROVE) → shipment RETURNED; order RETURNED (nothing
-    delivered) or PARTIALLY_FULFILLED (others delivered). Nothing closed, nothing settled.
+carrier reports it back (needs fulfillment-delivery-outcomes:APPROVE) → shipment RETURNED. Nothing closed, nothing
+    settled. LOST / DAMAGED: order RETURNED (nothing delivered) or PARTIALLY_FULFILLED. Any other reason, or none
+    (17 §4.15 step 62): the order stays DELIVERY_FAILED, a delivery_failure_case opens OPEN with no receipt
+    (OrderServiceImpl.recordShipmentReturned → DeliveryFailureCase.openAtReport; Sales are told), and no later batch
+    is released (G1, DELIVERY_FAILURE_DECISION_PENDING). Sales may already terminate (below).
 return receipt confirmed → ReturnedGoodsReceived → ReturnRequestService.goodsReceived (no return request named)
-    → DeliveryFailureService.goodsReceived: Order.closeReturnedShipment closes the shipment's units
-      (order_shipment.units_closed_at), PaymentService.settleShipmentReturn settles them in the same transaction
-      (own batch first, then older debt, the rest refundable; kind SHIPMENT_RETURNED), ShipmentReturnSettled after
-      commit; a delivery_failure_case records the cartons (units counted, not labels) and is CANCELLED at once
-      (closure RECORDED_ON_RETURN). Once per shipment: a later receipt of it adds cartons, closes nothing.
+    → DeliveryFailureService.goodsReceived:
+      LOST / DAMAGED (the carrier's): Order.closeReturnedShipment closes the shipment's units
+      (order_shipment.units_closed_at + closed_goods_value), PaymentService.settleShipmentReturn settles them in the
+      same transaction (own batch first, then older debt, the rest refundable; kind SHIPMENT_RETURNED),
+      ShipmentReturnSettled after commit; a delivery_failure_case records the cartons (units counted, not labels)
+      and is CANCELLED at once (closure RECORDED_ON_RETURN).
+      any other reason, or none (R1): the receipt is attached to the report's case (receipt_id, goods_back_at - the
+      day the customer's answer period counts from, step 66); Order.awaitDecisionOnReturn - units_closed_at and
+      path_fixed_at set, closed_goods_value NULL: the units are OWED AGAIN on the order, nothing closed, nothing
+      settled; the order ON_HOLD (DELIVERY_FAILED) from PARTIALLY_FULFILLED; the case stays OPEN for Sales (R3
+      reminders, the contract's failed_delivery_reply_days or the configured default).
+      the rest already closed (a termination before the receipt, or any closure of the rest): nothing waits - the
+      receipt only books the goods in; no hold, no second case, no second fee (Order.canAwaitDecision).
+      Once per shipment: a later receipt of it adds cartons, closes nothing.
+Sales terminate (POST /orders/{id}/delivery-failures/{caseId}/cancellation): cause required (decided_cause; another
+    OPEN case of the order needs its own in otherCauses), basis required (termination_basis AGREED / NOTICE - recorded
+    only, it changes no fee limit). Goods still on their way are taken in (Order.releaseReturnsOnTheirWay), the hold
+    lifted, the whole undelivered rest closed with the agreed fee (REMAINDER_CLOSED) - labelled cartons of later
+    batches too: fulfillment cancels them as a cancelled order's (OrderRemainderClosedListener, reason
+    DELIVERY_FAILED).
+Sales deliver again (POST .../{caseId}/redelivery, PR 2): mode OWN_TRIP | WITH_NEXT_BATCH, cause, redeliveryFee (before
+    VAT, required, 0 allowed), only once the goods are received (DELIVERY_FAILURE_GOODS_NOT_RECEIVED before) →
+    case REDELIVERY; once no other case waits the DELIVERY_FAILED hold is lifted and the holds it suspended come
+    back one by one (resumeAfterDeliveryFailure); nothing charged yet. Before its release Sales may withdraw it
+    (POST .../redelivery-withdrawal: back to OPEN, the order held again); terminating withdraws it at any time before
+    its handover, picked or not - only tasks whose goods have not left are cancelled; a batch delivered or handed
+    over keeps its task, and a carton that left in a shipment is never put back (PickListService, round 2 N1).
+    release (warehouse manager; GET .../release-warnings says what it will release): every path first refuses while
+    goods delivered again are released and not handed over (DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT) or a return awaits
+    Sales (G1, DELIVERY_FAILURE_DECISION_PENDING). OWN_TRIP releases the returned cartons alone, never while a batch is
+    on its way out (DELIVERY_FAILURE_BATCH_IN_FLIGHT); WITH_NEXT_BATCH (offered only while that batch may be released
+    now and ships from the warehouse holding the goods) releases every case riding with it and the batch in one step,
+    and the returned goods leave in the batch's load plan, on a vehicle carrying the batch - the batch itself may use
+    several (DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER at plan confirmation and departure; ridesWithShipmentIds on the
+    plan and load views); once the batch's plan has finished without them (its last vehicle left, dropped, called
+    off or cancelled), their decision is withdrawn (missed ride: OPEN again, reason MISSED_RIDE, nothing charged, the
+    customer's answer period restarted, Sales told in their inbox after the commit, the order not put on hold - the
+    next release waits for the case instead)
+    → a second pick (pick.redelivery_case_id), carton check, vehicle → handover: case REDELIVERED, fee PENDING →
+    re-evaluated from the trip's facts (TripFee) at every change: delivered → CHARGED (FAILED_TRIP_FEE item, fee + VAT);
+    LOST/DAMAGED, a follow-up case closed with a cause not the customer's or by the system, or the order closed while
+    pending → DROPPED; the follow-up case closed for good with the customer's cause → CHARGED; a delivery corrected to
+    a failure and back moves it again (an item undone is cancelled, what was paid owed back). The
+    e-invoice line carries the rate of the invoice day, flagged against the case's.
 lost parcel (DELIVERY_FAILED, reason LOST) → Sales: POST /orders/{id}/shipments/{shipmentId}/lost-closure with the
     carrier's confirmation (sales-lost-shipment-closures:APPROVE) → closed and settled the same way, at that moment.
 refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.followRefunds; nightly too) → CLOSED.
 ```
+
+- **Owed again** (`OrderShipment.owedAgain`: units_closed_at set, closed_goods_value NULL) is the one marker of units
+  Sales still decide - a waiting return, or a row backfilled by V20261217000400. units_closed_at alone no longer means
+  "settled": `DeliveryBatchService.deliveredBatches` does not count such a shipment (no early AFTER_DELIVERY, G6),
+  `check_order_closed_without_refund` refuses to close an order that still owes a unit (G4), and every "nothing more
+  is coming" rule (`deliveriesOver`, `endedByCarrier`, `deliveredInFullAt`) stays false because the units are
+  outstanding again. A report or a query that sums closed goods must filter `closed_goods_value IS NOT NULL`.
+- `path_fixed_at` / `owed_again_ended_at` tell the rows this path writes from the old ones: a row backfilled by
+  V20261217000400 has neither and keeps every rule it had (D58 (9): its batch delivery facts, AFTER_DELIVERY dates,
+  reason edits, and its termination's money - A1 is not applied to it). `OrderShipment.awaitsDecision` = owed again
+  on this path and not yet ended by a termination or a redelivery; `DeliveryBatchService`, `Order.owesUnitsOf` and the
+  SQL work queue (`DeliveryFailureCasesAdapter.AWAITING_DECISION`) read that, not `owedAgain` alone.
+- Holds under a failed delivery (17 §4.9, BR-17; review lifecycle M2): while the order is held for DELIVERY_FAILED
+  every other hold is **suspended**, never resolved - its `order_hold` row stays open with `suspended_at` set
+  (`uk_order_active_hold` counts only the hold the order stands on), also for one that arises meanwhile
+  (`OrderServiceImpl.putOnHold`, `installmentsShort`, a short pick). A redelivery (PR 2,
+  `resumeAfterDeliveryFailure`) holds the order again for the newest of them, and resolving that one restores the next
+  (`restoreSuspended`); a termination resolves them all with it, by the Sales user who decided (`resolveHoldRow`). The warehouse receiver never resolves a hold.
+- The cause Sales found (`delivery_failure_case.decided_cause`, written once, never on an OPEN case) is not the
+  shipment's `failure_reason`, which only chose the path. Open decision A1 lives in one method,
+  `DeliveryFailureService.waivesShippingFeeOnTermination`, per case: a customer's cause keeps the shipping fee owed on
+  a termination - also through the Q-19 "whole return" edge, which `OrderServiceImpl.ReturnsClosed` turns off when a
+  return's share is kept; any other cause waives the Q-19 share of the returned shipment
+  (`SettleRemainderClosureCommand.broughtBackGoods`, kept on `order_settlement.returned_goods_amount` for later
+  shares). A contract without the clause follows the same switch. The liquidation paper reads what was waived
+  (`ShippingFeeWaivers`), never "nothing delivered".
+- Goods held for an OPEN case are only what came back into stock (`DeliveryFailureCase.unitsWanted`: restocked
+  cartons, nothing on its way, nothing NOT_STOCKED), in whole cartons rounded down (`wholeCartonsToHold` never throws:
+  one bad case must not stop every top-up).
 
 - Shipping fee (Q-19, owner 23/11): each closure waives the share of the order's shipping fee (with VAT) that the
   shipment's goods are of the order's goods as signed - every shipment brought back waives the whole fee; the plate
@@ -480,10 +553,61 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   `tg_order_completion_hold_respected`). From the refund branch an order closes only once every delivered shipment's
   return window ended (Q-16 = b). `GET /orders/{id}` shows all of it (`settlementReadiness`, from
   `SettlementReadiness`, the source the nightly run decides by).
-- Orders held for `DELIVERY_FAILED` before RTM-RETURNED keep their old exits: a receipt of a shipment whose units
-  they still owe opens an OPEN case (BE-16), and Sales cancel what was not delivered
-  (`POST /orders/{id}/delivery-failures/{caseId}/cancellation`). The redelivery endpoint is gone; the
-  failed-trip fee is not charged (Q-19).
+- Orders held for `DELIVERY_FAILED` before RTM-RETURNED take the same exit as a waiting return: a receipt of a
+  shipment whose units they still owe opens an OPEN case (BE-16), and Sales decide it like any other.
+- **Redelivery (PR 2; D58 (3)-(4)).** A redelivery is a new shipment of the same order and batch; the returned one stays
+  owed again. The fee: above 0 only for a decided cause of the customer's (G10) and a contract printing the clause
+  (A6, `DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT`); VAT = `CarriageTax` at the STANDARD rate of the decision day, fixed on
+  the case (`DeliveryFailureCase.Redelivery`, columns written once). `FAILED_TRIP_FEE` is revived as the redelivery fee
+  item, in one explicit lifecycle per case (round 3): `redelivery_fee_state` PENDING / CHARGED / DROPPED from the
+  handover on, set only by `OrderServiceImpl.reevaluateTripFees` from `TripFee.decide` - the trip's status and reason,
+  the follow-up case's status and recorded cause, whether the order can still wait - after every event that changes
+  them; a decision or a withdrawal never settles a fee. CHARGED opens an item through `payment :: api RedeliveryFees`;
+  leaving CHARGED cancels it (`RedeliveryFees.cancel`, paid in part or in full) and adds what was paid to
+  `redelivery_fee_refund_owed`; charging again opens a NEW item, due from that outcome - a cancelled item never comes
+  back and its money is never credited (round 5, owner: no netting); it stays owed back until Accounting record the
+  refund. Not part of the order's refund: Accounting refund it by hand from
+  `GET /api/v1/orders/delivery-failures/refunds-owed` and record it - the whole figure, dated no earlier than the trip -
+  with `POST .../{caseId}/redelivery-fee-refunds` (`payment-refunds:READ/CREATE`, `delivery_failure_fee_refund`,
+  append-only); the case then leaves the list. A refund recorded by mistake is voided with why
+  (`POST .../redelivery-fee-refunds/{refundId}/void`, `payment-refunds:UPDATE`, `delivery_failure_fee_refund_void`) and
+  owed again. The database lets the figure fall only with a refund row, and rise back only with a void row, of the same
+  transaction (`check_delivery_failure_case`), so both rows are written before the case. The flight a
+  shipment leaves on is `OrderServiceImpl.flight`:
+  an own trip alone (never released while a batch is on its way out, `DeliveryBatchService.onItsWayOut`), else the
+  latest batch with every case riding with it (`BatchInFlight.together`: the riders leave in the batch's plan on a
+  vehicle carrying it, `RidingTogether.requireRidersWithTheirBatch` at plan confirmation and departure, never alone; a
+  plan carrying the batch finished without them withdraws them - `PlanVehicles.completeIfDispatched`, the one place a
+  plan turns DISPATCHED, asks `MissedRides` → `OrderService.withdrawMissedRides`, never during one vehicle's
+  departure; audited per case withdrawn, `MissedRideWithdrawal`); units owed again by returns
+  not on the flight are not due
+  on it (`Order.unitsOwedAgainExcept`), so an undecided return never makes a batch a partial shipment. WITH_NEXT_BATCH
+  is offered only while `DeliveryBatchService.rideableAfter` names the batch (releasable now, same warehouse); several
+  cases may ride with it and are released with it in one step (check_delivery_failure_case: the batch's release row at
+  the same moment). A batch counts a redelivered shipment's units only through the redelivery shipment once it is
+  DELIVERED (`deliveredBatches`, review M3). Only the partner's release is an `OrderReleased`; `Installment.reach` never makes a
+  BEFORE_DELIVERY due twice. The fee is invoiced once **by case** (`FeeAllocation.redeliveriesToCarry`,
+  `tg_einvoice_redelivery_fee_once`), on the redelivery shipment's original - or, when that trip never arrived
+  (came back again, or lost: the fee item stays owed), on the order's next goods invoice drawn after it, like an
+  address-change surcharge (`DeliveredShipmentsService.redeliveryFees`), and only when no delivery follows on the
+  fee-rest invoice (`OrderShippingFee.redeliveryFees`; owner 2026-12-01). A returned shipment whose units left on a
+  redelivery ends its PR 1 wait at that handover (`Order.redeliveredUnitsOf`, `order_shipment.redelivered_at`) and is
+  not "ended undelivered": a redelivered order is DELIVERED. A redelivery (and its fee suggestion) waits for the
+  return receipt (`DELIVERY_FAILURE_GOODS_NOT_RECEIVED`; `ck_delivery_failure_case_receipt` allows no REDELIVERY
+  without one), while termination may come from the report - AGREED at any time, NOTICE only once the goods are back
+  and the answer period passed (`noticeAllowed`; 400 field basis), counted from the receipt or, after a missed ride
+  (the warehouse's failure), from the latest one (`DeliveryFailureCase.replyPeriodFrom`, `last_missed_ride_at`; a
+  withdrawal by Sales neither restarts it nor undoes an earlier restart; Sales' overdue reminder comes again for each
+  restarted period). Past a contract's 20 fee item numbers a charge answers 409 `CONTRACT_FEE_ITEMS_EXHAUSTED`. The closure of the rest is refused while a return
+  waits for Sales or a case is OPEN or REDELIVERY (`ORDER_DELIVERY_FAILURE_USE_DECISION`): terminate the case. A
+  termination weighs A1 per case, a REDELIVERY case by the cause recorded at its decision. An OPEN case holds only its
+  own cartons out of quarantine and put away (`CartonReturns.putAwayOf`, review S3). Rows decided before PR 2 keep the
+  old `ck_delivery_failure_case_fee` branch, are never invoiced, and do not block a release (review m1).
+- **Fee suggestion** (`RedeliveryFeeSuggestionService`, r2 §3.9): vehicles x the cheapest complete priced vehicle
+  type's `rental_price` for the returned cartons (`CartonMeasures`, shared with the quote estimate); WITH_NEXT_BATCH the
+  difference to the next batch alone, floored at 0. Asked with no transaction open, stored append-only
+  (`delivery_failure_fee_suggestion`); the case keeps the suggestion it names and the fee entered. A live carrier
+  quote (Ahamove) is one more `RedeliveryFeeSource` ahead of `VehicleRentalFeeSource`; nothing calls Ahamove today.
 
 Lock order: order row → (installments) → SKU advisory locks. A case is written only under its order's lock.
 

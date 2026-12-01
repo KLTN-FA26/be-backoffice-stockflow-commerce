@@ -635,9 +635,9 @@ class OrderWorkQueueFilterIntegrationTest {
                     receipt, receiptNumber, DemoData.WAREHOUSE_HCM, owner, owner, orderId, shipment);
             jdbc.update("""
                     INSERT INTO ordering.delivery_failure_case (id, order_id, shipment_id, receipt_id, receipt_number,
-                        warehouse_id, failure_reason, status, opened_at, decided_by, decided_at, decision_note,
-                        closed_at, closed_by)
-                    VALUES (?, ?, ?, ?, ?, ?, 'REFUSED', ?, NOW(), ?, ?, ?, ?, ?)""", id, orderId, shipment, receipt,
+                        warehouse_id, failure_reason, status, opened_at, goods_back_at, decided_by, decided_at,
+                        decision_note, closed_at, closed_by)
+                    VALUES (?, ?, ?, ?, ?, ?, 'REFUSED', ?, NOW(), NOW(), ?, ?, ?, ?, ?)""", id, orderId, shipment, receipt,
                     receiptNumber, DemoData.WAREHOUSE_HCM, closed ? "CANCELLED" : "OPEN", closed ? owner : null,
                     closed ? java.sql.Timestamp.from(Instant.now()) : null, closed ? "Khach khong nhan nua" : null,
                     closed ? java.sql.Timestamp.from(Instant.now()) : null, closed ? owner : null);

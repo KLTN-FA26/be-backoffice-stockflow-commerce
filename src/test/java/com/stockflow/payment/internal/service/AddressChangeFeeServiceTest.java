@@ -132,7 +132,11 @@ class AddressChangeFeeServiceTest {
                     LocalDate.of(2026, 12, 1)));
         }
         when(book.lockOfOrder(ORDER)).thenReturn(ofOrder);
-        assertThatThrownBy(() -> service.charge(command("100", "10"))).isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("no room for another fee item");
+        assertThatThrownBy(() -> service.charge(command("100", "10")))
+                .isInstanceOf(com.stockflow.common.error.BusinessException.class)
+                .hasMessageContaining("no room for another fee item")
+                .extracting(e -> ((com.stockflow.common.error.BusinessException) e).errorCode())
+                .as("round 6 m6-2: a 409, never a 500")
+                .isEqualTo(com.stockflow.common.error.ErrorCode.CONTRACT_FEE_ITEMS_EXHAUSTED);
     }
 }

@@ -57,6 +57,8 @@ class CustomerOrdersService implements CustomerOrders {
 
     static final String AWAITING_CREDIT_APPROVAL = "AWAITING_CREDIT_APPROVAL";
     static final String UNDER_REVIEW = "UNDER_REVIEW";
+    /** Redelivery spec §5.5: goods of a failed delivery are back and wait for the customer's choice. */
+    static final String AWAITING_DELIVERY_DECISION = "AWAITING_DELIVERY_DECISION";
 
     private final OrderSearchRepository search;
     private final OrderService orders;
@@ -71,12 +73,19 @@ class CustomerOrdersService implements CustomerOrders {
 
     /** AC: when the address last changed after signing, for the customer's note and appendix link. */
     private final ShippingAddressChanges addressChanges;
+    private final com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures;
+    private final FailedDeliveryReplyDays replyDays;
+    private DeliveryBatchService batches;
 
     CustomerOrdersService(OrderSearchRepository search, OrderService orders, CreditChecks creditChecks,
                           com.stockflow.order.internal.domain.CancellationRequestRepository cancellationRequests,
                           OrderRepository orderRepository, ReturnAllowances returnAllowances,
                           DeliveredAndReturnedUnits deliveredAndReturned, Clock clock, LineNames lineNames,
-                          com.stockflow.design.api.SkuDesigns skuDesigns, ShippingAddressChanges addressChanges) {
+                          com.stockflow.design.api.SkuDesigns skuDesigns, ShippingAddressChanges addressChanges,
+                          com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures,
+                          FailedDeliveryReplyDays replyDays) {
+        this.deliveryFailures = deliveryFailures;
+        this.replyDays = replyDays;
         this.addressChanges = addressChanges;
         this.skuDesigns = skuDesigns;
         this.lineNames = lineNames;
@@ -174,7 +183,8 @@ class CustomerOrdersService implements CustomerOrders {
         boolean kept = partlyReturned(summary);
         return new Detail(summary.orderId(), summary.orderNumber(), summary.status(),
                 statusGroup(summary.status(), summary.lifecycle(), kept),
-                holdReasonPublic(summary.status(), latestCheck), summary.total().amount(),
+                holdReasonPublic(summary.status(), summary.lifecycle() == null ? null
+                        : summary.lifecycle().holdReason(), latestCheck), summary.total().amount(),
                 summary.total().currency().getCurrencyCode(), summary.placedAt(), summary.shippingAddress(),
                 lines, timeline(summary, orders.history(orderId), kept),
                 deliveryState(summary.status(), summary.lifecycle(), kept), allowedActions(summary),
@@ -184,7 +194,63 @@ class CustomerOrdersService implements CustomerOrders {
                         .orElse(null),
                 shipments(summary, claimable(summary)), charges(summary),
                 addressChanges.signedChanges(orderId).stream().map(ShippingAddressChanges.SignedChange::changedAt)
-                        .max(Instant::compareTo).orElse(null));
+                        .max(Instant::compareTo).orElse(null),
+                deliveryFailures(orderId));
+    }
+
+    /**
+     * Redelivery spec §5.5: the order's shipments that came back, as the customer reads them - whether the shop waits
+     * for their choice, and until when. Read only for an order that has any: most never do.
+     */
+    private List<DeliveryFailure> deliveryFailures(UUID orderId) {
+        List<com.stockflow.order.internal.domain.DeliveryFailureCase> ofOrder = deliveryFailures.ofOrder(orderId);
+        if (ofOrder.isEmpty()) {
+            return List.of();
+        }
+        com.stockflow.order.internal.domain.Order order = orderRepository
+                .findById(new com.stockflow.order.internal.domain.OrderId(orderId)).orElse(null);
+        FailedDeliveryReplyDays.ReplyDays days = replyDays.of(orderId);
+        return ofOrder.stream().map(failure -> {
+            // As the back office reads it (DeliveryFailureService): the goods on their way back, or owed again.
+            boolean awaiting = failure.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN
+                    && order != null && (order.owesUnitsOf(failure.shipmentId()) || order.shipments().stream()
+                            .anyMatch(s -> s.id().equals(failure.shipmentId()) && s.awaitingReturnReceipt()));
+            // Review A5: the customer did not cancel a return the system recorded and settled as the carrier's
+            // (closure RECORDED_ON_RETURN, or a stray record of goods owed to nobody) - it reads RETURNED.
+            boolean recordedOnly = failure.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN
+                    && !awaiting || failure.status()
+                    == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.CANCELLED
+                    && DeliveryFailureService.systemClosureNote().equals(failure.decisionNote());
+            String state = recordedOnly ? "RETURNED" : switch (failure.status()) {
+                case OPEN -> "AWAITING_DECISION";
+                case REDELIVERY -> "REDELIVERY_SCHEDULED";
+                case REDELIVERED -> "REDELIVERED";
+                case CANCELLED -> "CANCELLED";
+            };
+            // Redelivery spec PR 2 (§5.5): how the goods come again and what the trip costs - never the note, the
+            // staff or the cause Sales recorded.
+            var terms = failure.redelivery();
+            // Review round 2 N8, round 3 m-4: a fee is shown only once it is owed (CHARGED) - never one waiting for the
+            // trip's outcome or the cause Sales record, nor one dropped.
+            boolean owed = terms != null && failure.redeliveryFeeCharged();
+            Integer seq = terms == null || terms.travelsWithBatchId() == null || order == null || batches == null
+                    ? null : batches.batch(order, terms.travelsWithBatchId())
+                    .map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null);
+            return new DeliveryFailure(failure.shipmentId(), state,
+                    awaiting && failure.replyPeriodFrom() != null ? days.dueAt(failure.replyPeriodFrom()) : null,
+                    terms == null ? null : terms.mode().name(), seq,
+                    owed ? terms.feeNet() : null, owed ? terms.feeTax() : null,
+                    failure.redeliveryShipmentId());
+        }).toList();
+    }
+
+    /**
+     * Redelivery spec PR 2: which batch a redelivery rides with, for the customer's page. By setter, so the constructor
+     * every module test builds stays as it was; absent, the seq is simply not shown.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void batches(DeliveryBatchService batches) {
+        this.batches = batches;
     }
 
     /**
@@ -470,8 +536,20 @@ class CustomerOrdersService implements CustomerOrders {
      * the hold's notes and internal reason are never passed on.
      */
     static String holdReasonPublic(OrderStatus status, Optional<CreditChecks.Check> latestCheck) {
+        return holdReasonPublic(status, null, latestCheck);
+    }
+
+    /**
+     * The same, knowing the hold's reason: an order held for goods of a failed delivery waits for the customer's own
+     * choice (redelivery spec §5.5), so it says so - the one hold the customer is the next to act on.
+     */
+    static String holdReasonPublic(OrderStatus status, com.stockflow.order.api.HoldReason reason,
+                                   Optional<CreditChecks.Check> latestCheck) {
         if (status != OrderStatus.ON_HOLD) {
             return null;
+        }
+        if (reason == com.stockflow.order.api.HoldReason.DELIVERY_FAILED) {
+            return AWAITING_DELIVERY_DECISION;
         }
         boolean awaitingCredit = latestCheck
                 .filter(check -> check.outcome() == CreditChecks.Outcome.OVER_LIMIT

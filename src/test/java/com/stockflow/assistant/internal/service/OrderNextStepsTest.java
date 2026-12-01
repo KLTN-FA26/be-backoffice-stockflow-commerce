@@ -246,19 +246,19 @@ class OrderNextStepsTest {
     }
 
     @Test
-    @DisplayName("finding 3: a shipment that came back is not delivered again on the order: Sales cancel what was not "
-            + "delivered, and what the customer still wants goes on a new order")
-    void deliveryFailedIsNotRedelivered() {
+    @DisplayName("redelivery spec R1, R3: goods of a failed delivery back in the warehouse wait for Sales, who contact "
+            + "the customer and decide the delivery failure case within the answer period - no new order")
+    void deliveryFailedWaitsForSalesDecision() {
         OrderSummary order = found(order(OrderStatus.ON_HOLD, HoldReason.DELIVERY_FAILED));
 
         OrderNextSteps.Step held = nextSteps.of(order.orderNumber(), staff(Role.SALES_STAFF, "sales-orders:READ"))
                 .blockers().getFirst();
 
         assertThat(held.waitingOn()).isEqualTo("SALES");
-        assertThat(held.nextStep()).doesNotContain("giao lại hoặc").contains("huỷ phần chưa giao", "đơn mới");
+        assertThat(held.nextStep()).contains("quyết định trên ca giao thất bại", "thời hạn").doesNotContain("đơn mới");
         LocaleContextHolder.setLocale(Locale.ENGLISH);
         assertThat(nextSteps.of(order.orderNumber(), staff(Role.SALES_STAFF, "sales-orders:READ")).blockers()
-                .getFirst().nextStep()).doesNotContain("deliver again or").contains("new order");
+                .getFirst().nextStep()).contains("delivery failure case", "answer period").doesNotContain("new order");
     }
 
     @Test

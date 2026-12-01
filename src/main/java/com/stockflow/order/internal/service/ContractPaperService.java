@@ -12,7 +12,6 @@ import com.stockflow.order.internal.domain.OrderAddressSnapshot;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderLine;
 import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.domain.OrderShipment;
 import com.stockflow.order.internal.domain.ReturnLine;
 import com.stockflow.order.internal.domain.ReturnRequest;
 import com.stockflow.order.internal.domain.ReturnRequestRepository;
@@ -81,11 +80,15 @@ public class ContractPaperService {
     private final ContractLiquidationDocument liquidation;
     private final ShippingAddressChanges addressChanges;
     private final Clock clock;
+    /** Review money m2: every waiver of the order's shipping fee - its shipments' and its closures' of the rest. */
+    private final com.stockflow.order.api.ShippingFeeWaivers waivers;
 
     ContractPaperService(SalesContracts contracts, DeliveryBatchService batches, OrderRepository orders,
                          ReturnRequestRepository returns, ContractLedger ledger, SalesDocumentFacts shared,
                          ContractAppendixDocument appendix, ContractLiquidationDocument liquidation,
-                         ShippingAddressChanges addressChanges, Clock clock) {
+                         ShippingAddressChanges addressChanges, Clock clock,
+                         com.stockflow.order.api.ShippingFeeWaivers waivers) {
+        this.waivers = waivers;
         this.addressChanges = addressChanges;
         this.contracts = contracts;
         this.batches = batches;
@@ -238,7 +241,8 @@ public class ContractPaperService {
         byte[] pdf = liquidation.render(new ContractLiquidationDocument.Facts(number, contract.contractNumber(),
                 contract.signedOn(), today(), contract.seller(), contract.buyer(), reason, goods,
                 contract.totals().totalAmount(), performed, otherCharges,
-                charges(t, order, otherCharges, deliveredSomething), payments, money.refunded(), List.of()));
+                charges(t, order, otherCharges, waivers.waivedOf(order.id().value())), payments, money.refunded(),
+                List.of()));
         return new Pdf(t.getString("document.file.contractLiquidation").formatted(number), pdf);
     }
 
@@ -249,8 +253,7 @@ public class ContractPaperService {
      * left beyond those two, a cancellation or failed-trip fee payment charged. The amount is the books' and is printed
      * whole; this only says what it is made of.
      */
-    private static List<String> charges(ResourceBundle t, Order order, BigDecimal otherCharges,
-                                        boolean deliveredSomething) {
+    private static List<String> charges(ResourceBundle t, Order order, BigDecimal otherCharges, BigDecimal waived) {
         if (otherCharges.signum() <= 0) {
             return List.of();
         }
@@ -264,9 +267,9 @@ public class ContractPaperService {
         }
         BigDecimal shipping = order.fees().stream().filter(fee -> fee.kind() == FeeKind.SHIPPING_FEE)
                 .map(fee -> fee.gross().amount()).reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal waived = order.shipments().stream().map(OrderShipment::shippingFeeWaived)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal shippingKept = deliveredSomething ? shipping.subtract(waived).max(BigDecimal.ZERO) : BigDecimal.ZERO;
+        // Review money m2: what was waived is read whole - the shipments' and the closures' of the rest - and never
+        // assumed from "nothing delivered": a termination for a cause of the customer's keeps the fee owed even then.
+        BigDecimal shippingKept = shipping.subtract(waived).max(BigDecimal.ZERO);
         if (shippingKept.signum() > 0) {
             names.add(t.getString("contract.pdf.fee." + FeeKind.SHIPPING_FEE.name()));
             named = named.add(shippingKept);

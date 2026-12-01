@@ -44,6 +44,8 @@ class FulfillmentModuleTest {
     com.stockflow.notification.api.ProductionOrderResends productionOrderResendsMock;
     // A dependency of a bootstrapped dependency, not of this module: explicit ports only, the slice must not boot more.
     @MockitoBean com.stockflow.payment.api.PaymentService paymentServiceMock;
+    // Redelivery spec PR 2: order opens the redelivery fee item through payment :: api (OrderServiceImpl setter).
+    @MockitoBean com.stockflow.payment.api.RedeliveryFees redeliveryFeesMock;
     // The contract liquidation reads payment's books for the order's papers (business documents).
     @MockitoBean com.stockflow.payment.api.ContractLedger contractLedgerMock;
     @MockitoBean com.stockflow.catalog.api.CatalogService catalogServiceMock;

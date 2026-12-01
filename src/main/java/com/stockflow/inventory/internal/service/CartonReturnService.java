@@ -300,6 +300,21 @@ public class CartonReturnService implements CartonReturns {
                 : ownership.reversedBy(returnRequestId, StockPackageView.normalLpns(List.copyOf(lpns)));
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public Set<String> putAwayOf(Collection<String> lpns) {
+        List<String> normal = lpns == null ? List.of() : lpns.stream().map(StockPackageView::normalLpn)
+                .filter(java.util.Objects::nonNull).distinct().toList();
+        if (normal.isEmpty()) {
+            return Set.of();
+        }
+        return stockPackages.findByLpns(normal).stream()
+                .filter(carton -> carton.status() == com.stockflow.inventory.internal.domain.StockPackageStatus.IN_STOCK)
+                .filter(carton -> carton.location() != null && locations.isBin(carton.location())
+                        && !locations.isQuarantineArea(carton.location()))
+                .map(StockPackage::lpn).collect(Collectors.toUnmodifiableSet());
+    }
+
 
     /** The carton's lot number: a carton keeps its lot for good, in stock or out (ADR-0011). */
     private static String lotOf(StockPackage carton) {

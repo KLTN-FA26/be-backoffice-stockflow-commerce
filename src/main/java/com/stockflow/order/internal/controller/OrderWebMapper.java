@@ -111,7 +111,10 @@ final class OrderWebMapper {
                         : lifecycle.statusBeforeHold().name(),
                 lifecycle == null || lifecycle.holdReason() == null ? null
                         : lifecycle.holdReason() == com.stockflow.order.api.HoldReason.CREDIT
-                        ? "AWAITING_CREDIT_APPROVAL" : "UNDER_REVIEW",
+                        ? "AWAITING_CREDIT_APPROVAL"
+                        // Redelivery spec §5.5: the customer is asked to answer, so the hold says what it waits for.
+                        : lifecycle.holdReason() == com.stockflow.order.api.HoldReason.DELIVERY_FAILED
+                        ? "AWAITING_DELIVERY_DECISION" : "UNDER_REVIEW",
                 lifecycle == null || !internal ? null : lifecycle.holdNote(),
                 lifecycle == null ? null : lifecycle.packedAt(),
                 lifecycle == null ? null : lifecycle.firstLabeledAt(),

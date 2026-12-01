@@ -157,18 +157,36 @@ public final class Installment {
     }
 
     /**
+     * The redelivery fee's item (WF-05 redelivery spec PR 2, 15 §4.10): the fee of a delivery failure case with the VAT
+     * fixed at Sales' decision ({@code owed}), due at once from the outcome of the trip that delivered again
+     * (delivered, or failed through the customer). A fee item like a cancellation fee's: never lowered by a closure
+     * ({@code ck_installment_fee_item}); cancelled, paid or not, when the facts of its trip no longer make it due
+     * ({@link #cancelFailedTripFee}; round 3).
+     *
+     * @param seq the contract's next free fee item number, {@link #FIRST_FEE_SEQ} to {@link #LAST_FEE_SEQ}
+     */
+    public static Installment openFailedTripFee(Installment ofContract, int seq, String name, BigDecimal owed,
+                                                Instant at, LocalDate day) {
+        return openFee(InstallmentMilestone.FAILED_TRIP_FEE, ofContract, seq, name, owed, at, day);
+    }
+
+    /**
      * The number the contract's next fee item takes: after its last fee item, {@link #FIRST_FEE_SEQ} for the first -
      * whichever kind the earlier ones are, since they share the range ({@code uk_installment_seq}).
      *
      * @param ofContract the contract's installments, fee items included
-     * @throws IllegalStateException past {@link #LAST_FEE_SEQ}: the contract has no room for another fee item
+     * @throws com.stockflow.common.error.BusinessException {@code CONTRACT_FEE_ITEMS_EXHAUSTED} past
+     *         {@link #LAST_FEE_SEQ}: the contract has no room for another fee item - a 409 the caller's action answers,
+     *         never a 500 (round 6 m6-2)
      */
     public static int nextFeeSeq(java.util.List<Installment> ofContract) {
         int seq = ofContract.stream().filter(Installment::isFeeItem).mapToInt(Installment::seq)
                 .max().orElse(FIRST_FEE_SEQ - 1) + 1;
         if (seq > LAST_FEE_SEQ) {
-            throw new IllegalStateException("Contract %s has no room for another fee item".formatted(
-                    ofContract.isEmpty() ? "?" : ofContract.getFirst().contractNumber()));
+            throw new com.stockflow.common.error.BusinessException(
+                    com.stockflow.common.error.ErrorCode.CONTRACT_FEE_ITEMS_EXHAUSTED,
+                    "Contract %s has no room for another fee item".formatted(
+                            ofContract.isEmpty() ? "?" : ofContract.getFirst().contractNumber()));
         }
         return seq;
     }
@@ -347,6 +365,24 @@ public final class Installment {
      *
      * @return whether it was cancelled now
      */
+    /**
+     * WF-05 redelivery review round 3: a redelivery fee item the facts of its trip no longer make due is cancelled,
+     * paid or not - the one way a {@code FAILED_TRIP_FEE} item stops being owed. What was paid stays recorded on it
+     * ({@link #paidAmount}); the delivery failure case owes it back.
+     *
+     * @return whether it was cancelled now; false when cancelled already or not that kind of item
+     */
+    public boolean cancelFailedTripFee(Instant at) {
+        if (milestone != InstallmentMilestone.FAILED_TRIP_FEE || status == InstallmentStatus.CANCELLED) {
+            return false;
+        }
+        // Round 4 R4-2: one paid in full too - "paid" is no longer its status (ck_installment_status_facts).
+        this.paidAt = null;
+        this.status = InstallmentStatus.CANCELLED;
+        this.cancelledAt = Objects.requireNonNull(at, "at");
+        return true;
+    }
+
     public boolean cancel(Instant at) {
         if (status == InstallmentStatus.PAID || status == InstallmentStatus.CANCELLED
                 || !milestone.followsCancellation()) {

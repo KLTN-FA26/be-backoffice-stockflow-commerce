@@ -77,8 +77,19 @@ SET LOCAL session_replication_role = origin;
 SELECT pg_temp.expect_fail('not closed while a shipment is on its way back',
     format('UPDATE ordering.customer_order SET status = ''CLOSED'', closed_at = now() WHERE id = %L', :'ord'));
 
+-- Received back for a reason Sales decide (V20270202000100): the units are owed again, not settled - the order still
+-- owes them and is not closed (G4).
 SET LOCAL session_replication_role = replica;
-UPDATE ordering.order_shipment SET units_closed_at = coalesce(outcome_at, now()) WHERE order_id = :'ord';
+UPDATE ordering.order_shipment SET units_closed_at = coalesce(outcome_at, now()),
+       path_fixed_at = coalesce(outcome_at, now()) WHERE order_id = :'ord';
+SET LOCAL session_replication_role = origin;
+SELECT pg_temp.expect_fail('not closed while units brought back wait for Sales (owed again)',
+    format('UPDATE ordering.customer_order SET status = ''CLOSED'', closed_at = now() WHERE id = %L', :'ord'));
+
+-- Brought back as the carrier's (DAMAGED): settled at the receipt, closed on their lines.
+SET LOCAL session_replication_role = replica;
+UPDATE ordering.order_shipment SET failure_reason = 'DAMAGED', closed_goods_value = 0 WHERE order_id = :'ord';
+UPDATE ordering.order_line SET cancelled_quantity = quantity WHERE order_id = :'ord';
 -- A settlement of the order made money refundable: the refund branch's.
 INSERT INTO payment.order_settlement (id, order_id, contract_id, customer_id, order_number, contract_number, kind,
                                       source_id, currency, collected_amount, surplus_amount, refundable_amount,

@@ -350,4 +350,22 @@ public interface OrderService {
      * start and at handover. Orders not found are left out.
      */
     java.util.Map<UUID, Integer> unitsDueTogether(java.util.Collection<UUID> orderIds);
+
+    /**
+     * WF-05 redelivery review M4 / round 2 N2 (owner decision 4; 17 §4.15 step 64 "phải lên cùng một xe"): of these
+     * orders, those whose returned goods ride with the batch in flight (WITH_NEXT_BATCH) - they leave with that batch,
+     * on a vehicle carrying it, never on a trip of their own. Read without locks, by dispatch and the load planner.
+     */
+    java.util.Set<UUID> leavingOnOneVehicle(java.util.Collection<UUID> orderIds);
+
+    /**
+     * WF-05 redelivery review round 3 R3-4, round 5 R5-1: the load plan carrying the order's batch finished (DISPATCHED,
+     * whatever took it there) without the returned goods riding with it, except the cases {@code stillRiding} (placed on
+     * a vehicle of it that left). Every other case released to ride with a batch and not handed over has its decision
+     * withdrawn: OPEN again, nothing charged, the goods held for it again; Sales decide again. Nothing happens while the
+     * batch is not handed over in full. Under the order's lock, in the caller's transaction.
+     *
+     * @param by who finished the plan; null when the system did
+     */
+    void withdrawMissedRides(UUID orderId, java.util.Set<UUID> stillRiding, UUID by, java.time.Instant at);
 }

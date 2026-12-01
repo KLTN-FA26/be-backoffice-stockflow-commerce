@@ -134,6 +134,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      * service reaches this one through the delivery failures, and a constructor cycle would not start.
      */
     private org.springframework.beans.factory.ObjectProvider<ReturnRequestService> returnRequests;
+    private com.stockflow.payment.api.RedeliveryFees redeliveryFees;
 
     OrderServiceImpl(OrderRepository repository, OrderSearchRepository search,
                      InventoryService inventory, OrderEventPublisher events, Clock clock,
@@ -606,6 +607,16 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         if (!order.paidByContract() || paymentService.installmentStanding(orderId).onSigningPaid()) {
             return;
         }
+        if (order.heldForDeliveryFailure()) {
+            // Review lifecycle M2 / money m7: suspended under the failed delivery's hold (heldMeanwhile) - recorded, so a
+            // redelivery holds the order for it again; a termination settles the money from what was really paid.
+            String note = SalesFollowUps.VOIDED_RECEIPT_HOLD_NOTE.formatted(reference);
+            recordSuspended(orderId, com.stockflow.order.api.HoldReason.PAYMENT, note, by,
+                    at == null ? clock.instant() : at);
+            log.warn("Order {} is held for a failed delivery and short of its installment on signing after payment "
+                    + "receipt {} was voided; a PAYMENT hold is recorded under it", order.orderNumber(), reference);
+            return;
+        }
         if (!order.status().mayBePutOnHold()) {
             // Already on hold, or past the handover - which waited for this money (installmentsDue), so goods left only
             // before the void. Accounting and Sales settle it with the customer.
@@ -735,20 +746,28 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 handover.redeliveryCaseId() == null ? Optional.empty()
                         : deliveryFailures.find(handover.redeliveryCaseId())
                                 .filter(failure -> failure.orderId().equals(orderId));
-        var batch = redelivery.isPresent() ? flightOf(order, redelivery.get().deliveryBatchId()) : flightOf(order, null);
+        var batch = flight(order, redelivery.orElse(null));
         if (!order.recordHandover(handover, installmentsDue(order, batch), batch.orElse(null),
                 businessDay(handover.handedOverAt()))) {
             return toSummary(order);
         }
         log.info("Order {}: shipment {} handed over, order {}", order.orderNumber(), handover.shipmentId(),
                 order.status());
+        // Redelivery spec PR 2: the units the returned shipment left owed again are carried by this one - their wait
+        // for Sales ends here; its batch counts them through this shipment once delivered (review M3, DeliveryBatchService).
+        redelivery.filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released)
+                .ifPresent(failure -> order.redeliveredUnitsOf(failure.shipmentId(), handover.handedOverAt()));
         OrderSummary summary = saved(order);
         // After the order's rows are written: the case names the new shipment (check_delivery_failure_case).
         redelivery.filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released).ifPresent(failure -> {
+            // Review lifecycle m1 / money M4 (owner decision 6c): nothing is charged at the handover - the fee falls due
+            // when this trip's outcome is known (recordShipmentDelivered; DeliveryFailureService at its return receipt).
             failure.redelivered(handover.shipmentId(), handover.handedOverBy(), handover.handedOverAt());
             deliveryFailures.save(failure);
             log.info("Order {}: the goods of receipt {} were handed over again on shipment {}", order.orderNumber(),
                     failure.receiptNumber(), handover.shipmentId());
+            // Round 3: this case's goods were an earlier trip's - its decision is carried out now, final for that fee.
+            reevaluateTripFees(order, handover.handedOverBy(), handover.handedOverAt());
         });
         return summary;
     }
@@ -878,31 +897,88 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         return units;
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Set<UUID> leavingOnOneVehicle(java.util.Collection<UUID> orderIds) {
+        java.util.Set<UUID> together = new java.util.LinkedHashSet<>();
+        for (UUID orderId : new java.util.TreeSet<>(orderIds == null ? java.util.List.of() : orderIds)) {
+            repository.findById(new OrderId(orderId)).flatMap(this::inFlight)
+                    .filter(com.stockflow.order.internal.domain.BatchInFlight::together)
+                    .ifPresent(batch -> together.add(orderId));
+        }
+        return together;
+    }
+
     /**
      * 4B-8: the delivery batch on its way out, if the order releases by batch. A redelivery with the warehouse (WF-05
      * fix plan, section 2) is the batch on its way: its shipment carries the batch it delivers again.
      *
-     * <p>While a redelivery is released, every caller - the load plan, the truck leaving - sees that batch, with no
-     * delivery window ({@code windowStart} null: the goods were due already). A next batch released at the same time is
-     * then not checked against its window before the handover (WF-05 review F14); the handover itself still checks it,
-     * per shipment, so it cannot be handed over early - only planned onto a truck early. Accepted: at most one
-     * redelivery is released at a time and it goes first.</p>
+     * <p>An own trip released is the flight every caller sees, alone ({@link #flight}); goods riding with the next
+     * batch are seen with it, and leave on its vehicle.</p>
      */
     private java.util.Optional<com.stockflow.order.internal.domain.BatchInFlight> inFlight(Order order) {
-        return flightOf(order, releasedRedelivery(order.id().value())
-                .map(com.stockflow.order.internal.domain.DeliveryFailureCase::deliveryBatchId).orElse(null));
+        return flight(order, null);
+    }
+
+    /**
+     * The flight a shipment of the order leaves on (WF-05 redelivery review M1, M4, m3; owner decisions 2-4), which the
+     * handover, a vehicle leaving and the load plan all count with ({@link Order#unitsDueTogether}):
+     * <ul>
+     *   <li>goods delivered again on a trip of their own ({@code moving}, or the one released): that trip alone - only
+     *       its units are due; it is never released while a batch is on its way out (OrderReleaseService), so it never
+     *       shares a vehicle with one;</li>
+     *   <li>otherwise the latest batch released, with every redelivery released to ride with it ({@code together}: the
+     *       riders leave on a vehicle carrying the batch - dispatch's RidingTogether - and a ride missed is withdrawn,
+     *       {@link #withdrawMissedRides}); a WITH_NEXT_BATCH shipment carries its own batch.</li>
+     * </ul>
+     * Units owed again by returns not riding on the flight - undecided, decided and not released, or on a trip of their
+     * own - are not due on it. A case decided before PR 2 (no mode) keeps the reading it had.
+     *
+     * @param moving the case whose goods are handed over again, or null for any other shipment of the order
+     */
+    private java.util.Optional<com.stockflow.order.internal.domain.BatchInFlight> flight(Order order,
+            com.stockflow.order.internal.domain.DeliveryFailureCase moving) {
+        if (!order.paidByContract()) {
+            return java.util.Optional.empty();
+        }
+        java.util.List<com.stockflow.order.internal.domain.DeliveryFailureCase> cases =
+                deliveryFailures.ofOrder(order.id().value());
+        var trip = moving != null ? moving : cases.stream()
+                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released)
+                .filter(c -> c.redelivery() == null || c.ownTrip()).findFirst().orElse(null);
+        if (trip != null && trip.redelivery() == null) {
+            return batches.inFlight(order, trip.deliveryBatchId());
+        }
+        if (trip != null && trip.ownTrip()) {
+            int alone = order.unitsOwedAgainBy(trip.shipmentId());
+            return batches.inFlight(order, trip.deliveryBatchId()).map(b -> new com.stockflow.order.internal.domain
+                    .BatchInFlight(b.batchId(), b.seq(), null, Math.max(0, order.outstandingUnits() - alone)));
+        }
+        var base = batches.inFlight(order, null);
+        if (base.isEmpty()) {
+            return base;
+        }
+        var latest = base.get();
+        java.util.Set<UUID> riding = cases.stream()
+                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released)
+                .filter(c -> c.ridesWith(latest.batchId()))
+                .map(com.stockflow.order.internal.domain.DeliveryFailureCase::shipmentId)
+                .collect(java.util.stream.Collectors.toSet());
+        int notDue = latest.laterUnits() + order.unitsOwedAgainExcept(riding);
+        if (trip != null) {
+            var own = batches.batch(order, trip.deliveryBatchId());
+            return java.util.Optional.of(new com.stockflow.order.internal.domain.BatchInFlight(trip.deliveryBatchId(),
+                    own.map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(latest.seq()), null, notDue,
+                    !riding.isEmpty()));
+        }
+        return java.util.Optional.of(new com.stockflow.order.internal.domain.BatchInFlight(latest.batchId(),
+                latest.seq(), latest.windowStart(), notDue, !riding.isEmpty()));
     }
 
     /** The batch on its way: {@code redeliveredBatchId} when goods of it are handed over again, else the latest released. */
     private java.util.Optional<com.stockflow.order.internal.domain.BatchInFlight> flightOf(Order order,
                                                                                            UUID redeliveredBatchId) {
         return order.paidByContract() ? batches.inFlight(order, redeliveredBatchId) : java.util.Optional.empty();
-    }
-
-    /** The order's redelivery released to the warehouse and not handed over yet, if any (at most one at a time). */
-    private Optional<com.stockflow.order.internal.domain.DeliveryFailureCase> releasedRedelivery(UUID orderId) {
-        return deliveryFailures.ofOrder(orderId).stream()
-                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released).findFirst();
     }
 
     /**
@@ -930,8 +1006,15 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             com.stockflow.order.internal.domain.DeliveryFailureCase failure) {
         java.util.Set<UUID> holdIds = new java.util.LinkedHashSet<>();
         deliveryFailures.holdsOf(failure.id()).forEach(hold -> holdIds.add(hold.reservationId()));
+        UUID travelsWith = failure.redelivery() == null ? null : failure.redelivery().travelsWithBatchId();
+        Integer seq = null;
+        if (travelsWith != null) {
+            seq = repository.findById(new OrderId(failure.orderId()))
+                    .flatMap(order -> batches.batch(order, travelsWith))
+                    .map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null);
+        }
         return new com.stockflow.order.api.RedeliveryToPick(failure.id(), failure.deliveryBatchId(), holdIds,
-                failure.units());
+                failure.units(), travelsWith, seq);
     }
 
     private static java.time.LocalDate businessDay(Instant at) {
@@ -988,7 +1071,69 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             return toSummary(order);
         }
         log.info("Order {}: shipment {} delivered, order {}", order.orderNumber(), shipmentId, order.status());
-        return saved(order);
+        OrderSummary summary = saved(order);
+        reevaluateTripFees(order, by, at);
+        return summary;
+    }
+
+    /**
+     * Round 4 m4-2: what drops a fee left pending - the order's rest closed, or the order itself ended. A customer's
+     * claim owning the order for a while is not that: the fee waits for the facts it already waited for.
+     */
+    private static boolean orderClosed(Order order) {
+        return order.remainderClosedAt() != null || order.status() == OrderStatus.CANCELLED
+                || order.status() == OrderStatus.COMPLETED || order.status() == OrderStatus.CLOSED;
+    }
+
+    /**
+     * WF-05 redelivery review round 3 (owner): every redelivery fee of the order is set where the facts of its trip put
+     * it now ({@link com.stockflow.order.internal.domain.TripFee#decide}) - called after anything that changes them: a
+     * trip's outcome reported or corrected, its return received or closed as lost, its follow-up case closed, the order
+     * closed. CHARGED opens a FAILED_TRIP_FEE item for the fee with the VAT fixed at the decision, due at once - a new
+     * item each time, never one cancelled before (round 5 R5-2/R5-3, owner); leaving CHARGED cancels that item and the
+     * case owes back what was paid on it until Accounting record the refund. Under the order's row lock, after the
+     * order's rows are written (the case names shipments), in the caller's transaction: the order, then payment's
+     * installments.
+     */
+    void reevaluateTripFees(Order order, UUID by, Instant at) {
+        UUID orderId = order.id().value();
+        java.util.List<com.stockflow.order.internal.domain.DeliveryFailureCase> cases = deliveryFailures.ofOrder(orderId);
+        for (com.stockflow.order.internal.domain.DeliveryFailureCase failure : cases) {
+            if (failure.feeState() == null || failure.redeliveryShipmentId() == null) {
+                continue;
+            }
+            var trip = order.shipments().stream().filter(s -> s.id().equals(failure.redeliveryShipmentId()))
+                    .findFirst().orElse(null);
+            if (trip == null) {
+                continue;
+            }
+            var followUp = cases.stream().filter(c -> c.shipmentId().equals(trip.id())).findFirst()
+                    .map(c -> new com.stockflow.order.internal.domain.TripFee.FollowUp(c.status(), c.decidedCause()))
+                    .orElse(null);
+            var target = com.stockflow.order.internal.domain.TripFee.decide(
+                    new com.stockflow.order.internal.domain.TripFee.Facts(trip.status(), trip.failureReason(),
+                            followUp, orderClosed(order)));
+            if (target == failure.feeState()) {
+                continue;
+            }
+            var terms = failure.redelivery();
+            if (target == com.stockflow.order.internal.domain.DeliveryFailureCase.FeeState.CHARGED) {
+                // Round 5 R5-2/R5-3 (owner, simplest): a fee charged again is a new item, due from this outcome; an
+                // item cancelled before stays cancelled, and what was paid on it stays owed back until Accounting
+                // record the refund - never credited here.
+                UUID feeItem = redeliveryFees.charge(new com.stockflow.payment.api.RedeliveryFees.ChargeRedelivery(
+                        orderId, failure.id(), terms.feeNet(), terms.feeTax(), by, at));
+                failure.chargeRedeliveryFee(terms.feeGross(), feeItem);
+            } else {
+                BigDecimal paid = failure.redeliveryFeeCharged()
+                        ? redeliveryFees.cancel(orderId, failure.feeInstallmentId(), at) : BigDecimal.ZERO;
+                failure.unchargeRedeliveryFee(target, paid, at);
+            }
+            deliveryFailures.save(failure);
+            log.info("Order {}: redelivery fee of the goods of receipt {} now {} (trip {} {})", order.orderNumber(),
+                    failure.receiptNumber(), target, trip.status(), trip.failureReason() == null ? ""
+                            : trip.failureReason());
+        }
     }
 
     @Override
@@ -1008,7 +1153,9 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
         log.info("Order {}: shipment {} not delivered ({}), order {}", order.orderNumber(), shipmentId, reason,
                 order.status());
-        return saved(order);
+        OrderSummary summary = saved(order);
+        reevaluateTripFees(order, by, at);
+        return summary;
     }
 
     @Override
@@ -1016,9 +1163,13 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                                                      com.stockflow.order.api.DeliveryFailureReason reason,
                                                      String note) {
         Order order = lockOrder(orderId);
-        // The case of the returned goods is opened with the shipment's reason and keeps it (tg_delivery_failure_case):
-        // Sales decide on it - a failed trip charged or claimed from the carrier - so it does not move under them.
-        if (deliveryFailures.findByShipment(shipmentId).isPresent()) {
+        // The case of the returned goods keeps the shipment's reason (tg_delivery_failure_case): Sales decide on it, so
+        // it does not move under them once the goods are received back. A case opened at the carrier's report (17 §4.15
+        // step 62) follows a correction while the goods are on their way - within the same side of LOST / DAMAGED,
+        // which the shipment checks - and is fixed from its receipt on.
+        var opened = deliveryFailures.findByShipment(shipmentId);
+        if (opened.isPresent() && !(opened.get().awaitingReceipt()
+                && opened.get().status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN)) {
             throw new BusinessException(ErrorCode.SHIPMENT_FAILURE_REASON_LOCKED, ("The goods of shipment %s of order %s "
                     + "were received back and their case opened: its failure reason stays").formatted(shipmentId,
                     order.orderNumber()));
@@ -1027,7 +1178,16 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             return toSummary(order);
         }
         log.info("Order {}: failure reason of shipment {} corrected to {}", order.orderNumber(), shipmentId, reason);
-        return saved(order);
+        OrderSummary summary = saved(order);
+        opened.ifPresent(failure -> {
+            com.stockflow.order.internal.domain.OrderShipment shipment = order.shipments().stream()
+                    .filter(s -> s.id().equals(shipmentId)).findFirst().orElseThrow();
+            failure.followShipmentReason(reason, shipment.failureNote());
+            deliveryFailures.save(failure);
+        });
+        // Round 4 m4-1: a redelivery trip's reason is one of its fee's facts.
+        reevaluateTripFees(order, null, clock.instant());
+        return summary;
     }
 
     @Override
@@ -1051,7 +1211,13 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
         log.info("Order {}: shipment {} corrected to not delivered ({}), order {}", order.orderNumber(), shipmentId,
                 reason, order.status());
-        return saved(order);
+        OrderSummary summary = saved(order);
+        // Round 3 (R3-2, R3-3): a redelivery whose delivery made its fee due did not arrive after all - its fee is
+        // re-evaluated: the item cancelled (what was paid owed back), the fee waiting for the cause Sales record on the
+        // goods' case, or dropped for a failure that is not the customer's. An invoice of the corrected delivery is
+        // reversed as for any corrected delivery; a correction back to DELIVERED charges it again.
+        reevaluateTripFees(order, by, at);
+        return summary;
     }
 
     @Override
@@ -1065,13 +1231,41 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         if (!order.recordShipmentReturned(shipmentId, at, by)) {
             return toSummary(order);
         }
-        // RTM-RETURNED (owner 18-19/11; kltn-docs 09 §4.3 step 4, 17 §5.1): the order is no longer held for Sales to
-        // deliver again - a new order sends the goods again. WF-05 Q-7 (BE-14, L-I8): nothing is closed or settled on
-        // the carrier's word; the shipment's units are closed, and payment settles them, when the warehouse confirms
-        // their return receipt (DeliveryFailureService.goodsReceived, then settleShipmentClosure).
+        // WF-05 Q-7 (BE-14, L-I8): nothing is closed or settled on the carrier's word; at the return receipt
+        // (DeliveryFailureService.goodsReceived) a LOST / DAMAGED shipment's units are closed and settled
+        // (settleShipmentClosure), and any other reason's are owed again and the order held for Sales' decision
+        // (redelivery spec R1, recordDeliveryFailureHold). 17 §4.15 step 62 (D58 (2)): for a reason Sales decide, the
+        // order does not go RETURNED, its case opens now - Sales see it and may decide while the goods are on their way -
+        // and no later batch is released until the receipt (G1, OrderReleaseService).
+        OrderSummary summary = saved(order);
+        if (order.awaitsDecisionFromReport(shipmentId) && deliveryFailures.findByShipment(shipmentId).isEmpty()) {
+            openCaseAtReport(order, shipmentId, at);
+        }
         log.info("Order {}: shipment {} reported back by the carrier; order {}, its units wait for the return receipt",
                 order.orderNumber(), shipmentId, order.status());
-        return saved(order);
+        reevaluateTripFees(order, by, at);
+        return summary;
+    }
+
+    /**
+     * The case of a shipment reported back for a reason Sales decide, OPEN from the report (17 §4.15 step 62, §5.7), at
+     * the order's shipping warehouse - where the goods come back to (17 BR-18). An order that never chose one (an order
+     * from before shipping warehouses) has its case opened at the receipt instead, as before.
+     */
+    private void openCaseAtReport(Order order, UUID shipmentId, Instant at) {
+        UUID warehouse = order.shippingWarehouseId() != null ? order.shippingWarehouseId() : order.warehouseId();
+        if (warehouse == null) {
+            log.warn("Order {}: shipment {} came back with no shipping warehouse known; its case opens at the receipt",
+                    order.orderNumber(), shipmentId);
+            return;
+        }
+        com.stockflow.order.internal.domain.OrderShipment shipment = order.shipments().stream()
+                .filter(s -> s.id().equals(shipmentId)).findFirst().orElseThrow();
+        deliveryFailures.save(com.stockflow.order.internal.domain.DeliveryFailureCase.openAtReport(Identifiers.newId(),
+                order.id().value(), shipmentId, shipment.deliveryBatchId(), warehouse,
+                shipment.failureReason() == null ? com.stockflow.order.api.DeliveryFailureReason.OTHER
+                        : shipment.failureReason(), shipment.failureNote(), shipment.quantities(),
+                at.truncatedTo(java.time.temporal.ChronoUnit.MICROS)));
     }
 
     /**
@@ -1132,6 +1326,14 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 endsWithNothingDelivered(order));
     }
 
+    /** {@link #shippingFeeOf}, never as a whole return: a return closed by a termination stays the customer's (A1). */
+    private static com.stockflow.payment.api.SettleShipmentReturnCommand.ShippingFee notAWholeReturn(Order order) {
+        var fee = shippingFeeOf(order);
+        return fee.fee().signum() == 0 ? fee
+                : new com.stockflow.payment.api.SettleShipmentReturnCommand.ShippingFee(fee.fee(),
+                        fee.orderGoodsValue(), false);
+    }
+
     /** Q-19 edge: the order, as it stands now, ended with nothing of it delivered and nothing more coming. */
     static boolean endsWithNothingDelivered(Order order) {
         return !order.deliveredSomething() && order.deliveriesOver();
@@ -1152,6 +1354,79 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         return saved(order);
     }
 
+    private org.springframework.context.ApplicationEventPublisher publisher;
+    private org.springframework.beans.factory.ObjectProvider<ShippingWarehouseService> shippingWarehouses;
+
+    /** Round 3 R3-4: what a missed ride needs - set by setter, as {@link #redeliveryFees}. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void missedRides(org.springframework.context.ApplicationEventPublisher publisher,
+                     org.springframework.beans.factory.ObjectProvider<ShippingWarehouseService> shippingWarehouses) {
+        this.publisher = publisher;
+        this.shippingWarehouses = shippingWarehouses;
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>WF-05 redelivery review round 3 R3-4, round 4 R4-1 / R4-3 (owner): "with the next batch" means no trip of their
+     * own. Called once a load plan finished leaving; decided only when the batch the goods ride with was handed over in
+     * full - every vehicle carrying it gone ({@code DeliveryBatchService.onItsWayOut} empty). Each case of the order
+     * released to ride with a batch, not handed over and not in {@code stillRiding}, then missed its ride: its decision
+     * is withdrawn ({@code DeliveryFailureCase.missedTheRide}: OPEN, reason MISSED_RIDE, nothing charged), its holds on
+     * stock not picked are released and the goods held for the case again as an OPEN case wants them,
+     * {@code RedeliveryWithdrawn} has fulfillment cancel its task (goods never handed over: still in the warehouse) and
+     * Sales told in their inbox after the commit ({@code MissedRideNotices}, round 5 m5-5); the case is in their work
+     * queue as any OPEN case, its answer period restarted (round 5 R5-4). Audited per case withdrawn
+     * ({@code MissedRideWithdrawal}, round 5 m5-1), never for a call that finds nothing missed. The order is not put on
+     * hold - nothing of the batch waits at the dock any more, and the next release refuses while a case waits for
+     * Sales (OrderReleaseService). Sales decide again: a trip of its own with its fee, or termination.</p>
+     */
+    @Override
+    public void withdrawMissedRides(UUID orderId, java.util.Set<UUID> stillRiding, UUID by, Instant at) {
+        Order order = lockOrder(orderId);
+        if (!order.paidByContract() || batches.onItsWayOut(order).isPresent()) {
+            return;
+        }
+        java.util.List<com.stockflow.order.internal.domain.DeliveryFailureCase> missed = deliveryFailures.ofOrder(orderId).stream()
+                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released)
+                .filter(c -> c.redeliveryMode() == com.stockflow.order.internal.domain.RedeliveryMode.WITH_NEXT_BATCH)
+                .filter(c -> stillRiding == null || !stillRiding.contains(c.id())).toList();
+        if (missed.isEmpty()) {
+            return;
+        }
+        for (com.stockflow.order.internal.domain.DeliveryFailureCase failure : missed) {
+            missedRideWithdrawal.withdraw(failure, at);
+            log.warn("Order {}: delivery batch left without the goods of return receipt {} riding with it; the decision "
+                    + "to deliver them again is withdrawn for Sales to decide again", order.orderNumber(),
+                    failure.receiptNumber());
+        }
+        ShippingWarehouseService warehouses = shippingWarehouses == null ? null : shippingWarehouses.getIfAvailable();
+        if (warehouses != null && warehouses.holdReturnedGoods(order)) {
+            repository.save(order);
+        }
+        if (publisher != null) {
+            missed.forEach(failure -> publisher.publishEvent(new com.stockflow.contracts.RedeliveryWithdrawn(orderId,
+                    order.orderNumber().value(), failure.id(), by, at)));
+        }
+    }
+
+    private MissedRideWithdrawal missedRideWithdrawal;
+
+    /** Round 5 m5-1: one case's withdrawal, audited per case - set by setter, as {@link #redeliveryFees}. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void missedRideWithdrawal(MissedRideWithdrawal missedRideWithdrawal) {
+        this.missedRideWithdrawal = missedRideWithdrawal;
+    }
+
+    /**
+     * Redelivery spec PR 2: payment opens a redelivery's fee item when it is handed over ({@link #recordHandover}).
+     * Injected by setter, as {@link #returnRequests}: the constructor is the one every module test builds.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    void redeliveryFees(com.stockflow.payment.api.RedeliveryFees redeliveryFees) {
+        this.redeliveryFees = redeliveryFees;
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     void returnRequests(org.springframework.beans.factory.ObjectProvider<ReturnRequestService> returnRequests) {
         this.returnRequests = returnRequests;
@@ -1159,17 +1434,83 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
 
     /**
      * WF-05 fix plan, section 2: Sales decided the delivery failure the order was held for - the goods are delivered
-     * again. The hold is lifted and its row resolved; the order is PARTIALLY_FULFILLED, owing that delivery. Called by
-     * {@link DeliveryFailureService} in its transaction; an order held for something else is refused by the aggregate.
+     * again (redelivery spec PR 2). The DELIVERY_FAILED hold is lifted and its row resolved; the order is
+     * PARTIALLY_FULFILLED, owing that delivery - unless a hold it was under, or one raised while it waited, is still open
+     * ({@link #heldMeanwhile}): the order is then held again for it, as it was, so a FRAUD, ADDRESS, PAYMENT or
+     * INVENTORY concern never slips past the decision. Called by {@link DeliveryFailureService} in its transaction; an
+     * order held for something else is refused by the aggregate.
      */
     Order resumeAfterDeliveryFailure(UUID orderId, String note, UUID by, Instant at) {
         Order order = lockOrder(orderId);
         String heldFor = order.holdNote();
         order.resolveDeliveryFailure(note, by, at);
-        resolveHoldRow(order, heldFor, note, by, at);
+        resolveHoldRow(order, heldFor, note, by, at, false);
+        restoreSuspended(order, at);
         Order saved = repository.save(order);
         events.publishEventsOf(order);
         return saved;
+    }
+
+    /**
+     * The order, no longer on hold, stands again on the newest hold suspended under its failed delivery that Sales may
+     * resolve ({@link #restorable}): the row is no longer suspended and the order is held for its reason, note and
+     * raiser. Nothing when none is left.
+     */
+    private void restoreSuspended(Order order, Instant at) {
+        if (order.status() == OrderStatus.ON_HOLD) {
+            return;
+        }
+        holds.findByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(order.id().value()).stream()
+                .filter(row -> row.getSuspendedAt() != null && restorable(row.getReason())).findFirst()
+                .ifPresent(row -> {
+                    order.putOnHold(com.stockflow.order.api.HoldReason.valueOf(row.getReason()), row.getNote(),
+                            row.getRaisedBy(), at);
+                    row.restore();
+                    holds.saveAndFlush(row);
+                    log.info("Order {}: its {} hold, suspended while the failed delivery was decided, holds it again",
+                            order.orderNumber(), row.getReason());
+                });
+    }
+
+    /**
+     * A hold that arises while the order is held for a failed delivery: recorded open and suspended under it, once per
+     * reason (a redelivered event records nothing more).
+     */
+    private void recordSuspended(UUID orderId, com.stockflow.order.api.HoldReason reason, String note, UUID by,
+                                 Instant at) {
+        boolean recorded = holds.findByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(orderId).stream()
+                .anyMatch(row -> row.getReason().equals(reason.name()));
+        if (!recorded) {
+            holds.save(new OrderHoldJpaEntity(Identifiers.newId(), orderId, reason.name(), at, note, by).suspend(at));
+        }
+    }
+
+    /** A hold Sales raise or resolve with a note - what holds the order again after a redelivery. */
+    private static boolean restorable(String reason) {
+        return java.util.Arrays.stream(com.stockflow.order.api.HoldReason.values())
+                .anyMatch(known -> known.name().equals(reason) && known.raisedByHand());
+    }
+
+    /**
+     * Review lifecycle M2, the one design for holds and a failed delivery (17 §4.9, BR-17; D58 (2): another hold on the
+     * order is replaced, not decided): while the order is held for {@code DELIVERY_FAILED}, every other hold is
+     * <b>suspended</b>, not resolved - its {@code order_hold} row stays open with {@code suspended_at} set (so
+     * {@code uk_order_active_hold} still sees one hold the order stands on), and the order's hold reason says
+     * DELIVERY_FAILED. A hold that arises meanwhile (a voided receipt, a short pick, one Sales raise) is recorded the same
+     * way ({@link #recordSuspended}): {@link #putOnHold}, {@link #installmentsShort}. What the decision does with them:
+     * <ul>
+     *   <li>a redelivery ({@link #resumeAfterDeliveryFailure}, PR 2) holds the order again for the newest of them, and
+     *       resolving that hold holds it for the next ({@link #restoreSuspended}) - nothing it was stopped for is
+     *       forgotten;</li>
+     *   <li>a termination closes what was not delivered: there is nothing left for them to stop, and they are resolved
+     *       with it by the Sales user who decided, never by the warehouse receiver ({@link #resolveHoldRow}).</li>
+     * </ul>
+     *
+     * @return the open holds other than DELIVERY_FAILED, the newest first
+     */
+    private java.util.List<OrderHoldJpaEntity> heldMeanwhile(UUID orderId) {
+        return holds.findByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(orderId).stream()
+                .filter(row -> !DELIVERY_FAILED_HOLD.equals(row.getReason())).toList();
     }
 
     /**
@@ -1181,42 +1522,100 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      */
     OrderSummary closeUndelivered(UUID orderId, String note, com.stockflow.order.api.CancellationFee fee, UUID by,
                                   Instant at) {
-        Order order = lockOrder(orderId);
-        String heldFor = order.holdNote();
-        order.resolveDeliveryFailure(note, by, at);
-        resolveHoldRow(order, heldFor, note, by, at);
-        return closeRest(order, CancellationReasonCode.DELIVERY_FAILED, note, fee, by, at);
+        return closeUndelivered(orderId, note, fee, null, by, at);
     }
 
     /**
-     * Resolves the order's open hold row with Sales' decision on the failed delivery. When the shipment came back on
-     * the carrier's report while the order was held for another reason, that earlier row is still open: nobody could
-     * resolve it then (ck_order_hold_resolution names who resolved a hold, and no system account exists in
-     * {@code identity.app_user} to name). It is resolved now, as superseded, by the deciding user, and the
-     * DELIVERY_FAILED hold the order was under is put on record - raised when the shipment came back, by nobody (the
-     * carrier reported it), with the order's hold note - and resolved by the decision (WF-05 review F12). The trail
-     * then says what the order was held for, and when, rather than closing the old reason with this decision's note.
+     * The same, as a termination of a delivery failure case (17 §4.15 step 64 (c)): the labelled cartons of later
+     * batches are closed too - a customer who cancelled receives nothing more (review money M3) - and the shipping fee
+     * share of the shipments named is waived as a carrier's return would have (Q-19), or none when the set is empty
+     * (A1, {@code DeliveryFailureService.waivesShippingFeeOnTermination}).
+     *
+     * @param returns the returns it closes, split by A1; null for a closure that decides none (the rules it had
+     *                before)
+     */
+    OrderSummary closeUndelivered(UUID orderId, String note, com.stockflow.order.api.CancellationFee fee,
+                                  ReturnsClosed returns, UUID by, Instant at) {
+        Order order = lockOrder(orderId);
+        String heldFor = order.holdNote();
+        order.resolveDeliveryFailure(note, by, at);
+        resolveHoldRow(order, heldFor, note, by, at, true);
+        return closeRest(order, CancellationReasonCode.DELIVERY_FAILED, note, fee, returns, true, by, at);
+    }
+
+    /**
+     * The rest of an order no longer held for its failed delivery closed by Sales' termination, as
+     * {@link #closeUndelivered(UUID, String, com.stockflow.order.api.CancellationFee, java.util.Set, UUID, Instant)}
+     * closes it, at the moment the cases were decided.
+     */
+    OrderSummary closeRemainderOfReturn(UUID orderId, String note, com.stockflow.order.api.CancellationFee fee,
+                                        ReturnsClosed returns, UUID by, Instant at) {
+        Order order = lockOrder(orderId);
+        heldMeanwhile(orderId).forEach(row -> resolveWithTermination(row, note, by, at));
+        return closeRest(order, CancellationReasonCode.DELIVERY_FAILED, note, fee, returns, true, by, at);
+    }
+
+    /**
+     * Redelivery spec R1: goods of a shipment brought back for a reason Sales decide were received back and the order
+     * now waits for that decision ({@link Order#awaitDecisionOnReturn}). The hold trail says so, as a hold Sales raise
+     * does: a DELIVERY_FAILED row raised at the receipt by whoever confirmed it (an {@code app_user}), its note the
+     * shipment's reason. A hold the order was under for another reason is <b>suspended</b>, its row left open
+     * ({@link #heldMeanwhile}): the warehouse receiver decided nothing about it. An order held for a failed delivery
+     * already writes nothing new - the open row stands for both returns. Saved and published here; the caller holds the
+     * order's lock.
+     */
+    void recordDeliveryFailureHold(Order order, Order.HoldForDecision hold, UUID by, Instant at) {
+        if (hold.supersededHold()) {
+            // Flushed before the DELIVERY_FAILED row is inserted: uk_order_active_hold allows one hold not suspended.
+            holds.findFirstByOrderIdAndResolvedAtIsNullAndSuspendedAtIsNullOrderByRaisedAtDesc(order.id().value())
+                    .ifPresent(row -> holds.saveAndFlush(row.suspend(at)));
+        }
+        if (hold.raised()) {
+            holds.save(new OrderHoldJpaEntity(Identifiers.newId(), order.id().value(), DELIVERY_FAILED_HOLD, at,
+                    hold.heldFor(), by));
+        }
+        saved(order);
+    }
+
+    /**
+     * Resolves the order's open DELIVERY_FAILED row with Sales' decision on the failed delivery, and - for a termination
+     * - every hold suspended under it, by the same Sales user ({@link #heldMeanwhile}). An order held before RTM-RETURNED
+     * has no DELIVERY_FAILED row (the carrier reported it, nobody could be named on one): its DELIVERY_FAILED hold is put
+     * on record now - raised when the shipment came back, with the order's hold note - and resolved by the decision, and
+     * the row it was held under before is resolved as superseded (WF-05 review F12).
      *
      * @param heldFor the order's hold note before the decision lifted it
      */
-    private void resolveHoldRow(Order order, String heldFor, String note, UUID by, Instant at) {
+    private void resolveHoldRow(Order order, String heldFor, String note, UUID by, Instant at, boolean termination) {
         UUID orderId = order.id().value();
-        var open = holds.findFirstByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(orderId);
-        if (open.isEmpty()) {
-            return;
-        }
-        OrderHoldJpaEntity hold = open.get();
-        if (!DELIVERY_FAILED_HOLD.equals(hold.getReason())) {
-            hold.resolve(by, "Superseded: a shipment came back; the order was held for the failed delivery", at);
-            holds.saveAndFlush(hold);
+        java.util.List<OrderHoldJpaEntity> open = holds.findByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(orderId);
+        OrderHoldJpaEntity hold = open.stream().filter(row -> DELIVERY_FAILED_HOLD.equals(row.getReason())).findFirst()
+                .orElse(null);
+        if (hold == null) {
+            if (open.isEmpty()) {
+                return;
+            }
+            OrderHoldJpaEntity before = open.getFirst();
+            before.resolve(by, "Superseded: a shipment came back; the order was held for the failed delivery", at);
+            holds.saveAndFlush(before);
             Instant cameBack = order.shipments().stream()
                     .filter(com.stockflow.order.internal.domain.OrderShipment::isReturned)
                     .map(com.stockflow.order.internal.domain.OrderShipment::outcomeAt).filter(java.util.Objects::nonNull)
                     .max(java.util.Comparator.naturalOrder()).orElse(at);
             hold = new OrderHoldJpaEntity(Identifiers.newId(), orderId, DELIVERY_FAILED_HOLD, cameBack, heldFor, null);
+        } else if (termination) {
+            open.stream().filter(row -> row != null && !DELIVERY_FAILED_HOLD.equals(row.getReason()))
+                    .forEach(row -> resolveWithTermination(row, note, by, at));
         }
         hold.resolve(by, note.trim(), at);
         holds.save(hold);
+    }
+
+    /** A hold suspended under a failed delivery, resolved by Sales' termination of what was not delivered. */
+    private void resolveWithTermination(OrderHoldJpaEntity row, String note, UUID by, Instant at) {
+        String why = "Closed with the termination of what was not delivered: " + note.trim();
+        row.resolve(by, why.length() > 1000 ? why.substring(0, 1000) : why, at);
+        holds.saveAndFlush(row);
     }
 
     @Override
@@ -1224,6 +1623,17 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             resourceType = "order", resourceId = "#orderId")
     public OrderSummary putOnHold(UUID orderId, com.stockflow.order.api.HoldReason reason, String note, UUID by) {
         Order order = lockOrder(orderId);
+        if (order.heldForDeliveryFailure() && reason != com.stockflow.order.api.HoldReason.DELIVERY_FAILED
+                && reason != com.stockflow.order.api.HoldReason.CREDIT) {
+            // Review lifecycle M2: the failed delivery's hold stands; this one is suspended under it (heldMeanwhile),
+            // and holds the order again if Sales deliver again. Review m4 / A6: every hold raised by hand is its own
+            // row, with its note and raiser - never dropped because one of the same reason is recorded already.
+            holds.save(new OrderHoldJpaEntity(Identifiers.newId(), orderId, reason.name(), clock.instant(), note, by)
+                    .suspend(clock.instant()));
+            log.info("Order {}: {} hold recorded, suspended while the failed delivery is decided", order.orderNumber(),
+                    reason);
+            return toSummary(order);
+        }
         order.putOnHold(reason, note, by, clock.instant());
         holds.save(new OrderHoldJpaEntity(Identifiers.newId(), orderId, reason.name(), clock.instant(), note, by));
         log.info("Order {} put on hold ({})", order.orderNumber(), reason);
@@ -1245,10 +1655,11 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                     + "signing; record the receipt before resolving the hold").formatted(order.orderNumber()));
         }
         order.resolveHold(note, by, clock.instant());
-        holds.findFirstByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(orderId).ifPresent(hold -> {
+        holds.findFirstByOrderIdAndResolvedAtIsNullAndSuspendedAtIsNullOrderByRaisedAtDesc(orderId).ifPresent(hold -> {
             hold.resolve(by, note.trim(), clock.instant());
-            holds.save(hold);
+            holds.saveAndFlush(hold);
         });
+        restoreSuspended(order, clock.instant());
         log.info("Order {}: hold resolved, now {}", order.orderNumber(), order.status());
         return saved(order);
     }
@@ -1266,20 +1677,75 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             resourceType = "order", resourceId = "#orderId")
     public OrderSummary closeRemainder(UUID orderId, CancellationReasonCode reasonCode, String note,
                                        com.stockflow.order.api.CancellationFee fee, UUID by) {
-        return closeRest(lockOrder(orderId), reasonCode, note, fee, by, clock.instant());
+        Order order = lockOrder(orderId);
+        // Redelivery spec PR 2, review M5 (owner decision 10): goods that came back are closed only by Sales' decision on
+        // their case - an OPEN case (on its way back or received) or one decided to be delivered again - which records
+        // the cause and the footing, withdraws a redelivery (its release, its task) and settles the money as a
+        // termination does. Closed here, the receipt would settle a customer-caused return as the carrier's, and a
+        // REDELIVERY case would stay open for units no longer owed.
+        if (order.returnAwaitingDecision()) {
+            throw new BusinessException(ErrorCode.ORDER_DELIVERY_FAILURE_USE_DECISION, ("Order %s has goods on their way "
+                    + "back that wait for Sales' decision; terminate that delivery failure case to close the rest")
+                    .formatted(order.orderNumber()));
+        }
+        deliveryFailures.ofOrder(orderId).stream()
+                .filter(c -> c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.REDELIVERY
+                        || c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN
+                        && order.owesUnitsOf(c.shipmentId()))
+                .findFirst().ifPresent(c -> {
+                    throw new BusinessException(ErrorCode.ORDER_DELIVERY_FAILURE_USE_DECISION, ("Order %s has the goods "
+                            + "of return receipt %s %s; decide or terminate that delivery failure case to close the "
+                            + "rest").formatted(order.orderNumber(), c.receiptNumber(),
+                            c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN
+                                    ? "waiting for Sales" : "to deliver again"));
+                });
+        return closeRest(order, reasonCode, note, fee, null, false, by, clock.instant());
     }
 
-    /** The closure of the rest of a locked order: its units closed, their holds freed, the money settled, saved. */
+    /**
+     * The shipments a termination closes that came back for a reason Sales decided (redelivery spec R1), split by A1
+     * ({@code DeliveryFailureService.waivesShippingFeeOnTermination}): those whose Q-19 share of the shipping fee is
+     * waived, and those whose share stays owed.
+     */
+    record ReturnsClosed(java.util.Set<UUID> waived, java.util.Set<UUID> kept) {
+
+        ReturnsClosed {
+            waived = java.util.Set.copyOf(waived);
+            kept = java.util.Set.copyOf(kept);
+        }
+
+        boolean any() {
+            return !waived.isEmpty() || !kept.isEmpty();
+        }
+    }
+
+    /**
+     * The closure of the rest of a locked order: its units closed, their holds freed, the money settled, saved.
+     *
+     * @param returns     the returns a termination closes, by A1; null for a closure that decides none - the rules it
+     *                    had before (Q-19 edge included)
+     * @param termination a termination of a failed delivery (17 §4.15 step 64 (c)): the cartons labelled for later
+     *                    batches are closed too, and the warehouse cancels them as a cancelled order's (money M3)
+     */
     private OrderSummary closeRest(Order order, CancellationReasonCode reasonCode, String note,
-                                   com.stockflow.order.api.CancellationFee fee, UUID by, java.time.Instant now) {
+                                   com.stockflow.order.api.CancellationFee fee, ReturnsClosed returns,
+                                   boolean termination, UUID by, java.time.Instant now) {
         UUID orderId = order.id().value();
+        boolean decided = returns != null && returns.any();
+        // Measured before the closure, at the order's prices: the goods whose trip failed, for Q-19's share. Review
+        // money M2: once A1 decided a termination, payment waives exactly that share - zero when none - and never the
+        // Q-19 "whole return" edge when a return closed here stays owed, whatever carrier returns came before.
+        BigDecimal broughtBack = decided ? order.goodsValueOf(returns.waived()) : null;
         java.util.Map<UUID, Integer> closedBefore = order.lines().stream()
                 .collect(Collectors.toMap(OrderLine::id, OrderLine::cancelledQuantity));
         // WF4-CLOSE-REST (owner decision 2026-11-13, 17 §4.8 step 33): the cartons checked and labelled for it and not
         // handed over yet stay on the order and are delivered; asked under the order's lock, which every label takes
         // too (CartonCheckService.label), so none is labelled between this answer and the closure.
+        // A termination (review money M3, 17 §4.15 step 64 (c): "toàn bộ phần chưa giao") keeps none: the customer who
+        // cancelled is sent nothing more, and fulfillment cancels the labelled cartons (OrderRemainderClosedListener).
         com.stockflow.order.spi.LabelledNotHandedOver station = labelled.getIfAvailable();
-        java.util.Map<UUID, Integer> waiting = station == null ? java.util.Map.of() : station.unitsOf(orderId);
+        java.util.Map<UUID, Integer> waiting = termination || station == null ? java.util.Map.of()
+                : station.unitsOf(orderId);
         BigDecimal closed = order.closeRemainder(reasonCode, note, fee, waiting, by, now);
         java.util.Map<OrderLine, Integer> closedLines = order.lines().stream()
                 .filter(line -> line.cancelledQuantity() > closedBefore.get(line.id()))
@@ -1307,8 +1773,9 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             waived = paymentService.settleRemainderClosure(new com.stockflow.payment.api.SettleRemainderClosureCommand(
                     orderId, order.lastClosureId(), closed, fee == null ? null : fee.amount(),
                     fee == null ? null : fee.reason(), fee == null ? null : fee.detail(), by, now,
-                    HandedOverBatches.of(order), shippingFeeOf(order), delivering,
-                    fee == null ? null : paymentBearer(fee.bearer())))
+                    HandedOverBatches.of(order), decided && !returns.kept().isEmpty() ? notAWholeReturn(order)
+                            : shippingFeeOf(order), delivering,
+                    fee == null ? null : paymentBearer(fee.bearer()), broughtBack))
                     .map(com.stockflow.payment.api.OrderSettlementResult::shippingFeeWaived)
                     .orElse(BigDecimal.ZERO);
         }
@@ -1324,9 +1791,9 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         // WF-05 BE-37 (L-I7): DELIVERED reached by closing the rest follows the order's open returns exactly as
         // DELIVERED reached by a delivery does (OrderDeliveredReturnsListener): a return opened while it was partly
         // fulfilled takes it to RETURN_REQUESTED now - before, it showed DELIVERED with a claim open.
-        ReturnRequestService returns = returnRequests == null ? null : returnRequests.getIfAvailable();
-        if (order.status() == OrderStatus.DELIVERED && returns != null) {
-            returns.followDelivery(orderId, by);
+        ReturnRequestService claims = returnRequests == null ? null : returnRequests.getIfAvailable();
+        if (order.status() == OrderStatus.DELIVERED && claims != null) {
+            claims.followDelivery(orderId, by);
             return toSummary(lockOrder(orderId));
         }
         return summary;

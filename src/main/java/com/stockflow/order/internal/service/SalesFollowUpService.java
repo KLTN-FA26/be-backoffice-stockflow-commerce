@@ -43,6 +43,10 @@ import java.util.UUID;
  *   <li>FLOW-3: an order held because a voided receipt left its installment on signing short, to its salesperson - and
  *       again once that installment is paid again: Sales lifts the hold, nothing here does (docs 15). A PAYMENT hold
  *       a coordinator raised by hand is theirs to lift, and is not reported.</li>
+ *   <li>WF-05 redelivery spec R3: goods of a failed delivery back in the warehouse and waiting for Sales' decision, to
+ *       its salesperson - once as soon as a run sees the case, and once more when the customer's answer period (the
+ *       contract's days, or {@code stockflow.order.contract.failed-delivery-reply-days}) is over. Never a decision:
+ *       terminating or delivering again stays Sales' call, as the contract's clause says.</li>
  * </ul>
  * FLOW-1b, accounting's credit decision, is told as it is made ({@link #creditDecided}), as are a contract put in front
  * of accounting before it is sent and what accounting decided on it ({@link #contractCreditReviewRequested},
@@ -82,13 +86,16 @@ public class SalesFollowUpService {
     private final Duration unpaidAfter;
     private final ContractCreditReviews creditReviews;
     private final Duration creditReviewAfter;
+    private final int defaultReplyDays;
 
     SalesFollowUpService(SalesFollowUps followUps, Inbox inbox, SalesRecipients recipients, IdentityService identity,
                          PaymentService payments, Clock clock,
                          @Value("${stockflow.order.follow-up.unsigned-contract-after:P3D}") Duration unsignedAfter,
                          @Value("${stockflow.order.follow-up.unpaid-order-after:P3D}") Duration unpaidAfter,
                          ContractCreditReviews creditReviews,
-                         @Value("${stockflow.order.follow-up.credit-review-after:PT24H}") Duration creditReviewAfter) {
+                         @Value("${stockflow.order.follow-up.credit-review-after:PT24H}") Duration creditReviewAfter,
+                         ContractProperties terms) {
+        this.defaultReplyDays = terms.failedDeliveryReplyDays();
         if (unsignedAfter.isNegative() || unsignedAfter.isZero() || unpaidAfter.isNegative() || unpaidAfter.isZero()
                 || creditReviewAfter.isNegative() || creditReviewAfter.isZero()) {
             throw new IllegalArgumentException("stockflow.order.follow-up.* must be positive durations");
@@ -110,9 +117,12 @@ public class SalesFollowUpService {
      *
      * @param paymentHolds orders held for payment by a voided receipt, of which {@code paidAgain} have their installment on signing paid
      * @param creditReviews contracts waiting for accounting before they are sent for longer than the line (15 BR-11)
+     * @param deliveryFailuresOpen    delivery failure cases waiting for Sales' decision (redelivery spec R3), of which
+     *                                {@code deliveryFailuresOverdue} are past the customer's answer period
      */
     public record Reminded(int unsignedContracts, int unpaidOrders, int creditHolds, int confirmedUnplaced,
-                           int paymentHolds, int paidAgain, int creditReviews, int newlyTold) {
+                           int paymentHolds, int paidAgain, int creditReviews, int deliveryFailuresOpen,
+                           int deliveryFailuresOverdue, int newlyTold) {
     }
 
     /** Posts the notices due now; those already posted are not posted again. */
@@ -124,12 +134,18 @@ public class SalesFollowUpService {
         List<SalesFollowUps.WaitingOrder> creditHeld = followUps.heldFor(OrderServiceImpl.CREDIT_HOLD, BATCH_SIZE);
         List<SalesFollowUps.WaitingOrder> unplaced = followUps.confirmedWithoutWarehouse(BATCH_SIZE);
         List<SalesFollowUps.WaitingOrder> paymentHeld = followUps.heldAfterVoidedReceipt(BATCH_SIZE);
+        List<SalesFollowUps.AwaitingDecision> returned = followUps.deliveryFailuresAwaitingDecision(defaultReplyDays,
+                null, BATCH_SIZE);
+        List<SalesFollowUps.AwaitingDecision> late = followUps.deliveryFailuresAwaitingDecision(defaultReplyDays, now,
+                BATCH_SIZE);
         // Who looks after each customer, asked once for the whole run (a handful of statements, not one per order).
         SalesRecipients.Chooser sales = recipients.chooser().load(java.util.stream.Stream.of(
                         unsigned.stream().map(SalesFollowUps.UnsignedContract::customerId),
                         unpaid.stream().map(SalesFollowUps.UnpaidOrder::customerId),
                         unplaced.stream().map(SalesFollowUps.WaitingOrder::customerId),
-                        paymentHeld.stream().map(SalesFollowUps.WaitingOrder::customerId))
+                        paymentHeld.stream().map(SalesFollowUps.WaitingOrder::customerId),
+                        returned.stream().map(SalesFollowUps.AwaitingDecision::customerId),
+                        late.stream().map(SalesFollowUps.AwaitingDecision::customerId))
                 .flatMap(ids -> ids).toList());
         List<ContractCreditReviews.Waiting> reviewsWaiting = creditReviews.waitingSince(now.minus(creditReviewAfter),
                 BATCH_SIZE);
@@ -181,15 +197,43 @@ public class SalesFollowUpService {
                         "payment-restored:%s:%s".formatted(order.orderId(), order.since()));
             }
         }
+        // 17 §4.15 step 62: Sales are told when the carrier reports the goods back - the case opens then.
+        for (SalesFollowUps.AwaitingDecision failure : returned) {
+            told += post(sales.of(failure.customerId()), texts, InboxSeverity.INFO,
+                    texts.getString("inbox.sales.follow-up.delivery-failure-open.title")
+                            .formatted(failure.orderNumber()),
+                    texts.getString("inbox.sales.follow-up.delivery-failure-open.body").formatted(
+                            failure.orderNumber(), DAY.format(BusinessCalendar.date(failure.openedAt())),
+                            failure.replyDays()),
+                    "/admin/orders/" + failure.orderId(), "ORDER", failure.orderId(),
+                    "delivery-failure-open:" + failure.caseId());
+        }
+        // Step 66: once the contract's days from the receipt are over, once more - the longest waiting first.
+        for (SalesFollowUps.AwaitingDecision failure : late) {
+            Instant due = new FailedDeliveryReplyDays.ReplyDays(failure.replyDays(), true)
+                    .dueAt(failure.replyPeriodFrom());
+            // The last day to answer, as a person reads it: the day before the period's end.
+            String lastDay = DAY.format(BusinessCalendar.date(due).minusDays(1));
+            told += post(sales.of(failure.customerId()), texts, InboxSeverity.WARN,
+                    texts.getString("inbox.sales.follow-up.delivery-failure-overdue.title")
+                            .formatted(failure.orderNumber()),
+                    texts.getString("inbox.sales.follow-up.delivery-failure-overdue.body").formatted(
+                            failure.orderNumber(), failure.receiptNumber(), failure.replyDays(), lastDay),
+                    "/admin/orders/" + failure.orderId(), "ORDER", failure.orderId(),
+                    // Round 6 m6-3: once per answer period - a period restarted by a missed ride is a new one.
+                    "delivery-failure-overdue:" + failure.caseId() + (failure.lastMissedRideAt() == null ? ""
+                            : ":" + failure.lastMissedRideAt().toEpochMilli()));
+        }
+        int overdue = late.size();
         if (told > 0) {
             log.info("Sales follow-up: {} contract(s) unsigned, {} order(s) unpaid, {} held for credit, {} confirmed "
                             + "without a warehouse, {} held for payment ({} paid again), {} contract(s) waiting for "
-                            + "accounting, {} notice(s) posted",
+                            + "accounting, {} return(s) waiting for a decision ({} overdue), {} notice(s) posted",
                     unsigned.size(), unpaid.size(), creditHeld.size(), unplaced.size(), paymentHeld.size(), paidAgain,
-                    reviewsWaiting.size(), told);
+                    reviewsWaiting.size(), returned.size(), overdue, told);
         }
         return new Reminded(unsigned.size(), unpaid.size(), creditHeld.size(), unplaced.size(), paymentHeld.size(),
-                paidAgain, reviewsWaiting.size(), told);
+                paidAgain, reviewsWaiting.size(), returned.size(), overdue, told);
     }
 
     /**

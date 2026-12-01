@@ -142,6 +142,9 @@ public class LostShipmentClosures {
         orderService.settleShipmentClosure(order, closure,
                 com.stockflow.payment.api.SettleShipmentReturnCommand.Cause.LOST, note, by, now);
         notes.lossClosed(orderId, shipmentId, closure.closureId(), note, evidenceKey, evidenceName, by, now);
+        // A case opened at the carrier's report for these goods (17 §4.15 step 62) decides nothing any more: lost on the
+        // way back, they were settled as the carrier's loss just now. It is closed as a record.
+        deliveryFailures.closedAsLost(shipmentId, by, now);
         OrderSummary summary = orderService.saveClosed(order);
         log.info("Order {}: shipment {} closed as lost by {}; order {}", order.orderNumber(), shipmentId, by,
                 order.status());

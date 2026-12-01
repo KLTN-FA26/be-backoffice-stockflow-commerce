@@ -221,6 +221,9 @@ class OrderCompletionHoldGuardsTest {
         DeliveryFailureService failures = new DeliveryFailureService(repository, cases,
                 mock(OrderServiceImpl.class), mock(ShippingWarehouseService.class), payments, events,
                 mock(org.springframework.context.ApplicationEventPublisher.class), candidates,
+                new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
+                mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.domain.TaxRates.class),
+                mock(com.stockflow.order.internal.repository.DeliveryFailureFeeSuggestionJpaRepository.class),
                 Clock.fixed(day(4), ZoneOffset.UTC));
         when(candidates.completionHeld(id)).thenReturn(true);
         when(payments.refundProgress(id)).thenReturn(new RefundProgress(new java.math.BigDecimal("50000"),
@@ -307,6 +310,9 @@ class OrderCompletionHoldGuardsTest {
         return new DeliveryFailureService(repository, cases, mock(OrderServiceImpl.class),
                 mock(ShippingWarehouseService.class), payments, events,
                 mock(org.springframework.context.ApplicationEventPublisher.class), candidates,
+                new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
+                mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.domain.TaxRates.class),
+                mock(com.stockflow.order.internal.repository.DeliveryFailureFeeSuggestionJpaRepository.class),
                 Clock.fixed(now, ZoneOffset.UTC));
     }
 
@@ -395,7 +401,7 @@ class OrderCompletionHoldGuardsTest {
     void noRefundBeforeTheReceipt() {
         Order order = shipped();
         for (UUID shipment : List.of(S1, S2)) {
-            order.recordShipmentDeliveryFailed(shipment, DeliveryFailureReason.REFUSED, null, day(1), STAFF);
+            order.recordShipmentDeliveryFailed(shipment, DeliveryFailureReason.DAMAGED, null, day(1), STAFF);
             order.recordShipmentReturned(shipment, day(2), STAFF);
         }
         found(order);
@@ -405,6 +411,9 @@ class OrderCompletionHoldGuardsTest {
         DeliveryFailureService failures = new DeliveryFailureService(repository, cases,
                 mock(OrderServiceImpl.class), mock(ShippingWarehouseService.class), payments, events,
                 mock(org.springframework.context.ApplicationEventPublisher.class), candidates,
+                new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
+                mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.domain.TaxRates.class),
+                mock(com.stockflow.order.internal.repository.DeliveryFailureFeeSuggestionJpaRepository.class),
                 Clock.fixed(day(4), ZoneOffset.UTC));
 
         assertThat(failures.followRefunds(id, STAFF)).isFalse();

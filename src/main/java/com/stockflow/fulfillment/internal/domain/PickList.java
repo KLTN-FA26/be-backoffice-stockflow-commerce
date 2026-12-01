@@ -476,7 +476,8 @@ public final class PickList {
             return new PutBack(line, true);
         }
         boolean staged = line.status() == PickLineStatus.STAGED;
-        boolean queued = removedDamaged || removedToBin ? line.status() == PickLineStatus.PICKED
+        // Round 3 m-3: a carton removed while still at the staging area waits too, moved back from there.
+        boolean queued = removedDamaged || removedToBin ? line.status() == PickLineStatus.PICKED || staged
                 : status == PickStatus.CANCELLED && needsPutBack && (line.status() == PickLineStatus.PICKED || staged);
         if (!queued || line.pickedQty() == 0 || line.lpn() == null) {
             throw new BusinessException(ErrorCode.PUT_BACK_NOT_REQUIRED,
