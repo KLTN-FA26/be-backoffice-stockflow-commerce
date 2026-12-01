@@ -229,6 +229,32 @@ public record OrderResponse(
                 feeBorneByCompany);
     }
 
+    /**
+     * This response without what the order is worth: totals, tax, fees, line prices, shipment values, the amounts kept
+     * on a cancellation and the settlement conditions. For a back-office reader who does not read installments - the
+     * warehouse manager and the Production Coordinator (kltn-docs 00 §2.1) - for whom the order is goods and dates, as
+     * the payment figures already are (audit bo-17). Quantities, tax rates and everything else stay.
+     */
+    public OrderResponse withoutMoney() {
+        List<Line> priceless = lines == null ? null : lines.stream().map(l -> new Line(l.lineId(), l.sku(),
+                l.quantity(), null, null, l.reservationIds(), l.designSnapshotId(), l.designChecksum(),
+                l.shippedQuantity(), l.deliveredQuantity(), l.cancelledQuantity(), l.requestedDeliveryDate(),
+                l.cartons(), l.unitsPerCarton(), l.taxRate(), null, l.designName(), l.previewUrl())).toList();
+        List<Shipment> unvalued = shipments == null ? null : shipments.stream().map(s -> new Shipment(s.shipmentId(),
+                s.status(), null, s.handedOverAt(), s.outcomeAt(), s.failureReason(), s.lines(), s.lostClosable()))
+                .toList();
+        Cancellation cancelled = cancellation == null ? null : new Cancellation(cancellation.reasonCode(),
+                cancellation.reason(), null, cancellation.feeReason(), cancellation.feeDetail(), null,
+                cancellation.feeBearer());
+        return new OrderResponse(orderId, orderNumber, customerId, customerName, customerCode, status, null,
+                currency, priceless, placedAt, createdBy, lastModifiedAt, lastModifiedBy, contactName, contactEmail,
+                contactPhone, shippingAddress, billingAddress, warehouseId, releasedAt, cancelled, holdReason,
+                statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
+                deliveryFailureReason, completedAt, closedAt, null, null, unvalued,
+                allowPartialShipment, printLinesReady, null, null, null, sourceQuoteId, sourceQuoteNumber,
+                refundedAt, null, version, warehouseCode, warehouseName, null, null, null, feeBorneByCompany);
+    }
+
     /** This response with the fee-bearer badge of the back-office list (D50). */
     public OrderResponse withFeeBorneByCompany(boolean borneByCompany) {
         return new OrderResponse(orderId, orderNumber, customerId, customerName, customerCode, status, totalAmount,

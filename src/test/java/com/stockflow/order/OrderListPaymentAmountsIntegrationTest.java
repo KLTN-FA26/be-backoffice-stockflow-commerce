@@ -161,6 +161,35 @@ class OrderListPaymentAmountsIntegrationTest {
     }
 
     @Test
+    @DisplayName("00 §2.1: a reader of orders who does not read installments reads goods and dates, not what the order "
+            + "is worth - on the list and the detail; Sales still read it")
+    void noOrderMoneyForWhoDoesNotReadInstallments() throws Exception {
+        var row = rows(Role.PRODUCTION_COORDINATOR, 10).get(overdue.toString());
+        assertThat(List.of("totalAmount", "netAmount", "taxAmount", "effectiveTotal")).allSatisfy(field ->
+                assertThat(row.get(field)).as(field).isNull());
+
+        String detail = http().asRole(Role.PRODUCTION_COORDINATOR, staff, get("/api/v1/orders/" + overdue))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        Map<String, Object> order = JsonPath.read(detail, "$.data");
+        assertThat(order).as("null fields are left out of the JSON")
+                .doesNotContainKeys("totalAmount", "netAmount", "taxAmount", "fees", "settlementReadiness")
+                .containsKeys("orderNumber", "status", "lines");
+        List<Map<String, Object>> lines = JsonPath.read(detail, "$.data.lines");
+        assertThat(lines).isNotEmpty().allSatisfy(line -> {
+            assertThat(line.get("unitPrice")).as("unitPrice").isNull();
+            assertThat(line.get("lineTotal")).as("lineTotal").isNull();
+            assertThat(line.get("taxAmount")).as("taxAmount").isNull();
+            assertThat(line.get("sku")).as("the goods stay").isNotNull();
+            assertThat(line.get("cartons")).as("the goods stay").isNotNull();
+        });
+
+        String sales = http().asRole(Role.SALES_MANAGER, staff, get("/api/v1/orders/" + overdue))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(new BigDecimal(JsonPath.read(sales, "$.data.totalAmount").toString())).isPositive();
+        assertThat(new BigDecimal(JsonPath.read(sales, "$.data.lines[0].unitPrice").toString())).isPositive();
+    }
+
+    @Test
     @DisplayName("the figures cost one statement per page: a page of three costs what a page of one does, and one "
             + "more than the same page without them")
     void oneStatementPerPage() throws Exception {

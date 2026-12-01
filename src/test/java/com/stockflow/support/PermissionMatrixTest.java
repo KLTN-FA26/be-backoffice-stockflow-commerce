@@ -421,9 +421,10 @@ class PermissionMatrixTest {
             Map.entry("customer-payment-schedules:APPROVE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             // 4B-4, kltn-docs 14 §4.3: Sales draws up, sends and records the contract signed; accounting and the Sales
             // Manager read it.
-            // 4A-2: and the Production Coordinator, who draws production orders up from what the contract schedules.
+            // Not the Production Coordinator (V20270203000300, 00 §2.1): the production order services read the
+            // contract themselves, and the schedule is sales-order-delivery-batches:READ.
             Map.entry("sales-contracts:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
-                    Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+                    Role.SYSTEM_ADMIN)),
             Map.entry("sales-contracts:CREATE", Set.of(Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
             Map.entry("sales-contracts:UPDATE", Set.of(Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
             Map.entry("sales-contracts:APPROVE", Set.of(Role.SALES_STAFF, Role.SYSTEM_ADMIN)),

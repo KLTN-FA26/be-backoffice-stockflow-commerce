@@ -81,7 +81,8 @@ class OrderReleaseController {
     public ApiResponse<OrderResponse> delivered(@PathVariable UUID orderId, @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         requireOrdersWarehouse(orderId);
-        return ApiResponse.ok(OrderWebMapper.toResponse(orders.recordDelivery(orderId, user.userId())));
+        return ApiResponse.ok(OrderController.forReader(
+                OrderWebMapper.toResponse(orders.recordDelivery(orderId, user.userId())), user));
     }
 
     /** G3-2: the carrier could not deliver the order (kltn-docs 09 §4.3 step 2); the same rule as above for shipments. */
@@ -94,8 +95,8 @@ class OrderReleaseController {
                                                      @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         requireOrdersWarehouse(orderId);
-        return ApiResponse.ok(OrderWebMapper.toResponse(orders.recordDeliveryFailure(orderId, request.reasonCode(),
-                request.note(), user.userId())));
+        return ApiResponse.ok(OrderController.forReader(OrderWebMapper.toResponse(orders.recordDeliveryFailure(orderId,
+                request.reasonCode(), request.note(), user.userId())), user));
     }
 
     /**
@@ -114,8 +115,8 @@ class OrderReleaseController {
                     java.util.List.of(new FieldError("reasonCode", "must be one of PAYMENT, ADDRESS, INVENTORY, "
                             + "CUSTOMER, FRAUD, OTHER", "NotRaisedByHand")));
         }
-        return ApiResponse.ok(OrderWebMapper.toResponse(operations.putOnHold(orderId, request.reasonCode(),
-                request.note(), user.userId())));
+        return ApiResponse.ok(OrderController.forReader(OrderWebMapper.toResponse(operations.putOnHold(orderId,
+                request.reasonCode(), request.note(), user.userId())), user));
     }
 
     /** G3-2: resolve the hold, back to where the order was held from. A credit hold is decided by credit approval. */
@@ -127,7 +128,8 @@ class OrderReleaseController {
                                                   @Valid @RequestBody ResolveHoldRequest request,
                                                   @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(OrderWebMapper.toResponse(operations.resolveHold(orderId, request.note(), user.userId())));
+        return ApiResponse.ok(OrderController.forReader(
+                OrderWebMapper.toResponse(operations.resolveHold(orderId, request.note(), user.userId())), user));
     }
 
     /**
@@ -156,9 +158,9 @@ class OrderReleaseController {
         // BR-SEC-002: nor is an order of another warehouse - the release's refusals name it, its batches and its SKUs.
         visibility.requireReleasable(orderId, user);
         // The answer names the warehouse it was released from, as the detail does.
-        return ApiResponse.ok(OrderWebMapper.withWarehouse(OrderWebMapper.toResponse(releases.release(orderId,
-                request.warehouseId(), request.deliveryBatchId(), user.userId())),
-                warehouses.findWarehouses(java.util.List.of(request.warehouseId()))));
+        return ApiResponse.ok(OrderController.forReader(OrderWebMapper.withWarehouse(OrderWebMapper.toResponse(
+                releases.release(orderId, request.warehouseId(), request.deliveryBatchId(), user.userId())),
+                warehouses.findWarehouses(java.util.List.of(request.warehouseId()))), user));
     }
 
     /**
