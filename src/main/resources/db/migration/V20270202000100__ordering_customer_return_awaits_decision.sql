@@ -229,8 +229,11 @@ ALTER TABLE ordering.delivery_failure_case ALTER COLUMN receipt_number DROP NOT 
 ALTER TABLE ordering.delivery_failure_case ADD COLUMN goods_back_at TIMESTAMPTZ;
 ALTER TABLE ordering.delivery_failure_case ADD COLUMN decided_cause VARCHAR(24);
 ALTER TABLE ordering.delivery_failure_case ADD COLUMN termination_basis VARCHAR(16);
--- Every existing case was opened when its receipt was confirmed.
+-- Every existing case was opened when its receipt was confirmed. The trigger of V20261121000300 refuses any update of
+-- a REDELIVERED or CANCELLED case, so the backfill runs without it (the function is replaced below).
+ALTER TABLE ordering.delivery_failure_case DISABLE TRIGGER tg_delivery_failure_case;
 UPDATE ordering.delivery_failure_case SET goods_back_at = opened_at;
+ALTER TABLE ordering.delivery_failure_case ENABLE TRIGGER tg_delivery_failure_case;
 ALTER TABLE ordering.delivery_failure_case ADD CONSTRAINT ck_delivery_failure_case_receipt CHECK (
     (receipt_id IS NULL) = (receipt_number IS NULL)
     AND (receipt_id IS NULL) = (goods_back_at IS NULL)
