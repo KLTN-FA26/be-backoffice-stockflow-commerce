@@ -48,7 +48,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * The freight P&L through the real filter chain, permission aspect and database (VC-15; HOP-DONG-API §1.12, §3.5):
  * the loads of a period read in Vietnam time, an unpriced load counted and adding no cost, a vehicle shared by the
- * room each order took, and who may read it (V20270203000130: the Sales Manager, the accountant, the administrator).
+ * room each order took, and who may read it (V20270204000130: the Sales Manager, the accountant, the administrator).
  *
  * <p>The world, for a customer of its own (every figure is asked for that customer, so loads other tests dispatched on
  * the same days do not count): order 1 has line A, five cartons of 20 at a budget of 1,000 a carton, and line B, two

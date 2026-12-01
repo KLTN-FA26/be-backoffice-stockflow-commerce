@@ -13,7 +13,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * {@code fulfillment.consolidation_setting_change} (V20270203000110; VC-13): one switch of the consolidation setting.
+ * {@code fulfillment.consolidation_setting_change} (V20270204000110; VC-13): one switch of the consolidation setting.
  * Append-only in the table ({@code tg_consolidation_setting_change_append_only}), so every column is insert-only here.
  * {@link Persistable} with an explicit new flag: with an assigned key and no version Spring Data would otherwise merge.
  */

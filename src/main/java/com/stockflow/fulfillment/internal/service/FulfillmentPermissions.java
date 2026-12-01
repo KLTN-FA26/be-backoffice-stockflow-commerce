@@ -17,13 +17,13 @@ public final class FulfillmentPermissions {
     public static final String TASK_ASSIGNMENT = "fulfillment-task-assignment";
 
     /**
-     * The consolidation switch (VC-13; V20270203000130): READ for whoever plans loads, the Sales Manager and the
+     * The consolidation switch (VC-13; V20270204000130): READ for whoever plans loads, the Sales Manager and the
      * administrator; UPDATE, logged, for the administrator alone. Declared by {@code ConsolidationSettingController}.
      */
     public static final String CONSOLIDATION_SETTINGS = "fulfillment-consolidation-settings";
 
     /**
-     * Requests to book a vehicle over its trip's budget (VC-12; V20270203000130): READ for whoever books vehicles, the
+     * Requests to book a vehicle over its trip's budget (VC-12; V20270204000130): READ for whoever books vehicles, the
      * Sales Manager and the administrator; APPROVE (approve or reject, never one's own request) for the Sales Manager
      * and the administrator. A service checks it too: the approvers are the ones told of a new request. Declared by
      * {@code FreightOverrunsResourceDeclaration}.

@@ -1,6 +1,6 @@
 -- =============================================================================
 -- The consolidation switch as each load plan was created under it (VC-13; HOP-DONG-API §1.11, §2.3). The switch
--- (fulfillment.consolidation_setting, V20270203000110) applies to plans created afterwards only, so each plan keeps the
+-- (fulfillment.consolidation_setting, V20270204000110) applies to plans created afterwards only, so each plan keeps the
 -- value it was born with and every later check of the plan reads this column, never the switch: a plan holding two
 -- customers' goods stays valid when the switch goes off, and a plan created while it was off stays one customer to one
 -- address after it goes on.

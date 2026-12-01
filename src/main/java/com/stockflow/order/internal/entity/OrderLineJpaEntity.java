@@ -105,7 +105,7 @@ public class OrderLineJpaEntity {
         this.taxAmount = amount;
     }
 
-    /** V20270203000120 (VC-11): the shipping budget of one carton; a carton line only (ck_order_line_freight_budget). */
+    /** V20270204000120 (VC-11): the shipping budget of one carton; a carton line only (ck_order_line_freight_budget). */
     @Column(name = "freight_budget_per_carton", precision = 19, scale = 4)
     private BigDecimal freightBudgetPerCarton;
     public BigDecimal getFreightBudgetPerCarton() { return freightBudgetPerCarton; }

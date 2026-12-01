@@ -119,7 +119,7 @@ public final class LoadPlan {
 
         /**
          * Without the consolidation snapshot (VC-13): a plan of before the switch, which ran as consolidation allowed -
-         * what V20270203000400 gave every plan that existed.
+         * what V20270204000400 gave every plan that existed.
          */
         public Snapshot(UUID id, String code, UUID requestId, UUID warehouseId, String sourceType,
                         SelectionMode mode, LoadPlanStatus status, String note, Instant calculatedAt,
@@ -178,7 +178,7 @@ public final class LoadPlan {
     /**
      * The consolidation switch as it stood when the plan was created (VC-13): false, the plan carries one customer's
      * goods to one address ({@link #requireOneDeliveryKey}). Fixed for the plan's life, so a later switch moves nothing
-     * already planned; stated again as the NOT NULL column without a default (V20270203000400).
+     * already planned; stated again as the NOT NULL column without a default (V20270204000400).
      */
     private final boolean consolidationAllowed;
     private final long version;

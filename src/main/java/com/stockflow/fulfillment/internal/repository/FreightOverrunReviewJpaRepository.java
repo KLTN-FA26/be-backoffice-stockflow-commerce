@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-/** Freight overrun reviews (VC-12; V20270203000410). */
+/** Freight overrun reviews (VC-12; V20270204000410). */
 public interface FreightOverrunReviewJpaRepository extends BaseJpaRepository<FreightOverrunReviewJpaEntity> {
 
     /** The review, its row locked: a decision is taken under it, so two approvers queue up (F6-F8). */

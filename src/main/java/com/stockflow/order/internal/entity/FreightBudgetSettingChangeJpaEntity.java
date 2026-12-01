@@ -14,7 +14,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * {@code ordering.freight_budget_setting_change} (V20270203000100; VC-14): one change of the vehicle budget parameters.
+ * {@code ordering.freight_budget_setting_change} (V20270204000100; VC-14): one change of the vehicle budget parameters.
  * Append-only in the table ({@code tg_freight_budget_setting_change_append_only}), so every column is insert-only here
  * and Hibernate never writes an UPDATE the trigger would refuse.
  *

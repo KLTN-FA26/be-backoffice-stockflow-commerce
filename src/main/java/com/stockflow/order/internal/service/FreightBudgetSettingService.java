@@ -141,6 +141,6 @@ public class FreightBudgetSettingService implements FreightBudgetSettings {
     /** The migration seeds the row and nothing deletes it; its absence is a broken database, not a 404. */
     private static FreightBudgetSettingJpaEntity single(Optional<FreightBudgetSettingJpaEntity> row) {
         return row.orElseThrow(() -> new IllegalStateException(
-                "ordering.freight_budget_setting has no row: V20270203000100 seeds it and nothing deletes it"));
+                "ordering.freight_budget_setting has no row: V20270204000100 seeds it and nothing deletes it"));
     }
 }

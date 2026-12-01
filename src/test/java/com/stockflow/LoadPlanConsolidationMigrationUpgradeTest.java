@@ -16,7 +16,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * V20270203000400 over plans written before it (VC-13; HOP-DONG-API §2.3): every existing plan ran as "consolidation
+ * V20270204000400 over plans written before it (VC-13; HOP-DONG-API §2.3): every existing plan ran as "consolidation
  * allowed", so it reads true and keeps combining what it combined; the column then has no default, so a plan written
  * without saying which rule it was created under is refused rather than silently taking one.
  */

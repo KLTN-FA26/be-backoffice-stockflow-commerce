@@ -15,7 +15,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * JPA mapping of a freight overrun review (table {@code fulfillment.freight_overrun_review}, V20270203000410; VC-12).
+ * JPA mapping of a freight overrun review (table {@code fulfillment.freight_overrun_review}, V20270204000410; VC-12).
  * Not the domain model: {@link FreightOverrunReview} holds the rules; the service copies between the two. What was asked
  * never changes after the insert; only the decision is written later.
  */

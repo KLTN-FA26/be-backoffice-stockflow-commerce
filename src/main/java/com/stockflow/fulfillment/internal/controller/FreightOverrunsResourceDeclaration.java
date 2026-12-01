@@ -4,7 +4,7 @@ import com.stockflow.common.security.Action;
 import com.stockflow.common.security.PermissionResource;
 
 /**
- * Catalog declaration of {@code fulfillment-freight-overruns} (VC-12; HOP-DONG-API §3.4 F5-F10; V20270203000130): a
+ * Catalog declaration of {@code fulfillment-freight-overruns} (VC-12; HOP-DONG-API §3.4 F5-F10; V20270204000130): a
  * booking priced at or above its trip's budget plus the threshold waits for the Sales Manager. READ for whoever books
  * vehicles (every holder of {@code fulfillment-dispatch:UPDATE}), the Sales Manager and the administrator; APPROVE -
  * approve or reject, never one's own request - for the Sales Manager and the administrator.

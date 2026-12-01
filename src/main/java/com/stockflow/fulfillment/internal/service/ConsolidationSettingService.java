@@ -109,6 +109,6 @@ public class ConsolidationSettingService implements ConsolidationSettings {
     /** The migration seeds the row and nothing deletes it; its absence is a broken database, not a 404. */
     private static ConsolidationSettingJpaEntity single(Optional<ConsolidationSettingJpaEntity> row) {
         return row.orElseThrow(() -> new IllegalStateException(
-                "fulfillment.consolidation_setting has no row: V20270203000110 seeds it and nothing deletes it"));
+                "fulfillment.consolidation_setting has no row: V20270204000110 seeds it and nothing deletes it"));
     }
 }

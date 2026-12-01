@@ -240,7 +240,7 @@ public final class DispatchLoad {
      * booking's: a booking taken off takes it along into its history, and a booking made again replaces it. The
      * estimate of a quote is never a customer price; this is a cost, never shown to the customer.
      *
-     * <p>Stated again as {@code ck_dispatch_load_booked_price} (V20270203000420).</p>
+     * <p>Stated again as {@code ck_dispatch_load_booked_price} (V20270204000420).</p>
      *
      * @param freightBudget   {@code B_L}; null exactly when {@code budgetStatus} is NONE
      * @param overrunReviewId the approved review covering a price at or above the threshold; null otherwise

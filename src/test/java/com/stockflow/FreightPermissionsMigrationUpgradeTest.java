@@ -16,14 +16,14 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * V20270203000130 on the real upgrade path (HOP-DONG-API §2.1): the eight freight codes are granted to exactly the roles
+ * V20270204000130 on the real upgrade path (HOP-DONG-API §2.1): the eight freight codes are granted to exactly the roles
  * the plan names - the two granted by join to whoever already planned loads or booked vehicles before it ran - and
  * exactly the roles that gained a grant move their authorisation version, once (ADR-0008).
  */
 class FreightPermissionsMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270203000120";
-    private static final String MIGRATION = "20270203000130";
+    private static final String BEFORE = "20270204000120";
+    private static final String MIGRATION = "20270204000130";
 
     @Test
     void theFreightCodesGoToTheNamedRolesAndToWhoPlansAndBooks() throws Exception {

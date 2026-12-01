@@ -1,5 +1,5 @@
 -- =============================================================================
--- Checks of the freight permissions (V20270203000130; HOP-DONG-API §2.1): the eight codes exist; each is held by
+-- Checks of the freight permissions (V20270204000130; HOP-DONG-API §2.1): the eight codes exist; each is held by
 -- exactly the roles the plan names - by code for the named system roles, by what they already hold for the two granted
 -- by join (whoever plans loads reads the consolidation switch, VC-13; whoever books a vehicle reads the overrun
 -- requests, VC-12); no customer holds any; every role that gained one moved its authorisation version (ADR-0008).
@@ -92,7 +92,7 @@ SELECT pg_temp.expect_true('P9 no customer role holds any of the eight',
 
 \echo '--- authorisation versions (ADR-0008)'
 -- A fresh database keeps no "before": that each holder moved is visible as a version above 0 last stamped by a
--- migration. Every role holding one of the eight was granted it by V20270203000130.
+-- migration. Every role holding one of the eight was granted it by V20270204000130.
 SELECT pg_temp.expect_true('P10 every role holding one of the eight moved its version',
     NOT EXISTS (SELECT 1 FROM identity.role_permission rp
                   JOIN identity.app_role r ON r.id = rp.role_id

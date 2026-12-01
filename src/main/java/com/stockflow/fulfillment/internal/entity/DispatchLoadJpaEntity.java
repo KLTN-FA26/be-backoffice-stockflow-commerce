@@ -57,7 +57,7 @@ public class DispatchLoadJpaEntity extends BaseEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "cancel_reason_code", length = 20) private UnloadReasonCode cancelReasonCode;
     @Column(name = "waybill_no", length = 64) private String waybillNo;
-    // VC-11 (V20270203000420): the booking's price and the trip budget it was checked against; ck_dispatch_load_booked_price.
+    // VC-11 (V20270204000420): the booking's price and the trip budget it was checked against; ck_dispatch_load_booked_price.
     @Column(name = "booked_price", precision = 19, scale = 4) private BigDecimal bookedPrice;
     @Column(name = "booked_price_vat", precision = 19, scale = 4) private BigDecimal bookedPriceVat;
     @Enumerated(EnumType.STRING)

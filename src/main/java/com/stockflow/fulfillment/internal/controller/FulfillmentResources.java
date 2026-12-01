@@ -33,9 +33,9 @@ final class FulfillmentResources {
     static final String DELIVERY_DOCUMENTS = FulfillmentPermissions.DELIVERY_DOCUMENTS;
     static final String SHIPMENT_CANCELLATIONS = FulfillmentPermissions.SHIPMENT_CANCELLATIONS;
 
-    /** VC-13: the consolidation switch (V20270203000130). */
+    /** VC-13: the consolidation switch (V20270204000130). */
     static final String CONSOLIDATION_SETTINGS = FulfillmentPermissions.CONSOLIDATION_SETTINGS;
-    /** VC-12: requests to book over the trip's budget, and their approval (V20270203000130). */
+    /** VC-12: requests to book over the trip's budget, and their approval (V20270204000130). */
     static final String FREIGHT_OVERRUNS = FulfillmentPermissions.FREIGHT_OVERRUNS;
 
     private FulfillmentResources() { }

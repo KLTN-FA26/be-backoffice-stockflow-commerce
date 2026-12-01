@@ -1,6 +1,6 @@
 -- =============================================================================
--- Adversarial checks of the freight settings (V20270203000100, V20270203000110; HOP-DONG-API §2.1) and of the
--- per-carton budget of an order line (V20270203000120, VC-11):
+-- Adversarial checks of the freight settings (V20270204000100, V20270204000110; HOP-DONG-API §2.1) and of the
+-- per-carton budget of an order line (V20270204000120, VC-11):
 --   - each setting table holds exactly one row, id 1, seeded with the defaults (contingency 10 %, threshold 10 %,
 --     consolidation off), and its percentages stay within 0..100 (VC-4, VC-12, VC-13, VC-14);
 --   - a change log row records a real change with a note that is absent or not blank, and is never updated nor deleted;

@@ -11,7 +11,7 @@ import java.math.BigDecimal;
 import java.util.UUID;
 
 /**
- * {@code ordering.freight_budget_setting} (V20270203000100; VC-4, VC-12, VC-14): the one row of the vehicle budget
+ * {@code ordering.freight_budget_setting} (V20270204000100; VC-4, VC-12, VC-14): the one row of the vehicle budget
  * parameters. Not a {@code BaseEntity}: its key is the constant 1 ({@code ck_freight_budget_setting_single}), not a
  * UUID, and the row is seeded by the migration - the application only ever loads and updates it, so Spring Data's
  * new-or-not question never arises.

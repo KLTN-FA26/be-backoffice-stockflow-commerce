@@ -1,11 +1,11 @@
 -- =============================================================================
 -- Adversarial checks of the booking side of the shipping budget (HOP-DONG-API §2.3; VC-11, VC-12, VC-13):
---   - a freight overrun review (V20270203000410) asks a price above 0 that needs approval, says why, is decided by
+--   - a freight overrun review (V20270204000410) asks a price above 0 that needs approval, says why, is decided by
 --     someone other than whoever asked, a rejection says why, and at most one waits per load;
---   - a load's booked price (V20270203000420) comes with its source, its time, the budget status and the threshold,
+--   - a load's booked price (V20270204000420) comes with its source, its time, the budget status and the threshold,
 --     VAT only with a carrier's estimate, a budget exactly when the status is not NONE, a review only with a price,
 --     and no price while PLANNED; a cancelled booking keeps a price only with its source;
---   - a load plan says which consolidation rule it was created under (V20270203000400, no default).
+--   - a load plan says which consolidation rule it was created under (V20270204000400, no default).
 -- Each rule is attacked by the statement that breaks only it (expect_fail_by names the rule). Needs the demo seed's
 -- editor, warehouse HCM and carrier GHN. Rolled back at the end.
 -- =============================================================================

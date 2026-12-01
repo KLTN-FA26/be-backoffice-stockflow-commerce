@@ -4,7 +4,7 @@ import com.stockflow.common.security.Action;
 import com.stockflow.common.security.PermissionResource;
 
 /**
- * Catalog declaration of {@code reporting-freight-pnl} (VC-15; HOP-DONG-API §3.5; V20270203000130): the shipping fee
+ * Catalog declaration of {@code reporting-freight-pnl} (VC-15; HOP-DONG-API §3.5; V20270204000130): the shipping fee
  * charged against the vehicles booked, per order - the Sales Manager, the Accountant and the administrator (O-17).
  * Declared on its own so that the grants, the declaration and the guards can land in separate changes: the catalog must
  * know every code the migration seeds before the report's controller exists.

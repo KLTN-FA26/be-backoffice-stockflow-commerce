@@ -12,7 +12,7 @@ final class ReportingResources {
 
     /**
      * The freight P&L (VC-15; HOP-DONG-API §3.5): the shipping fee charged against the vehicles booked, per order.
-     * The Sales Manager, the Accountant and the administrator; seeded by V20270203000130, declared by
+     * The Sales Manager, the Accountant and the administrator; seeded by V20270204000130, declared by
      * {@code FreightPnlReportResourceDeclaration}.
      */
     static final String FREIGHT_PNL = "reporting-freight-pnl";
