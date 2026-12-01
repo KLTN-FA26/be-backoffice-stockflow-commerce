@@ -1,0 +1,283 @@
+package com.stockflow.order;
+
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.id.Identifiers;
+import com.stockflow.common.security.CurrentUser;
+import com.stockflow.common.security.DataScope;
+import com.stockflow.common.security.Role;
+import com.stockflow.customer.api.CustomerService;
+import com.stockflow.customer.api.SaveAddressCommand;
+import com.stockflow.order.api.FeeKind;
+import com.stockflow.order.api.OrderService;
+import com.stockflow.order.api.OrderSummary;
+import com.stockflow.order.internal.domain.QuoteStatus;
+import com.stockflow.order.internal.service.QuoteShippingBudgetService;
+import com.stockflow.order.internal.service.Quotes;
+import com.stockflow.support.CustomerSkuRows;
+import com.stockflow.support.DemoData;
+import com.stockflow.support.IntegrationTest;
+import com.stockflow.support.PostgresContainer;
+import com.stockflow.support.ReferenceRows;
+import jakarta.persistence.EntityManager;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * The quote side of the shipping fee from the vehicle budget against the real database, planner and wiring (shipping
+ * fee plan 2026-12-01, HOP-DONG-API §1.2 - §1.8, §3.3): a quote drafted with a new address of the customer, its
+ * warehouse and batches, estimated, given its surcharges and sent - the snapshot kept and each line's budget written;
+ * a change of batches after the estimate refused as stale; a typed fee beside surcharges refused; the book entry
+ * deleted with the snapshot kept; and the conversion delivering to the address accepted, never to another (VC-8),
+ * the order lines carrying their budgets (VC-11). No API carrier in the test database: every batch is priced at the
+ * rental price of the demo vehicle types.
+ */
+@IntegrationTest
+@Import(PostgresContainer.class)
+class QuoteFreightIntegrationTest {
+
+    @Autowired Quotes quotes;
+    @Autowired QuoteShippingBudgetService budgets;
+    @Autowired CustomerService customers;
+    @Autowired OrderService orders;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired TransactionTemplate tx;
+    @Autowired EntityManager entityManager;
+
+    private CurrentUser sales;
+    private CurrentUser portal;
+    private UUID customerId;
+    private UUID addressId;
+    private String sku;
+
+    @BeforeEach
+    void aCustomerWithAnAddressAndItsSku() {
+        UUID salesUser = tx.execute(s -> ReferenceRows.user(entityManager));
+        sales = new CurrentUser(salesUser, "sales-" + salesUser, Set.of(Role.SALES_STAFF), Set.of(), DataScope.ALL,
+                Set.of(), Set.of());
+        UUID portalUser = tx.execute(s -> ReferenceRows.user(entityManager));
+        portal = new CurrentUser(portalUser, "portal-" + portalUser, Set.of(Role.CUSTOMER), Set.of(), DataScope.ALL,
+                Set.of(), Set.of());
+        customerId = Identifiers.newId();
+        tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO customer.customer (id, user_id, full_name, email, phone, status, version, created_at)
+                VALUES (?, ?, 'Cong ty Freight', ?, '0901234567', 'ACTIVE', 0, NOW())""",
+                customerId, portalUser, "freight-" + customerId + "@example.com"));
+        // VC-7: the address Sales add on the quote screen is the customer's book entry, added first.
+        addressId = customers.addAddress(customerId, salesUser, true, new SaveAddressCommand("SHIPPING", "Nguyen Van A",
+                "0901234567", "12 Le Loi", null, "26734", "Phuong Ben Nghe", "79", "Thanh pho Ho Chi Minh", "VN", null,
+                false, null)).addressId();
+        CustomerSkuRows.Issued issued = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10);
+        sku = issued.sku();
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE inventory.uom_conversions SET length_cm = 50, width_cm = 40, "
+                + "height_cm = 30, weight_kg = 6.5 WHERE id = ?", issued.uomConversionId()));
+    }
+
+    private Quotes.Draft draft(List<Integer> batches, BigDecimal surcharge, List<Quotes.Fee> fees) {
+        return new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 20,
+                List.of(new Quotes.Tier(2, new BigDecimal("3000"))), false, batches, surcharge)), null, fees, 2, null,
+                null, addressId, DemoData.WAREHOUSE_HCM);
+    }
+
+    private QuoteShippingBudgetService.Request estimate(Quotes.QuoteView quote) {
+        return new QuoteShippingBudgetService.Request(quote.id(), null, quote.originWarehouseId(),
+                quote.deliveryAddressId(), null, quote.plannedDeliveryBatches(), quote.lines().stream()
+                .map(l -> new QuoteShippingBudgetService.RequestLine(l.sku(), l.cartons(), l.batchCartons())).toList());
+    }
+
+    private static ErrorCode code(Throwable e) {
+        return ((BusinessException) e).errorCode();
+    }
+
+    @Test
+    @DisplayName("drafted with the address and the warehouse, estimated, surcharged and sent: the fee is the "
+            + "surcharges, the SENT snapshot keeps the budget, the fee and the surcharges, each line its budget")
+    void estimateSurchargeAndSend() {
+        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+                draft(null, new BigDecimal("5000"), List.of())));
+        assertThat(drafted.deliveryAddress().line1()).isEqualTo("12 Le Loi");
+        assertThat(drafted.deliveryProvinceCode()).as("the address's province").isEqualTo("79");
+        assertThat(drafted.lines().getFirst().batchCartons()).as("the even split").containsExactly(10, 10);
+        assertThat(drafted.fees()).filteredOn(f -> f.kind() == FeeKind.SHIPPING_FEE).singleElement()
+                .satisfies(f -> assertThat(f.amount()).isEqualByComparingTo("100000"));
+        assertThat(drafted.shippingFeeDerived()).isTrue();
+        // Never estimated: the send is refused, the quote stays a draft.
+        assertThatThrownBy(() -> quotes.send(sales, drafted.id(), drafted.version())).extracting(
+                QuoteFreightIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE);
+
+        var budget = budgets.estimate(sales, estimate(drafted));
+        assertThat(budget.estimateId()).isNotNull();
+        assertThat(budget.batches()).hasSize(2);
+        Quotes.QuoteView before = quotes.get(sales, drafted.id());
+        assertThat(before.freight().matchesOffer()).isTrue();
+        assertThat(before.freight().fee()).isEqualByComparingTo("100000");
+
+        Quotes.QuoteView sent = quotes.send(sales, drafted.id(), before.version());
+
+        assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
+        List<Map<String, Object>> snapshots = jdbc.queryForList("""
+                SELECT method, shipping_fee, surcharges::text AS surcharges, budget, lines_fingerprint, status
+                  FROM ordering.quote_shipping_estimate WHERE quote_id = ? AND kind = 'SENT'""", drafted.id());
+        assertThat(snapshots).singleElement().satisfies(row -> {
+            assertThat(row.get("method")).isEqualTo("BUDGET");
+            assertThat((BigDecimal) row.get("shipping_fee")).isEqualByComparingTo("100000");
+            assertThat((String) row.get("surcharges")).contains("\"surchargePerCarton\": 5000");
+            assertThat(row.get("lines_fingerprint")).isEqualTo(budget.fingerprint());
+            assertThat(row.get("status")).isEqualTo(budget.status());
+        });
+        BigDecimal lineBudget = jdbc.queryForObject("SELECT freight_budget_per_carton FROM ordering.quote_line "
+                + "WHERE quote_id = ?", BigDecimal.class, drafted.id());
+        BigDecimal estimated = budget.lines().getFirst().budgetPerCarton();
+        if (estimated == null) {
+            assertThat(lineBudget).isNull();
+        } else {
+            assertThat(lineBudget).isEqualByComparingTo(estimated);
+        }
+        // The snapshot never changes: a later estimate adds a row, the SENT one stays as it was.
+        budgets.estimate(sales, estimate(sent));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote_shipping_estimate WHERE quote_id = ? AND "
+                + "kind = 'SENT'", Integer.class, drafted.id())).isEqualTo(1);
+
+        // The customer sees the address and one fee line - none of the staff's figures.
+        Quotes.QuoteView mine = quotes.get(portal, drafted.id());
+        assertThat(mine.deliveryAddress().recipientName()).isEqualTo("Nguyen Van A");
+        assertThat(mine.deliveryAddressId()).isNull();
+        assertThat(mine.originWarehouseId()).isNull();
+        assertThat(mine.freight()).isNull();
+        assertThat(mine.lines().getFirst().shippingSurchargePerCarton()).isNull();
+        assertThat(mine.lines().getFirst().freightBudgetPerCarton()).isNull();
+        assertThat(mine.lines().getFirst().batchCartons()).isNull();
+    }
+
+    @Test
+    @DisplayName("stale: the batches changed after the estimate refuse the send (409) until estimated again; a typed "
+            + "fee beside surcharges is refused (400)")
+    void staleAndTypedFee() {
+        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+                draft(null, BigDecimal.ZERO, List.of())));
+        budgets.estimate(sales, estimate(drafted));
+        Quotes.QuoteView moved = quotes.edit(sales, drafted.id(), drafted.version(),
+                draft(List.of(15, 5), BigDecimal.ZERO, List.of()));
+        assertThat(moved.freight().matchesOffer()).isFalse();
+        assertThatThrownBy(() -> quotes.send(sales, moved.id(), moved.version()))
+                .extracting(QuoteFreightIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE);
+
+        assertThatThrownBy(() -> quotes.edit(sales, moved.id(), moved.version(), draft(List.of(15, 5),
+                BigDecimal.ZERO, List.of(new Quotes.Fee(FeeKind.SHIPPING_FEE, null, new BigDecimal("50000"))))))
+                .extracting(QuoteFreightIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_SHIPPING_FEE_DERIVED);
+
+        budgets.estimate(sales, estimate(moved));
+        assertThat(quotes.send(sales, moved.id(), moved.version()).status()).isEqualTo(QuoteStatus.SENT);
+        assertThat(quotes.get(sales, moved.id()).fees()).as("a surcharge of 0: no fee line")
+                .noneMatch(f -> f.kind() == FeeKind.SHIPPING_FEE);
+    }
+
+    @Test
+    @DisplayName("an address of another customer is 404; the send refuses a missing address or an inactive warehouse")
+    void addressAndWarehouseRefusals() {
+        UUID other = tx.execute(s -> ReferenceRows.customer(entityManager));
+        UUID foreign = customers.addAddress(other, sales.userId(), true, new SaveAddressCommand("SHIPPING", "B", "0912345678",
+                "1 X", null, "26734", "W", "79", "P", "VN", null, false, null)).addressId();
+        assertThatThrownBy(() -> quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+                new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 20,
+                        List.of(new Quotes.Tier(2, new BigDecimal("3000"))), false, null, BigDecimal.ZERO)), null,
+                        List.of(), 1, null, null, foreign, DemoData.WAREHOUSE_HCM))))
+                .extracting(QuoteFreightIntegrationTest::code).isEqualTo(ErrorCode.ADDRESS_NOT_FOUND);
+
+        Quotes.QuoteView noAddress = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+                new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 20,
+                        List.of(new Quotes.Tier(2, new BigDecimal("3000"))), false, null, BigDecimal.ZERO)), null,
+                        List.of(), 1, "79", "Thanh pho Ho Chi Minh", null, DemoData.WAREHOUSE_HCM)));
+        assertThatThrownBy(() -> quotes.send(sales, noAddress.id(), noAddress.version()))
+                .extracting(QuoteFreightIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_DELIVERY_ADDRESS_REQUIRED);
+    }
+
+    /** A quote sent with the address and accepted by the customer, as offered. */
+    private Quotes.QuoteView accepted() {
+        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+                draft(null, new BigDecimal("5000"), List.of())));
+        budgets.estimate(sales, estimate(drafted));
+        Quotes.QuoteView sent = quotes.send(sales, drafted.id(), drafted.version());
+        // VC-16: other cartons than offered are refused; as offered is accepted.
+        UUID line = sent.lines().getFirst().id();
+        assertThatThrownBy(() -> quotes.accept(portal, sent.id(), new Quotes.Acceptance(sent.version(),
+                Map.of(line, 21)))).extracting(QuoteFreightIntegrationTest::code)
+                .isEqualTo(ErrorCode.QUOTE_ACCEPTANCE_CARTONS_FIXED);
+        quotes.accept(portal, sent.id(), new Quotes.Acceptance(sent.version(), Map.of(line, 20)));
+        return quotes.get(sales, sent.id());
+    }
+
+    @Test
+    @DisplayName("conversion delivers to the address on the quote even after the book entry changed or went; another "
+            + "address is 409; the order lines carry the budget per carton of the lines sent")
+    void conversionUsesTheAgreedAddress() {
+        Quotes.QuoteView accepted = accepted();
+        customers.updateAddress(customerId, addressId, sales.userId(), true, new SaveAddressCommand("SHIPPING",
+                "Someone Else", "0911111111", "99 Other Street", null, "26734", "Phuong Ben Nghe", "79",
+                "Thanh pho Ho Chi Minh", "VN", null, false, null));
+        UUID another = customers.addAddress(customerId, sales.userId(), true, new SaveAddressCommand("SHIPPING", "C",
+                "0912345678", "5 Y", null, "26734", "W", "79", "P", "VN", null, false, null)).addressId();
+
+        assertThatThrownBy(() -> quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(),
+                another, null))).extracting(QuoteFreightIntegrationTest::code)
+                .isEqualTo(ErrorCode.QUOTE_DELIVERY_ADDRESS_FIXED);
+        Quotes.QuoteView converted = quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(),
+                addressId, null));
+
+        OrderSummary order = orders.findById(converted.convertedOrder().orderId()).orElseThrow();
+        assertThat(order.shippingAddress().line1()).as("the snapshot, not the edited book entry").isEqualTo("12 Le Loi");
+        assertThat(order.shippingAddress().recipientName()).isEqualTo("Nguyen Van A");
+        BigDecimal quoted = jdbc.queryForObject("SELECT freight_budget_per_carton FROM ordering.quote_line "
+                + "WHERE quote_id = ?", BigDecimal.class, accepted.id());
+        BigDecimal ordered = jdbc.queryForObject("SELECT freight_budget_per_carton FROM ordering.order_line "
+                + "WHERE order_id = ?", BigDecimal.class, order.orderId());
+        if (quoted == null) {
+            assertThat(ordered).isNull();
+        } else {
+            assertThat(ordered).isEqualByComparingTo(quoted);
+        }
+
+        // The book entry deleted afterwards: the quote keeps its snapshot, its id cleared.
+        customers.deleteAddress(customerId, addressId, sales.userId(), true);
+        Quotes.QuoteView kept = quotes.get(sales, accepted.id());
+        assertThat(kept.deliveryAddressId()).isNull();
+        assertThat(kept.deliveryAddress().line1()).isEqualTo("12 Le Loi");
+    }
+
+    @Test
+    @DisplayName("a quote accepted before it had an address converts only with an address named by hand (422 "
+            + "without): no default address is taken")
+    void aLegacyQuoteNamesItsAddress() {
+        Quotes.QuoteView accepted = accepted();
+        // As a quote sent before the delivery address existed is stored: no address snapshot, no warehouse.
+        tx.executeWithoutResult(s -> jdbc.update("""
+                UPDATE ordering.quote SET delivery_address_id = NULL, delivery_recipient_name = NULL,
+                       delivery_phone = NULL, delivery_line1 = NULL, delivery_line2 = NULL, delivery_ward_code = NULL,
+                       delivery_ward_name = NULL, delivery_country_code = NULL, delivery_postal_code = NULL,
+                       origin_warehouse_id = NULL WHERE id = ?""", accepted.id()));
+        long version = quotes.get(sales, accepted.id()).version();
+
+        assertThatThrownBy(() -> quotes.convert(sales, accepted.id(), new Quotes.Conversion(version, null, null)))
+                .extracting(QuoteFreightIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_CONVERSION_ADDRESS_REQUIRED);
+        Quotes.QuoteView converted = quotes.convert(sales, accepted.id(), new Quotes.Conversion(version, addressId,
+                null));
+        assertThat(orders.findById(converted.convertedOrder().orderId()).orElseThrow().shippingAddress().line1())
+                .isEqualTo("12 Le Loi");
+    }
+}

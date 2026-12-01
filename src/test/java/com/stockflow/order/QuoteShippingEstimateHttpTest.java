@@ -6,7 +6,6 @@ import com.stockflow.common.security.PermissionCode;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.Role;
 import com.stockflow.order.internal.service.QuoteShippingEstimateService;
-import com.stockflow.order.internal.service.QuoteShippingSnapshots;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredIntegrationTest;
@@ -52,6 +51,7 @@ class QuoteShippingEstimateHttpTest {
 
     private static final String TOTALS = "/api/v1/quote-shipping-estimates/totals";
     private static final String VEHICLES = "/api/v1/quote-shipping-estimates/vehicles";
+    private static final String BUDGET = "/api/v1/quote-shipping-estimates/budget";
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
@@ -112,6 +112,9 @@ class QuoteShippingEstimateHttpTest {
             UUID user = tx.execute(s -> ReferenceRows.user(entityManager));
             as(refused, user, posted(TOTALS, lines)).andExpect(status().isForbidden());
             as(refused, user, posted(VEHICLES, vehicles)).andExpect(status().isForbidden());
+            as(refused, user, posted(BUDGET, ("{\"originWarehouseId\":\"%s\",\"deliveryProvinceCode\":\"79\","
+                    + "\"plannedDeliveryBatches\":1,\"lines\":[{\"sku\":\"%s\",\"cartons\":2}]}")
+                    .formatted(com.stockflow.support.DemoData.WAREHOUSE_HCM, sku))).andExpect(status().isForbidden());
             as(refused, user, get(read)).andExpect(status().isForbidden());
         }
         http.anonymous(posted(TOTALS, lines)).andExpect(status().isUnauthorized());
@@ -279,10 +282,24 @@ class QuoteShippingEstimateHttpTest {
                 .andExpect(jsonPath("$.errorCode").value("CUSTOMER_OWNED_BY_OTHER_SALES"));
         as(Role.SALES_STAFF, other, get(read)).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("CUSTOMER_OWNED_BY_OTHER_SALES"));
+        // Q3, 14 BR-25: the budget of a quote, or of the customer's goods by its address book, is the owner's too.
+        String budget = ("{\"quoteId\":\"%s\",\"originWarehouseId\":\"%s\",\"deliveryProvinceCode\":\"79\","
+                + "\"plannedDeliveryBatches\":1,\"lines\":[{\"sku\":\"%s\",\"cartons\":2}]}")
+                .formatted(quote, com.stockflow.support.DemoData.WAREHOUSE_HCM, sku);
+        as(Role.SALES_STAFF, other, posted(BUDGET, budget)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CUSTOMER_OWNED_BY_OTHER_SALES"));
+        as(Role.SALES_STAFF, other, posted(BUDGET, ("{\"customerId\":\"%s\",\"originWarehouseId\":\"%s\","
+                + "\"deliveryAddressId\":\"%s\",\"plannedDeliveryBatches\":1,\"lines\":[{\"sku\":\"%s\","
+                + "\"cartons\":2}]}").formatted(customer, com.stockflow.support.DemoData.WAREHOUSE_HCM,
+                UUID.randomUUID(), sku))).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CUSTOMER_OWNED_BY_OTHER_SALES"));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote_shipping_estimate WHERE quote_id = ?",
                 Long.class, quote)).as("nothing stored for the refused caller").isZero();
 
         as(Role.SALES_STAFF, owner, posted(VEHICLES, body)).andExpect(status().isOk());
+        as(Role.SALES_STAFF, owner, posted(BUDGET, budget)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.routeKind").value("PROVINCE_ONLY"))
+                .andExpect(jsonPath("$.data.estimateId").isNotEmpty());
         as(Role.SALES_STAFF, owner, get(read)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.latestOnDemand.estimateId").isNotEmpty());
     }
@@ -305,6 +322,7 @@ class QuoteShippingEstimateHttpTest {
         Map<String, String> expected = Map.of(
                 "POST /api/v1/quote-shipping-estimates/totals", "sales-quote-shipping-estimates:CREATE",
                 "POST /api/v1/quote-shipping-estimates/vehicles", "sales-quote-shipping-estimates:CREATE",
+                "POST /api/v1/quote-shipping-estimates/budget", "sales-quote-shipping-estimates:CREATE",
                 "GET /api/v1/quotes/{quoteId}/shipping-estimates", "sales-quote-shipping-estimates:READ");
         expected.forEach((key, code) -> {
             assertThat(byKey).as(key).containsKey(key);
