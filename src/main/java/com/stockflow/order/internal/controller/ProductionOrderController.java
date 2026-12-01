@@ -274,7 +274,29 @@ class ProductionOrderController {
                                    LocalDate windowStart, LocalDate windowEnd,
                                    @Schema(description = "Its open delay flags, as the production schedule shows them: "
                                            + "its own (AT_RISK, PRODUCTION_LATE) and its batch's DELIVERY_LATE")
-                                   List<ProductionScheduleController.FlagResponse> alerts) {
+                                   List<ProductionScheduleController.FlagResponse> alerts,
+                                   @Schema(description = "#526: the producer's code; null, with producerId, for a "
+                                           + "caller without production-dispatch:READ")
+                                   String producerCode,
+                                   @Schema(description = "#526: how the producer is sent its orders (EMAIL, PDF); "
+                                           + "null where producerCode is")
+                                   String producerChannel,
+                                   @Schema(description = "#526: the producer's e-mail; null where producerCode is")
+                                   String producerEmail,
+                                   @Schema(description = "#526: who to call at the producer; null where producerCode "
+                                           + "is")
+                                   String producerContactName,
+                                   @Schema(description = "#526: their phone; null where producerCode is")
+                                   String producerContactPhone,
+                                   @Schema(description = "#526, REPLACEMENT: the code of the production order whose "
+                                           + "damaged cartons it makes up; null otherwise")
+                                   String replacesProductionOrderCode,
+                                   @Schema(description = "#526 (17 §4.13): the live replacement production orders "
+                                           + "making up its damaged cartons, oldest first; empty when none")
+                                   List<ReplacementResponse> replacements,
+                                   @Schema(description = "#526: when the producer's acceptance was recorded; null "
+                                           + "before ACCEPTED")
+                                   Instant acceptedAt) {
 
         /**
          * @param shown what of the producer and of the board goes to this caller; left out entirely otherwise (G-2)
@@ -285,6 +307,9 @@ class ProductionOrderController {
             com.stockflow.customer.api.CustomerLabel customer = labels.customer(p.customerId());
             com.stockflow.warehouse.api.WarehouseView warehouse = labels.warehouse(p.receivingWarehouseId());
             DeliveryBatchRecords.BatchWindow batch = labels.batch(p.deliveryBatchId());
+            // G-2: how to reach the producer goes where its name goes.
+            com.stockflow.order.internal.domain.Producer.Contact producer = shown.producer() ? labels.producerLabel(p.producerId())
+                    : null;
             return new ProductionOrderResponse(p.id(), p.code(), p.salesOrderId(), p.deliveryBatchId(),
                     p.customerId(), shown.producer() ? p.producerId() : null, p.receivingWarehouseId(), p.needByDate(),
                     p.status(),
@@ -305,8 +330,19 @@ class ProductionOrderController {
                     labels.person(p.drawnUpBy()), labels.person(p.approvedBy()), labels.person(p.sentBy()),
                     batch == null ? null : batch.seq(), batch == null ? null : batch.windowStart(),
                     batch == null ? null : batch.windowEnd(), ProductionScheduleController.FlagResponse.ofAlerts(
-                            labels.flags(p.id())));
+                            labels.flags(p.id())),
+                    producer == null ? null : producer.code(), producer == null ? null : producer.channel(),
+                    producer == null ? null : producer.email(), producer == null ? null : producer.contactName(),
+                    producer == null ? null : producer.contactPhone(),
+                    p.replacement().map(r -> labels.productionOrderCode(r.replacesId())).orElse(null),
+                    labels.replacements(p.id()).stream().map(r -> new ReplacementResponse(r.id(), r.code(),
+                            r.status())).toList(), labels.acceptedAt(p.id()));
         }
+    }
+
+    /** A live replacement of a production order (17 §4.13, #526). */
+    @Schema(name = "ProductionOrderReplacement")
+    record ReplacementResponse(UUID id, String code, String status) {
     }
 
     private final ProductionOrderService productionOrders;

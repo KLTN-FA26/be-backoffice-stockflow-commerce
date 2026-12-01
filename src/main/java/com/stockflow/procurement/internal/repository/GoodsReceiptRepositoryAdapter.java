@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -136,6 +137,20 @@ class GoodsReceiptRepositoryAdapter implements GoodsReceiptRepository, GoodsRece
             return Map.of();
         }
         return toTotals(jpa.sumByProductionOrderLineExcluding(ids, excludingReceiptId, GoodsReceiptStatus.CANCELLED));
+    }
+
+    @Override
+    public Map<UUID, List<UUID>> lineIdsOf(Collection<UUID> receiptIds) {
+        if (receiptIds.isEmpty()) {
+            return Map.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery(
+                        "SELECT receipt_id, id FROM procurement.goods_receipt_lines WHERE receipt_id IN (:ids)")
+                .setParameter("ids", java.util.Set.copyOf(receiptIds)).getResultList();
+        Map<UUID, List<UUID>> lines = new java.util.HashMap<>();
+        rows.forEach(row -> lines.computeIfAbsent((UUID) row[0], id -> new java.util.ArrayList<>()).add((UUID) row[1]));
+        return lines;
     }
 
     @Override

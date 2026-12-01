@@ -116,6 +116,10 @@ public final class ProductionOrder {
      * What a {@link ProductionOrderKind#REPLACEMENT} makes up (17 §4.13 step 52): the production order whose cartons
      * were written off as damaged, and those write-offs - one carton each, at least one.
      */
+    /** A live replacement production order as its original lists it (17 §4.13, #526). */
+    public record ReplacementRef(UUID id, String code, String status) {
+    }
+
     public record Replacement(UUID replacesId, List<WriteOff> writeOffs) {
 
         public Replacement {

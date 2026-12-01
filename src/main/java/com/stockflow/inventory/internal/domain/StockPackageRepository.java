@@ -32,6 +32,9 @@ public interface StockPackageRepository {
     /** The cartons labelled on these goods receipt lines, read without locking. */
     List<StockPackage> findByReceiptLines(Collection<UUID> goodsReceiptLineIds);
 
+    /** Per goods receipt line, how many of its cartons are not voided, in one statement; a line with none is absent. */
+    Map<UUID, Integer> countByReceiptLines(Collection<UUID> goodsReceiptLineIds);
+
     /**
      * The cartons with these ids, locked {@code FOR UPDATE} in id order and read after the lock.
      *

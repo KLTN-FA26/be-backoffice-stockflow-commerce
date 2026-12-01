@@ -678,6 +678,10 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
                 .flatMap(r -> java.util.stream.Stream.of(r.receivedBy(), r.confirmedBy())).toList());
         var productionOrders = receiving.findAll(rows.stream().map(GoodsReceiptSearch.Row::productionOrderId)
                 .filter(Objects::nonNull).distinct().toList());
+        // #526: the cartons of the page's receipts, two statements for the whole page.
+        Map<UUID, List<UUID>> linesOf = search.lineIdsOf(rows.stream().map(GoodsReceiptSearch.Row::id).toList());
+        Map<UUID, Integer> cartonsOf = inventory.receivingCartonCounts(linesOf.values().stream()
+                .flatMap(List::stream).toList());
         Map<UUID, Optional<WarehouseView>> where = new HashMap<>();
         return Pages.toResponse(rows.map(r -> {
             var production = r.productionOrderId() == null ? null : productionOrders.get(r.productionOrderId());
@@ -687,7 +691,9 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
                     r.receivedBy(), names.get(r.receivedBy()), r.confirmedAt(), r.confirmedBy(),
                     names.get(r.confirmedBy()), r.closedAt(), r.receiptType(), r.productionOrderId(),
                     production == null ? null : production.code(),
-                    production == null ? null : production.producerName());
+                    production == null ? null : production.producerName(),
+                    linesOf.getOrDefault(r.id(), List.of()).stream().mapToInt(id -> cartonsOf.getOrDefault(id, 0))
+                            .sum());
         }));
     }
 

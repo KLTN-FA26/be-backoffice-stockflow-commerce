@@ -24,4 +24,7 @@ public interface GoodsReceiptSearch {
     }
 
     Page<Row> search(Criteria criteria, Pageable pageable);
+
+    /** The ids of the lines of each of these receipts, in one statement; a receipt without lines is absent. */
+    java.util.Map<UUID, List<UUID>> lineIdsOf(java.util.Collection<UUID> receiptIds);
 }
