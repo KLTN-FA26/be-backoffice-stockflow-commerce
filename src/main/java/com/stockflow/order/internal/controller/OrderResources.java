@@ -219,6 +219,13 @@ public final class OrderResources {
      */
     public static final String LOST_SHIPMENT_CLOSURES = "sales-lost-shipment-closures";
 
+    /**
+     * The vehicle budget parameters (VC-4, VC-12, VC-14; HOP-DONG-API §3.2): READ for Sales, who price with them, the
+     * Sales Manager and the administrator; UPDATE, logged, for the Sales Manager and the administrator - who keeps a
+     * parameter is not who uses it. Seeded by V20270203000130, declared by {@code FreightBudgetSettingController}.
+     */
+    public static final String FREIGHT_BUDGET_SETTINGS = "sales-freight-budget-settings";
+
     private OrderResources() {
     }
 }
