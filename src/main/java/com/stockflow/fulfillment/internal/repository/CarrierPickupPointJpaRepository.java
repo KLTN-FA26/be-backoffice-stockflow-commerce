@@ -10,4 +10,7 @@ import java.util.UUID;
 public interface CarrierPickupPointJpaRepository extends BaseJpaRepository<CarrierPickupPointJpaEntity> {
 
     List<CarrierPickupPointJpaEntity> findByCarrierIdOrderByWarehouseIdAsc(UUID carrierId);
+
+    /** Every carrier's pickup point at one warehouse: which carriers could price a route leaving it (VC-5). */
+    List<CarrierPickupPointJpaEntity> findByWarehouseId(UUID warehouseId);
 }
