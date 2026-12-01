@@ -232,18 +232,21 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
       AUDIT_ROUTINE_RETENTION: ${AUDIT_ROUTINE_RETENTION:-P180D}
       AUDIT_SECURITY_RETENTION: ${AUDIT_SECURITY_RETENTION:-P730D}
-      # Replaces the Dockerfile's JAVA_OPTS, so its flags are repeated. The heap is held to 60% of
-      # the limit rather than the image's 75%: at 1.4 GB the remaining 25% is too little for
-      # metaspace (Hibernate, Modulith and the AWS SDK load a lot of classes), the code cache and
-      # thread stacks, and the container would be OOM-killed with the heap itself only half full.
+      # Replaces the Dockerfile's JAVA_OPTS, so its flags are repeated. The heap is held to 50% of
+      # the limit rather than the image's 75%: the rest is for metaspace (Hibernate, Modulith, the AWS
+      # SDK, the assistant and the PDF/XML signers load ~44k classes), the code cache and thread stacks.
+      # Metaspace was capped at 256m and sat at ~239 MB right after start-up; the first use of a heavy
+      # feature pushed it over and -XX:+ExitOnOutOfMemoryError restarted the app (twice on 2026-11-30,
+      # "OutOfMemoryError: Metaspace"). 512m leaves room; the limit grows to 1792m so the heap
+      # (50% = ~896 MB) stays about where it was (60% of 1400m = 840 MB).
       # Flight Recorder runs all the time (about 1-2% CPU, a few tens of MB of native memory): the last 6 hours, at
       # most 200 MB, so the next hang names the frame that blocked (jdk.VirtualThreadPinned, thread dumps, locks).
       # Kept in /tmp, which the image's unprivileged user can always write: a path the JVM cannot write makes it
       # refuse to start, and a rollback would inherit the same JAVA_OPTS. /tmp lives as long as the container, so
       # read it before the container is recreated - deploy/README.md, "When the application hangs".
       JAVA_OPTS: >-
-        -XX:MaxRAMPercentage=60.0
-        -XX:MaxMetaspaceSize=256m
+        -XX:MaxRAMPercentage=50.0
+        -XX:MaxMetaspaceSize=512m
         -XX:ReservedCodeCacheSize=128m
         -XX:+ExitOnOutOfMemoryError
         -XX:StartFlightRecording=name=continuous,settings=default,disk=true,maxage=6h,maxsize=200m,dumponexit=true,filename=/tmp/stockflow.jfr
@@ -253,7 +256,7 @@ services:
       # Read-write: the key is created here on the first start. Owner-only (700 / 600), owned by the image's
       # `stockflow` user; never rsynced (.github/workflows/build.yml excludes jwt/) and never in a backup dump.
       - ./jwt:/var/lib/stockflow/jwt
-    mem_limit: 1400m
+    mem_limit: 1792m
     # Graceful shutdown needs time to finish in-flight requests before Docker sends SIGKILL.
     stop_grace_period: 40s
     # Overrides the Dockerfile's 60 s start period. On 2 vCPUs the first start - JVM warm-up plus

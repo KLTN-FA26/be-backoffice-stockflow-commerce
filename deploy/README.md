@@ -49,13 +49,13 @@ compose file at the repository root keeps both for local development.
 
 | Service | Limit | Note |
 |---|---|---|
-| app | 1400 MB | heap 60% (~840 MB), the rest metaspace and stacks |
+| app | 1792 MB | heap 50% (~896 MB); metaspace up to 512 MB (~240 MB used at start), code cache, stacks |
 | postgres | 768 MB | shared_buffers 256 MB |
 | jaeger | 384 MB | in memory, at most 5,000 traces |
 | redis | 192 MB | 128 MB of cache, LRU |
 | nginx | 64 MB | |
 | dozzle | 64 MB | stores nothing; reads the rotated json-file logs through the Docker socket |
-| **total** | **~2.8 GB** | leaves ~1 GB for the OS - **add the 2 GB swap below** anyway |
+| **total** | **~3.2 GB** | leaves ~0.7 GB for the OS - **add the 2 GB swap below** anyway |
 
 Not here, on purpose: **ClamAV** by default (~1.2 GB; upload scanning is off and the application
 logs a warning saying so) and **Elasticsearch** (unused by the code).
