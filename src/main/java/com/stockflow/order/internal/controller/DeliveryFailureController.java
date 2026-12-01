@@ -108,6 +108,22 @@ class DeliveryFailureController {
                 responsibleCustomers(user, responsibleToMe), overdue, limit)));
     }
 
+    @GetMapping("/delivery-failures/refunds-owed")
+    @Operation(summary = "Round 3: the delivery failure cases owing the customer back what was paid on a redelivery "
+            + "fee item cancelled since (redeliveryFeeRefundOwed above 0), newest first - Accounting's worklist: they "
+            + "refund it by hand; it is not part of the order's refund (GET /api/v1/refunds). The cancelled item shows "
+            + "its paidAmount in GET /api/v1/installments too. responsibleToMe as for the list")
+    @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.ALL)
+    public ApiResponse<List<DeliveryFailureCaseResponse>> refundsOwed(
+            @RequestParam(defaultValue = "50") int limit,
+            @Parameter(description = RESPONSIBLE_TO_ME)
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
+            @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(toResponses(failures.withRefundOwed(responsibleCustomers(user, responsibleToMe),
+                limit)));
+    }
+
     @GetMapping("/delivery-failures/count")
     @Operation(summary = "How many delivery failure cases the list would hold under the same filters, without its cap "
             + "(role screens Q-7: a work-queue tile; status=OPEN&responsibleToMe=true is what waits for the caller, "

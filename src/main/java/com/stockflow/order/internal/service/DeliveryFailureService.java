@@ -1059,6 +1059,18 @@ public class DeliveryFailureService {
         return count(status, warehouses, customers, false);
     }
 
+    /**
+     * WF-05 redelivery review round 3: the cases owing a customer back what was paid on a redelivery fee item cancelled
+     * since - the figure is recorded on the case ({@code DeliveryFailureCase.feeRefundOwed}); Accounting refunds it by
+     * hand (no settlement makes it refundable on the order's refund) and reads this list to do so.
+     */
+    @Transactional(readOnly = true)
+    public List<CaseView> withRefundOwed(Set<UUID> customers, int limit) {
+        Reads reads = new Reads();
+        return cases.withRefundOwed(customers, Math.max(1, Math.min(limit, 200))).stream()
+                .map(failure -> view(failure, reads)).toList();
+    }
+
     /** The same, kept to the cases past their answer day when {@code overdue}, as the list keeps them. */
     @Transactional(readOnly = true)
     public long count(DeliveryFailureCase.Status status, Set<UUID> warehouses, Set<UUID> customers,

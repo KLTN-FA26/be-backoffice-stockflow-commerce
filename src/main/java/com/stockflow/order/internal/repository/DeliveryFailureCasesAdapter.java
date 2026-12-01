@@ -218,6 +218,21 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
     }
 
     @Override
+    public List<DeliveryFailureCase> withRefundOwed(Collection<UUID> customers, int limit) {
+        if (customers != null && customers.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        StringBuilder where = new StringBuilder("WHERE c.redelivery_fee_refund_owed > 0");
+        if (customers != null) {
+            where.append(" AND c.order_id IN (SELECT o.id FROM ordering.customer_order o WHERE o.customer_id IN "
+                    + "(:customers))");
+            parameters.put("customers", customers);
+        }
+        return query(where + " ORDER BY c.redelivered_at DESC, c.id DESC", parameters, limit);
+    }
+
+    @Override
     public long count(DeliveryFailureCase.Status status, Collection<UUID> warehouses, Collection<UUID> customers,
                       Overdue overdue) {
         if (keepsNone(warehouses, customers)) {

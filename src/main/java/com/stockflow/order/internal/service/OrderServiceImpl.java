@@ -1374,8 +1374,9 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             java.util.Set<UUID> ids = new java.util.LinkedHashSet<>();
             deliveryFailures.holdsOf(failure.id()).forEach(hold -> ids.add(hold.reservationId()));
             if (!ids.isEmpty()) {
-                inventory.holds(ids).stream().filter(hold -> hold.status() == com.stockflow.inventory.api.HoldView.Status.HELD
-                                || hold.status() == com.stockflow.inventory.api.HoldView.Status.ALLOCATED)
+                // Only holds on stock: a SKU reservation ALLOCATED lives on in its allocations, released here.
+                inventory.holds(ids).stream()
+                        .filter(hold -> hold.status() == com.stockflow.inventory.api.HoldView.Status.HELD)
                         .forEach(hold -> inventory.release(hold.reservationId(), "MANUAL_OVERRIDE"));
             }
             failure.missedTheRide();

@@ -475,7 +475,12 @@ public final class DeliveryFailureCase {
         return feeState == FeeState.CHARGED;
     }
 
-    /** What was paid on fee items cancelled since, owed back to the customer. */
+    /**
+     * What was paid on fee items cancelled since, owed back to the customer. A recorded figure only: no settlement
+     * makes it refundable on the order's refund ({@code GET /api/v1/refunds}), so Accounting refunds it by hand, from
+     * the worklist {@code GET /api/v1/orders/delivery-failures/refunds-owed} (the cancelled item also shows its
+     * {@code paidAmount} in {@code GET /api/v1/installments}).
+     */
     public BigDecimal feeRefundOwed() {
         return feeRefundOwed;
     }

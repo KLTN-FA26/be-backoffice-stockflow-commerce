@@ -81,6 +81,13 @@ public interface DeliveryFailureCases {
      * How many cases {@link #list(DeliveryFailureCase.Status, Collection, Collection, int)} keeps under the same
      * filters, with no limit (role screens Q-7: the tile's count, where the list is capped).
      */
+    /**
+     * WF-05 redelivery review round 3: the cases owing a customer back what was paid on redelivery fee items cancelled
+     * since ({@code redelivery_fee_refund_owed} above 0), newest first - Accounting's worklist for refunding them by
+     * hand. {@code customers} null: any customer.
+     */
+    List<DeliveryFailureCase> withRefundOwed(Collection<UUID> customers, int limit);
+
     default long count(DeliveryFailureCase.Status status, Collection<UUID> warehouses, Collection<UUID> customers) {
         return count(status, warehouses, customers, null);
     }

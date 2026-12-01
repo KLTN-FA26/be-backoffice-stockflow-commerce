@@ -562,7 +562,9 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   the follow-up case's status and recorded cause, whether the order can still wait - after every event that changes
   them; a decision or a withdrawal never settles a fee. CHARGED opens an item through `payment :: api RedeliveryFees`;
   leaving CHARGED cancels it (`RedeliveryFees.cancel`, paid or not) and adds what was paid to
-  `redelivery_fee_refund_owed` (shown on the case; a settlement kind to make it refundable is not built). The flight a
+  `redelivery_fee_refund_owed` - a recorded figure, not part of the order's refund: Accounting refunds it by hand from
+  `GET /api/v1/orders/delivery-failures/refunds-owed` (the cancelled item keeps its paidAmount in
+  `GET /api/v1/installments`); no settlement kind makes it refundable. The flight a
   shipment leaves on is `OrderServiceImpl.flight`:
   an own trip alone (never released while a batch is on its way out, `DeliveryBatchService.onItsWayOut`), else the
   latest batch with every case riding with it (`BatchInFlight.together`: the riders leave in the batch's plan on a
