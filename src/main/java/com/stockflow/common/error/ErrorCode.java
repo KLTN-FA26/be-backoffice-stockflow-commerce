@@ -928,6 +928,8 @@ public enum ErrorCode {
     /** Docs 07 step 9: a pick task closes only when every line is picked. */
     PICK_LINES_INCOMPLETE("Some lines are not picked yet", 409),
     PICK_TASK_STATE_CONFLICT("The task cannot do that in its current status", 409),
+    /** The pick sheet lists the cartons still to take or taken; a task with none has nothing to print. */
+    PICK_SHEET_EMPTY("This task has no carton left to pick; there is nothing to print", 422),
     /** The hold behind a pick line was released, expired or already consumed: nothing is deducted. */
     RESERVATION_NOT_ACTIVE("The stock hold is no longer active", 409),
     /** 4B-7 (20 BR-17): a hold at the order's shipping warehouse is allocated there only. */
