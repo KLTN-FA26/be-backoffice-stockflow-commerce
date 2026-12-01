@@ -47,6 +47,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -610,10 +611,17 @@ public class ProductionOrderService {
     }
 
     private Breakdown breakdown(Order order, List<DeliveryBatch> schedule, UUID excluding) {
+        return breakdown(schedule, excluding, productionOrders.ofSalesOrder(order.id().value()),
+                shippingWarehouses.coverage(order.id().value()));
+    }
+
+    /** {@link #breakdown(Order, List, UUID)} from the order's production orders and coverage, already read. */
+    private static Breakdown breakdown(List<DeliveryBatch> schedule, UUID excluding, List<ProductionOrder> production,
+                                       ShippingWarehouseService.Coverage coverage) {
         Map<UUID, Integer> seqOf = new HashMap<>();
         schedule.forEach(b -> seqOf.put(b.id(), b.seq()));
         Map<Integer, Map<UUID, Integer>> coming = new HashMap<>();
-        for (ProductionOrder other : productionOrders.ofSalesOrder(order.id().value())) {
+        for (ProductionOrder other : production) {
             Integer seq = seqOf.get(other.deliveryBatchId());
             if (other.id().equals(excluding) || seq == null) {
                 continue;
@@ -622,7 +630,6 @@ public class ProductionOrderService {
             other.lines().forEach(line -> bySeq.merge(line.orderLineId(), other.outstandingCartons(line.orderLineId()),
                     Integer::sum));
         }
-        ShippingWarehouseService.Coverage coverage = shippingWarehouses.coverage(order.id().value());
         return new Breakdown(count(coverage.batches(), coming), coverage);
     }
 
@@ -770,8 +777,9 @@ public class ProductionOrderService {
     }
 
     /**
-     * {@link #lackingByBatch} with the order and schedule it was counted from, so a caller listing many orders (the
-     * production schedule) reads each once. Null for an order that is gone or has no live contract.
+     * {@link #lackingByBatch} with the order and schedule it was counted from: one order's shortage, for drawing up and
+     * the delay alerts; a caller listing many orders (the production schedule) uses {@link #shortages}. Null for an
+     * order that is gone or has no live contract.
      */
     @Transactional(readOnly = true)
     public Shortage shortage(UUID salesOrderId) {
@@ -780,7 +788,36 @@ public class ProductionOrderService {
         if (order == null || contract == null || !order.paidByContract()) {
             return null;
         }
-        Breakdown breakdown = breakdown(order, contract.schedule(), null);
+        return shortageOf(order, contract, breakdown(order, contract.schedule(), null));
+    }
+
+    /**
+     * {@link #shortage} of several orders in a fixed number of statements whatever their number (#525: the production
+     * schedule counted up to 200 candidates one by one): the orders, their live contracts, their production orders and
+     * their coverage are each read once for all, then every order is counted as {@link #shortage} counts one. An order
+     * that is gone or has no live contract is absent.
+     */
+    @Transactional(readOnly = true)
+    public Map<UUID, Shortage> shortages(Collection<UUID> salesOrderIds) {
+        if (salesOrderIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, SalesContract> live = contracts.findLiveByOrderIds(salesOrderIds);
+        List<Order> counted = orders.findAllForReading(live.keySet()).stream().filter(Order::paidByContract).toList();
+        List<UUID> ids = counted.stream().map(o -> o.id().value()).toList();
+        Map<UUID, List<ProductionOrder>> production = productionOrders.ofSalesOrders(ids);
+        Map<UUID, ShippingWarehouseService.Coverage> coverages = shippingWarehouses.coverages(counted, live);
+        Map<UUID, Shortage> shortages = new HashMap<>();
+        for (Order order : counted) {
+            UUID id = order.id().value();
+            SalesContract contract = live.get(id);
+            shortages.put(id, shortageOf(order, contract, breakdown(contract.schedule(), null,
+                    production.getOrDefault(id, List.of()), coverages.get(id))));
+        }
+        return shortages;
+    }
+
+    private static Shortage shortageOf(Order order, SalesContract contract, Breakdown breakdown) {
         Map<Integer, ShippingWarehouseService.BatchCoverage> coverageOf = new HashMap<>();
         breakdown.coverage().batches().forEach(covered -> coverageOf.put(covered.seq(), covered));
         Map<UUID, Map<UUID, Integer>> lacking = new LinkedHashMap<>();

@@ -712,6 +712,53 @@ class ProductionScheduleIntegrationTest {
     }
 
     @Test
+    @DisplayName("#525: the short batches are counted in a fixed number of statements whatever the number of candidate "
+            + "orders, and as one order's shortage counts them")
+    void shortBatchesInFixedStatements() {
+        java.sql.Timestamp started = jdbc.queryForObject("SELECT now()", java.sql.Timestamp.class);
+        Warehouse own = warehouse();
+        // Both rounds hold the same kinds of order (one with a production order drawn up, one without), so a read skipped
+        // for an empty list is skipped in both.
+        UUID drawn = confirmedOrder(this::twoBatches, own);
+        drawUp(drawn, 1);
+        UUID plain = confirmedOrder(oneBatchIn(25), own);
+        long two = statementsForSchedule(own.id(), 2, started);
+
+        UUID drawnToo = confirmedOrder(this::twoBatches, own);
+        drawUp(drawnToo, 1);
+        List<UUID> more = List.of(drawn, plain, drawnToo, confirmedOrder(oneBatchIn(30), own));
+        long four = statementsForSchedule(own.id(), more.size(), started);
+
+        assertThat(four).as("statements with 4 candidates as with 2").isEqualTo(two);
+        Map<UUID, ProductionOrderService.Shortage> batched = asSales(() -> productionOrders.shortages(more));
+        for (UUID orderId : more) {
+            ProductionOrderService.Shortage single = asSales(() -> productionOrders.shortage(orderId));
+            assertThat(batched.get(orderId).linesByBatch()).as("order %s", orderId).isEqualTo(single.linesByBatch());
+            assertThat(batched.get(orderId).windows()).isEqualTo(single.windows());
+        }
+    }
+
+    private long statementsForSchedule(UUID warehouseId, int orders, java.sql.Timestamp started) {
+        // Hibernate's statistics count every thread: the after-commit listeners of the fixtures (chat cards, alerts)
+        // finish first, or their statements would be counted as the schedule's. Only this test's events: one another
+        // test left unfinished must not hold this one up.
+        await().atMost(WAIT).until(() -> jdbc.queryForObject("SELECT count(*) FROM event_publication"
+                + " WHERE completion_date IS NULL AND publication_date >= ?", Long.class, started) == 0);
+        org.hibernate.stat.Statistics statistics = entityManager.getEntityManagerFactory()
+                .unwrap(org.hibernate.SessionFactory.class).getStatistics();
+        scheduleOf(null, warehouseId, null, null, false); // warm the caches, so only the counting is measured
+        statistics.setStatisticsEnabled(true);
+        statistics.clear();
+        try {
+            ProductionScheduleService.Schedule found = scheduleOf(null, warehouseId, null, null, false);
+            assertThat(found.shortBatches().stream().map(ShortBatch::salesOrderId).distinct()).hasSize(orders);
+            return statistics.getPrepareStatementCount();
+        } finally {
+            statistics.setStatisticsEnabled(false);
+        }
+    }
+
+    @Test
     @DisplayName("an order on hold is followed only when held after confirmation; a credit hold at signing is not")
     void heldOrders() {
         UUID orderId = confirmedOrder(oneBatchIn(10), a);

@@ -92,6 +92,18 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
     }
 
     @Override
+    public Map<UUID, List<ProductionOrder>> ofSalesOrders(Collection<UUID> salesOrderIds) {
+        if (salesOrderIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, List<ProductionOrder>> bySalesOrder = new java.util.LinkedHashMap<>();
+        restore(jpa.findBySalesOrderIdInOrderByCreatedAtAscIdAsc(Set.copyOf(salesOrderIds))).forEach(production ->
+                bySalesOrder.computeIfAbsent(production.salesOrderId(), id -> new java.util.ArrayList<>())
+                        .add(production));
+        return bySalesOrder;
+    }
+
+    @Override
     public Map<UUID, String> madeUpBy(Collection<UUID> adjustmentIds) {
         if (adjustmentIds.isEmpty()) {
             return Map.of();
