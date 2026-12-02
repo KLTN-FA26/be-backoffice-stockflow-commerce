@@ -369,6 +369,39 @@ class PickListServiceTest {
                     .satisfies(s -> assertThat(s.lineIds()).containsExactly(open.getId()));
         }
 
+        @Test
+        @DisplayName("the walk goes only to the cartons chosen for it; a line picked since is skipped")
+        void onlyTheChosenLines() {
+            PickLineJpaEntity a = line("SKU-A", "HCM-A-01", 3, UUID.randomUUID());
+            line("SKU-B", "HCM-B-01", 3, UUID.randomUUID());
+            PickLineJpaEntity c = line("SKU-C", "HCM-C-01", 3, UUID.randomUUID());
+            c.apply(3, PickLineStatus.PICKED, picker, NOW, NOW, "HCM-C-01", "LPN-SKU-C", 0, null, null, null);
+            when(walkingRoutes.route(WAREHOUSE, "HCM-C-01", java.util.Set.of("HCM-A-01")))
+                    .thenReturn(List.of(stop(1, "HCM-A-01")));
+
+            assertThat(service.route(task.getId(), List.of(a.getId(), c.getId()), null, actor)).singleElement()
+                    .satisfies(s -> assertThat(s.lineIds()).containsExactly(a.getId()));
+        }
+
+        @Test
+        @DisplayName("a number of cartons keeps the nearest that many, cutting the last stop")
+        void theNearestCartons() {
+            PickLineJpaEntity a1 = line("SKU-A", "HCM-A-01", 3, UUID.randomUUID());
+            line("SKU-B", "HCM-A-01", 3, UUID.randomUUID());
+            PickLineJpaEntity b = line("SKU-C", "HCM-B-01", 3, UUID.randomUUID());
+            when(walkingRoutes.route(WAREHOUSE, null, java.util.Set.of("HCM-A-01", "HCM-B-01")))
+                    .thenReturn(List.of(stop(1, "HCM-B-01"), stop(2, "HCM-A-01")));
+
+            var route = service.route(task.getId(), null, 2, actor);
+
+            assertThat(route).extracting(PickLists.PickRouteStop::locationCode).containsExactly("HCM-B-01", "HCM-A-01");
+            assertThat(route.get(0).lineIds()).containsExactly(b.getId());
+            assertThat(route.get(1).lineIds()).containsExactly(a1.getId());
+            assertThat(service.route(task.getId(), null, 9, actor)).hasSize(2);
+            assertThat(refusal(() -> service.route(task.getId(), null, 0, actor)).errorCode())
+                    .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        }
+
         private StorageLocationView area(String code, boolean usable) {
             return new StorageLocationView(UUID.randomUUID(), StorageLocationView.Kind.AREA, WAREHOUSE, code,
                     StorageLocationView.Status.ACTIVE, StorageLocationView.Status.ACTIVE, usable,

@@ -37,6 +37,17 @@ public interface PickLists {
     List<PickRouteStop> route(UUID taskId, CurrentUser actor);
 
     /**
+     * {@link #route(UUID, CurrentUser)} over only the cartons the picker takes this walk: the OPEN lines among
+     * {@code lineIds} (null or empty: every OPEN line; an id that is not an OPEN line of the task is skipped, as a line
+     * picked since), then, when {@code cartons} is given, only the first that many in walking order - the nearest.
+     * Nothing is stored: the walk is advice and is worked out again on every call.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code VALIDATION_FAILED} when {@code cartons} is below 1;
+     *         {@code NOT_FOUND}, {@code OUT_OF_DATA_SCOPE}
+     */
+    List<PickRouteStop> route(UUID taskId, java.util.Collection<UUID> lineIds, Integer cartons, CurrentUser actor);
+
+    /**
      * One place to stop at.
      *
      * @param x       where the picker stands ({@code y} too); null when the map cannot place it, and such a stop is last
