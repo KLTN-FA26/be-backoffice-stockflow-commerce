@@ -1,5 +1,5 @@
 -- =============================================================================
--- A catalogue variant's slug, SEO and storefront marking (V20270207000100, kltn-docs 13 BR-09, BR-19). Needs the
+-- A catalogue variant's slug, SEO and storefront marking (V20270207100000, kltn-docs 13 BR-09, BR-19). Needs the
 -- demo seed; rolled back.
 -- =============================================================================
 \set ON_ERROR_STOP on

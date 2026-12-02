@@ -13,14 +13,14 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * V20270207000100 on the real upgrade path (kltn-docs 13 BR-19, owner decisions Q15, Q16 of 2026-12-02): every variant
+ * V20270207100000 on the real upgrade path (kltn-docs 13 BR-19, owner decisions Q15, Q16 of 2026-12-02): every variant
  * gets a slug from its SKU, the second of two SKUs folding to the same slug a suffix of its id; every ACTIVE variant
  * of a PUBLISHED product - what the storefront shows today - is marked as of its product's publication, nothing else.
  */
 class VariantPublicationMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270206000100";
-    private static final String PUBLICATION = "20270207000100";
+    private static final String BEFORE = "20270207000600";
+    private static final String PUBLICATION = "20270207100000";
 
     private static final UUID ON_SALE = UUID.randomUUID();
     private static final UUID ON_SALE_TWIN = UUID.randomUUID();
