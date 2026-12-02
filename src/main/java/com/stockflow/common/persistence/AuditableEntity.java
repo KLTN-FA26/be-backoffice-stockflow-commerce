@@ -34,6 +34,14 @@ public abstract class AuditableEntity {
     /** The sort property of {@link #modifiedOrCreatedAt}; the name a Spring Data {@code Sort} refers to it by. */
     public static final String UPDATED_SORT = "modifiedOrCreatedAt";
 
+    /**
+     * What a <b>native</b> query that returns this entity must select, beside its own columns: Hibernate reads the
+     * {@link #modifiedOrCreatedAt} formula from the result set by name, and a native {@code SELECT *} has no such column -
+     * the read fails with "column modifiedOrCreatedAt was not found". JPQL and Criteria queries need nothing: Hibernate
+     * writes the formula itself. {@code ArchitectureTest} fails a native entity query that leaves it out.
+     */
+    public static final String UPDATED_COLUMN = "coalesce(last_modified_at, created_at) AS \"modifiedOrCreatedAt\"";
+
     @CreatedDate
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;

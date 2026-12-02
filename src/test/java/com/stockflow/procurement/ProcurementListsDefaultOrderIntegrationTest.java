@@ -38,7 +38,7 @@ class ProcurementListsDefaultOrderIntegrationTest {
     void receiptLists() {
         SqlLog.assertUpdatedFirst("procurement.goods_receipts", () -> asAdmin(() -> goodsReceipts.list(List.of(), null,
                 null, null, null, null, null, 0, 20, null)));
-        SqlLog.assertUpdatedFirst("procurement.return_receipt", () -> asAdmin(() -> returnReceipts.list(List.of(), null,
+        SqlLog.assertUpdatedFirst("procurement.goods_receipts", () -> asAdmin(() -> returnReceipts.list(List.of(), null,
                 null, null, null, null, 0, 20, null)));
     }
 }
