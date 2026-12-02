@@ -51,9 +51,9 @@ public interface CycleCountRepository {
      * A page of counts, newest first, as headers with their line tallies. No line is loaded: a list of counts must
      * not grow with the lines on them.
      */
-    List<Header> findHeaders(CycleCountStatus status, Set<UUID> warehouses, long offset, int limit);
+    List<Header> findHeaders(CycleCountStatus status, Set<UUID> warehouses, UUID assignee, long offset, int limit);
 
-    long count(CycleCountStatus status, Set<UUID> warehouses);
+    long count(CycleCountStatus status, Set<UUID> warehouses, UUID assignee);
 
     Map<UUID, List<LineAdjustment>> adjustmentsOf(Collection<UUID> lineIds);
 

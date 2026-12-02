@@ -476,14 +476,14 @@ class SkuReservationAllocationIntegrationTest {
         assertThat(first.countNumber()).startsWith("CC-");
         assertThat(again.created()).as("one open recount per carton").isFalse();
         assertThat(again.cycleCountId()).isEqualTo(first.cycleCountId());
-        var listed = cycleCounts.list("planned", DemoData.WAREHOUSE_HCM, false, 0, 200).items().stream()
+        var listed = cycleCounts.list("planned", DemoData.WAREHOUSE_HCM, null, false, 0, 200).items().stream()
                 .filter(c -> c.id().equals(first.cycleCountId())).findFirst().orElseThrow();
         assertThat(listed.triggerType()).isEqualTo("SHORT_PICK");
         assertThat(listed.lineCount()).as("the list carries no lines, only how many").isEqualTo(1);
         assertThat(listed.countedCount()).isZero();
         assertThat(listed.varianceCount()).as("part of the variance: not for a counter").isNull();
         assertThat(listed.note()).as("blind in the list too").isNull();
-        assertThat(cycleCounts.list(null, DemoData.WAREHOUSE_HCM, true, 0, 200).items().stream()
+        assertThat(cycleCounts.list(null, DemoData.WAREHOUSE_HCM, null, true, 0, 200).items().stream()
                 .filter(c -> c.id().equals(first.cycleCountId())).findFirst().orElseThrow().varianceCount())
                 .as("for who decides").isZero();
         var counter = cycleCounts.get(first.cycleCountId(), false);
@@ -526,15 +526,15 @@ class SkuReservationAllocationIntegrationTest {
                 + " started_at = NOW(), completed_at = NOW() WHERE id = ?", first.cycleCountId()));
         assertThat(code(catchThrowable(() -> tx.execute(s -> cycleCounts.cancel(first.cycleCountId(), "late",
                 "manager"))))).isEqualTo(ErrorCode.CYCLE_COUNT_NOT_OPEN);
-        assertThat(code(catchThrowable(() -> cycleCounts.list("LOST", null, false, 0, 20))))
+        assertThat(code(catchThrowable(() -> cycleCounts.list("LOST", null, null, false, 0, 20))))
                 .isEqualTo(ErrorCode.UNSUPPORTED_PARAMETER);
         var elsewhere = new com.stockflow.common.security.CurrentUser(UUID.randomUUID(), "kho",
                 Set.of(com.stockflow.common.security.Role.WAREHOUSE_STAFF), Set.of(),
                 com.stockflow.common.security.DataScope.WAREHOUSE, Set.of("ZZZ"), Set.of(UUID.randomUUID()));
         assertThat(com.stockflow.support.WithCurrentUser.call(elsewhere, elsewhere.scope(),
-                () -> cycleCounts.list(null, null, false, 0, 20)).items()).as("another warehouse's clerk").isEmpty();
+                () -> cycleCounts.list(null, null, null, false, 0, 20)).items()).as("another warehouse's clerk").isEmpty();
         assertThat(code(catchThrowable(() -> com.stockflow.support.WithCurrentUser.call(elsewhere, elsewhere.scope(),
-                () -> cycleCounts.list(null, DemoData.WAREHOUSE_HCM, false, 0, 20)))))
+                () -> cycleCounts.list(null, DemoData.WAREHOUSE_HCM, null, false, 0, 20)))))
                 .isEqualTo(ErrorCode.OUT_OF_DATA_SCOPE);
     }
 
