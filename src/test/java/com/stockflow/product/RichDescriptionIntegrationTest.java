@@ -133,8 +133,13 @@ class RichDescriptionIntegrationTest {
         // Not a page until the product is published.
         assertThatThrownBy(() -> publication.storefront(productId)).isInstanceOfSatisfying(BusinessException.class,
                 e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.NOT_FOUND));
-        tx.executeWithoutResult(s -> jdbc.update(
-                "update product.products set status = 'PUBLISHED', published_at = now() where id = ?", productId));
+        tx.executeWithoutResult(s -> {
+            jdbc.update("update product.products set status = 'PUBLISHED', published_at = now() where id = ?",
+                    productId);
+            // The page shows the variants marked for the storefront (kltn-docs 13 BR-19).
+            jdbc.update("update product.variants set published_at = now(), published_by = 'qa' where id = ?",
+                    variantId);
+        });
 
         StorefrontProduct page = publication.storefront(productId);
         assertThat(page.descriptionHtml()).isEqualTo("<p>Ly giấy <em>12oz</em></p>");
