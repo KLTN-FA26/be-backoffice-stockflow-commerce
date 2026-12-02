@@ -202,6 +202,20 @@ class ShippingAddressChangeServiceTest {
     }
 
     @Test
+    @DisplayName("LC-SAUXEP: a carton of the order is on a truck - ORDER_ALREADY_LOADING comes first, before the evidence "
+            + "and the surcharge are looked at")
+    void loadingIsRefusedBeforeTheShapeOfTheRequest() {
+        when(order.changeShippingAddress(any())).thenThrow(new BusinessException(ErrorCode.ORDER_ALREADY_LOADING,
+                "a carton is on a truck"));
+
+        // No note, no evidence, no surcharge: on a signed contract that is a malformed request, but the loading cut-off wins.
+        assertThat(refusal(() -> service.change(sales, ORDER, new ShippingAddressChanges.AddressChange(NEW_ADDRESS,
+                null, null, null, null), recorded::incrementAndGet))).isEqualTo(ErrorCode.ORDER_ALREADY_LOADING);
+        verify(changes, never()).save(any());
+        assertThat(recorded).hasValue(0);
+    }
+
+    @Test
     @DisplayName("signed: a note, exactly one evidence, and the surcharge are required - refused before anything changes")
     void aSignedContractNeedsConsentNoteAndSurcharge() {
         UUID message = theirMessage();

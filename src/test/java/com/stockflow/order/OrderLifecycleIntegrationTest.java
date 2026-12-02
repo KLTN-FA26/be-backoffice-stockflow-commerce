@@ -594,10 +594,19 @@ class OrderLifecycleIntegrationTest {
                 () -> WithCurrentUser.call(TestUsers.admin(), DataScope.ALL, () -> orders.cancel(packRace.orderId(),
                         new com.stockflow.order.api.CancelOrderCommand(CancellationReasonCode.OUT_OF_STOCK, null, null,
                                 staff))));
-        assertThat(packOrCancel).filteredOn(OrderSummary.class::isInstance).hasSize(1);
-        assertThat(packOrCancel).filteredOn(BusinessException.class::isInstance).singleElement()
-                .satisfies(e -> assertThat(code((Throwable) e)).isIn(ErrorCode.ORDER_CANCELLED,
-                        ErrorCode.ORDER_NOT_CANCELLABLE));
+        // LC-HUY: PACKED -> CANCELLED is an edge now (a packed order no truck has loaded is cancelled), so the row lock may
+        // serialise them as pack, then cancel - both succeed and the order ends CANCELLED - or as cancel, then pack - the
+        // pack is refused. Never pack winning last over a cancellation.
+        List<Object> done = packOrCancel.stream().filter(OrderSummary.class::isInstance).toList();
+        List<Object> refused = packOrCancel.stream().filter(BusinessException.class::isInstance).toList();
+        assertThat(done.size() + refused.size()).isEqualTo(2);
+        if (refused.isEmpty()) {
+            assertThat(statusOf(packRace)).as("packed first, then cancelled").isEqualTo(OrderStatus.CANCELLED);
+        } else {
+            assertThat(refused).singleElement()
+                    .satisfies(e -> assertThat(code((Throwable) e)).isIn(ErrorCode.ORDER_CANCELLED,
+                            ErrorCode.ORDER_NOT_CANCELLABLE));
+        }
         assertThat(statusOf(packRace)).isIn(OrderStatus.PACKED, OrderStatus.CANCELLED);
 
         OrderSummary handoverRace = picking(2);

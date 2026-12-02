@@ -976,6 +976,8 @@ public enum ErrorCode {
     /** G4-5: another packer took this order at the packing table; a warehouse manager may step in. */
     PACKING_TAKEN("Another packer is packing this order", 409),
     PACK_STATE_CONFLICT("Packing cannot do that in its current status", 409),
+    /** A station scan on a COMPLETED check session: a reprinted carton is verified by loading, not by the station. */
+    PACKING_SESSION_COMPLETED("The check is completed: scan the new label when loading", 409),
     /**
      * WF4-K2 (owner decision P5, 2026-11-25): the order is on hold, so its cartons are not labelled and the check is not
      * completed until Sales resolves the hold with a note. The details carry {@code holdReason}; starting the session,

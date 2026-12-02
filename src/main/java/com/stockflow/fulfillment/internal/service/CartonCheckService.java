@@ -259,7 +259,7 @@ class CartonCheckService implements CartonChecks {
         CartonCheck check = load(ctx);
         requireNotLegacy(check, lpn);
         requireWorkableOrHeld(ctx);
-        check.requireWorkable(actor.userId(), isManager(actor));
+        check.requireScannable(actor.userId(), isManager(actor));
         CartonCheck.Scan scan;
         try {
             scan = check.check(lpn, actor.userId(), clock.instant());
@@ -320,7 +320,7 @@ class CartonCheckService implements CartonChecks {
         requireNotLegacy(early, lpn);
         requireNotHeld(ctx);
         CartonCheck check = early;
-        check.requireWorkable(actor.userId(), isManager(actor));
+        check.requireScannable(actor.userId(), isManager(actor));
         CartonCheck.LabelScan scan = check.verifyLabel(lpn, labelCode, actor.userId(), clock.instant());
         // REMAINING (owner confirmed LC-HUY-0212 / LC-SAUXEP / LC-DOIDC, not built yet): cancel and address change refused once the
         // order's first carton is loaded, and an address change after labels re-issuing them at v+1. No label locks the order (owner decision

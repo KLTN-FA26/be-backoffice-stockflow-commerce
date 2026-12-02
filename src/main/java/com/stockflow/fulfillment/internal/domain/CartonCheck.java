@@ -241,6 +241,19 @@ public final class CartonCheck {
     }
 
     /**
+     * A station scan (an LPN, or a label's code): as {@link #requireWorkable}, but a COMPLETED session answers
+     * {@code PACKING_SESSION_COMPLETED} - a carton whose label was printed again after the check needs no station
+     * confirmation, loading verifies the latest label.
+     */
+    public void requireScannable(UUID actor, boolean manager) {
+        if (status == PackStatus.COMPLETED) {
+            throw new BusinessException(ErrorCode.PACKING_SESSION_COMPLETED,
+                    "The check of order %s is completed: scan the new label when loading".formatted(orderNumber));
+        }
+        requireWorkable(actor, manager);
+    }
+
+    /**
      * A label is printed again while the session is IN_PROGRESS or once it is COMPLETED, until the carton leaves - and,
      * either way, only by the worker who started it or a warehouse manager (08 BR-06: the starter alone carries on the
      * session; completing it hands nobody else the right to void its labels).
