@@ -331,6 +331,18 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     }
 
     @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void recordLoadingStarted(UUID orderId) {
+        Order order = lockOrder(orderId);
+        if (order.recordLoadingStarted(clock.instant())) {
+            repository.save(order);
+            // 17 §4.6 step 28: a cancellation request still waiting can no longer be granted.
+            closeUndecidableCancellationRequest(order);
+            log.info("Order {}: first carton on a truck, the order is locked", order.orderNumber());
+        }
+    }
+
+    @Override
     public void recordPacked(UUID orderId) {
         Order order = lockOrder(orderId);
         if (order.recordPacked(clock.instant())) {
@@ -1827,7 +1839,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         } else if (!status.canTransitionTo(OrderStatus.CANCELLED)) {
             why = "Closed: the order is %s and can no longer be cancelled; ask for a return instead.".formatted(status);
         } else if (order.packedForGood()) {
-            why = "Closed: a carton of the order is labelled for shipping, so it can no longer be cancelled; ask for a "
+            why = "Closed: a carton of the order is on a truck, so it can no longer be cancelled; ask for a "
                     + "return instead.";
         } else {
             return;
@@ -1908,7 +1920,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         return new OrderSummary.Lifecycle(order.holdReason(), order.statusBeforeHold(), order.holdNote(),
                 order.packedAt(), order.shippedAt(), order.deliveredAt(), order.deliveryFailureReason(), order.completedAt(),
                 order.closedAt(), order.billable(), order.amountDueBeforeHandover(), progress, shipments, order.allowPartialShipment(), order.goodsLeftAt(),
-                order.firstLabeledAt());
+                order.firstLabeledAt(), order.loadingStartedAt());
     }
 
     private static CheckoutCustomer.CheckoutAddress agreedAddress(PlaceOrderCommand.AgreedAddress agreed) {

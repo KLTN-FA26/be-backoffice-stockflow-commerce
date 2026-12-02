@@ -85,11 +85,20 @@ class CartonCheckTest {
                 e -> assertThat(e.errorCode()).isEqualTo(code));
     }
 
+    private static void scanLabels(CartonCheck check) {
+        check.cartons().stream().filter(c -> c.status() == PackageStatus.CHECKED && c.labelVersion() > 0)
+                .forEach(c -> check.verifyLabel(c.lpn(), c.labelBarcode(), WORKER, NOW));
+    }
+
     private void labelAll(CartonCheck check) {
         check.check("LPN-A1", WORKER, NOW);
         check.check("LPN-A2", WORKER, NOW);
         check.check("LPN-B1", WORKER, NOW);
         check.label(null, specs(), DIVISOR, WORKER, NOW);
+        scanLabels(check);
+        // The second scan: each label against its own carton (owner decisions LC-KHOP-0212, LC-Q1).
+        check.cartons().stream().filter(c -> c.status() == PackageStatus.CHECKED)
+                .forEach(c -> check.verifyLabel(c.lpn(), c.labelBarcode(), WORKER, NOW));
     }
 
     @Nested
@@ -213,6 +222,18 @@ class CartonCheckTest {
         }
 
         @Test
+        @DisplayName("requireScannable: a station scan on a COMPLETED session is PACKING_SESSION_COMPLETED (loading verifies a "
+                + "reprinted label); the other states answer as requireWorkable")
+        void scannable() {
+            assertCode(() -> session(PackStatus.COMPLETED, 0).requireScannable(WORKER, false),
+                    ErrorCode.PACKING_SESSION_COMPLETED);
+            assertCode(() -> pending().requireScannable(WORKER, false), ErrorCode.PACK_STATE_CONFLICT);
+            assertCode(() -> session(PackStatus.CANCELLED, 0).requireScannable(WORKER, true),
+                    ErrorCode.PACK_STATE_CONFLICT);
+            started().requireScannable(WORKER, false);
+        }
+
+        @Test
         @DisplayName("completed in full: COMPLETED with who and when; a partial completion leaves it IN_PROGRESS")
         void shipInFullAndInPart() {
             CartonCheck full = started();
@@ -307,17 +328,24 @@ class CartonCheckTest {
             CartonCheck check = started();
             check.check("LPN-A1", WORKER, NOW);
             check.check("LPN-B1", WORKER, NOW);
-            List<Carton> labelled = check.label(null, specs(), DIVISOR, MANAGER, NOW.plusSeconds(3));
-            assertThat(labelled).extracting(Carton::lpn).containsExactlyInAnyOrder("LPN-A1", "LPN-B1");
+            List<Carton> issued = check.label(null, specs(), DIVISOR, MANAGER, NOW.plusSeconds(3));
+            assertThat(issued).as("every carton without a label, scanned or not").extracting(Carton::lpn)
+                    .containsExactlyInAnyOrder("LPN-A1", "LPN-A2", "LPN-B1");
             Carton a1 = check.carton("LPN-A1").orElseThrow();
-            assertThat(a1.status()).isEqualTo(PackageStatus.LABELED);
+            assertThat(a1.status()).as("issuing a label does not change the status").isEqualTo(PackageStatus.CHECKED);
             assertThat(a1.labelVersion()).isEqualTo(1);
+            assertThat(a1.labelBarcode()).isEqualTo(a1.labelCode() + "-V1");
+            assertThat(a1.labelVerified()).isFalse();
             assertThat(a1.labeledBy()).isEqualTo(MANAGER);
             assertThat(a1.labeledAt()).isEqualTo(NOW.plusSeconds(3));
             assertThat(a1.lengthCm()).isEqualByComparingTo("60");
             assertThat(a1.weightKg()).isEqualByComparingTo("12.5");
             assertThat(a1.rotatable()).isTrue();
             assertThat(check.carton("LPN-A2").orElseThrow().status()).isEqualTo(PackageStatus.TO_CHECK);
+            assertThat(check.printsMade()).hasSize(3).allSatisfy(print -> {
+                assertThat(print.kind()).isEqualTo(CartonCheck.PrintKind.FIRST);
+                assertThat(print.labelVersion()).isEqualTo(1);
+            });
         }
 
         @Test
@@ -335,26 +363,32 @@ class CartonCheckTest {
             check.check("LPN-A1", WORKER, NOW);
             Spec tiny = new Spec(BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, new BigDecimal("0.1"), false);
             check.label(List.of("LPN-A1"), Map.of("LPN-A1", tiny), DIVISOR, WORKER, NOW);
+            scanLabels(check);
             Carton carton = check.carton("LPN-A1").orElseThrow();
             assertThat(carton.dimWeightKg()).isEqualByComparingTo("0.001");
             assertThat(carton.rotatable()).isFalse();
         }
 
         @Test
-        @DisplayName("naming a TO_CHECK carton: CARTON_NOT_CHECKED, nothing labelled")
-        void toCheckRefused() {
+        @DisplayName("naming a TO_CHECK carton issues its label too: the label is issued before the LPN is scanned")
+        void toCheckLabelled() {
             CartonCheck check = started();
             check.check("LPN-A1", WORKER, NOW);
-            assertCode(() -> check.label(List.of("LPN-A1", "LPN-A2"), specs(), DIVISOR, WORKER, NOW),
-                    ErrorCode.CARTON_NOT_CHECKED);
-            assertThat(check.carton("LPN-A1").orElseThrow().status()).isEqualTo(PackageStatus.CHECKED);
+            assertThat(check.label(List.of("LPN-A1", "LPN-A2"), specs(), DIVISOR, WORKER, NOW)).hasSize(2);
+            assertThat(check.carton("LPN-A2").orElseThrow().status()).isEqualTo(PackageStatus.TO_CHECK);
+            assertThat(check.carton("LPN-A2").orElseThrow().labelVersion()).isEqualTo(1);
         }
 
         @Test
-        @DisplayName("nothing CHECKED to label: CARTON_NOT_CHECKED")
-        void nothingToLabel() {
-            assertCode(() -> started().label(null, specs(), DIVISOR, WORKER, NOW), ErrorCode.CARTON_NOT_CHECKED);
-            assertCode(() -> started().label(List.of(), specs(), DIVISOR, WORKER, NOW), ErrorCode.CARTON_NOT_CHECKED);
+        @DisplayName("asking again labels nothing more and is not an error; a removed carton named is refused")
+        void retryAndRemoved() {
+            CartonCheck check = started();
+            check.label(null, specs(), DIVISOR, WORKER, NOW);
+            assertThat(check.label(null, specs(), DIVISOR, WORKER, NOW)).isEmpty();
+            assertThat(check.label(List.of(), specs(), DIVISOR, WORKER, NOW)).isEmpty();
+            CartonCheck other = started();
+            other.remove("LPN-B1", null, WORKER, NOW);
+            assertCode(() -> other.label(List.of("LPN-B1"), specs(), DIVISOR, WORKER, NOW), ErrorCode.PACK_STATE_CONFLICT);
         }
 
         @Test
@@ -393,6 +427,7 @@ class CartonCheckTest {
             CartonCheck check = started();
             check.check("LPN-A1", WORKER, NOW);
             check.label(List.of("LPN-A1"), specs(), DIVISOR, WORKER, NOW);
+            scanLabels(check);
             check.saved();
             assertThat(check.label(List.of("LPN-A1"), specs(), DIVISOR, WORKER, NOW)).isEmpty();
             assertThat(check.carton("LPN-A1").orElseThrow().labelVersion()).isEqualTo(1);
@@ -415,6 +450,7 @@ class CartonCheckTest {
             CartonCheck mixed = started();
             mixed.check("LPN-A1", WORKER, NOW);
             mixed.label(null, specs(), DIVISOR, WORKER, NOW);
+            scanLabels(mixed);
             assertThat(mixed.label(null, specs(), DIVISOR, WORKER, NOW)).as("A2 and B1 are still TO_CHECK").isEmpty();
             assertThat(mixed.carton("LPN-A2").orElseThrow().status()).isEqualTo(PackageStatus.TO_CHECK);
         }
@@ -556,9 +592,9 @@ class CartonCheckTest {
             CartonCheck check = started();
             check.check("LPN-A2", WORKER, NOW);
             check.remove("LPN-B1", null, WORKER, NOW);
-            assertCode(() -> check.reprint("LPN-A1", SPEC, DIVISOR, false, null), ErrorCode.CARTON_NOT_CHECKED);
-            assertCode(() -> check.reprint("LPN-A2", SPEC, DIVISOR, false, null), ErrorCode.CARTON_NOT_CHECKED);
-            assertCode(() -> check.reprint("LPN-B1", SPEC, DIVISOR, false, null), ErrorCode.CARTON_NOT_CHECKED);
+            assertCode(() -> check.reprint("LPN-A1", SPEC, DIVISOR, false, null), ErrorCode.LABEL_NOT_PRINTED);
+            assertCode(() -> check.reprint("LPN-A2", SPEC, DIVISOR, false, null), ErrorCode.LABEL_NOT_PRINTED);
+            assertCode(() -> check.reprint("LPN-B1", SPEC, DIVISOR, false, null), ErrorCode.PACK_STATE_CONFLICT);
             assertCode(() -> check.reprint("LPN-NOPE", SPEC, DIVISOR, false, null), ErrorCode.CARTON_NOT_IN_TASK);
         }
     }
@@ -574,6 +610,7 @@ class CartonCheckTest {
             check.check("LPN-A2", WORKER, NOW);
             check.check("LPN-B1", WORKER, NOW);
             check.label(List.of("LPN-B1"), specs(), DIVISOR, WORKER, NOW);
+            scanLabels(check);
             for (String lpn : List.of("LPN-A1", "LPN-A2", "LPN-B1")) {
                 Carton removed = check.remove(lpn, "  dented corner ", MANAGER, NOW.plusSeconds(7));
                 assertThat(removed.status()).isEqualTo(PackageStatus.REMOVED);
@@ -655,6 +692,7 @@ class CartonCheckTest {
             check.check("LPN-A1", WORKER, NOW);
             check.check("LPN-B1", WORKER, NOW);
             check.label(null, specs(), DIVISOR, WORKER, NOW);
+            scanLabels(check);
             assertThatThrownBy(() -> check.complete(false, null, true, wanted(20, 5), skus()))
                     .isInstanceOfSatisfying(BusinessException.class, e -> {
                         assertThat(e.errorCode()).isEqualTo(ErrorCode.PACKING_INCOMPLETE);
@@ -709,6 +747,7 @@ class CartonCheckTest {
             check.check("LPN-A1", WORKER, NOW);
             check.check("LPN-A2", WORKER, NOW);
             check.label(null, specs(), DIVISOR, WORKER, NOW);
+            scanLabels(check);
             assertCode(() -> check.complete(false, null, true, wanted(20, 5), skus()), ErrorCode.PACKING_INCOMPLETE);
         }
 
@@ -731,6 +770,7 @@ class CartonCheckTest {
             check.check("LPN-A1", WORKER, NOW);
             check.check("LPN-B1", WORKER, NOW);
             check.label(null, specs(), DIVISOR, WORKER, NOW);
+            scanLabels(check);
             return check;
         }
     }
@@ -748,6 +788,7 @@ class CartonCheckTest {
             CartonCheck check = started();
             check.check("LPN-A1", WORKER, NOW);
             check.label(List.of("LPN-A1"), specs(), DIVISOR, WORKER, NOW);
+            scanLabels(check);
             check.check("LPN-A2", WORKER, NOW);
             assertThat(check.anyLabeled()).isTrue();
             List<Carton> removed = check.closeRest(sales, NOW.plusSeconds(1));
@@ -771,6 +812,7 @@ class CartonCheckTest {
             CartonCheck check = started();
             check.check("LPN-A1", WORKER, NOW);
             check.label(List.of("LPN-A1"), specs(), DIVISOR, WORKER, NOW);
+            scanLabels(check);
             check.remove("LPN-A2", "móp", WORKER, NOW);
             check.remove("LPN-B1", "móp", WORKER, NOW);
             Completion part = check.complete(true, "giao trước", true, wanted(20, 5), skus());
@@ -830,6 +872,7 @@ class CartonCheckTest {
             check.check("LPN-A1", WORKER, NOW);
             check.check("LPN-A2", WORKER, NOW);
             check.label(null, specs(), DIVISOR, WORKER, NOW);
+            scanLabels(check);
             Completion completion = check.complete(true, "b1 damaged", true, wanted(20, 5), skus());
             UUID shipment = UUID.randomUUID();
             check.ship(completion, shipment, WORKER, NOW);
@@ -897,6 +940,7 @@ class CartonCheckTest {
         CartonCheck check = started();
         check.check("LPN-A1", WORKER, NOW);
         check.label(null, specs(), DIVISOR, WORKER, NOW);
+        scanLabels(check);
         assertThat(check.labeledUnitsOf(LINE_A)).isEqualTo(10);
         assertThat(check.labeledUnitsOf(LINE_B)).isZero();
         assertThat(check.changedCartons()).isNotEmpty();
@@ -961,6 +1005,7 @@ class CartonCheckTest {
             check.check("LPN-A9", WORKER, NOW);
             check.check("LPN-B9", WORKER, NOW);
             check.label(null, specs(), DIVISOR, WORKER, NOW);
+            scanLabels(check);
             Completion again = check.complete(false, null, false, wanted(20, 5), skus());
             assertThat(again.cartons()).hasSize(3);
             assertThat(again.partial()).isFalse();
@@ -981,6 +1026,117 @@ class CartonCheckTest {
             assertThat(check.status()).isEqualTo(PackStatus.COMPLETED);
             assertThat(check.cartons()).extracting(Carton::status).containsOnly(PackageStatus.LABELED);
             assertThat(check.changedCartons()).isEmpty();
+        }
+    }
+
+    @Nested
+    @DisplayName("verifyLabel: the second scan, the label of that very carton (owner decisions LC-KHOP-0212, LC-Q1)")
+    class VerifyLabel {
+
+        private CartonCheck issued() {
+            CartonCheck check = started();
+            check.check("LPN-A1", WORKER, NOW);
+            check.label(null, specs(), DIVISOR, WORKER, NOW);
+            return check;
+        }
+
+        private String code(CartonCheck check, String lpn) {
+            return check.carton(lpn).orElseThrow().labelBarcode();
+        }
+
+        @Test
+        @DisplayName("its own label: the carton is LABELED and the version scanned is recorded; the same again changes nothing")
+        void ownLabel() {
+            CartonCheck check = issued();
+            CartonCheck.LabelScan scan = check.verifyLabel("LPN-A1", code(check, "LPN-A1"), WORKER, NOW);
+            assertThat(scan.repeated()).isFalse();
+            Carton a1 = check.carton("LPN-A1").orElseThrow();
+            assertThat(a1.status()).isEqualTo(PackageStatus.LABELED);
+            assertThat(a1.labelVerified()).isTrue();
+            assertThat(a1.labelVerifiedVersion()).isEqualTo(1);
+            assertThat(check.verifyLabel("lpn-a1", code(check, "LPN-A1").toLowerCase(), WORKER, NOW).repeated()).isTrue();
+        }
+
+        @Test
+        @DisplayName("LC-LPN-FIRST: a carton whose LPN was not scanned is refused LPN_NOT_SCANNED_FIRST, and stays TO_CHECK")
+        void refusesATooCheckCarton() {
+            CartonCheck check = issued();
+            assertCode(() -> check.verifyLabel("LPN-A2", code(check, "LPN-A2"), WORKER, NOW),
+                    ErrorCode.LPN_NOT_SCANNED_FIRST);
+            assertThat(check.carton("LPN-A2").orElseThrow().status()).isEqualTo(PackageStatus.TO_CHECK);
+            check.check("LPN-A2", WORKER, NOW);
+            check.verifyLabel("LPN-A2", code(check, "LPN-A2"), WORKER, NOW);
+            assertThat(check.carton("LPN-A2").orElseThrow().status()).isEqualTo(PackageStatus.LABELED);
+        }
+
+        @Test
+        @DisplayName("a code without -V<n> is the latest version (LC-Q5)")
+        void withoutVersion() {
+            CartonCheck check = issued();
+            check.verifyLabel("LPN-A1", check.carton("LPN-A1").orElseThrow().labelCode(), WORKER, NOW);
+            assertThat(check.carton("LPN-A1").orElseThrow().labelVerified()).isTrue();
+        }
+
+        @Test
+        @DisplayName("the label of another carton of the order: LABEL_NOT_FOR_CARTON naming it, no swap")
+        void anotherCartonsLabel() {
+            CartonCheck check = issued();
+            assertThatThrownBy(() -> check.verifyLabel("LPN-A1", code(check, "LPN-A2"), WORKER, NOW))
+                    .isInstanceOfSatisfying(BusinessException.class, e -> {
+                        assertThat(e.errorCode()).isEqualTo(ErrorCode.LABEL_NOT_FOR_CARTON);
+                        assertThat(e.details()).containsEntry("lpn", "LPN-A2");
+                    });
+            assertThat(check.carton("LPN-A1").orElseThrow().status()).isEqualTo(PackageStatus.CHECKED);
+        }
+
+        @Test
+        @DisplayName("an LPN in the label field, a code that is no label of the order, a carton with no label")
+        void wrongScans() {
+            CartonCheck check = issued();
+            assertCode(() -> check.verifyLabel("LPN-A1", "LPN-A2", WORKER, NOW), ErrorCode.LPN_SCANNED_AS_LABEL);
+            assertCode(() -> check.verifyLabel("LPN-A1", "SO-OTHER-C1-V1", WORKER, NOW), ErrorCode.LABEL_NOT_IN_SESSION);
+            assertCode(() -> check.verifyLabel("LPN-A1", check.carton("LPN-A1").orElseThrow().labelCode() + "-V9", WORKER, NOW),
+                    ErrorCode.LABEL_NOT_IN_SESSION);
+            assertCode(() -> started().verifyLabel("LPN-A1", "X", WORKER, NOW), ErrorCode.LABEL_NOT_PRINTED);
+            assertCode(() -> check.verifyLabel("LPN-NOPE", "X", WORKER, NOW), ErrorCode.CARTON_NOT_IN_TASK);
+        }
+
+        @Test
+        @DisplayName("a label printed again voids the old one; the carton must be scanned against the new one; completing waits for it")
+        void reprintVoidsTheOld() {
+            CartonCheck check = started();
+            labelAll(check);
+            String old = code(check, "LPN-A1");
+            check.reprint("LPN-A1", CartonCheck.ReprintReason.TORN, SPEC, DIVISOR, false, null, WORKER, NOW);
+            Carton a1 = check.carton("LPN-A1").orElseThrow();
+            assertThat(a1.labelVersion()).isEqualTo(2);
+            assertThat(a1.labelVerified()).as("scanned at version 1 only").isFalse();
+            assertThat(check.printsMade()).extracting(CartonCheck.LabelPrint::reason).contains(CartonCheck.ReprintReason.TORN);
+            assertThatThrownBy(() -> check.verifyLabel("LPN-A1", old, WORKER, NOW))
+                    .isInstanceOfSatisfying(BusinessException.class, e -> {
+                        assertThat(e.errorCode()).isEqualTo(ErrorCode.LABEL_VOIDED);
+                        assertThat(e.details()).containsEntry("currentVersion", 2);
+                    });
+            assertCode(() -> check.complete(false, null, true, wanted(20, 5), skus()), ErrorCode.PACKING_INCOMPLETE);
+            check.verifyLabel("LPN-A1", code(check, "LPN-A1"), WORKER, NOW);
+            assertThat(check.complete(false, null, true, wanted(20, 5), skus()).cartons()).hasSize(3);
+        }
+
+        @Test
+        @DisplayName("a label code scanned in the LPN field: LABEL_SCANNED_AS_LPN, not a foreign carton")
+        void labelInTheLpnField() {
+            CartonCheck check = issued();
+            assertCode(() -> check.check(code(check, "LPN-A2"), WORKER, NOW), ErrorCode.LABEL_SCANNED_AS_LPN);
+            assertCode(() -> check.check("LPN-STRANGER", WORKER, NOW), ErrorCode.CARTON_NOT_IN_TASK);
+        }
+
+        @Test
+        @DisplayName("a removed carton's label: LABEL_CARTON_REMOVED")
+        void removedCartonsLabel() {
+            CartonCheck check = issued();
+            String doomed = code(check, "LPN-B1");
+            check.remove("LPN-B1", null, WORKER, NOW);
+            assertCode(() -> check.verifyLabel("LPN-A1", doomed, WORKER, NOW), ErrorCode.LABEL_CARTON_REMOVED);
         }
     }
 }

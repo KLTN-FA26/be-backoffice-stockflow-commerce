@@ -261,6 +261,14 @@ public interface OrderService {
     void recordFirstLabel(UUID orderId);
 
     /**
+     * The first carton of the order was scanned onto a truck (LC-HUY / LC-SAUXEP): from now the order is not cancelled and
+     * its delivery address does not change. In the caller's transaction, under the order's row lock; idempotent.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code ORDER_CANCELLED}, {@code NOT_FOUND}
+     */
+    void recordLoadingStarted(UUID orderId);
+
+    /**
      * The order's status read under its row lock, in the caller's transaction: what fulfillment checks before it
      * carries on work for the order, so a cancellation cannot slip in between the check and the work (audit of #109).
      * Empty for an unknown order.

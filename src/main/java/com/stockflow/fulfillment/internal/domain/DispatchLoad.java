@@ -53,9 +53,18 @@ public final class DispatchLoad {
      * @param shipment      its shipment; null for a parcel in none (still at the packing table)
      * @param otherLoadCode the open load it is loaded on, when not this one
      * @param placement     where the load plan placed it; null when no plan holds it
+     * @param labelVersion  the version of its shipping label now; 0 for a parcel that has none
+     * @param scannedLabelVersion the version of the label the loader scanned; null when it scanned no versioned label
      */
     public record ParcelFacts(UUID packageId, String labelCode, PackageStatus status, ShipmentFacts shipment,
-                              String otherLoadCode, Placement placement) { }
+                              String otherLoadCode, Placement placement, int labelVersion, Integer scannedLabelVersion) {
+
+        /** A parcel with no label version to record (a repack parcel, or a test of the loading rules). */
+        public ParcelFacts(UUID packageId, String labelCode, PackageStatus status, ShipmentFacts shipment,
+                           String otherLoadCode, Placement placement) {
+            this(packageId, labelCode, status, shipment, otherLoadCode, placement, 0, null);
+        }
+    }
 
     /**
      * Where the load plan placed a scanned parcel (09 edge "quét nhầm kiện của xe / chuyến khác → chặn, báo kiện thuộc xe
@@ -100,7 +109,14 @@ public final class DispatchLoad {
 
     /** A parcel on the vehicle; {@code scanId} is the last scan that put it there. */
     public record Loaded(UUID packageId, UUID shipmentId, UUID scanId, Instant loadedAt, UUID loadedBy, boolean active,
-                         Instant removedAt, UUID removedBy) { }
+                         Instant removedAt, UUID removedBy, Integer scannedLabelVersion) {
+
+        /** A parcel on the vehicle with no label version recorded (loaded before labels had a code). */
+        public Loaded(UUID packageId, UUID shipmentId, UUID scanId, Instant loadedAt, UUID loadedBy, boolean active,
+                      Instant removedAt, UUID removedBy) {
+            this(packageId, shipmentId, scanId, loadedAt, loadedBy, active, removedAt, removedBy, null);
+        }
+    }
 
     /** Both sides sign the manifest (§4.1 step 3). */
     public record Handover(String carrierRepresentative, String vehiclePlate, String driverPhone, String signatureRef,
@@ -685,6 +701,13 @@ public final class DispatchLoad {
         requireLoading("scan parcels onto it");
         Loaded here = loaded.get(parcel.packageId());
         if (here != null && here.active()) {
+            // LC-REPRINT-XE: the label was printed again after the carton was loaded; the new one scanned says so.
+            Integer seen = parcel.scannedLabelVersion();
+            if (seen != null && (here.scannedLabelVersion() == null || seen > here.scannedLabelVersion())) {
+                loaded.put(parcel.packageId(), new Loaded(here.packageId(), here.shipmentId(), here.scanId(),
+                        here.loadedAt(), here.loadedBy(), true, null, null, seen));
+                return true;
+            }
             return false;
         }
         ShipmentFacts shipment = parcel.shipment();
@@ -715,7 +738,7 @@ public final class DispatchLoad {
                     .formatted(parcel.labelCode(), shipment.code())), List.of(), scanDetails(parcel));
         }
         loaded.put(parcel.packageId(), new Loaded(parcel.packageId(), shipment.shipmentId(), scanId, at,
-                Objects.requireNonNull(by), true, null, null));
+                Objects.requireNonNull(by), true, null, null, parcel.scannedLabelVersion()));
         return true;
     }
 
@@ -793,6 +816,17 @@ public final class DispatchLoad {
      */
     public List<UUID> handOver(Handover handover, Map<UUID, Set<UUID>> parcelsByShipment,
                                Map<UUID, String> labels, UUID by, Instant at) {
+        return handOver(handover, parcelsByShipment, labels, Map.of(), by, at);
+    }
+
+    /**
+     * As {@link #handOver(Handover, Map, Map, UUID, Instant)}, with the version each carton's shipping label has now
+     * ({@code labelVersions}, by package; absent or 0 for a parcel with no label): every carton on the vehicle must have been
+     * scanned at that version, else {@code HANDOVER_LABEL_RESCAN_NEEDED} names the label codes still to scan (09 BR-18,
+     * LC-REPRINT-XE).
+     */
+    public List<UUID> handOver(Handover handover, Map<UUID, Set<UUID>> parcelsByShipment,
+                               Map<UUID, String> labels, Map<UUID, Integer> labelVersions, UUID by, Instant at) {
         if (status == LoadStatus.DISPATCHED) {
             return List.of();
         }
@@ -843,6 +877,20 @@ public final class DispatchLoad {
             throw new BusinessException(ErrorCode.LOAD_NOT_FULLY_LOADED, "Not scanned onto the vehicle yet: %s. Scan "
                     .formatted(String.join(", ", missing.stream().sorted().toList()))
                     + "them: the plan placed them on this vehicle");
+        }
+        List<String> rescan = new ArrayList<>();
+        for (Loaded parcel : loaded.values()) {
+            int current = labelVersions.getOrDefault(parcel.packageId(), 0);
+            if (parcel.active() && current > 0 && !Objects.equals(parcel.scannedLabelVersion(), current)) {
+                rescan.add(ShippingLabelCode.format(labels.getOrDefault(parcel.packageId(),
+                        parcel.packageId().toString()), current));
+            }
+        }
+        if (!rescan.isEmpty()) {
+            List<String> sorted = rescan.stream().sorted().toList();
+            throw new BusinessException(ErrorCode.HANDOVER_LABEL_RESCAN_NEEDED, ("%d carton(s) on load %s have a label "
+                    + "printed again that is not scanned yet: %s").formatted(sorted.size(), code,
+                    String.join(", ", sorted)), List.of(), Map.of("labelCodes", sorted));
         }
         status = LoadStatus.DISPATCHED;
         carrierRepresentative = representative;

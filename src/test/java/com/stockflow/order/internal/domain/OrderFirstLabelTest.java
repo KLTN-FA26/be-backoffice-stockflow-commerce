@@ -68,25 +68,50 @@ class OrderFirstLabelTest {
     }
 
     @Test
-    @DisplayName("a labelled order is packed for good: requireNotPacked and every cancellation refuse it (ORDER_NOT_CANCELLABLE)")
-    void labelledOrderIsNotCancelled() {
+    @DisplayName("LC-HUY: a labelled order is still cancelled - the label locks nothing")
+    void labelledOrderIsStillCancelled() {
         Order order = picking();
         order.recordFirstLabel(NOW);
-        assertThat(order.packedForGood()).isTrue();
-        assertThat(code(catchThrowable(order::requireNotPacked))).isEqualTo(ErrorCode.ORDER_NOT_CANCELLABLE);
-        assertThat(code(catchThrowable(() -> order.cancel(CancellationReasonCode.CUSTOMER_REQUEST, null, null, STAFF,
-                NOW)))).isEqualTo(ErrorCode.ORDER_NOT_CANCELLABLE);
-        assertThat(order.status()).isEqualTo(OrderStatus.PICKING);
+        assertThat(order.packedForGood()).isFalse();
+        order.requireNotPacked();
+        order.cancel(CancellationReasonCode.CUSTOMER_REQUEST, null, null, STAFF, NOW);
+        assertThat(order.status()).isEqualTo(OrderStatus.CANCELLED);
     }
 
     @Test
-    @DisplayName("an order the repack station packed before the check station existed is locked too (packedAt)")
-    void packedByTheRepackStationIsLocked() {
+    @DisplayName("LC-HUY: a packed order not loaded yet is cancelled (PACKED -> CANCELLED)")
+    void packedOrderNotLoadedIsCancelled() {
         Order order = picking();
         order.markPacked(NOW, STAFF);
-        assertThat(order.firstLabeledAt()).isNull();
+        assertThat(order.status()).isEqualTo(OrderStatus.PACKED);
+        assertThat(order.packedForGood()).isFalse();
+        order.cancel(CancellationReasonCode.CUSTOMER_REQUEST, null, null, STAFF, NOW);
+        assertThat(order.status()).isEqualTo(OrderStatus.CANCELLED);
+    }
+
+    @Test
+    @DisplayName("LC-HUY / LC-SAUXEP: from the first carton on a truck the order is not cancelled - ORDER_ALREADY_LOADING; "
+            + "recorded once, kept")
+    void orderOnATruckIsNotCancelled() {
+        Order order = picking();
+        order.markPacked(NOW, STAFF);
+        assertThat(order.recordLoadingStarted(NOW)).isTrue();
+        assertThat(order.recordLoadingStarted(NOW.plusSeconds(60))).isFalse();
+        assertThat(order.loadingStartedAt()).isEqualTo(NOW);
         assertThat(order.packedForGood()).isTrue();
-        assertThat(code(catchThrowable(order::requireNotPacked))).isEqualTo(ErrorCode.ORDER_NOT_CANCELLABLE);
+        assertThat(code(catchThrowable(order::requireNotPacked))).isEqualTo(ErrorCode.ORDER_ALREADY_LOADING);
+        assertThat(code(catchThrowable(() -> order.cancel(CancellationReasonCode.CUSTOMER_REQUEST, null, null, STAFF,
+                NOW)))).isEqualTo(ErrorCode.ORDER_ALREADY_LOADING);
+        assertThat(order.status()).isEqualTo(OrderStatus.PACKED);
+    }
+
+    @Test
+    @DisplayName("a cancelled order is not loaded: ORDER_CANCELLED, nothing recorded")
+    void cancelledOrderIsNotLoaded() {
+        Order order = picking();
+        order.cancel(CancellationReasonCode.OUT_OF_STOCK, null, null, STAFF, NOW);
+        assertThat(code(catchThrowable(() -> order.recordLoadingStarted(NOW)))).isEqualTo(ErrorCode.ORDER_CANCELLED);
+        assertThat(order.loadingStartedAt()).isNull();
     }
 
     @Test
@@ -167,12 +192,16 @@ class OrderFirstLabelTest {
     }
 
     @Test
-    @DisplayName("rehydration restores the lock without recording it again")
+    @DisplayName("rehydration restores the first label (history) and the loading lock without recording them again")
     void rehydration() {
         Order order = picking();
         order.restoreFirstLabeled(NOW.minusSeconds(60));
         assertThat(order.firstLabeledAt()).isEqualTo(NOW.minusSeconds(60));
         assertThat(order.recordFirstLabel(NOW)).isFalse();
+        assertThat(order.packedForGood()).as("a label locks nothing").isFalse();
+        order.restoreLoadingStarted(NOW.minusSeconds(30));
+        assertThat(order.recordLoadingStarted(NOW)).isFalse();
+        assertThat(order.loadingStartedAt()).isEqualTo(NOW.minusSeconds(30));
         assertThat(order.packedForGood()).isTrue();
     }
 

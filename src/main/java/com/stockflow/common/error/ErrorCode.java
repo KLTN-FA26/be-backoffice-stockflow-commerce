@@ -974,6 +974,8 @@ public enum ErrorCode {
     /** G4-5: another packer took this order at the packing table; a warehouse manager may step in. */
     PACKING_TAKEN("Another packer is packing this order", 409),
     PACK_STATE_CONFLICT("Packing cannot do that in its current status", 409),
+    /** A station scan on a COMPLETED check session: a reprinted carton is verified by loading, not by the station. */
+    PACKING_SESSION_COMPLETED("The check is completed: scan the new label when loading", 409),
     /**
      * WF4-K2 (owner decision P5, 2026-11-25): the order is on hold, so its cartons are not labelled and the check is not
      * completed until Sales resolves the hold with a note. The details carry {@code holdReason}; starting the session,
@@ -999,6 +1001,28 @@ public enum ErrorCode {
      * the check cannot complete until the warehouse manager completes it on the item.
      */
     CARTON_SPEC_UNMEASURED("The SKU's carton spec has no size or weight: no shipping label can print", 422),
+    /**
+     * Shipping labels with a code of their own (owner decisions LC-*-0212; kltn-docs 08 §4, 09 §4.2). The codes below are
+     * what the check station's second scan (the label's code, after the carton's LPN) and the loading scan answer; the
+     * client shows a short sentence for each and keeps the scanned field.
+     */
+    LABEL_SCANNED_AS_LPN("This is a shipping label; the first field takes the carton's LPN", 409),
+    LPN_SCANNED_AS_LABEL("This is a carton's LPN; the second field takes the shipping label's code", 409),
+    LABEL_NOT_IN_SESSION("This label does not belong to this order", 409),
+    /** {@code details.currentVersion}: the version to use now. */
+    LABEL_VOIDED("This label was replaced by a newer one; use the newest and peel the old one off", 409),
+    /** {@code details.lpn}: the carton the label was printed for. */
+    LABEL_NOT_FOR_CARTON("This label belongs to another carton", 409),
+    LABEL_CARTON_REMOVED("The carton of this label was removed from the order", 409),
+    LABEL_NOT_PRINTED("This carton has no shipping label yet; print it first", 409),
+    /** The second field was scanned for a carton whose LPN the first field did not take in this session (LC-LPN-FIRST). */
+    LPN_NOT_SCANNED_FIRST("Scan the carton's LPN first", 409),
+    /** LC-HUY / LC-SAUXEP: from the first carton of the order scanned onto a truck it is not cancelled and its address does not change. */
+    ORDER_ALREADY_LOADING("The order is on a truck; it can no longer be cancelled and its address cannot change", 409),
+    LOAD_SCAN_NEEDS_SHIPPING_LABEL("This is a carton's LPN; scan the code on its shipping label to load it", 409),
+    LABEL_REPRINT_NEEDED("This carton needs its shipping label printed again", 409),
+    /** {@code details.labelCodes}: the label codes (with version) still to scan on the vehicle. */
+    HANDOVER_LABEL_RESCAN_NEEDED("Cartons whose label was printed again are not scanned on the vehicle yet", 409),
     /** Docs 09 §5: the shipment's status does not allow the step. */
     SHIPMENT_STATE_CONFLICT("The shipment cannot do that in its current status", 409),
     /** Docs 09 §4.3 step 2: the delivery time a manager records is when the carrier delivered, so never in the future. */

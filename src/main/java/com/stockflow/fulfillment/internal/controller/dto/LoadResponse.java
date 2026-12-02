@@ -98,12 +98,15 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
     }
 
     /**
-     * @param lpn          the carton's LPN, the barcode on its shipping label (08 §4.3 step 6); a scan may carry it or
-     *                     labelCode
+     * @param lpn          the carton's LPN; a loader scans the code on the shipping label, not this (LC-MA)
+     * @param labelBarcode the code the shipping label carries, {@code <labelCode>-V<version>}; null while it has no label
+     * @param needsRescan  on the vehicle, but its label was printed again since it was scanned
+     * @param needsReprint labelled the old way: its label is printed again before it loads
      * @param loadedByName the display name of {@code loadedBy}, who scanned it onto the vehicle; null while not loaded
      *                     or if unknown
      */
     public record Parcel(UUID packageId, String labelCode, String lpn, BigDecimal weightKg, boolean loaded,
-                         Instant loadedAt, UUID loadedBy, String loadedByName) {
+                         Instant loadedAt, UUID loadedBy, String loadedByName, String labelBarcode,
+                         boolean needsRescan, boolean needsReprint) {
     }
 }

@@ -5,6 +5,7 @@ import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.audit.AuditAction;
 import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.label.LabelFonts;
+import com.stockflow.common.label.CartonLabelListSheet;
 import com.stockflow.common.label.ShippingLabelSheet;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.security.Action;
@@ -13,10 +14,12 @@ import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.fulfillment.internal.controller.dto.CartonCheckQueueRowResponse;
 import com.stockflow.fulfillment.internal.controller.dto.CartonCheckSessionResponse;
+import com.stockflow.fulfillment.internal.controller.dto.CartonLabelScanRequest;
 import com.stockflow.fulfillment.internal.controller.dto.CartonRemovalRequest;
 import com.stockflow.fulfillment.internal.controller.dto.CartonScanRequest;
 import com.stockflow.fulfillment.internal.controller.dto.CartonSelectionRequest;
 import com.stockflow.fulfillment.internal.controller.dto.PackingAssignmentRequest;
+import com.stockflow.fulfillment.internal.domain.CartonCheck;
 import com.stockflow.fulfillment.internal.service.CartonChecks;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
@@ -41,8 +44,9 @@ import java.util.UUID;
 
 /**
  * The carton check and labelling station (team plan 4C-6; kltn-docs 08), at the dispatch area: the queue, the check
- * session of a task, scanning each carton's LPN, its shipping label (label, print, reprint), and removing a damaged
- * carton. Completing the check, which makes the labelled cartons one shipment, is
+ * session of a task, and for each carton two scans - its LPN, then the code on its shipping label, which must be the
+ * label of that carton (owner decisions LC-*-0212) - the labels (issue, print, print all, reprint), and removing a
+ * damaged carton. Completing the check, which makes the labelled cartons one shipment, is
  * {@code POST /tasks/{taskId}/packing-completion} on {@code FulfillmentController}.
  *
  * <p>{@code fulfillment-packages:READ} to look at the queue and a session; {@code fulfillment-packing} to work the
@@ -123,11 +127,11 @@ class CartonCheckController {
     }
 
     /**
-     * Labels the cartons named, or every CHECKED one (08 §4.3 steps 5-6): each takes its carton spec's size and weight
-     * and is LABELED; the first label locks the order (08 BR-04). 422 CARTON_SPEC_UNMEASURED naming the SKUs whose carton
-     * spec has no size or weight (BR-07); 409 CARTON_NOT_CHECKED. A retry is 200 with nothing changed: of the cartons
-     * named, or - with no body - once no carton waits CHECKED and one is labelled. Then print them:
-     * {@code POST .../shipping-labels}.
+     * Issues the shipping labels (08 §4.3; owner decision LC-IN-0212): the client calls it right after
+     * {@code packing-start}, with no body for every carton that has none. Each takes its carton spec's size and weight
+     * and gets label version 1; a carton's status does not change, and nothing is locked. 422 CARTON_SPEC_UNMEASURED
+     * naming the SKUs whose carton spec has no size or weight (BR-07); 409 PACK_ORDER_ON_HOLD while the order is held. A
+     * retry is 200 with nothing changed. Then print them: {@code POST .../shipping-labels}.
      */
     @PostMapping("/tasks/{taskId}/carton-labels")
     @RequiresPermission(resource = FulfillmentResources.PACKING, action = Action.UPDATE)
@@ -139,8 +143,25 @@ class CartonCheckController {
     }
 
     /**
-     * A torn or lost label printed again (08 BR-08): its version goes up and the old label is void; its size and weight
-     * follow the carton spec as it is now unless a load plan or a vehicle holds the carton. Only the worker who started
+     * The second scan of a carton's check (owner decisions LC-KHOP-0212, LC-Q1): after its LPN ({@code carton-checks}),
+     * the code on its shipping label. It must be the label of that very carton, at its latest version; then the carton
+     * is LABELED, "checked", with nothing to confirm. A code with no {@code -V<n>} is read as the latest version. 409
+     * LABEL_SCANNED_AS_LPN is for {@code carton-checks}; here: LPN_SCANNED_AS_LABEL, LABEL_NOT_IN_SESSION, LABEL_VOIDED
+     * (details.currentVersion), LABEL_NOT_FOR_CARTON (details.lpn), LABEL_CARTON_REMOVED, LABEL_NOT_PRINTED,
+     * LABEL_REPRINT_NEEDED. The same label again is 200 with nothing changed.
+     */
+    @PostMapping("/tasks/{taskId}/carton-label-scans")
+    @RequiresPermission(resource = FulfillmentResources.PACKING, action = Action.UPDATE)
+    @Auditable(action = AuditAction.UPDATE, resourceType = "fulfillment-task", resourceId = "#taskId")
+    public ApiResponse<CartonCheckSessionResponse> scanLabel(@PathVariable UUID taskId,
+            @Valid @RequestBody CartonLabelScanRequest request, @AuthenticatedUser CurrentUser actor) {
+        return ApiResponse.ok(mapper.toResponse(checks.scanLabel(taskId, request.lpn(), request.labelCode(), actor)));
+    }
+
+    /**
+     * A torn or lost label printed again (08 BR-08), for any carton that has a label: its version goes up, the old label is
+     * void and the carton is scanned against the new one again; {@code reason} (TORN, LOST, UNREADABLE, SPEC_CHANGED,
+     * OTHER) is optional and kept in the print history. Its size and weight follow the carton spec as it is now unless a load plan or a vehicle holds the carton. Only the worker who started
      * the session or a warehouse manager (BR-06), also once it is completed. Send {@code fromVersion}, the version on
      * the label being replaced: a retry once the carton is past it answers 200 with nothing changed (an
      * {@code Idempotency-Key} does the same). Without it every call is a new version.
@@ -150,8 +171,8 @@ class CartonCheckController {
     @Auditable(action = AuditAction.UPDATE, resourceType = "fulfillment-task", resourceId = "#taskId")
     public ApiResponse<CartonCheckSessionResponse> reprint(@PathVariable UUID taskId,
             @PathVariable @Size(max = 30) String lpn, @RequestParam(required = false) @Min(1) Integer fromVersion,
-            @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(mapper.toResponse(checks.reprint(taskId, lpn, fromVersion, actor)));
+            @RequestParam(required = false) String reason, @AuthenticatedUser CurrentUser actor) {
+        return ApiResponse.ok(mapper.toResponse(checks.reprint(taskId, lpn, fromVersion, reasonOf(reason), actor)));
     }
 
     /**
@@ -171,9 +192,10 @@ class CartonCheckController {
 
     /**
      * The shipping labels as a PDF, one 100 x 150 mm page per carton (08 §4.3 step 6): the cartons named, or every
-     * labelled carton not shipped yet. Prints the current version and changes nothing. Send {@code Accept:
-     * application/pdf, application/json}: errors come as the JSON envelope - 409 CARTON_NOT_CHECKED for a carton not
-     * labelled.
+     * carton that has a label and is in no shipment yet. The label's barcode and QR carry the label code with its version
+     * (the LPN is a small line of text). Prints the current version and changes nothing. Send {@code Accept:
+     * application/pdf, application/json}: errors come as the JSON envelope - 409 LABEL_NOT_PRINTED for a carton with no
+     * label.
      */
     @PostMapping(value = "/tasks/{taskId}/shipping-labels", produces = MediaType.APPLICATION_PDF_VALUE)
     @RequiresPermission(resource = FulfillmentResources.PACKING, action = Action.READ)
@@ -190,5 +212,40 @@ class CartonCheckController {
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(fileName).build()
                         .toString())
                 .body(pdf);
+    }
+
+    /**
+     * The print-all sheet of the session as an A4 PDF (owner decision LC-SHEET-0212), set like the pick sheet: one row
+     * per carton that has a label, is not removed and is in no shipment yet - its LPN on the left, the code of its
+     * label on the right, each as a QR code and a Code 128 barcode. Besides the 100 x 150 mm labels, not instead of them.
+     * 409 LABEL_NOT_PRINTED when no carton has a label.
+     */
+    @GetMapping(value = "/tasks/{taskId}/packing-sheet", produces = MediaType.APPLICATION_PDF_VALUE)
+    @RequiresPermission(resource = FulfillmentResources.PACKAGES, action = Action.READ)
+    public ResponseEntity<byte[]> labelSheet(@PathVariable UUID taskId, @AuthenticatedUser CurrentUser actor) {
+        CartonChecks.LabelSheetView view = checks.labelSheet(taskId, actor);
+        byte[] pdf = CartonLabelListSheet.render(fonts, view.orderNumber(), view.taskNumber(), view.warehouse(),
+                view.rows().stream().map(r -> new CartonLabelListSheet.Row(r.lpn(), r.labelBarcode(), r.sku(),
+                        r.quantity())).toList());
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename("packing-sheet-%s.pdf".formatted(view.orderNumber())).build().toString())
+                .body(pdf);
+    }
+
+    private static CartonCheck.ReprintReason reasonOf(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return null;
+        }
+        try {
+            return CartonCheck.ReprintReason.valueOf(reason.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException unknown) {
+            throw new com.stockflow.common.error.BusinessException(
+                    com.stockflow.common.error.ErrorCode.UNSUPPORTED_PARAMETER, "Unknown reprint reason",
+                    List.of(com.stockflow.common.api.FieldError.of("reason", "must be one of "
+                            + java.util.Arrays.toString(CartonCheck.ReprintReason.values()))));
+        }
     }
 }

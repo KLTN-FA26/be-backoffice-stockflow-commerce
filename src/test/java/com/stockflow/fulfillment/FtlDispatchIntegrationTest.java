@@ -1650,7 +1650,7 @@ class FtlDispatchIntegrationTest {
                 Boolean.class, order.orderId())).isTrue();
         sales(body(post(ORDERS + "/" + order.orderId() + "/admin-cancellation"),
                 "{\"reasonCode\":\"CUSTOMER_REQUEST\",\"note\":\"customer changed its mind\"}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("ORDER_NOT_CANCELLABLE"));
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("ORDER_ALREADY_LOADING"));
 
         loadAll(truck2, ghtk);
         handOver(truck2).andExpect(status().isOk());
@@ -1869,7 +1869,7 @@ class FtlDispatchIntegrationTest {
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PACK_ORDER_ON_HOLD"))
                 .andExpect(jsonPath("$.details.holdReason").value("INVENTORY"));
         salesResolvesTheInventoryHold(order);
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
 
         CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/packing-completion", "{}")
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PACKING_INCOMPLETE"));
@@ -1935,7 +1935,7 @@ class FtlDispatchIntegrationTest {
                 assertThat(orders.findById(order.orderId()).orElseThrow().status()).isNotEqualTo(OrderStatus.ON_HOLD));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.order_status_history WHERE order_id = ? "
                 + "AND reason LIKE 'HOLD_RESOLVED_INVENTORY%'", Long.class, order.orderId())).isEqualTo(1L);
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
         JsonNode done = CartonStationSupport.completeOnly(this::packer, json, task,
                 "{\"partial\":true,\"note\":\"1 thùng móp, giao sau\"}");
         assertThat(done.path("shipmentId").asText()).isNotBlank();
@@ -2046,7 +2046,7 @@ class FtlDispatchIntegrationTest {
                 .isEqualTo(1);
         assertLineCover(order, 1, 1);
         assertNotHeldForTheRemovedCarton(order);
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
         UUID part = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task,
                 "{\"partial\":true,\"note\":\"1 thùng móp, giao sau\"}").path("shipmentId").asText());
         String load = loadOf(confirmed(List.of(part), truck5t), 1);
@@ -2067,7 +2067,7 @@ class FtlDispatchIntegrationTest {
                 .as("07 §4.3 step 7: the PICKED task picks again").isEqualTo("PICKING");
         pickOpenLines(task);
         CartonStationSupport.startAndScanAll(this::packer, jdbc, task);
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
         UUID rest = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task, "{}")
                 .path("shipmentId").asText());
         assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.pack WHERE pick_id = ?", String.class, task))
@@ -2190,7 +2190,7 @@ class FtlDispatchIntegrationTest {
                         "{\"lpn\":\"" + lpn + "\"}").andExpect(status().isOk());
             }
         }
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
         UUID shipment = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task, "{}")
                 .path("shipmentId").asText());
         assertThat(jdbc.queryForObject("SELECT package_count FROM fulfillment.shipment WHERE id = ?", Integer.class,
@@ -2251,7 +2251,7 @@ class FtlDispatchIntegrationTest {
         // Its labels are void: a removed carton has no shipping label to print (08 §5.2 "Removed").
         packer(body(post(BASE + "/tasks/" + task + "/shipping-labels"), "{\"lpns\":[\"" + goodLpn + "\"]}")
                 .accept(MediaType.APPLICATION_PDF, MediaType.APPLICATION_JSON)).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CARTON_NOT_CHECKED"));
+                .andExpect(jsonPath("$.errorCode").value("PACK_STATE_CONFLICT"));
         assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.pack WHERE pick_id = ?", String.class, task))
                 .as("08 §5.1: Completed -> In Progress for the replacement cartons").isEqualTo("IN_PROGRESS");
         OrderSummary held = orders.findById(order.orderId()).orElseThrow();
@@ -2311,7 +2311,7 @@ class FtlDispatchIntegrationTest {
         // a new shipment, and the hold resolved back to PACKED with no hand on it.
         pickOpenLines(task);
         CartonStationSupport.startAndScanAll(this::packer, jdbc, task);
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
         assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
         UUID replacement = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task, "{}")
                 .path("shipmentId").asText());
@@ -2387,7 +2387,7 @@ class FtlDispatchIntegrationTest {
             CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/carton-checks",
                     "{\"lpn\":\"" + lpn + "\"}").andExpect(status().isOk());
         }
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
         assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
         UUID replacement = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task, "{}")
                 .path("shipmentId").asText());
@@ -2451,7 +2451,7 @@ class FtlDispatchIntegrationTest {
         CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/cartons/" + lpns.get(1) + "/removal",
                 "{\"note\":\"móp góc\"}").andExpect(status().isOk());
         assertNotHeldForTheRemovedCarton(order);
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
         UUID shipment = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task,
                 "{\"partial\":true,\"note\":\"1 thùng móp, giao sau\"}").path("shipmentId").asText());
         assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
@@ -2512,16 +2512,19 @@ class FtlDispatchIntegrationTest {
         CartonStationSupport.startAndScanAll(this::packer, jdbc, task);
         List<String> lpns = CartonStationSupport.pickedLpns(jdbc, task);
         assertThat(lpns).hasSize(2);
-        CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/carton-labels",
-                "{\"lpns\":[\"" + lpns.get(0) + "\"]}").andExpect(status().isOk());
+        // Labels are issued at the start; the second scan (the label's code) makes the first carton LABELED.
+        CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/carton-label-scans", "{\"lpn\":\"" + lpns.get(0)
+                + "\",\"labelCode\":\"" + CartonStationSupport.labelBarcode(jdbc, task, lpns.get(0)) + "\"}")
+                .andExpect(status().isOk());
 
         assertThat(data(sales(body(post(ORDERS + "/" + orderId + "/remainder-closure"),
                 "{\"reasonCode\":\"OUT_OF_STOCK\"}")).andExpect(status().isOk())).path("status").asText())
                 .isEqualTo("PARTIALLY_FULFILLED");
         // A label after the closure is refused: by the order (the closed part is no longer wanted), or because the
         // closure's listener removed the carton already.
-        CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/carton-labels",
-                "{\"lpns\":[\"" + lpns.get(1) + "\"]}").andExpect(status().isConflict());
+        CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/carton-label-scans", "{\"lpn\":\"" + lpns.get(1)
+                + "\",\"labelCode\":\"" + CartonStationSupport.labelBarcode(jdbc, task, lpns.get(1)) + "\"}")
+                .andExpect(status().isConflict());
         Await.until("the checked carton removed", ASYNC, () -> "REMOVED".equals(jdbc.queryForObject(
                 "SELECT k.status FROM fulfillment.package k JOIN fulfillment.pack p ON p.id = k.pack_id "
                         + "WHERE k.lpn = ? AND p.pick_id = ?", String.class, lpns.get(1), task)));
@@ -4180,7 +4183,7 @@ class FtlDispatchIntegrationTest {
     @Test
     @DisplayName("WF04 G2 (17 §4.7 steps 23-24, BR-16; 08 BR-04, §6 'Địa chỉ giao không hợp lệ'): Sales hold the order "
             + "ADDRESS, change its delivery address to another of the customer's and release it; the change is in the "
-            + "order's history; once a carton is labelled the address no longer changes (409 ORDER_ADDRESS_LOCKED)")
+            + "order's history; labelling a carton does not lock it any more (no first_labeled_at)")
     void salesChangeTheDeliveryAddressUntilTheFirstLabel() throws Exception {
         OrderSummary order = ftlOrder(1);
         UUID firstAddress = jdbc.queryForObject("SELECT id FROM customer.address WHERE customer_id = ? AND type = "
@@ -4229,14 +4232,13 @@ class FtlDispatchIntegrationTest {
             assertThat(change.path("actorId").asText()).isEqualTo(sales.toString());
         });
 
-        // 08 BR-04: the first carton labelled locks it; the label carries the corrected address.
+        // A carton labelled: the label carries the corrected address and the order stays unlocked.
         UUID task = picked(order);
         CartonStationSupport.startAndScanAll(this::packer, jdbc, task);
-        CartonStationSupport.labelAll(this::packer, task);
-        sales(body(put(path), signed.apply(firstAddress))).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("ORDER_ADDRESS_LOCKED"));
-        assertThat(jdbc.queryForObject("SELECT shipping_line1 FROM ordering.customer_order WHERE id = ?", String.class,
-                order.orderId())).isEqualTo("9 Hai Bà Trưng");
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
+        // LC-KHOP-0212: a label no longer locks the order (first_labeled_at is not written; no tg_order_label_lock).
+        assertThat(jdbc.queryForObject("SELECT first_labeled_at FROM ordering.customer_order WHERE id = ?",
+                java.sql.Timestamp.class, order.orderId())).isNull();
     }
 
     private ResultActions reprintLpnLabel(UUID user, String role, String lpn) throws Exception {

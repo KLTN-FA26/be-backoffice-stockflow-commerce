@@ -11,6 +11,8 @@ import com.stockflow.common.persistence.Specs;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.fulfillment.internal.domain.DispatchLoad;
+import com.stockflow.fulfillment.internal.domain.PackageStatus;
+import com.stockflow.fulfillment.internal.domain.ShippingLabelCode;
 import com.stockflow.fulfillment.internal.domain.LoadPlan;
 import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.domain.Shipment;
@@ -243,8 +245,10 @@ class DispatchService implements Dispatching {
         Optional<DispatchLoadPackageJpaEntity> recorded = loaded.findByScanId(scanId);
         if (recorded.isPresent()) {
             // A scan id is answered first: the same scan again gets the answer it got, whatever happened since.
+            String scannedLabelCode = ShippingLabelCode.parse(code).labelCode();
             boolean same = recorded.get().getLoadId().equals(loadId) && packages.findById(
                     recorded.get().getPackageId()).map(p -> p.getLabelCode().equalsIgnoreCase(code)
+                            || p.getLabelCode().equalsIgnoreCase(scannedLabelCode)
                             || code.equalsIgnoreCase(p.getLpn())).orElse(false);
             if (!same) {
                 throw new BusinessException(ErrorCode.LOAD_SCAN_ID_CONFLICT,
@@ -253,6 +257,8 @@ class DispatchService implements Dispatching {
             return detail(header, load);
         }
         PackageJpaEntity parcel = parcelScannedForLoading(code);
+        // The version of the label the loader scanned: the one in the code, else the latest (owner decision LC-Q5).
+        Integer scannedVersion = parcel.getLabelVersion() > 0 ? parcel.getLabelVersion() : null;
         // BR-SEC-002: a parcel of a warehouse the caller is not assigned to is answered as unknown, before a refusal
         // below names its shipment, its status or the load it is on - whether or not it is in a shipment yet, so the
         // warehouse is its task's, which every parcel has.
@@ -264,8 +270,10 @@ class DispatchService implements Dispatching {
             }
         }
         DispatchLoad.ShipmentFacts shipment = null;
+        UUID orderOfParcel = null;
         if (parcel.getShipmentId() != null) {
             ShipmentJpaEntity row = shipments.findById(parcel.getShipmentId()).orElseThrow();
+            orderOfParcel = row.getOrderId();
             shipment = facts(row, otherLoads(Set.of(row.getId()), loadId).get(row.getId()));
         }
         String parcelElsewhere = loaded.findByPackageIdAndActiveTrue(parcel.getId())
@@ -287,8 +295,14 @@ class DispatchService implements Dispatching {
         DispatchLoad.Placement placement = header.getLoadPlanVehicleId() == null ? null
                 : planVehicles.placement(planVehicles.read(header), parcel.getId());
         if (load.scan(scanId, new DispatchLoad.ParcelFacts(parcel.getId(), parcel.getLabelCode(), parcel.getStatus(),
-                shipment, parcelElsewhere, placement), actor.userId(), clock.instant())) {
+                shipment, parcelElsewhere, placement, parcel.getLabelVersion(), scannedVersion), actor.userId(),
+                clock.instant())) {
             header = store.save(load, header);
+            // LC-HUY / LC-SAUXEP: from the first carton of an order on a truck it is not cancelled and its address
+            // does not change. Under the order's row lock, in this transaction; idempotent.
+            if (orderOfParcel != null) {
+                orders.recordLoadingStarted(orderOfParcel);
+            }
         }
         return detail(header, load);
     }
@@ -364,6 +378,7 @@ class DispatchService implements Dispatching {
     /**
      * The parcel a loader scanned: a repack parcel by its label code, or a shipping carton by its LPN - the code its
      * shipping label prints (team plan 4C-6, kltn-docs 08 §4.3 step 6) - the newest labelled carton of that LPN.
+     * Unloading uses it as it always has (owner decision: unloading is not changed by the label codes).
      */
     private PackageJpaEntity parcelScanned(String code) {
         String upper = code.toUpperCase(Locale.ROOT);
@@ -373,26 +388,68 @@ class DispatchService implements Dispatching {
                 .orElseThrow(() -> new BusinessException(ErrorCode.PACKAGE_NOT_FOUND, "No package labelled " + code));
     }
 
+    /**
+     * The parcel a loader scanned (owner decisions LC-MA, LC-REPRINT-XE, LC-Q5): a shipping carton by the code on its
+     * shipping label, {@code <label code>-V<version>} - without the version it means the latest. Refused: the LPN, which
+     * says to scan the label ({@code LOAD_SCAN_NEEDS_SHIPPING_LABEL}); the label of a carton removed
+     * ({@code LABEL_CARTON_REMOVED}); a carton labelled the old way ({@code LABEL_REPRINT_NEEDED}); an older version
+     * ({@code LABEL_VOIDED}, naming the current one). A repack parcel is still found by its label code, as before.
+     */
     private PackageJpaEntity parcelScannedForLoading(String code) {
-        try {
-            return parcelScanned(code);
-        } catch (BusinessException missing) {
-            if (missing.errorCode() != ErrorCode.PACKAGE_NOT_FOUND) {
-                throw missing;
+        ShippingLabelCode.Parsed parsed = ShippingLabelCode.parse(code);
+        PackageJpaEntity byLabel = packages.findByLabelCode(parsed.labelCode()).orElse(null);
+        if (byLabel != null) {
+            if (!byLabel.isCarton()) {
+                return byLabel;
             }
-            PackageJpaEntity unlabelled = packages.findUnlabeledByLpn(code.toUpperCase(Locale.ROOT)).stream()
-                    .findFirst().orElseThrow(() -> missing);
-            // Keep the same warehouse boundary as a labelled parcel before disclosing its state.
-            if (WarehouseScope.restriction().isPresent()) {
-                UUID warehouse = picks.warehouseOfPack(unlabelled.getPackId()).orElse(null);
-                if (warehouse == null || !WarehouseScope.restriction().orElseThrow().ids().contains(warehouse)) {
-                    throw missing;
-                }
+            requireScope(byLabel, code);
+            if (byLabel.getStatus() == PackageStatus.REMOVED) {
+                throw new BusinessException(ErrorCode.LABEL_CARTON_REMOVED,
+                        "The carton of label %s was removed from its order".formatted(code));
             }
-            throw new BusinessException(ErrorCode.PACKAGE_NOT_READY,
-                    "Carton %s is %s; finish Carton Check and print its label before loading"
-                            .formatted(code, unlabelled.getStatus()), List.of(),
-                    Map.of("packageStatus", unlabelled.getStatus().name()));
+            if (byLabel.isLegacyLabel()) {
+                throw new BusinessException(ErrorCode.LABEL_REPRINT_NEEDED,
+                        "Carton %s was labelled the old way: print its label again first".formatted(byLabel.getLpn()));
+            }
+            if (parsed.version() != null && parsed.version() > byLabel.getLabelVersion()) {
+                throw new BusinessException(ErrorCode.PACKAGE_NOT_FOUND, "No package labelled " + code);
+            }
+            if (parsed.version() != null && parsed.version() < byLabel.getLabelVersion()) {
+                throw new BusinessException(ErrorCode.LABEL_VOIDED, ("Label %s was replaced by version %d: scan the "
+                        + "newest label").formatted(code, byLabel.getLabelVersion()), List.of(),
+                        Map.of("currentVersion", byLabel.getLabelVersion()));
+            }
+            if (byLabel.getLabelVersion() == 0) {
+                throw new BusinessException(ErrorCode.LABEL_NOT_PRINTED,
+                        "Carton %s has no shipping label yet".formatted(byLabel.getLpn()));
+            }
+            return byLabel;
+        }
+        String upper = code.toUpperCase(Locale.ROOT);
+        PackageJpaEntity byLpn = packages.findLabeledByLpn(upper).stream().findFirst().orElse(null);
+        if (byLpn != null) {
+            requireScope(byLpn, code);
+            throw byLpn.isLegacyLabel()
+                    ? new BusinessException(ErrorCode.LABEL_REPRINT_NEEDED,
+                            "Carton %s was labelled the old way: print its label again first".formatted(upper))
+                    : new BusinessException(ErrorCode.LOAD_SCAN_NEEDS_SHIPPING_LABEL,
+                            "%s is a carton's LPN: scan the code on its shipping label".formatted(upper));
+        }
+        PackageJpaEntity unlabelled = packages.findUnlabeledByLpn(upper).stream().findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.PACKAGE_NOT_FOUND, "No package labelled " + code));
+        requireScope(unlabelled, code);
+        throw new BusinessException(ErrorCode.PACKAGE_NOT_READY,
+                "Carton %s is %s; finish Carton Check before loading".formatted(code, unlabelled.getStatus()),
+                List.of(), Map.of("packageStatus", unlabelled.getStatus().name()));
+    }
+
+    /** The same warehouse boundary for every refusal that names a parcel: one of another warehouse is unknown. */
+    private void requireScope(PackageJpaEntity parcel, String code) {
+        if (WarehouseScope.restriction().isPresent()) {
+            UUID where = picks.warehouseOfPack(parcel.getPackId()).orElse(null);
+            if (where == null || !WarehouseScope.restriction().orElseThrow().ids().contains(where)) {
+                throw new BusinessException(ErrorCode.PACKAGE_NOT_FOUND, "No package labelled " + code);
+            }
         }
     }
 
@@ -1035,9 +1092,12 @@ class DispatchService implements Dispatching {
                 PackageJpaEntity::getShipmentId, Collectors.mapping(PackageJpaEntity::getId, Collectors.toSet())));
         Map<UUID, String> labels = here.stream().collect(Collectors.toMap(PackageJpaEntity::getId,
                 PackageJpaEntity::getLabelCode));
+        // LC-REPRINT-XE: the label version each carton has now, to see that every carton on the vehicle was scanned at it.
+        Map<UUID, Integer> labelVersions = here.stream().filter(PackageJpaEntity::isCarton)
+                .collect(Collectors.toMap(PackageJpaEntity::getId, PackageJpaEntity::getLabelVersion));
         load.handOver(new DispatchLoad.Handover(request.carrierRepresentative(), request.vehiclePlate(),
                 request.driverPhone(), request.signatureRef(), Boolean.TRUE.equals(request.signed()), request.note()),
-                parcelsByShipment, labels, by, now);
+                parcelsByShipment, labels, labelVersions, by, now);
 
         Map<UUID, List<ShipmentHandover.Line>> unitsInPlan = unitsInPlan(plan, rows);
         // LP-3: which shipments have now left with every vehicle carrying them.
@@ -1320,9 +1380,14 @@ class DispatchService implements Dispatching {
             ShipmentJpaEntity row = rows.get(member.shipmentId());
             List<LoadParcel> own = parcels.getOrDefault(member.shipmentId(), List.of()).stream().map(p -> {
                 DispatchLoad.Loaded l = onVehicle.get(p.getId());
+                String barcode = p.getLabelVersion() > 0
+                        ? ShippingLabelCode.format(p.getLabelCode(), p.getLabelVersion()) : null;
+                boolean rescan = l != null && p.getLabelVersion() > 0
+                        && !Objects.equals(l.scannedLabelVersion(), p.getLabelVersion());
                 return new LoadParcel(p.getId(), p.getLabelCode(), p.getLpn(), p.getWeightKg(), l != null,
                         l == null ? null : l.loadedAt(), l == null ? null : l.loadedBy(),
-                        l == null || l.loadedBy() == null ? null : names.get(l.loadedBy()));
+                        l == null || l.loadedBy() == null ? null : names.get(l.loadedBy()), barcode, rescan,
+                        p.isLegacyLabel());
             }).toList();
             expected += own.size();
             lines.add(new LoadShipment(row.getId(), row.getCode(), row.getOrderId(),
