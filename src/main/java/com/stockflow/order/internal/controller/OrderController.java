@@ -94,6 +94,8 @@ class OrderController {
     private final com.stockflow.payment.api.PaymentService payments;
     /** 17 BR-32: staff cancellations and closures, recorded as done on the owner's behalf; the "làm hộ" history. */
     private final com.stockflow.order.internal.service.OrderOperations operations;
+    private final com.stockflow.order.internal.service.ShippingWarehouseService shippingWarehouses;
+    private final com.stockflow.order.internal.service.OrderReleases releases;
 
     OrderController(OrderService orderService, CustomerService customerService,
                     CustomerOrders customerOrders,
@@ -105,7 +107,11 @@ class OrderController {
                     com.stockflow.order.internal.service.OrderSettlementService settlements,
                     com.stockflow.warehouse.api.WarehouseService warehouses,
                     com.stockflow.payment.api.PaymentService payments,
-                    com.stockflow.order.internal.service.OrderOperations operations) {
+                    com.stockflow.order.internal.service.OrderOperations operations,
+                    com.stockflow.order.internal.service.ShippingWarehouseService shippingWarehouses,
+                    com.stockflow.order.internal.service.OrderReleases releases) {
+        this.shippingWarehouses = shippingWarehouses;
+        this.releases = releases;
         this.operations = operations;
         this.payments = payments;
         this.warehouses = warehouses;
@@ -137,9 +143,9 @@ class OrderController {
                 .filter(order -> ownCustomerId != null || warehouseVisibility.visible(orderId, user))
                 .map(order -> ownCustomerId == null
                         // Staff read the customer's name on the order; a customer reads their own order as before.
-                        ? forReader(withWarehouse(withSettlement(OrderWebMapper.toResponse(order, true,
+                        ? forReader(withNextSteps(withWarehouse(withSettlement(OrderWebMapper.toResponse(order, true,
                                 OrderWebMapper.labelOf(customerService.labels(java.util.List.of(order.customerId())),
-                                        order.customerId()), extras(order)))), user)
+                                        order.customerId()), extras(order))))), user)
                         : OrderWebMapper.toResponse(order, false, null, extras(order)))
                 .map(ApiResponse::ok)
                 .orElseThrow(() -> new BusinessException(
@@ -466,6 +472,18 @@ class OrderController {
     private OrderResponse withWarehouse(OrderResponse response) {
         return response.warehouseId() == null ? response : OrderWebMapper.withWarehouse(response,
                 warehouses.findWarehouses(java.util.List.of(response.warehouseId())));
+    }
+
+    /**
+     * Flow audit L1, L2 / L7: the staff detail names the warehouse Sales chose (beside the one it was released from) and
+     * whether the warehouse may release it now - what the header's "Kho xuất" and the "Xuất kho" button read.
+     */
+    private OrderResponse withNextSteps(OrderResponse response) {
+        var chosen = shippingWarehouses.chosenWarehouse(response.orderId()).orElse(null);
+        var readiness = releases.readiness(response.orderId());
+        return response.withShippingWarehouse(chosen == null ? null : chosen.id(), chosen == null ? null
+                        : chosen.code(), chosen == null ? null : chosen.name())
+                .withReleaseReadiness(OrderWebMapper.toReadiness(readiness));
     }
 
     /** F-1 (BE-34): the order's detail for staff carries when it was refunded and what it still waits for. */

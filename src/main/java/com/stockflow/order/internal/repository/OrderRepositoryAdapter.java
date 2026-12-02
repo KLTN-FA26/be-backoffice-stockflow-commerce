@@ -72,6 +72,27 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
     }
 
     @Override
+    public java.util.List<UUID> releaseCandidates(java.util.Collection<UUID> warehouseIds, int limit) {
+        if (warehouseIds != null && warehouseIds.isEmpty()) {
+            return java.util.List.of();
+        }
+        var query = entityManager.createNativeQuery("""
+                        SELECT id FROM ordering.customer_order
+                         WHERE status IN ('CONFIRMED', 'AWAITING_STOCK', 'PARTIALLY_FULFILLED')
+                           AND shipping_warehouse_id IS NOT NULL
+                           AND (CAST(:anyWarehouse AS boolean) OR shipping_warehouse_id IN (:warehouses))
+                         ORDER BY contract_signed_at NULLS LAST, id
+                         LIMIT :limit""")
+                .setParameter("anyWarehouse", warehouseIds == null)
+                .setParameter("warehouses", warehouseIds == null ? java.util.List.of(new UUID(0, 0))
+                        : java.util.List.copyOf(warehouseIds))
+                .setParameter("limit", limit);
+        @SuppressWarnings("unchecked")
+        java.util.List<UUID> ids = query.getResultList();
+        return ids;
+    }
+
+    @Override
     public Optional<Order> findById(OrderId id) {
         return jpa.findByIdWithLines(id.value()).map(this::toDomain);
     }
