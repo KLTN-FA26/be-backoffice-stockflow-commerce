@@ -613,4 +613,27 @@ class DispatchLoadTest {
         assertThat(code(() -> booked.dropFromPlan(UnloadReasonCode.KHAC, "x", DISPATCHER, NOW)))
                 .as("a vehicle being loaded is cancelled under control").isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
     }
+
+    @Test
+    @DisplayName("handover: a carton on the vehicle scanned at an older label version blocks it, naming the label codes "
+            + "(HANDOVER_LABEL_RESCAN_NEEDED); scanning the new version on the vehicle clears it")
+    void handoverNeedsTheLatestLabelScanned() {
+        DispatchLoad load = loading();
+        UUID shipment = UUID.randomUUID();
+        UUID parcel = UUID.randomUUID();
+        load.addShipment(ready(shipment), DISPATCHER, NOW);
+        DispatchLoad.ShipmentFacts facts = new DispatchLoad.ShipmentFacts(shipment, "S-1", HCM,
+                ShipmentStatus.READY_TO_DISPATCH, null);
+        DispatchLoad.Placement here = new DispatchLoad.Placement(true, "LP-1", 1, null);
+        UUID scan = UUID.randomUUID();
+        assertThat(load.scan(scan, new DispatchLoad.ParcelFacts(parcel, "SO-1-C1", PackageStatus.LABELED, facts, null,
+                here, 1, 1), DISPATCHER, NOW)).isTrue();
+        Map<UUID, Set<UUID>> parcels = Map.of(shipment, Set.of(parcel));
+        Map<UUID, String> labels = Map.of(parcel, "SO-1-C1");
+        assertThat(code(() -> load.handOver(SIGNED, parcels, labels, Map.of(parcel, 2), DISPATCHER, NOW)))
+                .isEqualTo(ErrorCode.HANDOVER_LABEL_RESCAN_NEEDED);
+        assertThat(load.scan(UUID.randomUUID(), new DispatchLoad.ParcelFacts(parcel, "SO-1-C1", PackageStatus.LABELED,
+                facts, null, here, 2, 2), DISPATCHER, NOW)).as("a newer label scanned on the vehicle").isTrue();
+        assertThat(load.activeParcels()).singleElement().extracting(DispatchLoad.Loaded::scannedLabelVersion).isEqualTo(2);
+    }
 }

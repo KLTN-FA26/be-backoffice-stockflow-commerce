@@ -37,6 +37,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
+import com.stockflow.fulfillment.internal.domain.PackageStatus;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.ZoneOffset;
@@ -369,6 +371,52 @@ class DispatchServiceTest {
             service.unscan(load.id(), parcel.getId(), actor);
             verify(store, never()).save(any(), any());
         }
+
+        private PackageJpaEntity carton(int version, boolean legacy, PackageStatus status) {
+            UUID staff = UUID.randomUUID();
+            PackageJpaEntity carton = PackageJpaEntity.carton(UUID.randomUUID(), UUID.randomUUID(), 1, "SO-1-C1",
+                    UUID.randomUUID(), "LPN-1");
+            carton.applyCarton(status, null, null, version > 0 ? Instant.now() : null, version > 0 ? staff : null,
+                    version, new BigDecimal("5"), new BigDecimal("40"), new BigDecimal("30"), new BigDecimal("25"),
+                    null, true, row.getId(), null, null, null, null, null, null, null, legacy);
+            return carton;
+        }
+
+        private void cartonFound(PackageJpaEntity carton) {
+            when(packages.findByLabelCode("SO-1-C1")).thenReturn(Optional.of(carton));
+            when(packages.findLabeledByLpn("LPN-1")).thenReturn(List.of(carton));
+        }
+
+        @Test
+        @DisplayName("loading takes the label's code: the latest version, or the code without a version (LC-Q5), loads the carton")
+        void loadsByLabelCode() {
+            PackageJpaEntity carton = carton(2, false, PackageStatus.LABELED);
+            cartonFound(carton);
+            when(shipments.findById(row.getId())).thenReturn(Optional.of(row));
+            assertThat(service.scan(load.id(), UUID.randomUUID(), "SO-1-C1-V2", actor).loadedPackageCount()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("the LPN is refused (LOAD_SCAN_NEEDS_SHIPPING_LABEL), an old version is LABEL_VOIDED naming the current "
+                + "one, a removed carton's label LABEL_CARTON_REMOVED, an old-style carton LABEL_REPRINT_NEEDED")
+        void labelRules() {
+            cartonFound(carton(2, false, PackageStatus.LABELED));
+            assertThat(refusal(() -> service.scan(load.id(), UUID.randomUUID(), "LPN-1", actor)).errorCode())
+                    .isEqualTo(ErrorCode.LOAD_SCAN_NEEDS_SHIPPING_LABEL);
+            var voided = refusal(() -> service.scan(load.id(), UUID.randomUUID(), "SO-1-C1-V1", actor));
+            assertThat(voided.errorCode()).isEqualTo(ErrorCode.LABEL_VOIDED);
+            assertThat(voided.details()).containsEntry("currentVersion", 2);
+
+            cartonFound(carton(1, false, PackageStatus.REMOVED));
+            assertThat(refusal(() -> service.scan(load.id(), UUID.randomUUID(), "SO-1-C1-V1", actor)).errorCode())
+                    .isEqualTo(ErrorCode.LABEL_CARTON_REMOVED);
+
+            cartonFound(carton(1, true, PackageStatus.LABELED));
+            assertThat(refusal(() -> service.scan(load.id(), UUID.randomUUID(), "LPN-1", actor)).errorCode())
+                    .isEqualTo(ErrorCode.LABEL_REPRINT_NEEDED);
+            assertThat(refusal(() -> service.scan(load.id(), UUID.randomUUID(), "SO-1-C1-V1", actor)).errorCode())
+                    .isEqualTo(ErrorCode.LABEL_REPRINT_NEEDED);
+        }
     }
 
     @Nested
@@ -566,10 +614,13 @@ class DispatchServiceTest {
         void unloadOfAParcelNotToBeUnloaded() {
             confirmedPlan();
             PackageJpaEntity parcel = FulfillmentFixtures.parcel(UUID.randomUUID(), 1, "40", "30", "25", "5");
-            when(packages.findByLabelCode("PKG-1")).thenReturn(Optional.of(parcel));
+            when(packages.findLabeledByLpn("LPN-1")).thenReturn(List.of(parcel));
 
-            assertThat(refusal(() -> service.unload(vehicle.id(), "PKG-1", actor)).errorCode())
+            assertThat(refusal(() -> service.unload(vehicle.id(), "LPN-1", actor)).errorCode())
                     .isEqualTo(ErrorCode.PACKAGE_NOT_IN_LOAD);
+            // A code no carton has finds nothing.
+            assertThat(refusal(() -> service.unload(vehicle.id(), "PKG-9", actor)).errorCode())
+                    .isEqualTo(ErrorCode.PACKAGE_NOT_FOUND);
         }
     }
 

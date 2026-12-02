@@ -376,11 +376,14 @@ class DispatchService implements Dispatching {
     }
 
     /**
-     * Unloading takes the carton's LPN only (owner decision LC-Q3): the newest labelled carton of that LPN. A label's
-     * code is not an LPN and finds nothing here.
+     * Unloading takes the carton's LPN, or the code of its shipping label resolved to its LPN (the recommended option of
+     * LC-DOXE, pending the owner's word; any version of the label finds the carton, and nothing here refuses an unload).
      */
     private PackageJpaEntity parcelScannedByLpn(String code) {
-        return packages.findLabeledByLpn(code.toUpperCase(Locale.ROOT)).stream().findFirst()
+        String upper = code.toUpperCase(Locale.ROOT);
+        return packages.findLabeledByLpn(upper).stream().findFirst()
+                .or(() -> packages.findByLabelCode(ShippingLabelCode.parse(code).labelCode())
+                        .filter(PackageJpaEntity::isCarton))
                 .orElseThrow(() -> new BusinessException(ErrorCode.PACKAGE_NOT_FOUND, "No package labelled " + code));
     }
 

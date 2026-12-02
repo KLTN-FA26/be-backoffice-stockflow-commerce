@@ -204,7 +204,7 @@ class CartonCheckController {
      * label on the right, each as a QR code and a Code 128 barcode. Besides the 100 x 150 mm labels, not instead of them.
      * 409 LABEL_NOT_PRINTED when no carton has a label.
      */
-    @GetMapping(value = "/tasks/{taskId}/carton-label-sheet", produces = MediaType.APPLICATION_PDF_VALUE)
+    @GetMapping(value = "/tasks/{taskId}/packing-sheet", produces = MediaType.APPLICATION_PDF_VALUE)
     @RequiresPermission(resource = FulfillmentResources.PACKAGES, action = Action.READ)
     public ResponseEntity<byte[]> labelSheet(@PathVariable UUID taskId, @AuthenticatedUser CurrentUser actor) {
         CartonChecks.LabelSheetView view = checks.labelSheet(taskId, actor);
@@ -215,7 +215,7 @@ class CartonCheckController {
                 .contentType(MediaType.APPLICATION_PDF)
                 .cacheControl(CacheControl.noStore())
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
-                        .filename("carton-label-sheet-%s.pdf".formatted(view.orderNumber())).build().toString())
+                        .filename("packing-sheet-%s.pdf".formatted(view.orderNumber())).build().toString())
                 .body(pdf);
     }
 

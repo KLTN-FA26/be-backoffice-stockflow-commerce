@@ -400,7 +400,7 @@ public final class CartonCheck {
         if (owner != carton) {
             throw new BusinessException(ErrorCode.LABEL_NOT_FOR_CARTON,
                     "Label %s belongs to carton %s, not to %s".formatted(text, owner.lpn, carton.lpn), List.of(),
-                    Map.of("lpn", owner.lpn));
+                    Map.of("lpn", owner.lpn, "expectedLabelCode", carton.labelBarcode()));
         }
         if (carton.legacyLabel) {
             throw new BusinessException(ErrorCode.LABEL_REPRINT_NEEDED,
