@@ -91,7 +91,7 @@ class StockOperationsServiceImpl implements StockOperations {
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
     private static final SortWhitelist ADJUSTMENT_SORT = SortWhitelist.of("createdAt", "status", "sku")
-            .withDefault("createdAt", Sort.Direction.DESC);
+            .withDefaultUpdated();
 
     private final StockAdjustmentRepository adjustments;
     private final StockAdjustmentSearch adjustmentSearch;

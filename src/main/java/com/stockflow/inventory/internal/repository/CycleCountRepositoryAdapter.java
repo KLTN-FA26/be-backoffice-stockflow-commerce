@@ -279,7 +279,7 @@ class CycleCountRepositoryAdapter implements CycleCountRepository {
                          WHERE l.cycle_count_id = c.id AND l.found <> l.booked) AS variance_count
                   FROM inventory.cycle_count c
                  WHERE %s
-                 ORDER BY c.created_at DESC, c.id DESC LIMIT :limit OFFSET :offset""".formatted(where), params,
+                 ORDER BY coalesce(c.last_modified_at, c.created_at) DESC, c.id DESC LIMIT :limit OFFSET :offset""".formatted(where), params,
                 (rs, row) -> new Header(rs.getObject("id", UUID.class), rs.getString("count_number"),
                         rs.getObject("warehouse_id", UUID.class),
                         CycleCountTrigger.valueOf(rs.getString("trigger_type")),

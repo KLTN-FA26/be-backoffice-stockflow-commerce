@@ -70,7 +70,7 @@ class ReturnReceiptController {
     }
 
     @GetMapping
-    @Operation(summary = "Return receipts, newest first")
+    @Operation(summary = "Return receipts, changed last first")
     @RequiresPermission(resource = GoodsReceiptResources.GOODS_RECEIPTS, action = Action.READ)
     public ApiResponse<PageResponse<ReturnReceiptService.ReturnReceiptRow>> list(
             @RequestParam(name = "status", required = false) List<GoodsReceiptStatus> statuses,
