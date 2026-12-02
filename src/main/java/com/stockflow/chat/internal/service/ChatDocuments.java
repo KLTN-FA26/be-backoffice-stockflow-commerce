@@ -41,6 +41,7 @@ public class ChatDocuments {
     }
 
     private final ChatCallers callers;
+    private final ChatAccess access;
     private final CustomerService customers;
     private final ProductService products;
     private final CustomerSkus customerSkus;
@@ -48,10 +49,11 @@ public class ChatDocuments {
     private final CustomerDocuments documents;
     private final IssuedEInvoices einvoices;
 
-    public ChatDocuments(ChatCallers callers, CustomerService customers, ProductService products,
+    public ChatDocuments(ChatCallers callers, ChatAccess access, CustomerService customers, ProductService products,
                          CustomerSkus customerSkus, CustomerDesigns designs, CustomerDocuments documents,
                          IssuedEInvoices einvoices) {
         this.callers = callers;
+        this.access = access;
         this.customers = customers;
         this.products = products;
         this.customerSkus = customerSkus;
@@ -62,12 +64,13 @@ public class ChatDocuments {
 
     /**
      * Candidates of {@code kind} (every kind when null) whose number or name contains {@code q}, at most {@code limit}
-     * of each kind.
+     * of each kind. Only of a customer the caller may act for ({@link ChatAccess#requireCustomerReadable}).
      *
-     * @throws BusinessException {@code CUSTOMER_NOT_FOUND}
+     * @throws BusinessException {@code CUSTOMER_NOT_FOUND}, for an unknown customer and for another salesperson's
      */
     public List<Candidate> documents(CurrentUser user, UUID customerId, ContextKind kind, String q, Integer limit) {
         callers.staff(user);
+        access.requireCustomerReadable(user, customerId);
         if (customerId == null || customers.findById(customerId).isEmpty()) {
             throw new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND);
         }

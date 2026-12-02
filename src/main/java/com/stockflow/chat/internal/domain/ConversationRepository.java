@@ -35,6 +35,17 @@ public interface ConversationRepository extends AggregateRepository<Conversation
      */
     void lockOpening(UUID customerId);
 
+    /**
+     * The scope tabs' counts of {@code reader}'s inbox (D12.7), in the read scope, as each tab's list counts them -
+     * open conversations, the reader's snoozed ones left out but in {@code snoozed}: one statement.
+     */
+    InboxCounts inboxCounts(ReadScope scope, UUID reader, Instant now);
+
+    /** {@link #inboxCounts}. */
+    record InboxCounts(long mine, long mineWaitingOnSales, long queue, long overdue, long mentions, long snoozed,
+                       long escalatedToMe) {
+    }
+
     /** The customer's open general conversations (D2: the cap counts them), the newest first. */
     List<UUID> openGeneralOf(UUID customerId);
 

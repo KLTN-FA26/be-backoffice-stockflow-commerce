@@ -432,8 +432,9 @@ class DocumentCardsTest {
     void returnCard() throws Exception {
         UUID rma = UUID.randomUUID();
         ContextRef ref = new ContextRef(ContextKind.ORDER, order);
-        when(customerSkus.find("SKU-1")).thenReturn(Optional.of(new com.stockflow.product.api.CustomerSku(
-                UUID.randomUUID(), UUID.randomUUID(), "SKU-1", "Coc giay 12oz", customer, null, null, null, "ACTIVE")));
+        when(customerSkus.findAll(java.util.Set.of("SKU-1"))).thenReturn(java.util.Map.of("SKU-1",
+                new com.stockflow.product.api.CustomerSku(UUID.randomUUID(), UUID.randomUUID(), "SKU-1",
+                        "Coc giay 12oz", customer, null, null, null, "ACTIVE")));
         when(afterSales.returnRequest(rma)).thenReturn(Optional.of(returnCard(rma, "REQUESTED")));
         documents.returnChanged(rma);
         ArgumentCaptor<ChatCards.NewCard> posted = ArgumentCaptor.forClass(ChatCards.NewCard.class);
@@ -495,6 +496,28 @@ class DocumentCardsTest {
         documents.productionProgressChanged(production);
         verify(cards).update(eq(card.id()), eq(CardState.ACTED), any(), eq(Actor.system()), isNull(), isNull());
         verify(cards).post(any());
+    }
+
+    @Test
+    @DisplayName("review MINOR a: a contract or quote card a merge moved keeps its payload and link; the moved one is "
+            + "kept in step")
+    void aMovedCopyIsLeftAlone() {
+        UUID contract = UUID.randomUUID();
+        ContextRef ref = new ContextRef(ContextKind.CONTRACT, contract);
+        when(contracts.contract(order, contract)).thenReturn(Optional.of(new ContractCards.Card(contract,
+                "HD-1", order, "SO-1", "SENT", new BigDecimal("1000"), "VND", 2, List.of(), Instant.now(), null, null,
+                1)));
+        ChatMessage movedAway = new ChatMessage(UUID.randomUUID(), UUID.randomUUID(), 1, MessageKind.CARD,
+                Visibility.CUSTOMER, SenderType.SYSTEM, null, null, null, UUID.randomUUID(),
+                new ChatMessage.Card(CardKind.CONTRACT, "{\"contractId\":\"" + contract + "\",\"movedTo\":\"x\"}",
+                        CardState.SUPERSEDED, null), Instant.now(), null, null, null, null, null);
+        ChatMessage live = card(CardKind.CONTRACT, "{\"contractId\":\"" + contract + "\"}");
+        when(messages.cardsAbout(ref, CardKind.CONTRACT)).thenReturn(List.of(movedAway, live));
+        documents.contractChanged(new SalesContractStatusChanged(contract, "HD-1", order, "SO-1", customer, "SENT",
+                UUID.randomUUID(), Instant.now()));
+        verify(cards).update(eq(live.id()), isNull(), any(), eq(Actor.system()), isNull(), isNull());
+        verify(cards, never()).update(eq(movedAway.id()), any(), any(), any(), any(), any());
+        verify(cards, never()).post(any());
     }
 
     private com.stockflow.order.api.AfterSalesCards.ReturnCard returnCard(UUID rma, String status) {

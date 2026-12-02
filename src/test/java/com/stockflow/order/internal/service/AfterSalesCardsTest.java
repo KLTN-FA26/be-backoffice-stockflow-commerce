@@ -32,6 +32,6 @@ class AfterSalesCardsTest {
     void stage(ProductionOrderStatus status, int received, String stage) {
         ProductionOrder production = mock(ProductionOrder.class);
         when(production.status()).thenReturn(status);
-        assertThat(AfterSalesCardsAdapter.stage(production, 10, received)).isEqualTo(stage);
+        assertThat(ProductionProgressCardsAdapter.stage(production, 10, received)).isEqualTo(stage);
     }
 }

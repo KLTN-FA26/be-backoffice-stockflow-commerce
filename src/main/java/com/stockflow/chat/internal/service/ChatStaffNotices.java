@@ -97,8 +97,9 @@ public class ChatStaffNotices {
         if (agent == null || agent.equals(by)) {
             return;
         }
+        // The status as the back office names it (D1), never the raw constant.
         post(List.of(agent), InboxSeverity.INFO, "escalationReturned", new Object[] {code(c)},
-                new Object[] {c.status().name()}, c,
+                new Object[] {bundle().getString("chat.status." + c.status().name())}, c,
                 "chat-escalation-returned:" + c.id() + ":" + c.statusChangedAt().getEpochSecond());
     }
 
@@ -122,7 +123,9 @@ public class ChatStaffNotices {
         if (r.assigneeId().equals(r.withdrawnBy())) {
             return;
         }
-        postRequest(List.of(r.assigneeId()), "ireqWithdrawn", new Object[0], new Object[] {code(c)}, r, c,
+        String why = r.withdrawnReason() == null ? "" : bundle().getString("chat.withdrawnReason."
+                + r.withdrawnReason().name());
+        postRequest(List.of(r.assigneeId()), "ireqWithdrawn", new Object[0], new Object[] {code(c), why}, r, c,
                 "chat-ireq-withdrawn:" + r.id(), REQUEST_LINK + r.id());
     }
 

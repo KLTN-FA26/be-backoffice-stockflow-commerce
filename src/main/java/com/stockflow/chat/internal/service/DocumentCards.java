@@ -199,6 +199,7 @@ public class DocumentCards {
         JsonNode payload = quotePayload(quote);
         if ("SENT".equals(event.toStatus())) {
             Optional<ChatMessage> sameRevision = messages.cardsAbout(ref, CardKind.QUOTE).stream()
+                    .filter(c -> !moved(c))
                     .filter(c -> cards.readPayload(c.card().payloadJson()).path("revision").asInt()
                             == event.revision()).findFirst();
             if (sameRevision.isPresent()) {
@@ -263,7 +264,9 @@ public class DocumentCards {
         ContractCards.Card contract = found.get();
         ContextRef ref = new ContextRef(ContextKind.CONTRACT, contract.id());
         JsonNode payload = contractPayload(contract);
-        List<ChatMessage> existing = messages.cardsAbout(ref, CardKind.CONTRACT);
+        // A copy a merge moved keeps its payload and its link to the moved card; the moved card is the one kept in step.
+        List<ChatMessage> existing = messages.cardsAbout(ref, CardKind.CONTRACT).stream().filter(c -> !moved(c))
+                .toList();
         if ("SENT".equals(event.status())) {
             if (existing.stream().anyMatch(c -> c.card().state() == CardState.OPEN)) {
                 existing.forEach(c -> cards.update(c.id(), null, payload, Actor.system(), null, null));
@@ -536,6 +539,7 @@ public class DocumentCards {
             return;
         }
         ContextRef ref = new ContextRef(ContextKind.ORDER, event.orderId());
+        messages.lockCard(CardKind.ORDER_STATUS, event.orderId());
         if (!messages.cardsAbout(ref, CardKind.CANCELLATION_REQUEST).isEmpty()) {
             return;
         }
@@ -571,10 +575,13 @@ public class DocumentCards {
             payload.put("status", request.status());
             payload.putPOJO("returnDeadline", request.returnDeadline());
             var lines = payload.putArray("lines");
+            // The lines' product names in one read, not one per line.
+            var named = customerSkus.findAll(request.lines().stream().map(AfterSalesCards.ReturnLine::sku)
+                    .collect(java.util.stream.Collectors.toSet()));
             for (AfterSalesCards.ReturnLine line : request.lines()) {
                 ObjectNode row = lines.addObject();
                 row.put("sku", line.sku());
-                row.put("productName", customerSkus.find(line.sku()).map(sku -> sku.name()).orElse(null));
+                row.put("productName", named.containsKey(line.sku()) ? named.get(line.sku()).name() : null);
                 row.put("requestedQuantity", line.requestedQuantity());
                 if (line.approvedQuantity() == null) {
                     row.putNull("approvedQuantity");
@@ -679,6 +686,8 @@ public class DocumentCards {
      */
     private void documentCard(ContextRef about, List<ContextRef> related, CardKind kind, String field, UUID id,
                               UUID customerId, ObjectNode payload, CardState state, String fallbackText) {
+        // Two events about one document at once (two listeners) would both find no card and post two.
+        messages.lockCard(kind, id);
         Optional<ChatMessage> existing = card(about, kind, field, id);
         if (existing.isPresent()) {
             ChatMessage card = existing.get();
@@ -741,12 +750,15 @@ public class DocumentCards {
      */
     private Optional<ChatMessage> card(ContextRef ref, CardKind kind, String field, UUID value) {
         return messages.cardsAbout(ref, kind).stream()
-                .filter(c -> {
-                    JsonNode payload = cards.readPayload(c.card().payloadJson());
-                    return value.toString().equals(payload.path(field).asText())
-                            && !(c.card().state() == CardState.SUPERSEDED && payload.hasNonNull("movedTo"));
-                })
+                .filter(c -> !moved(c))
+                .filter(c -> value.toString().equals(cards.readPayload(c.card().payloadJson()).path(field).asText()))
                 .findFirst();
+    }
+
+    /** A copy a merge re-posted elsewhere (D7): SUPERSEDED, its payload naming the card it went to ({@code movedTo}). */
+    private boolean moved(ChatMessage card) {
+        return card.card().state() == CardState.SUPERSEDED
+                && cards.readPayload(card.card().payloadJson()).hasNonNull("movedTo");
     }
 
     /**

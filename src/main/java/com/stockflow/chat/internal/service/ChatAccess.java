@@ -118,6 +118,23 @@ public class ChatAccess {
     }
 
     /**
+     * The customer-level read of the chat's side panels - the customer beside a conversation, the documents to attach
+     * (CHAT-HOP-DONG D12.6, D13; the review of 2026-12-03): a chat supervisor, or whoever may act for the customer today
+     * ({@link SalesOwnership#mayActFor}: the owner, the cover in force, a manager of owners, every salesperson while
+     * the customer has no working owner). Anyone else - another salesperson - is told the customer does not exist, as
+     * for an unknown id: the panels are no side door into another salesperson's customers.
+     *
+     * @throws BusinessException {@code CUSTOMER_NOT_FOUND}
+     */
+    public void requireCustomerReadable(CurrentUser user, UUID customerId) {
+        if (customerId == null || user == null || user.userId() == null
+                || !(user.can(ChatCallers.SUPERVISION, Action.READ)
+                || ownership.mayActFor(user.userId(), customerId, today()))) {
+            throw new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND);
+        }
+    }
+
+    /**
      * What a staff list may show {@code user} (the class's rule as a set): everything for a chat supervisor or a
      * manager who acts for every customer; otherwise the customers they act for today and the open conversations
      * assigned to them. Worked out afresh for every request.

@@ -28,7 +28,9 @@
  *                          (by id) -&gt; card rows
  * answer an internal     : read the request (plain) -&gt; its conversation FOR UPDATE -&gt; the request FOR UPDATE; if a
  * question               : merge moved it meanwhile, its new conversation is locked instead, once
- * card listeners         : conversation FOR UPDATE only (an order row is never locked by the chat: order :: api reads)
+ * card listeners         : chat-card:&lt;kind&gt;:&lt;documentId&gt; advisory lock (transaction-scoped; the D11 cards and
+ *                          the direct-cancellation card) -&gt; conversation FOR UPDATE (an order row is never locked
+ *                          by the chat: order :: api reads)
  * snooze wake job        : one conversation at a time: FOR UPDATE, asked again whether it is due, woken
  * </pre>
  * <p>The order module's events the cards follow ({@code OrderCancellationRequestDecided},

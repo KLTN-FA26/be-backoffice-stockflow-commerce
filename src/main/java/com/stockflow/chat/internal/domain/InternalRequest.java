@@ -31,8 +31,13 @@ public final class InternalRequest extends AggregateRoot {
     public enum WithdrawReason {
         /** The asker, the agent in charge or a supervisor withdrew it. */
         BY_STAFF,
-        /** The conversation was resolved with it still open. */
-        CONVERSATION_ENDED
+        /** The conversation was resolved, auto-closed or closed with it still open. */
+        CONVERSATION_ENDED,
+        /**
+         * Its conversation was merged into one where the same person already had an open question (D7 step 5): one
+         * open question per person per conversation, so this one cannot follow (V20270210000400).
+         */
+        MERGED
     }
 
     /** Everything the aggregate holds, for the repository to store and restore. */

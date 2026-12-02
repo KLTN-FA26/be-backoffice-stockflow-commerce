@@ -113,10 +113,6 @@ public final class ChatRequests {
                               @com.fasterxml.jackson.annotation.JsonProperty("wait") Boolean waitOnIt) {
     }
 
-    /** Withdrawing an internal question; the note is optional and kept nowhere but the request. */
-    public record WithdrawInternal(String note) {
-    }
-
     /** The answer of the person asked (1-4000 characters). */
     public record AnswerInternal(String text) {
     }

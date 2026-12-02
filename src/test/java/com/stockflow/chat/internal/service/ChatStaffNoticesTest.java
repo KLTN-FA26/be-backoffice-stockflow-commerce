@@ -131,7 +131,10 @@ class ChatStaffNoticesTest {
         c.changeStatus(Actor.agent(SUPERVISOR, true), ConversationStatus.ACTIVE, null, T.plusSeconds(5),
                 Duration.ofDays(14));
         notices.escalationReturned(c, SUPERVISOR);
-        assertThat(only().to()).containsExactly(AGENT);
+        Post returned = only();
+        assertThat(returned.to()).containsExactly(AGENT);
+        assertThat(returned.message().body()).as("the D1 label, never the raw status").contains("Đang trao đổi")
+                .doesNotContain("ACTIVE");
     }
 
     @Test

@@ -190,31 +190,17 @@ public class StaffChatService {
                               long snoozed, long escalatedToMe, long internalRequestsAssigned) {
     }
 
-    /** {@link InboxCounts}: one count statement per tab, in the caller's read scope. */
+    /**
+     * {@link InboxCounts}: the tabs' counts in one statement over the caller's read scope, as each tab's list counts
+     * them ({@link ConversationRepository#inboxCounts}), and the open questions asked of them in another.
+     */
     @Transactional(readOnly = true)
     public InboxCounts inboxCounts(CurrentUser user) {
         callers.staff(user);
-        ReadScope scope = access.scopeOf(user);
-        UUID me = user.userId();
-        java.time.Instant now = clock.instant();
-        java.util.function.Function<InboxFilter, Long> count = filter -> conversations.inbox(filter, now, 0, 1).total();
-        InboxFilter.Snoozed hide = InboxFilter.Snoozed.EXCLUDE;
-        return new InboxCounts(
-                count.apply(new InboxFilter(null, me, false, false, null, null, scope, null, null, null, hide, me, null,
-                        Set.of(), null)),
-                count.apply(new InboxFilter(null, me, false, false, null, null, scope, null, null, null, hide, me, null,
-                        Set.of(Conversation.WaitingOn.SALES), null)),
-                count.apply(new InboxFilter(Set.of(ConversationStatus.NEW, ConversationStatus.QUEUED), null, true,
-                        false, null, null, scope, null, null, null, hide, me, null, Set.of(), null)),
-                count.apply(new InboxFilter(null, null, false, true, null, null, scope, null, null, null, hide, me,
-                        null, Set.of(), null)),
-                count.apply(new InboxFilter(null, null, false, false, null, null, scope, null, null, null, hide, me, me,
-                        Set.of(), null)),
-                count.apply(new InboxFilter(null, null, false, false, null, null, scope, null, null, null,
-                        InboxFilter.Snoozed.ONLY, me, null, Set.of(), null)),
-                count.apply(new InboxFilter(null, null, false, false, null, null, scope, null, null, null, hide, me,
-                        null, Set.of(), me)),
-                internalRequests.openAssignedTo(me));
+        ConversationRepository.InboxCounts n = conversations.inboxCounts(access.scopeOf(user), user.userId(),
+                clock.instant());
+        return new InboxCounts(n.mine(), n.mineWaitingOnSales(), n.queue(), n.overdue(), n.mentions(), n.snoozed(),
+                n.escalatedToMe(), internalRequests.openAssignedTo(user.userId()));
     }
 
     /**
@@ -554,16 +540,17 @@ public class StaffChatService {
     /**
      * The colleagues who may be asked an internal question (D4), by name: active holders of
      * {@code chat-internal-requests:UPDATE}, the caller left out, picked from the first
-     * {@link IdentityService#MAX_STAFF_PICKED} active staff matching {@code q} - a statement per name, bounded by that
-     * cap, as the mention picker asks.
+     * {@link IdentityService#MAX_STAFF_PICKED} active staff matching {@code q}; who of them holds the permission is one
+     * statement for them all.
      */
     @Transactional(readOnly = true)
     public List<ChatStaffView> consultees(CurrentUser user, String q, Integer limit) {
         callers.staff(user);
         int wanted = Math.max(1, Math.min(limit == null ? STAFF_PICKED : limit, IdentityService.MAX_STAFF_PICKED));
-        return agents.staff(q, IdentityService.MAX_STAFF_PICKED).stream()
-                .filter(member -> !member.userId().equals(user.userId())
-                        && internalRequests.answersQuestions(member.userId()))
+        List<StaffMember> found = agents.staff(q, IdentityService.MAX_STAFF_PICKED);
+        Set<UUID> holders = internalRequests.answeringAmong(found.stream().map(StaffMember::userId).toList());
+        return found.stream()
+                .filter(member -> !member.userId().equals(user.userId()) && holders.contains(member.userId()))
                 .limit(wanted).map(StaffChatService::staffView).toList();
     }
 

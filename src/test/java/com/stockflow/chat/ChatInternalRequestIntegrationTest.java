@@ -44,8 +44,13 @@ class ChatInternalRequestIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired ObjectMapper json;
+    @Autowired com.stockflow.chat.internal.service.ChatLifecycle lifecycle;
+    @Autowired com.stockflow.chat.internal.service.InternalRequests requests;
+    @Autowired jakarta.persistence.EntityManagerFactory entityManagerFactory;
+    @Autowired org.springframework.context.ApplicationContext context;
 
     private ChatOverhaulHttp chat;
+    private com.stockflow.support.SalesOwners owners;
     private ChatOverhaulHttp.Portal alice;
     private UUID sales;
     private UUID otherSales;
@@ -58,6 +63,7 @@ class ChatInternalRequestIntegrationTest {
     @BeforeEach
     void setUp() {
         chat = new ChatOverhaulHttp(new SecuredMvc(mvc, decoder), jdbc, tx, entityManager, json);
+        owners = new com.stockflow.support.SalesOwners(context);
         alice = chat.portal();
         sales = chat.people.staff("SALES_STAFF");
         otherSales = chat.people.staff("SALES_STAFF");
@@ -223,6 +229,78 @@ class ChatInternalRequestIntegrationTest {
                 + " 'WAITING_ON_INTERNAL' WHERE id = ?", conversation)))
                 .hasStackTraceContaining("no open internal question");
         assertThat(chat.statusOf(conversation)).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    @DisplayName("review MAJOR 5: a conversation auto-closed with a question open withdraws it (CONVERSATION_ENDED), "
+            + "under the same lock, and tells the person asked")
+    void anAutoCloseWithdrawsTheOpenQuestions() throws Exception {
+        UUID conversation = chat.active(alice, sales);
+        UUID request = chat.id(chat.ask(Role.SALES_STAFF, sales, conversation, accountant, "Cong no?", false));
+        chat.move(Role.SALES_STAFF, sales, conversation, "{\"status\":\"WAITING_ON_CUSTOMER\"}")
+                .andExpect(status().isOk());
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE chat.conversation SET status_changed_at = NOW() - INTERVAL"
+                + " '30 days' WHERE id = ?", conversation));
+        assertThat(lifecycle.autoClose(conversation)).isTrue();
+        assertThat(chat.statusOf(conversation)).isEqualTo("AUTO_CLOSED");
+        assertThat(jdbc.queryForObject("SELECT status || '/' || withdrawn_reason FROM chat.internal_request WHERE"
+                + " id = ?", String.class, request)).isEqualTo("WITHDRAWN/CONVERSATION_ENDED");
+        assertThat(chat.bells(accountant)).last().asString().contains("rút").contains("kết thúc");
+    }
+
+    @Test
+    @DisplayName("review MINOR e: the asker who no longer reads the conversation no longer reads its question or "
+            + "answer; the person asked still does")
+    void theAskerWhoLostTheConversation() throws Exception {
+        UUID conversation = chat.active(alice, sales);
+        UUID request = chat.id(chat.ask(Role.SALES_STAFF, sales, conversation, accountant, "Cong no?", null));
+        chat.staff(Role.ACCOUNTANT, accountant, answer(request, "Con 5 trieu")).andExpect(status().isOk());
+        chat.staff(Role.SALES_STAFF, sales, get(REQUESTS + "/" + request)).andExpect(status().isOk());
+        // The customer moves to another salesperson; their open conversations follow (BR-S06, after the commit).
+        owners.own(alice.customer(), otherSales);
+        com.stockflow.support.Await.until("the conversation follows the new owner", java.time.Duration.ofSeconds(20),
+                () -> otherSales.equals(jdbc.queryForObject("SELECT assigned_agent_id FROM chat.conversation WHERE"
+                        + " id = ?", UUID.class, conversation)));
+
+        chat.staff(Role.SALES_STAFF, sales, get(REQUESTS + "/" + request)).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_INTERNAL_REQUEST_NOT_FOUND"));
+        chat.staff(Role.SALES_STAFF, sales, get(REQUESTS).param("side", "ASKED")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(request.toString()))
+                .andExpect(jsonPath("$.data.items[0].question").doesNotExist())
+                .andExpect(jsonPath("$.data.items[0].answer").doesNotExist());
+        chat.staff(Role.ACCOUNTANT, accountant, get(REQUESTS + "/" + request)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.answer").value("Con 5 trieu"));
+    }
+
+    @Test
+    @DisplayName("review MAJOR 3: a page of questions is a fixed number of statements, however many rows")
+    void aPageOfQuestionsIsAFixedNumberOfStatements() throws Exception {
+        UUID first = chat.active(alice, sales);
+        chat.ask(Role.SALES_STAFF, sales, first, accountant, "Mot?", false).andExpect(status().isCreated());
+        long one = statementsOf(() -> requests.mine(com.stockflow.support.SalesOwners.caller(accountant,
+                Role.ACCOUNTANT), true, null, 0, 20));
+        for (int i = 0; i < 3; i++) {
+            ChatOverhaulHttp.Portal other = chat.portal();
+            UUID conversation = chat.active(other, sales);
+            chat.ask(Role.SALES_STAFF, sales, conversation, accountant, "Them " + i, false)
+                    .andExpect(status().isCreated());
+        }
+        long four = statementsOf(() -> requests.mine(com.stockflow.support.SalesOwners.caller(accountant,
+                Role.ACCOUNTANT), true, null, 0, 20));
+        assertThat(four).as("statements for 4 rows, as for 1").isEqualTo(one);
+    }
+
+    private long statementsOf(Runnable call) {
+        org.hibernate.stat.Statistics statistics = entityManagerFactory.unwrap(org.hibernate.SessionFactory.class)
+                .getStatistics();
+        statistics.setStatisticsEnabled(true);
+        statistics.clear();
+        try {
+            call.run();
+            return statistics.getPrepareStatementCount();
+        } finally {
+            statistics.setStatisticsEnabled(false);
+        }
     }
 
     private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder answer(UUID request,

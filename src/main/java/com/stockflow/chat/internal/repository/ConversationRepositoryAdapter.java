@@ -167,6 +167,35 @@ class ConversationRepositoryAdapter implements ConversationRepository {
         return found.stream().findFirst().flatMap(this::findById);
     }
 
+    /** The predicates of {@link #inbox} for each tab, as FILTERs of one count over the reader's open conversations. */
+    @Override
+    public InboxCounts inboxCounts(ReadScope scope, UUID reader, Instant now) {
+        String hide = "(c.snoozed_by is null or c.snoozed_by <> :mentionedTo)";
+        String mine = "c.assigned_agent_id = :mentionedTo and " + hide;
+        StringBuilder where = new StringBuilder(" where c.status not in " + ENDED);
+        Map<String, Object> params = new HashMap<>();
+        ReadScopeSql.append(where, params, scope);
+        Query count = entityManager.createNativeQuery("select"
+                + " count(*) filter (where " + mine + "),"
+                + " count(*) filter (where " + mine + " and " + WAITING_ON.get(Conversation.WaitingOn.SALES) + "),"
+                + " count(*) filter (where c.status in ('NEW', 'QUEUED') and c.assigned_agent_id is null and " + hide
+                + "),"
+                + " count(*) filter (where " + OVERDUE + " and " + hide + "),"
+                + " count(*) filter (where true" + MENTIONED + " and " + hide + "),"
+                + " count(*) filter (where c.snoozed_by = :mentionedTo),"
+                + " count(*) filter (where c.status = 'ESCALATED' and c.escalated_to_id = :mentionedTo and " + hide
+                + ")"
+                + " from chat.conversation c" + where);
+        params.forEach(count::setParameter);
+        count.setParameter("mentionedTo", reader).setParameter("now", now);
+        Object[] row = (Object[]) count.getSingleResult();
+        long[] n = new long[row.length];
+        for (int i = 0; i < row.length; i++) {
+            n[i] = ((Number) row[i]).longValue();
+        }
+        return new InboxCounts(n[0], n[1], n[2], n[3], n[4], n[5], n[6]);
+    }
+
     /** {@code pg_advisory_xact_lock} returns void, hence the outer select; released at commit or rollback. */
     @Override
     public void lockOpening(UUID customerId) {

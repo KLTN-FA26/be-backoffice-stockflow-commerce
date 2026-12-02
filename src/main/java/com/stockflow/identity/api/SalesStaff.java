@@ -55,4 +55,7 @@ public interface SalesStaff {
      * rule that depends on who acts rather than on the request's own token (a manager acting for anyone).
      */
     boolean holdsPermission(UUID userId, String permission);
+
+    /** {@link #holdsPermission} of many accounts at once: those of {@code userIds} that hold it. One statement. */
+    Set<UUID> holdingPermission(Collection<UUID> userIds, String permission);
 }

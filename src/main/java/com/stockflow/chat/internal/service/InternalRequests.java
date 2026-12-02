@@ -19,7 +19,6 @@ import com.stockflow.common.security.Action;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.ScopeGuards;
 import com.stockflow.customer.api.CustomerService;
-import com.stockflow.customer.api.CustomerSummary;
 import com.stockflow.identity.api.SalesStaff;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -193,7 +192,7 @@ public class InternalRequests {
     public List<InternalRequestView> ofConversation(CurrentUser user, UUID conversationId) {
         Actor staff = callers.staff(user);
         Conversation c = access.requireReadable(user, conversationId);
-        return requests.ofConversation(c.id()).stream().map(r -> view(user, staff, r, c)).toList();
+        return views(user, staff, requests.ofConversation(c.id()), Map.of(c.id(), c));
     }
 
     /**
@@ -231,6 +230,15 @@ public class InternalRequests {
         }
     }
 
+    /**
+     * The merge of {@code source} cannot carry {@code request} along (D7 step 5): its person already has an open
+     * question in the target. Withdrawn ({@code MERGED}) and the person told (B7). Called under both conversations'
+     * locks, with the source's open questions locked.
+     */
+    void withdrawForMerge(Conversation source, InternalRequest request, Actor by) {
+        close(source, request, by, InternalRequest.WithdrawReason.MERGED);
+    }
+
     // ---- the question's side ------------------------------------------------------------------------------------
 
     /**
@@ -248,12 +256,12 @@ public class InternalRequests {
         Map<UUID, Conversation> byId = new java.util.HashMap<>();
         conversations.findAllById(slice.items().stream().map(InternalRequest::conversationId).toList())
                 .forEach(c -> byId.put(c.id(), c));
-        return PageResponse.of(slice.items().stream().map(r -> view(user, staff, r, byId.get(r.conversationId())))
-                .toList(), number, pageSize, slice.total());
+        return PageResponse.of(views(user, staff, slice.items(), byId), number, pageSize, slice.total());
     }
 
     /**
-     * One question, for the person asked, the asker or a chat supervisor; anyone else gets
+     * One question, for the person asked, or for the asker or a chat supervisor while they read its conversation (the
+     * question and its answer are the conversation's content); anyone else gets
      * {@code CHAT_INTERNAL_REQUEST_NOT_FOUND}, as for none.
      */
     @Transactional(readOnly = true)
@@ -318,6 +326,11 @@ public class InternalRequests {
         return userId != null && salesStaff.holdsPermission(userId, ANSWERS);
     }
 
+    /** {@link #answersQuestions} of many people at once: those of {@code userIds} who may be asked. One statement. */
+    public Set<UUID> answeringAmong(java.util.Collection<UUID> userIds) {
+        return salesStaff.holdingPermission(userIds, ANSWERS);
+    }
+
     /** Whether the conversation has an open question (D4). */
     @Transactional(readOnly = true)
     public boolean hasOpen(UUID conversationId) {
@@ -351,9 +364,21 @@ public class InternalRequests {
         }
     }
 
+    /**
+     * The question, when {@code user} may see it: the person asked always (it was put to them, the conversation never
+     * is); the asker or a chat supervisor only while they read the conversation - an asker who lost the customer
+     * reads no more of it here than there (the review of 2026-12-03).
+     */
     private InternalRequest visible(CurrentUser user, InternalRequest r) {
-        if (r == null || !(user.userId().equals(r.assigneeId()) || user.userId().equals(r.askedBy())
-                || user.can(ChatCallers.SUPERVISION, Action.READ))) {
+        if (r == null) {
+            throw new BusinessException(ErrorCode.CHAT_INTERNAL_REQUEST_NOT_FOUND);
+        }
+        if (user.userId().equals(r.assigneeId())) {
+            return r;
+        }
+        boolean concerned = user.userId().equals(r.askedBy()) || user.can(ChatCallers.SUPERVISION, Action.READ);
+        if (!concerned || !conversations.findById(r.conversationId()).map(c -> access.mayRead(user, c))
+                .orElse(false)) {
             throw new BusinessException(ErrorCode.CHAT_INTERNAL_REQUEST_NOT_FOUND);
         }
         return r;
@@ -384,20 +409,57 @@ public class InternalRequests {
     }
 
     InternalRequestView view(CurrentUser user, Actor staff, InternalRequest r, Conversation c) {
-        Map<UUID, String> names = agents.names(List.of(r.askedBy(), r.assigneeId()));
-        CustomerSummary customer = c == null ? null : customers.findById(c.customerId()).orElse(null);
-        InternalRequestView.Context context = r.contextId() == null || c == null ? null
-                : conversations.findContext(c.id(), r.contextId()).map(x -> new InternalRequestView.Context(
-                        x.ref().kind(), x.ref().id(), contexts.find(x.ref(), false)
-                        .map(ContextResolver.Resolved::label).orElse(null))).orElse(null);
-        boolean open = r.isOpen();
-        return new InternalRequestView(r.id(), r.conversationId(), c == null ? null : c.customerId(),
-                customer == null ? null : customer.code(), customer == null ? null : customer.fullName(), context,
-                new InternalRequestView.Person(r.askedBy(), names.get(r.askedBy())),
-                new InternalRequestView.Person(r.assigneeId(), names.get(r.assigneeId())), r.question(), r.status(),
-                r.askedAt(), r.answer(), r.answeredAt(), r.withdrawnAt(), r.withdrawnReason(),
-                open && staff.userId().equals(r.assigneeId()),
-                open && c != null && (staff.userId().equals(r.askedBy()) || c.steers(staff)),
-                c != null && access.mayRead(user, c));
+        return views(user, staff, List.of(r), c == null ? Map.of() : Map.of(c.id(), c)).get(0);
+    }
+
+    /**
+     * The views of a page of questions, a fixed handful of statements whatever its size (the review of 2026-12-03):
+     * the people's names in one, the customers' codes and names in one, the conversations' contexts in one, and whether
+     * the caller reads each conversation from one read scope ({@link ChatAccess#scopeOf}) - the rule the conversation
+     * lists use. A document's label is read once per distinct document. A question the caller was not asked, of a
+     * conversation they no longer read, shows neither the question nor the answer: those are the conversation's.
+     */
+    List<InternalRequestView> views(CurrentUser user, Actor staff, List<InternalRequest> page,
+                                    Map<UUID, Conversation> byId) {
+        if (page.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> people = new java.util.HashSet<>();
+        page.forEach(r -> {
+            people.add(r.askedBy());
+            people.add(r.assigneeId());
+        });
+        Map<UUID, String> names = agents.names(people);
+        Map<UUID, com.stockflow.customer.api.CustomerLabel> labels = customers.labels(byId.values().stream()
+                .map(Conversation::customerId).collect(java.util.stream.Collectors.toSet()));
+        Map<UUID, ConversationContext> contextById = new java.util.HashMap<>();
+        conversations.contextsOf(byId.keySet()).values().forEach(list -> list.forEach(x -> contextById.put(x.id(), x)));
+        Map<com.stockflow.chat.internal.domain.ContextRef, String> documentLabels = new java.util.HashMap<>();
+        com.stockflow.chat.internal.domain.ReadScope scope = access.scopeOf(user);
+        return page.stream().map(r -> {
+            Conversation c = byId.get(r.conversationId());
+            com.stockflow.customer.api.CustomerLabel label = c == null ? null : labels.get(c.customerId());
+            ConversationContext x = r.contextId() == null ? null : contextById.get(r.contextId());
+            InternalRequestView.Context context = x == null ? null : new InternalRequestView.Context(x.ref().kind(),
+                    x.ref().id(), documentLabels.computeIfAbsent(x.ref(), ref -> contexts.find(ref, false)
+                    .map(ContextResolver.Resolved::label).orElse(null)));
+            boolean reads = c != null && reads(scope, c);
+            boolean mine = staff.userId().equals(r.assigneeId());
+            boolean shown = mine || reads;
+            boolean open = r.isOpen();
+            return new InternalRequestView(r.id(), r.conversationId(), c == null ? null : c.customerId(),
+                    label == null ? null : label.code(), label == null ? null : label.name(), context,
+                    new InternalRequestView.Person(r.askedBy(), names.get(r.askedBy())),
+                    new InternalRequestView.Person(r.assigneeId(), names.get(r.assigneeId())),
+                    shown ? r.question() : null, r.status(), r.askedAt(), shown ? r.answer() : null, r.answeredAt(),
+                    r.withdrawnAt(), r.withdrawnReason(), open && mine,
+                    open && c != null && reads && (staff.userId().equals(r.askedBy()) || c.steers(staff)), reads);
+        }).toList();
+    }
+
+    /** {@link ChatAccess#mayRead} as the read scope states it, for a page at once. */
+    private static boolean reads(com.stockflow.chat.internal.domain.ReadScope scope, Conversation c) {
+        return scope.everything() || scope.customerIds().contains(c.customerId())
+                || (scope.readerId().equals(c.assignedAgentId()) && !c.status().isEnded());
     }
 }

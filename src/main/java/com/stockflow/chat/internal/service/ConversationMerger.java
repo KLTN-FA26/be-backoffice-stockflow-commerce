@@ -40,7 +40,9 @@ import java.util.UUID;
  *
  * <p><b>Lock order</b>: both conversations {@code FOR UPDATE} in ascending id → the source's open internal questions
  * (by id) → card rows. The source is stored closed before its questions move: {@code tg_internal_request} lets a
- * question follow only into the conversation its own was merged into.</p>
+ * question follow only into the conversation its own was merged into. A question to someone the target already asks
+ * cannot follow (one open question per person per conversation): it is withdrawn ({@code MERGED}) and they are
+ * told.</p>
  */
 @Component
 public class ConversationMerger {
@@ -52,11 +54,14 @@ public class ConversationMerger {
     private final InternalRequestRepository requests;
     private final ReadMarkers markers;
     private final ChatStaffNotices notices;
+    private final InternalRequests internalRequests;
     private final Clock clock;
 
     public ConversationMerger(ConversationWriter writer, ConversationRepository conversations,
                               ChatMessageRepository messages, ChatCards cards, InternalRequestRepository requests,
-                              ReadMarkers markers, ChatStaffNotices notices, Clock clock) {
+                              ReadMarkers markers, ChatStaffNotices notices, InternalRequests internalRequests,
+                              Clock clock) {
+        this.internalRequests = internalRequests;
         this.writer = writer;
         this.conversations = conversations;
         this.messages = messages;
@@ -141,8 +146,15 @@ public class ConversationMerger {
         source.mergeInto(by, target, "{\"into\":\"" + target.id() + "\"," + detail + "}", now);
         writer.save(source, sourceAgent, by.userId());
 
-        // Step 5: its open internal questions follow (only now: the database lets them follow a merge done).
+        // Step 5: its open internal questions follow (only now: the database lets them follow a merge done) - but
+        // one person has one open question per conversation (uk_internal_request_open): a question to someone the
+        // target already asks is withdrawn (MERGED), and they are told; the target's question stays.
         for (InternalRequest request : openRequests) {
+            if (requests.hasOpen(target.id(), request.assigneeId())) {
+                // Logged on the source as INTERNAL_REQUEST_WITHDRAWN, reason MERGED.
+                internalRequests.withdrawForMerge(source, request, by);
+                continue;
+            }
             request.moveTo(target.id(), request.contextId() == null ? null : contextOf.get(request.contextId()));
             requests.save(request);
         }

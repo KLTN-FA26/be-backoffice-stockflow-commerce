@@ -143,6 +143,26 @@ class ChatMergeIntegrationTest {
     }
 
     @Test
+    @DisplayName("review MAJOR 1: both conversations ask the same person - the merge withdraws the source's question "
+            + "(MERGED) and tells them; the target's stays")
+    void mergeWithTheSamePersonAskedTwice() throws Exception {
+        UUID source = chat.active(alice, sales);
+        UUID target = chat.openFresh(alice, "Hoi them");
+        UUID asked = chat.id(chat.ask(Role.SALES_STAFF, sales, source, accountant, "Cong no?", false));
+        UUID kept = chat.id(chat.ask(Role.SALES_STAFF, sales, target, accountant, "Hoa don?", false));
+
+        chat.staff(Role.SALES_STAFF, sales, merge(source, target)).andExpect(status().isOk());
+
+        assertThat(jdbc.queryForObject("SELECT status || '/' || withdrawn_reason || '/' || conversation_id FROM"
+                + " chat.internal_request WHERE id = ?", String.class, asked))
+                .isEqualTo("WITHDRAWN/MERGED/" + source);
+        assertThat(jdbc.queryForObject("SELECT status || '/' || conversation_id FROM chat.internal_request WHERE"
+                + " id = ?", String.class, kept)).isEqualTo("OPEN/" + target);
+        assertThat(chat.bells(accountant)).last().asString().contains("rút").contains("gộp")
+                .doesNotContain(alice.name());
+    }
+
+    @Test
     @DisplayName("D7: only the same agent or a supervisor merges, only the same customer's; another reader of the "
             + "target reads the merged source")
     void whoMergesWhat() throws Exception {
@@ -348,6 +368,17 @@ class ChatMergeIntegrationTest {
                 .andExpect(jsonPath("$.data[0].kind").value("ORDER"));
         chat.staff(Role.SALES_STAFF, sales, get("/api/v1/chat/customers/" + UUID.randomUUID() + "/documents"))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("CUSTOMER_NOT_FOUND"));
+        // Review MAJOR 4: once Alice is sales' customer, another salesperson is told she does not exist, on the
+        // documents and on the panel beside the conversation alike; the supervisor still sees both.
+        chat.active(alice, sales);
+        chat.staff(Role.SALES_STAFF, otherSales, get("/api/v1/chat/customers/" + alice.customer() + "/documents"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("CUSTOMER_NOT_FOUND"));
+        chat.staff(Role.SALES_STAFF, otherSales, get("/api/v1/chat/customers/" + alice.customer() + "/overview"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("CUSTOMER_NOT_FOUND"));
+        chat.staff(Role.SALES_STAFF, sales, get("/api/v1/chat/customers/" + alice.customer() + "/overview"))
+                .andExpect(status().isOk());
+        chat.staff(Role.SALES_MANAGER, manager, get("/api/v1/chat/customers/" + alice.customer() + "/documents"))
+                .andExpect(status().isOk());
         // The staff's picker, never a customer's.
         chat.customer(alice, get("/api/v1/chat/customers/" + alice.customer() + "/documents"))
                 .andExpect(status().isForbidden());

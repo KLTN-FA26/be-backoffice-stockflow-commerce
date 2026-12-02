@@ -101,12 +101,11 @@ class StaffChatWorkflowController {
 
     @PostMapping("/conversations/{conversationId}/internal-requests/{requestId}/withdrawal")
     @Operation(summary = "Withdraw an open internal question (the asker, the agent or a supervisor); the person asked "
-            + "is told, and the conversation leaves WAITING_ON_INTERNAL when none is left open. 409 "
+            + "is told, and the conversation leaves WAITING_ON_INTERNAL when none is left open. No body. 409 "
             + "CHAT_INTERNAL_REQUEST_CLOSED")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.UPDATE)
     public ApiResponse<InternalRequestView> withdraw(@PathVariable UUID conversationId, @PathVariable UUID requestId,
-                                                     @AuthenticatedUser CurrentUser user,
-                                                     @RequestBody(required = false) ChatRequests.WithdrawInternal body) {
+                                                     @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(requests.withdraw(user, conversationId, requestId));
     }
 

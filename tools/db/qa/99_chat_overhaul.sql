@@ -180,6 +180,18 @@ SELECT pg_temp.expect_ok('CI9 withdrawn, saying why', $q$
                                      withdrawn_reason = 'BY_STAFF'
      WHERE id = md5('qa99co:r:r3')::uuid $q$);
 
+SELECT pg_temp.expect_ok('CI10a asked again in the merge target', pg_temp.ask('r4', 'b', pg_temp.editor(),
+    pg_temp.colleague()));
+SELECT pg_temp.expect_fail_by('CI10b withdrawn for a reason that is none of the three', 'ck_internal_request_withdrawn',
+    $q$
+    UPDATE chat.internal_request SET status = 'WITHDRAWN', withdrawn_by = pg_temp.editor(), withdrawn_at = NOW(),
+                                     withdrawn_reason = 'OTHER'
+     WHERE id = md5('qa99co:r:r4')::uuid $q$);
+SELECT pg_temp.expect_ok('CI10c withdrawn by a merge (V20270210000400)', $q$
+    UPDATE chat.internal_request SET status = 'WITHDRAWN', withdrawn_by = pg_temp.editor(), withdrawn_at = NOW(),
+                                     withdrawn_reason = 'MERGED'
+     WHERE id = md5('qa99co:r:r4')::uuid $q$);
+
 \echo '--- D4: who holds chat-internal-requests'
 DO $$
 DECLARE
