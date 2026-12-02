@@ -39,9 +39,15 @@ public interface Dispatching {
     record PendingUnload(UUID packageId, String labelCode, UUID shipmentId, String shipmentCode, String reason,
                          Instant requestedAt, String reasonCode) { }
 
-    /** {@code loadedByName}: the display name of {@code loadedBy}, who scanned it onto the vehicle; null if unknown. */
+    /**
+     * {@code loadedByName}: the display name of {@code loadedBy}, who scanned it onto the vehicle; null if unknown.
+     * {@code labelBarcode}: the code its shipping label carries, {@code <label code>-V<version>} (null: no label);
+     * {@code needsRescan}: on the vehicle, but its label was printed again since it was scanned; {@code needsReprint}:
+     * labelled the old way, its label is printed again before it loads.
+     */
     record LoadParcel(UUID packageId, String labelCode, String lpn, BigDecimal weightKg, boolean loaded, Instant loadedAt,
-                      UUID loadedBy, String loadedByName) { }
+                      UUID loadedBy, String loadedByName, String labelBarcode, boolean needsRescan,
+                      boolean needsReprint) { }
 
     /**
      * A shipment on the manifest.

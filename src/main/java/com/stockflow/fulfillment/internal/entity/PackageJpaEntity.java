@@ -51,6 +51,12 @@ public class PackageJpaEntity extends BaseEntity {
     @Column(name = "labeled_by") private UUID labeledBy;
     /** 4C-6: 0 before the first shipping label, then up by one per reprint; only the latest is valid (08 BR-08). */
     @Column(name = "label_version", nullable = false) private int labelVersion;
+    /** LC-IN-0212: the version of the label that was scanned against this carton; checked while it equals label_version. */
+    @Column(name = "label_verified_version") private Integer labelVerifiedVersion;
+    @Column(name = "label_verified_at") private Instant labelVerifiedAt;
+    @Column(name = "label_verified_by") private UUID labelVerifiedBy;
+    /** LC-CU-b: labelled the old way and not handed over yet; printing its label again clears it. */
+    @Column(name = "legacy_label", nullable = false) private boolean legacyLabel;
     @Column(name = "removed_at") private Instant removedAt;
     @Column(name = "removed_by") private UUID removedBy;
     @Enumerated(EnumType.STRING)
@@ -85,7 +91,13 @@ public class PackageJpaEntity extends BaseEntity {
                             UUID labeledBy, int labelVersion, BigDecimal weightKg, BigDecimal lengthCm,
                             BigDecimal widthCm, BigDecimal heightCm, BigDecimal dimWeightKg, boolean rotatable,
                             UUID shipmentId, Instant removedAt, UUID removedBy,
-                            CartonCheck.RemovalReason removalReason, String removalNote) {
+                            CartonCheck.RemovalReason removalReason, String removalNote,
+                            Integer labelVerifiedVersion, Instant labelVerifiedAt, UUID labelVerifiedBy,
+                            boolean legacyLabel) {
+        this.labelVerifiedVersion = labelVerifiedVersion;
+        this.labelVerifiedAt = labelVerifiedAt;
+        this.labelVerifiedBy = labelVerifiedBy;
+        this.legacyLabel = legacyLabel;
         this.status = status;
         this.checkedAt = checkedAt;
         this.checkedBy = checkedBy;
@@ -126,6 +138,10 @@ public class PackageJpaEntity extends BaseEntity {
     public Instant getLabeledAt() { return labeledAt; }
     public UUID getLabeledBy() { return labeledBy; }
     public int getLabelVersion() { return labelVersion; }
+    public Integer getLabelVerifiedVersion() { return labelVerifiedVersion; }
+    public Instant getLabelVerifiedAt() { return labelVerifiedAt; }
+    public UUID getLabelVerifiedBy() { return labelVerifiedBy; }
+    public boolean isLegacyLabel() { return legacyLabel; }
     public Instant getRemovedAt() { return removedAt; }
     public UUID getRemovedBy() { return removedBy; }
     public CartonCheck.RemovalReason getRemovalReason() { return removalReason; }

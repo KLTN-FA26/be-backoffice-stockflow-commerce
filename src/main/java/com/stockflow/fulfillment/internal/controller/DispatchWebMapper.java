@@ -70,7 +70,7 @@ class DispatchWebMapper {
                         s.orderId(), s.orderNumber(), s.taskId(), s.status(), s.packageCount(), s.loadedCount(),
                         s.packages().stream().map(p -> new LoadResponse.Parcel(
                                 p.packageId(), p.labelCode(), p.lpn(), p.weightKg(), p.loaded(), p.loadedAt(), p.loadedBy(),
-                                p.loadedByName()))
+                                p.loadedByName(), p.labelBarcode(), p.needsRescan(), p.needsReprint()))
                         .toList(), s.ridesWithShipmentIds())).toList(), d.loadPlanId(), d.loadPlanCode(), d.vehicleSeq(),
                 d.vehicleTypeCode(),
                 d.bookedAt(), d.bookedBy(), d.bookingCancelledAt(), d.bookingCancelReason(),

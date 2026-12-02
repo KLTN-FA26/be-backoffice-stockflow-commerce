@@ -282,30 +282,44 @@ class CartonCheckService implements CartonChecks {
         requireNotHeld(ctx);
         CartonCheck check = load(ctx);
         check.requireWorkable(actor.userId(), isManager(actor));
-        List<CartonCheck.Carton> labeled = check.label(lpns, specs(check.cartons()), measures.divisor(),
+        List<CartonCheck.Carton> issued = check.label(lpns, specs(check.cartons()), measures.divisor(),
                 actor.userId(), clock.instant());
-        if (!labeled.isEmpty()) {
-            // 08 BR-04, 17 BR-12, BR-16: the first label locks the order, under its row lock, after the pick's. A
-            // cancellation that got the order's lock first is refused here (ORDER_CANCELLED) and nothing is labelled.
-            orders.recordFirstLabel(ctx.order().orderId());
-        }
+        // Issuing a label locks nothing (owner decisions LC-Q2, LC-KHOA2-0212).
         store.save(check, ctx.pack());
-        if (!labeled.isEmpty()) {
-            requireStillWanted(ctx.order().orderId());
-        }
-        log.info("Order {}: {} carton(s) labelled", ctx.pick().getOrderNumber(), labeled.size());
+        log.info("Order {}: {} shipping label(s) issued", ctx.pick().getOrderNumber(), issued.size());
         return view(ctx, check);
     }
 
     @Override
-    public Session reprint(UUID taskId, String lpn, Integer fromVersion, CurrentUser actor) {
+    public Session scanLabel(UUID taskId, String lpn, String labelCode, CurrentUser actor) {
+        Context ctx = forWork(taskId);
+        requireNotHeld(ctx);
+        CartonCheck check = load(ctx);
+        check.requireWorkable(actor.userId(), isManager(actor));
+        CartonCheck.LabelScan scan = check.verifyLabel(lpn, labelCode, actor.userId(), clock.instant());
+        // OWNER-PENDING LC-HUY-0212 (the new cut-off for cancel / address change). No label locks the order (owner decision
+        // LC-KHOA2-0212): recordFirstLabel is not called, the order's row lock is
+        // not taken here, and a cancellation or an address change is not refused because a carton is LABELED.
+        store.save(check, ctx.pack());
+        if (!scan.repeated()) {
+            requireStillWanted(ctx.order().orderId());
+            log.info("Order {}: carton {} checked against label version {}", ctx.pick().getOrderNumber(),
+                    scan.carton().lpn(), scan.carton().labelVersion());
+        }
+        return view(ctx, check);
+    }
+
+    @Override
+    public Session reprint(UUID taskId, String lpn, Integer fromVersion, CartonCheck.ReprintReason reason,
+                           CurrentUser actor) {
         Context ctx = forWork(taskId);
         CartonCheck check = load(ctx);
         check.requireReprintable(actor.userId(), isManager(actor));
         CartonCheck.Carton carton = check.carton(lpn).orElse(null);
         CartonCheck.Spec spec = carton == null ? null : specs(List.of(carton)).get(carton.lpn());
         boolean planned = carton != null && carton.stored() && measures.planned(carton.id());
-        CartonCheck.Carton reprinted = check.reprint(lpn, spec, measures.divisor(), planned, fromVersion);
+        CartonCheck.Carton reprinted = check.reprint(lpn, reason, spec, measures.divisor(), planned, fromVersion,
+                actor.userId(), clock.instant());
         store.save(check, ctx.pack());
         log.info("Order {}: label of carton {} printed again, version {}", ctx.pick().getOrderNumber(),
                 reprinted.lpn(), reprinted.labelVersion());
@@ -348,28 +362,7 @@ class CartonCheckService implements CartonChecks {
         WarehouseScope.requireWarehouse(pick.getWarehouseId());
         OrderSummary order = requireOrder(pick.getOrderId());
         CartonCheck check = store.load(requirePack(pick), order.orderId(), order.orderNumber());
-        List<CartonCheck.Carton> chosen;
-        if (lpns == null || lpns.isEmpty()) {
-            chosen = check.cartons().stream()
-                    .filter(c -> c.status() == PackageStatus.LABELED && c.shipmentId() == null).toList();
-        } else {
-            Map<UUID, CartonCheck.Carton> named = new LinkedHashMap<>();
-            for (String lpn : lpns) {
-                CartonCheck.Carton carton = check.carton(lpn).orElseThrow(() -> new BusinessException(
-                        ErrorCode.CARTON_NOT_IN_TASK, "Carton %s is not a carton of order %s"
-                        .formatted(lpn, order.orderNumber())));
-                if (carton.status() != PackageStatus.LABELED) {
-                    throw new BusinessException(ErrorCode.CARTON_NOT_CHECKED, ("Carton %s is %s: only a labelled "
-                            + "carton has a shipping label to print").formatted(carton.lpn(), carton.status()));
-                }
-                named.put(carton.id(), carton);
-            }
-            chosen = List.copyOf(named.values());
-        }
-        if (chosen.isEmpty()) {
-            throw new BusinessException(ErrorCode.CARTON_NOT_CHECKED,
-                    "No labelled carton of order %s waits to ship".formatted(order.orderNumber()));
-        }
+        List<CartonCheck.Carton> chosen = chosenForPrint(check, lpns, order.orderNumber());
         var address = order.shippingAddress();
         String recipient = address == null || address.recipientName() == null ? order.contactName()
                 : address.recipientName();
@@ -379,10 +372,60 @@ class CartonCheckService implements CartonChecks {
         var warehouse = warehouses.findWarehouse(pick.getWarehouseId());
         return chosen.stream().sorted(java.util.Comparator.comparingInt(CartonCheck.Carton::packageNo))
                 .map(c -> new ShippingLabelSheet.ShippingLabel(order.orderNumber(), c.lpn(), c.labelCode(),
-                        c.labelVersion(), c.sku(), c.quantity(), c.weightKg(), c.dimWeightKg(), c.lengthCm(),
+                        c.labelBarcode(), c.labelVersion(), c.sku(), c.quantity(), c.weightKg(), c.dimWeightKg(), c.lengthCm(),
                         c.widthCm(), c.heightCm(), c.rotatable(), recipient, phone, delivery,
                         warehouse.map(w -> w.name()).orElse(null), warehouse.map(w -> w.address()).orElse(null)))
                 .toList();
+    }
+
+    /**
+     * The cartons whose labels print: the ones named - any that has a label and is not removed, shipped or not, so a
+     * label of a carton already in a shipment can be printed again - or every carton with a label, not removed, in no
+     * shipment yet.
+     */
+    private static List<CartonCheck.Carton> chosenForPrint(CartonCheck check, List<String> lpns, String orderNumber) {
+        List<CartonCheck.Carton> chosen;
+        if (lpns == null || lpns.isEmpty()) {
+            chosen = check.cartons().stream().filter(c -> c.labelVersion() > 0
+                    && c.status() != PackageStatus.REMOVED && c.shipmentId() == null).toList();
+        } else {
+            Map<UUID, CartonCheck.Carton> named = new LinkedHashMap<>();
+            for (String lpn : lpns) {
+                CartonCheck.Carton carton = check.carton(lpn).orElseThrow(() -> new BusinessException(
+                        ErrorCode.CARTON_NOT_IN_TASK, "Carton %s is not a carton of order %s".formatted(lpn,
+                        orderNumber)));
+                if (carton.status() == PackageStatus.REMOVED) {
+                    throw new BusinessException(ErrorCode.PACK_STATE_CONFLICT,
+                            "Carton %s was removed from order %s".formatted(carton.lpn(), orderNumber));
+                }
+                if (carton.labelVersion() == 0) {
+                    throw new BusinessException(ErrorCode.LABEL_NOT_PRINTED,
+                            "Carton %s has no shipping label yet".formatted(carton.lpn()));
+                }
+                named.put(carton.id(), carton);
+            }
+            chosen = List.copyOf(named.values());
+        }
+        if (chosen.isEmpty()) {
+            throw new BusinessException(ErrorCode.LABEL_NOT_PRINTED,
+                    "No carton of order %s has a shipping label to print".formatted(orderNumber));
+        }
+        return chosen;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public LabelSheetView labelSheet(UUID taskId, CurrentUser actor) {
+        PickJpaEntity pick = picks.findById(taskId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        WarehouseScope.requireWarehouse(pick.getWarehouseId());
+        OrderSummary order = requireOrder(pick.getOrderId());
+        CartonCheck check = store.load(requirePack(pick), order.orderId(), order.orderNumber());
+        List<LabelSheetRow> rows = chosenForPrint(check, null, order.orderNumber()).stream()
+                .sorted(java.util.Comparator.comparingInt(CartonCheck.Carton::packageNo))
+                .map(c -> new LabelSheetRow(c.lpn(), c.labelBarcode(), c.sku(), c.quantity())).toList();
+        var warehouse = warehouses.findWarehouse(pick.getWarehouseId());
+        return new LabelSheetView(order.orderNumber(), pick.getTaskNumber(), warehouse.map(w -> w.name()).orElse(null),
+                rows);
     }
 
     // ------------------------------------------------------------------ completing
@@ -527,7 +570,7 @@ class CartonCheckService implements CartonChecks {
         if (removed.stream().anyMatch(c -> c.labelVersion() > 0)) {
             // The order refuses a cancellation once a carton is labelled (08 BR-04): a labelled carton here means it
             // was cancelled around that rule, and its labels are void now. Logged for a person to look at.
-            log.error("Order {} cancelled with labelled cartons; their labels are void", pick.getOrderNumber());
+            log.info("Order {} cancelled with labelled cartons; their labels are void", pick.getOrderNumber());
         }
         log.info("Check of cancelled order {}: {} carton(s) removed to the put-back queue", pick.getOrderNumber(),
                 removed.size());
@@ -803,7 +846,7 @@ class CartonCheckService implements CartonChecks {
         }).toList();
         Set<String> unmeasured = new TreeSet<>();
         List<CartonCheck.Carton> toLabel = cartons.stream()
-                .filter(c -> c.status() == PackageStatus.TO_CHECK || c.status() == PackageStatus.CHECKED).toList();
+                .filter(c -> c.labelVersion() == 0 && c.status() != PackageStatus.REMOVED).toList();
         if (!toLabel.isEmpty()) {
             Map<String, CartonCheck.Spec> specs = specs(toLabel);
             toLabel.forEach(c -> {
@@ -818,8 +861,8 @@ class CartonCheckService implements CartonChecks {
                         row.getPackageCount(), row.isPartial(), row.getPartialNote(), row.getReadyAt())).toList();
         String startedByName = check.startedBy() == null ? null
                 : identities.displayNames(List.of(check.startedBy())).get(check.startedBy());
-        boolean locked = cartons.stream().anyMatch(c -> c.labelVersion() > 0)
-                || order.lifecycle() != null && order.lifecycle().packedForGood();
+        // No label locks the order (owner decision LC-KHOA2-0212); only a packed-for-good order is locked.
+        boolean locked = order.lifecycle() != null && order.lifecycle().packedForGood();
         return new Session(ctx.pick().getId(), order.orderId(), order.orderNumber(), ctx.pick().getWarehouseId(),
                 check.status().name(), check.startedBy(), startedByName, check.startedAt(), check.completedAt(), locked,
                 lines, cartons.stream().map(CartonCheckService::cartonView).toList(), made, paymentDue(order),
@@ -828,7 +871,8 @@ class CartonCheckService implements CartonChecks {
                 // there although the order waits on the shortage hold, so the station must not read it as a block.
                 order.status() == OrderStatus.ON_HOLD && order.lifecycle() != null
                         && order.lifecycle().holdReason() != null && !reopenedForReplacement(ctx)
-                        ? order.lifecycle().holdReason().name() : null);
+                        ? order.lifecycle().holdReason().name() : null,
+                toLabel.size(), "EXACT");
     }
 
     private static String holdReasonOf(OrderHoldState state) {
@@ -840,7 +884,8 @@ class CartonCheckService implements CartonChecks {
                 c.orderLineId(), c.sku(), c.lotNumber(), c.quantity(), c.status().name(), c.checkedAt(),
                 c.labeledAt(), c.labelVersion(), c.lengthCm(), c.widthCm(), c.heightCm(), c.weightKg(),
                 c.dimWeightKg(), c.rotatable(), c.shipmentId(),
-                c.removalReason() == null ? null : c.removalReason().name(), c.removalNote());
+                c.removalReason() == null ? null : c.removalReason().name(), c.removalNote(), c.labelBarcode(),
+                c.labelVerified(), c.labelVerifiedAt(), c.legacyLabel());
     }
 
     /**
