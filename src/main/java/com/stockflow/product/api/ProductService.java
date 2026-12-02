@@ -38,6 +38,12 @@ public interface ProductService {
      */
     java.util.Map<String, String> variantNamesOf(java.util.Collection<String> skus);
 
+    /**
+     * The storefront slug of each catalogue variant among {@code skus} (kltn-docs 13 BR-09), in one read; a customer's
+     * own SKU or an unknown code has no entry. Whether the variant is on the storefront now is not checked.
+     */
+    java.util.Map<String, String> variantSlugsOf(java.util.Collection<String> skus);
+
     ProductSummary create(CreateProductCommand command);
 
     Optional<ProductSummary> findById(UUID productId);

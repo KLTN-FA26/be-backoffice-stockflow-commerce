@@ -98,6 +98,8 @@ class DraftViews {
         List<String> skus = drafts.stream().map(DesignDraftJpaEntity::getSku).filter(Objects::nonNull).distinct()
                 .toList();
         Map<String, String> variantNames = skus.isEmpty() ? Map.of() : products.variantNamesOf(skus);
+        // The variant's storefront page, where the studio links back to (kltn-docs 13 chốt lại 2026-12-02).
+        Map<String, String> variantSlugs = skus.isEmpty() ? Map.of() : products.variantSlugsOf(skus);
         Map<UUID, String> previews = previewLinks(drafts);
         Map<UUID, String> customerSkuOf = customerSkusOf(drafts);
         Set<UUID> customerIds = drafts.stream().map(DesignDraftJpaEntity::getCustomerId).filter(Objects::nonNull)
@@ -127,7 +129,8 @@ class DraftViews {
                     d.getCustomerId() == null ? null : customerNames.get(d.getCustomerId()),
                     d.getSku() == null ? null : perCarton.get(d.getSku()), project,
                     d.getReviewedBy() == null ? null : reviewerNames.get(d.getReviewedBy()),
-                    d.getTemplateId() == null ? null : printColors.get(d.getTemplateId()).orElse(null));
+                    d.getTemplateId() == null ? null : printColors.get(d.getTemplateId()).orElse(null),
+                    d.getSku() == null ? null : variantSlugs.get(d.getSku()));
         }).toList();
     }
 
@@ -221,7 +224,7 @@ class DraftViews {
                                                         Instant layoutSaved, String previewUrl, String variantName,
                                                         String customerSku, String customerName,
                                                         Integer unitsPerCarton, DesignProjectJpaEntity project,
-                                                        String reviewedByName, String printColor) {
+                                                        String reviewedByName, String printColor, String variantSlug) {
         Instant rowChanged = d.getLastModifiedAt() != null ? d.getLastModifiedAt() : d.getCreatedAt();
         Instant updatedAt = layoutSaved != null && (rowChanged == null || layoutSaved.isAfter(rowChanged))
                 ? layoutSaved : rowChanged;
@@ -231,6 +234,6 @@ class DraftViews {
                 d.getReviewRequestedAt(), d.getReviewedAt(), updatedAt, d.getProjectId(), previewUrl, variantName,
                 productName, customerSku, customerName, unitsPerCarton,
                 project == null ? null : project.getName(), project == null ? null : project.getStatus().name(),
-                reviewedByName, printColor);
+                reviewedByName, printColor, variantSlug);
     }
 }
