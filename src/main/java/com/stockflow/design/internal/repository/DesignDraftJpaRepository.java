@@ -59,13 +59,13 @@ public interface DesignDraftJpaRepository extends BaseJpaRepository<DesignDraftJ
 
     /**
      * The coordinator's queue (kltn-docs 12 §4.4): customers' designs submitted on their own and waiting for review,
-     * the longest waiting first. A design waiting in a project's review round is that round's, one item of the queue
+     * the one touched last first (SORT-COL-0303: the longest waiting is no longer first). A design waiting in a project's review round is that round's, one item of the queue
      * of rounds (§4.10).
      */
     @Query(value = "select d from DesignDraftJpaEntity d where d.templateId is not null and "
             + "d.status = com.stockflow.design.internal.domain.DesignStatus.PENDING_REVIEW and not exists ("
             + "select 1 from DesignReviewRoundDesignJpaEntity m where m.draftId = d.id and m.outcome is null) "
-            + "order by d.reviewRequestedAt asc, d.id asc",
+            + "order by coalesce(d.lastModifiedAt, d.createdAt) desc, d.id desc",
             countQuery = "select count(d) from DesignDraftJpaEntity d where d.templateId is not null and "
             + "d.status = com.stockflow.design.internal.domain.DesignStatus.PENDING_REVIEW and not exists ("
             + "select 1 from DesignReviewRoundDesignJpaEntity m where m.draftId = d.id and m.outcome is null)")

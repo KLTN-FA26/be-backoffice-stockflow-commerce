@@ -28,9 +28,9 @@ public interface DesignProjectJpaRepository extends BaseJpaRepository<DesignProj
     @Query(value = "SELECT * FROM design.design_project WHERE id = :id FOR NO KEY UPDATE", nativeQuery = true)
     Optional<DesignProjectJpaEntity> lockById(@Param("id") UUID id);
 
-    /** A user's own projects in the given statuses, the newest first (BR-17). */
+    /** A user's own projects in the given statuses, the one touched last first (BR-17, SORT-COL-0303). */
     @Query("select p from DesignProjectJpaEntity p where p.ownerUserId = :userId and p.status in :statuses "
-            + "order by p.createdAt desc, p.id desc")
+            + "order by coalesce(p.lastModifiedAt, p.createdAt) desc, p.id desc")
     Page<DesignProjectJpaEntity> findOwnedBy(@Param("userId") UUID userId,
                                              @Param("statuses") Collection<ProjectStatus> statuses, Pageable page);
 

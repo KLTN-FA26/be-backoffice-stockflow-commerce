@@ -60,7 +60,7 @@ class DesignReviewController {
     }
 
     @GetMapping("/review-queue")
-    @Operation(summary = "Customers' designs waiting for review, the longest waiting first")
+    @Operation(summary = "Customers' designs waiting for review, changed last first")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.APPROVE)
     public ApiResponse<PageResponse<DesignDraftResponse>> queue(@RequestParam(defaultValue = "0") int page,
                                                                 @RequestParam(required = false) Integer size) {
