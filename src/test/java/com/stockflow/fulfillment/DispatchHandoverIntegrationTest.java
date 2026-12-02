@@ -593,18 +593,26 @@ class DispatchHandoverIntegrationTest {
     }
 
     @Test
-    @DisplayName("owner decision 02/12/2026 (09 BR-04): an order whose installment before delivery is unpaid is handed "
-            + "over all the same, the installment still owed. An order on hold is refused; resolved, it goes")
-    void unpaidOrdersLeaveHeldOrdersDoNot() throws Exception {
+    @DisplayName("G3-Q4, 15 BR-08: an order whose installment before delivery is unpaid is refused at the signature "
+            + "(naming the shipment) and nothing moves; paid, it goes. An order on hold is refused too; resolved, it goes")
+    void unpaidOrHeldOrdersDoNotLeave() throws Exception {
         OrderSummary order = order(Plan.DEPOSIT_BEFORE_DELIVERY, 2, 2_000_000);  // 4M: 1.2M paid, 2.8M before delivery
         UUID shipment = ship(pickedTask(order), false, 2);
         String load = vehicle(ghn, shipment).path("loadId").asText();
         scan(load, labels(shipment).getFirst()).andExpect(status().isOk());
+        handOver(load).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("ORDER_BALANCE_NOT_PAID"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString(
+                        jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,
+                                shipment))));
+        dispatch(get(BASE + "/loads/" + load)).andExpect(jsonPath("$.data.status").value("LOADING"));
+        assertThat(shipmentRow(shipment)).containsEntry("status", "READY_TO_DISPATCH");
+        assertThat(statusOf(order)).isEqualTo(OrderStatus.PACKED);
+        assertThat(jdbc.queryForObject("SELECT amount::bigint FROM payment.installment WHERE order_id = ? "
+                + "AND milestone = 'BEFORE_DELIVERY'", Long.class, order.orderId())).isEqualTo(2_800_000L);
+        payBeforeDelivery(order);
         handOver(load).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DISPATCHED"));
         assertThat(statusOf(order)).isEqualTo(OrderStatus.SHIPPED);
-        assertThat(jdbc.queryForObject("SELECT status FROM payment.installment WHERE order_id = ? "
-                + "AND milestone = 'BEFORE_DELIVERY'", String.class, order.orderId())).as("still owed")
-                .isNotEqualTo("PAID");
 
         OrderSummary held = order(Plan.PAID_ON_SIGNING, 2, 1_500_000);
         UUID heldShipment = ship(pickedTask(held), false, 2);

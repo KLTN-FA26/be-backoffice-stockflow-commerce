@@ -121,13 +121,13 @@ public interface Dispatching {
                            String budgetStatus, BigDecimal thresholdPercent, UUID overrunReviewId) { }
 
     /**
-     * 4B-8 (kltn-docs 08 BR-11, 17 §4.4 step 17, 09 BR-18): an order on the vehicle with something to warn about, found
-     * when loading starts and on every read of a loading vehicle - loading goes ahead. A hold refuses the handover; money
-     * owed before delivery and a delivery window not open yet do not (owner decision 02/12/2026, 09 BR-04).
+     * 4B-8 (kltn-docs 08 BR-11, 17 §4.4 step 17, 09 BR-18): an order on the vehicle whose goods may not leave yet, found
+     * when loading starts - loading goes ahead; the handover will refuse the vehicle until the order may leave.
      *
-     * @param reasonCode  the first of {@code reasonCodes} (ORDER_BALANCE_NOT_PAID, DELIVERY_BATCH_WINDOW_NOT_OPEN, ...)
-     * @param reasonCodes every reason found, in the order they are checked
-     *                    (09 section 4.2 step 7: money owed and a window not yet open are both warned, never refused)
+     * @param reasonCode  the first of {@code reasonCodes} (ORDER_BALANCE_NOT_PAID, ORDER_ON_HOLD, ...)
+     * @param reasonCodes every reason the order's goods may not leave now, the same list the handover's refusal gives
+     *                    (09 section 4.2 step 7: the money owed before delivery is warned at loading start; the delivery window start is
+     *                    not checked, owner decision 02/12/2026 evening)
      */
     record HandoverWarning(UUID orderId, String orderNumber, String reasonCode, List<String> reasonCodes,
                            java.math.BigDecimal amountDue, String currency, Integer deliveryBatchSeq,
@@ -242,13 +242,12 @@ public interface Dispatching {
 
     /**
      * Both sides sign: DISPATCHED; every shipment on it HANDED_OVER; the orders move (PARTIALLY_FULFILLED / SHIPPED).
-     * All or nothing: one shipment the order refuses (on hold) refuses the handover, naming it; money owed before
-     * delivery and a delivery window not open yet are warnings only (owner decision 02/12/2026, 09 BR-04). Already
+     * All or nothing: one shipment the order refuses (unpaid, on hold) refuses the handover, naming it. Already
      * dispatched: answered as it is.
      *
      * @throws com.stockflow.common.error.BusinessException {@code HANDOVER_NOT_SIGNED}, {@code VALIDATION_FAILED},
      *         {@code LOAD_EMPTY}, {@code LOAD_NOT_FULLY_LOADED}, {@code OPTIMISTIC_LOCK} (the load changed since
-     *         {@code version}), {@code LOAD_HANDOVER_BLOCKED}, {@code ORDER_INVALID_TRANSITION},
+     *         {@code version}), {@code ORDER_BALANCE_NOT_PAID}, {@code ORDER_INVALID_TRANSITION},
      *         {@code ORDER_CANCELLED}, {@code INVALID_LOAD_TRANSITION}
      */
     LoadDetail handOver(UUID loadId, Handover handover, CurrentUser actor);

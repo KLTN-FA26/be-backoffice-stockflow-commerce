@@ -141,9 +141,8 @@ class DispatchController {
             + "PARTIALLY_FULFILLED / SHIPPED, the plan DISPATCHED with the last vehicle. 400 HANDOVER_NOT_SIGNED; 409 "
             + "LOAD_EMPTY, LOAD_NOT_FULLY_LOADED, LOAD_UNLOAD_PENDING, LOAD_WAYBILL_MISSING, LOAD_DRIVER_MISSING "
             + "(the driver's name is on the load before the signature: booked, from the carrier's webhook, or "
-            + "PUT /loads/{id}/driver), OPTIMISTIC_LOCK, LOAD_HANDOVER_BLOCKED / ORDER_INVALID_TRANSITION (on hold); "
-            + "an unpaid installment before delivery or a delivery window not open yet is only warned "
-            + "(handoverWarnings), never refused; again: answered as it is")
+            + "PUT /loads/{id}/driver), OPTIMISTIC_LOCK, ORDER_BALANCE_NOT_PAID, "
+            + "ORDER_INVALID_TRANSITION (on hold); again: answered as it is")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "dispatch-load", resourceId = "#loadId")
     public ApiResponse<LoadResponse> handOver(@PathVariable UUID loadId, @Valid @RequestBody HandoverRequest request,

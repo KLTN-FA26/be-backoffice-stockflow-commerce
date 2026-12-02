@@ -1,6 +1,6 @@
 -- =============================================================================
 -- Release and handover by delivery batch (V20261116000300, team plan 4B-8; kltn-docs 17 §4.2 step 3, §4.5, BR-03, BR-28, BR-29; 09 BR-04):
--- batches are released in schedule order at the shipping warehouse, a shipment waits for its window, a window moves only with
+-- batches are released in schedule order at the shipping warehouse, a shipment no longer waits for its window (owner decision 02/12/2026 evening), a window moves only with
 -- a reason and evidence, before anything of the batch left, and never out of schedule order; one pick per released batch.
 -- Needs the demo seed. Rolled back at the end.
 -- =============================================================================
@@ -163,7 +163,7 @@ SELECT pg_temp.expect_fail('BR7 a release is written once', $q$
     VALUES (md5('qa29:b1')::uuid, md5('qa29:order')::uuid, 1, md5('demo:wh:HCM')::uuid, NOW(),
             md5('demo:user:editor')::uuid) $q$);
 
-\echo '--- a shipment of a batch: released; before its window only warned (09 BR-04, owner decision 02/12/2026)'
+\echo '--- a shipment of a batch: released; before its window is no handover condition (09 BR-04, owner decision 02/12/2026 evening)'
 INSERT INTO fulfillment.shipment (id, order_id, status, code, warehouse_id, ready_at, created_at)
 VALUES (md5('qa29:shipment1')::uuid, md5('qa29:order')::uuid, 'READY_TO_DISPATCH', 'SO-QA-DB-S1',
         md5('demo:wh:HCM')::uuid, NOW(), NOW()),
@@ -175,8 +175,8 @@ SELECT pg_temp.expect_fail('BR8 a shipment naming a batch that is not released',
     INSERT INTO ordering.order_shipment (id, order_id, status, amount, handed_over_at, delivery_batch_id)
     VALUES (md5('qa29:shipment2')::uuid, md5('qa29:order')::uuid, 'HANDED_OVER', 1100000, NOW() + interval '60 days',
             md5('qa29:b2')::uuid) $q$);
--- BR9 (owner decision 02/12/2026, 09 BR-04): batch 1 handed over before its window opens is no longer refused - the
--- application only warns. The row goes in and is undone, so the window checks below see batch 1 with nothing left.
+-- BR9 (owner decision 02/12/2026 evening, 09 BR-04): batch 1 handed over before its window opens is no longer refused - the
+-- application no longer checks it. The row goes in and is undone, so the window checks below see batch 1 with nothing left.
 DO $$
 BEGIN
     BEGIN
@@ -185,7 +185,7 @@ BEGIN
                 md5('qa29:b1')::uuid);
         RAISE EXCEPTION USING ERRCODE = 'P0099', MESSAGE = 'qa29: undo BR9';
     EXCEPTION WHEN SQLSTATE 'P0099' THEN
-        RAISE NOTICE 'ok    BR9 batch 1 handed over before its window opens: allowed, a warning only';
+        RAISE NOTICE 'ok    BR9 batch 1 handed over before its window opens: allowed, the window start is no condition';
     END;
 END $$;
 
@@ -304,8 +304,8 @@ SELECT pg_temp.expect_ok('BR22 now batch 2 is released (batch 1 handed over in f
     INSERT INTO ordering.delivery_batch_release (delivery_batch_id, order_id, seq, warehouse_id, released_at, released_by)
     VALUES (md5('qa29:b2')::uuid, md5('qa29:order')::uuid, 2, md5('demo:wh:HCM')::uuid, NOW(),
             md5('demo:user:editor')::uuid) $q$);
--- BR23 (owner decision 02/12/2026, 09 BR-04): batch 2 handed over before its window in force (day 49) is no longer
--- refused - the application only warns. The row goes in and is undone, so the checks below see the same data.
+-- BR23 (owner decision 02/12/2026 evening, 09 BR-04): batch 2 handed over before its window in force (day 49) is no longer
+-- refused - the application no longer checks it. The row goes in and is undone, so the checks below see the same data.
 DO $$
 BEGIN
     BEGIN
@@ -314,7 +314,7 @@ BEGIN
                 NOW() + interval '45 days', md5('qa29:b2')::uuid);
         RAISE EXCEPTION USING ERRCODE = 'P0099', MESSAGE = 'qa29: undo BR23';
     EXCEPTION WHEN SQLSTATE 'P0099' THEN
-        RAISE NOTICE 'ok    BR23 batch 2 handed over before the window in force (day 49): allowed, a warning only';
+        RAISE NOTICE 'ok    BR23 batch 2 handed over before the window in force (day 49): allowed, the window start is no condition';
     END;
 END $$;
 
