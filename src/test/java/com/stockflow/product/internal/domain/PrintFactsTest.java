@@ -18,7 +18,7 @@ class PrintFactsTest {
     private static PrintConfig template(String name, String areaName, int minDpi, boolean active, String reference,
                                         double widthMm) {
         return new PrintConfig(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "CUP-12", "CUP12-BODY", name,
-                minDpi, "CMYK", List.of("image/png"), 20, null, null, active,
+                minDpi, "FULL_COLOR", List.of("image/png"), 20, null, active,
                 new CupModel(90, 60, 110, 3, 6, 8, "paper-white"),
                 List.of(new PrintArea("BODY", areaName, 0, 0, widthMm, 104, new PrintAreaShape.Rect(), "body")),
                 reference, reference, 7);
@@ -32,6 +32,17 @@ class PrintFactsTest {
                 .isEqualTo(facts);
         assertThat(PrintFacts.of(template("Ly", "Thân", 600, true, null, 280))).isNotEqualTo(facts);
         assertThat(PrintFacts.of(template("Ly", "Thân", 300, true, null, 300))).isNotEqualTo(facts);
+    }
+
+    /** kltn-docs 01 §4.10 (2026-12-02): black only changes what is printed; a design in review is resubmitted. */
+    @Test
+    void thePrintColourIsWhatFilesAreDrawnOn() {
+        PrintConfig full = template("Ly", "Thân", 300, true, null, 280);
+        PrintConfig black = new PrintConfig(full.templateId(), full.productId(), full.variantId(), full.sku(),
+                full.code(), full.name(), full.minDpi(), "BLACK_ONLY", full.allowedFileFormats(), full.maxFileSizeMb(),
+                full.allowedFontCodes(), full.active(), full.model(), full.printAreas(), null, null, full.version());
+
+        assertThat(PrintFacts.of(black)).isNotEqualTo(PrintFacts.of(full));
     }
 
     @Test

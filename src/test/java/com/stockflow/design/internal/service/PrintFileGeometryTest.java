@@ -30,7 +30,7 @@ class PrintFileGeometryTest {
 
     private static PrintConfig template(ProductModel model, List<PrintArea> areas) {
         return new PrintConfig(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "SKU-1", "TPL", "Mẫu",
-                300, "CMYK", List.of("image/png"), 20, null, null, true, model, areas, null, null, 1);
+                300, "FULL_COLOR", List.of("image/png"), 20, null, true, model, areas, null, null, 1);
     }
 
     /** The 12 oz cup: the wall a sector closing once round the cup, 269.39 x 117.43 mm. */

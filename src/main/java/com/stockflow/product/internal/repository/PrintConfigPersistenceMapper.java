@@ -36,8 +36,8 @@ public final class PrintConfigPersistenceMapper {
                                        List<PrintAreaJpaEntity> areas) {
         ProductModel model = model(template.getModelParams());
         return new PrintConfig(template.getId(), productId, template.getVariantId(), sku, template.getCode(),
-                template.getName(), template.getMinDpi(), template.getColorMode(),
-                Arrays.asList(template.getAllowedFileFormats()), template.getMaxFileSizeMb(), template.getMaxColors(),
+                template.getName(), template.getMinDpi(), template.getPrintColor(),
+                Arrays.asList(template.getAllowedFileFormats()), template.getMaxFileSizeMb(),
                 template.getAllowedFontCodes() == null ? null : Arrays.asList(template.getAllowedFontCodes()),
                 template.isActive(), model,
                 areas.stream().map(row -> toArea(row, model)).toList(), template.getReferenceFileKey(),

@@ -24,8 +24,8 @@ public record CatalogCustomizationResponse(
      * {@code .glb} and which mesh each print area is drawn on, or null when it has no file - the studio then draws the
      * parametric {@code model}.
      */
-    public record Template(UUID templateId, String code, String name, String sku, int minDpi, String colorMode,
-                           List<String> allowedFileFormats, int maxFileSizeMb, Integer maxColors,
+    public record Template(UUID templateId, String code, String name, String sku, int minDpi, String printColor,
+                           List<String> allowedFileFormats, int maxFileSizeMb,
                            List<String> allowedFontCodes, Model model, List<Area> printAreas, boolean hasCartonSpec,
                            Model3d model3d) {
     }

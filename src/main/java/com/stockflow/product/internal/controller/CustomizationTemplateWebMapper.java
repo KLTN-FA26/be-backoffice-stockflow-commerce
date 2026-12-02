@@ -4,6 +4,7 @@ import com.stockflow.product.api.BagModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintAreaShape;
+import com.stockflow.product.api.PrintColor;
 import com.stockflow.product.api.PrintConfig;
 import com.stockflow.product.api.ProductModel;
 import com.stockflow.product.api.TemplateModel3d;
@@ -23,9 +24,8 @@ class CustomizationTemplateWebMapper {
     PrintConfigService.Draft toDraft(CustomizationTemplateRequest request) {
         var limits = new PrintConfigRules.Limits(
                 request.minDpi() == null ? PrintConfigRules.DEFAULT_MIN_DPI : request.minDpi(),
-                request.colorMode() == null ? "CMYK" : request.colorMode(),
-                request.allowedFileFormats(), request.maxFileSizeMb(), request.maxColors(),
-                request.allowedFontCodes());
+                request.printColor() == null ? PrintColor.FULL_COLOR.name() : request.printColor(),
+                request.allowedFileFormats(), request.maxFileSizeMb(), request.allowedFontCodes());
         var areas = request.printAreas().stream()
                 .map(a -> new PrintConfigRules.AreaSpec(a.code(), a.name()))
                 .toList();
@@ -41,8 +41,8 @@ class CustomizationTemplateWebMapper {
     /** {@code pendingReviewCount}: the customers' designs waiting for review on it. */
     CustomizationTemplateResponse toResponse(PrintConfig config, long pendingReviewCount) {
         return new CustomizationTemplateResponse(config.templateId(), config.productId(), config.variantId(),
-                config.sku(), config.code(), config.name(), config.minDpi(), config.colorMode(),
-                config.allowedFileFormats(), config.maxFileSizeMb(), config.maxColors(), config.allowedFontCodes(),
+                config.sku(), config.code(), config.name(), config.minDpi(), config.printColor(),
+                config.allowedFileFormats(), config.maxFileSizeMb(), config.allowedFontCodes(),
                 config.active(), config.model() == null ? null : toResponse(config.model()),
                 config.printAreas().stream().map(CustomizationTemplateWebMapper::toResponse).toList(),
                 config.referenceFileName(), config.version(), toResponse(config.model3d()), config.printVersion(),
