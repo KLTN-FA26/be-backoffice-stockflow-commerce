@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class ChatOverhaulMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270206000100";
+    private static final String BEFORE = "20270207000600";
     private static final String MIGRATION = "20270210000100";
     private static final UUID CUSTOMER = UUID.fromString("0193a000-0000-7000-8000-00000000c001");
     private static final UUID AGENT = UUID.fromString("0193a000-0000-7000-8000-00000000a001");
