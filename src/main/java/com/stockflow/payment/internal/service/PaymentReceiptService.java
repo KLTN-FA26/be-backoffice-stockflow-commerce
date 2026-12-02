@@ -27,7 +27,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -76,7 +75,7 @@ public class PaymentReceiptService {
             "RETURNED", "REFUNDED", "PARTIALLY_REFUNDED");
 
     private static final SortWhitelist SORT = SortWhitelist.of("receivedOn", "recordedAt", "amount")
-            .withDefault("recordedAt", Sort.Direction.DESC);
+            .withDefaultUpdated();
 
     /** What the accountant records. */
     public record RecordReceiptCommand(UUID customerId, String reference, LocalDate receivedOn, String note,

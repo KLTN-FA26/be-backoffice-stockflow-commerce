@@ -36,6 +36,7 @@ import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TestPdfs;
+import com.stockflow.support.UpdatedOrderProbe;
 import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -794,5 +795,36 @@ class InstallmentReceiptIntegrationTest {
         creditHolds.approve(signed.orderId(), "Known customer", accountant);
         assertThat(status(signed.orderId())).as("its installment on signing is paid already")
                 .isEqualTo(OrderStatus.CONFIRMED);
+    }
+
+    @Test
+    @DisplayName("SORT-COL-0303: installments and receipts - no sort: changed last first (a never-modified row by its "
+            + "creation, a tie by id); a sort asked for wins")
+    void listsAreChangedLastFirst() {
+        List<UUID> installmentIds = new java.util.ArrayList<>();
+        List<UUID> receiptIds = new java.util.ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            Signed signed = signed(share("On signing", "ON_SIGNING", "100", null));
+            installmentIds.add(signed.seq(1));
+            receiptIds.add(pay(line(signed.seq(1), 100_000)).id());
+        }
+        var installmentFive = UpdatedOrderProbe.arrange(jdbc, tx, "payment.installment", installmentIds);
+        var receiptFive = UpdatedOrderProbe.arrange(jdbc, tx, "payment.payment_receipt", receiptIds);
+
+        UpdatedOrderProbe.assertDefault(installmentFive, installments.installments(customerId, null, null, null, null,
+                null, null, 0, 50, null).items().stream().map(Installment::id).toList());
+        UpdatedOrderProbe.assertAscending(installmentFive, installments.installments(customerId, null, null, null, null,
+                null, null, 0, 50, "lastModifiedAt,asc").items().stream().map(Installment::id).toList());
+        UpdatedOrderProbe.assertSortedByIdWhenKeyIsShared(installmentFive, installments.installments(customerId, null,
+                null, null, null, null, null, 0, 50, "amount,asc").items().stream().map(Installment::id).toList(), true);
+
+        UpdatedOrderProbe.assertDefault(receiptFive, receipts.receipts(customerId, null, null, 0, 50, null).items()
+                .stream().map(PaymentReceipt::id).toList());
+        UpdatedOrderProbe.assertAscending(receiptFive, receipts.receipts(customerId, null, null, 0, 50,
+                "lastModifiedAt,asc").items().stream().map(PaymentReceipt::id).toList());
+        assertThat(receipts.receipts(customerId, null, null, 0, 50, "amount,asc").items())
+                .extracting(PaymentReceipt::amount).isSorted();
+        installmentFive.restore();
+        receiptFive.restore();
     }
 }
