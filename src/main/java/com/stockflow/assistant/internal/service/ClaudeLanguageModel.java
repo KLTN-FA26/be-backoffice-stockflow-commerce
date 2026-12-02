@@ -213,7 +213,7 @@ class ClaudeLanguageModel implements LanguageModel, AutoCloseable {
      */
     MessageCreateParams params(Request request) {
         MessageCreateParams.Builder params = MessageCreateParams.builder()
-                .model(properties.model())
+                .model(wireModel(properties))
                 .maxTokens(properties.maxOutputTokens())
                 .systemOfTextBlockParams(List.of(TextBlockParam.builder()
                         .text(request.systemPrompt())
@@ -227,11 +227,27 @@ class ClaudeLanguageModel implements LanguageModel, AutoCloseable {
         if (!request.toolsAllowed() && !request.tools().isEmpty()) {
             params.toolChoice(ToolChoiceNone.builder().build());
         }
-        if (properties.refusalFallback()) {
+        // Amazon Bedrock has no server-side fallback (it offers only the SDK's client-side middleware): sent there,
+        // the beta and its body field would fail every request.
+        if (properties.refusalFallback() && properties.providerKind() != ModelProvider.BEDROCK) {
             params.putAdditionalHeader("anthropic-beta", FALLBACK_BETA)
                     .putAdditionalBodyProperty("fallbacks", JsonValue.from("default"));
         }
         return params.build();
+    }
+
+    /**
+     * The model id the provider knows: Claude's own id on the Anthropic API; on Amazon Bedrock the same model under its
+     * {@code anthropic.} prefix ({@code claude-opus-5-5} becomes {@code anthropic.claude-opus-5-5}), unless the
+     * configured id already carries a Bedrock prefix or names an inference profile ({@code global.anthropic.…}).
+     */
+    static String wireModel(AssistantProperties properties) {
+        String model = properties.model();
+        if (properties.providerKind() != ModelProvider.BEDROCK || model.startsWith("anthropic.")
+                || model.contains(".anthropic.") || model.startsWith("arn:")) {
+            return model;
+        }
+        return "anthropic." + model;
     }
 
     /** An assistant turn holding only {@code text}, in the provider's format, so it replays like any other. */

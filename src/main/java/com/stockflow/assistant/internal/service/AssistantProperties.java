@@ -221,7 +221,40 @@ public record AssistantProperties(
             case ANTHROPIC -> anthropicApiKey;
             case GEMINI -> geminiApiKey;
             case OPENAI -> openaiCompatible.apiKey();
+            // A Bedrock API key; without one, the adapter signs with the AWS credential chain (ModelProvider)
+            case BEDROCK -> environment(ModelProvider.BEDROCK.keyVariable());
         };
+    }
+
+    /**
+     * Claude on Amazon Bedrock's Messages-API endpoint in {@code region} (the SDK's Bedrock Mantle backend derives the
+     * same); without a region, the region-less host, for the log lines and the allow-lists only — the adapter is not
+     * built without one ({@link AssistantModelConfig}).
+     */
+    static String bedrockEndpoint(String region) {
+        return region == null || region.isBlank() ? "https://bedrock-mantle.api.aws/anthropic"
+                : "https://bedrock-mantle." + region.strip() + ".api.aws/anthropic";
+    }
+
+    /**
+     * The region Bedrock is called in: {@code ASSISTANT_BEDROCK_REGION}, else {@code AWS_REGION} — on the server the
+     * latter is the S3 bucket's, and Claude need not be offered there — else {@code AWS_DEFAULT_REGION}; blank when
+     * none is set.
+     */
+    static String awsRegion() {
+        for (String variable : List.of("ASSISTANT_BEDROCK_REGION", "AWS_REGION", "AWS_DEFAULT_REGION")) {
+            String region = environment(variable);
+            if (!region.isEmpty()) {
+                return region;
+            }
+        }
+        return "";
+    }
+
+    /** An environment variable, stripped; blank when unset. */
+    private static String environment(String variable) {
+        String value = System.getenv(variable);
+        return value == null ? "" : value.strip();
     }
 
     /** The provider behind the {@code LanguageModel} bean. */
@@ -235,6 +268,7 @@ public record AssistantProperties(
             case OPENAI -> openaiCompatible.baseUrl();
             case GEMINI -> baseUrl.isEmpty() ? GeminiLanguageModel.DEFAULT_BASE_URL : baseUrl;
             case ANTHROPIC -> baseUrl.isEmpty() ? ANTHROPIC_BASE_URL : baseUrl;
+            case BEDROCK -> baseUrl.isEmpty() ? bedrockEndpoint(awsRegion()) : baseUrl;
         };
     }
 

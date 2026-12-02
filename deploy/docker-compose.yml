@@ -206,6 +206,11 @@ services:
       ASSISTANT_PROVIDER: ${ASSISTANT_PROVIDER:-anthropic}
       ASSISTANT_MODEL: ${ASSISTANT_MODEL:-claude-opus-5-5}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # Claude on Amazon Bedrock instead (ASSISTANT_PROVIDER=bedrock, .env.example): a Bedrock API key, and the region
+      # Claude is called in when it is not AWS_REGION's (the bucket's). Blank key: requests are signed with the AWS
+      # credential chain, which on this server holds nothing, so set the key.
+      AWS_BEARER_TOKEN_BEDROCK: ${AWS_BEARER_TOKEN_BEDROCK:-}
+      ASSISTANT_BEDROCK_REGION: ${ASSISTANT_BEDROCK_REGION:-}
       ASSISTANT_DAILY_LIMIT: ${ASSISTANT_DAILY_LIMIT:-50}
       ASSISTANT_PSEUDONYMISE_CUSTOMERS: ${ASSISTANT_PSEUDONYMISE_CUSTOMERS:-true}
       # Background work, off by default: the morning digest of each user's work queue (no model), and the watch of held

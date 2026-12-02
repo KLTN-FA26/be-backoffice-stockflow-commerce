@@ -71,7 +71,7 @@ class SpeechTranscriberConfig {
                 yield new OpenAiCompatibleSpeechTranscriber(
                         AssistantModelConfig.patient(http, "openai-compatible", properties), properties);
             }
-            case ANTHROPIC -> {
+            case ANTHROPIC, BEDROCK -> {
                 log.warn("Spoken questions are not transcribed: Claude takes no audio; set {} to a Gemini or "
                         + "OpenAI-compatible speech model", MODEL);
                 yield new Unavailable();
