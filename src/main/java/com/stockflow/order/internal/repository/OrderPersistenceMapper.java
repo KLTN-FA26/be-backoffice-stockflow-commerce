@@ -80,6 +80,7 @@ final class OrderPersistenceMapper {
         order.restorePartialShipment(entity.isAllowPartialShipment());
         order.restoreFulfilmentStarted(entity.getFulfilmentStartedAt());
         order.restoreFirstLabeled(entity.getFirstLabeledAt());
+        order.restoreLoadingStarted(entity.getLoadingStartedAt());
         order.restoreLifecycle(entity.getHoldReason(), entity.getStatusBeforeHold(), entity.getHoldNote(),
                 entity.getShippedAt(), entity.getDeliveredAt(), entity.getDeliveryFailureReason(),
                 entity.getCompletedAt(), entity.getRefundedAt(), entity.getClosedAt());
@@ -139,6 +140,7 @@ final class OrderPersistenceMapper {
         entity.applyClosedAmount(order.closedAmount());
         entity.applyFulfilmentStarted(order.fulfilmentStartedAt());
         entity.applyFirstLabeled(order.firstLabeledAt());
+        entity.applyLoadingStarted(order.loadingStartedAt());
         // Written only when Sales changed it (WF04 G2): the row's own values are what the snapshot was read from, and
         // writing them back normalised would touch an address tg_order_label_lock keeps after the first label.
         if (!java.util.Objects.equals(toDomain(entity.getShippingAddress()), order.shippingAddress())) {
@@ -193,7 +195,8 @@ final class OrderPersistenceMapper {
                 new OrderSummary.Lifecycle(entity.getHoldReason(), entity.getStatusBeforeHold(), entity.getHoldNote(),
                         entity.getPackedAt(), entity.getShippedAt(), entity.getDeliveredAt(),
                         entity.getDeliveryFailureReason(), entity.getCompletedAt(), entity.getClosedAt(), null, null,
-                        List.of(), List.of(), entity.isAllowPartialShipment(), null, entity.getFirstLabeledAt()),
+                        List.of(), List.of(), entity.isAllowPartialShipment(), null, entity.getFirstLabeledAt(),
+                        entity.getLoadingStartedAt()),
                 rowCharges(entity), entity.getVersion());
     }
 

@@ -277,8 +277,10 @@ class DispatchService implements Dispatching {
             }
         }
         DispatchLoad.ShipmentFacts shipment = null;
+        UUID orderOfParcel = null;
         if (parcel.getShipmentId() != null) {
             ShipmentJpaEntity row = shipments.findById(parcel.getShipmentId()).orElseThrow();
+            orderOfParcel = row.getOrderId();
             shipment = facts(row, otherLoads(Set.of(row.getId()), loadId).get(row.getId()));
         }
         String parcelElsewhere = loaded.findByPackageIdAndActiveTrue(parcel.getId())
@@ -303,6 +305,11 @@ class DispatchService implements Dispatching {
                 shipment, parcelElsewhere, placement, parcel.getLabelVersion(), scannedVersion), actor.userId(),
                 clock.instant())) {
             header = store.save(load, header);
+            // LC-HUY / LC-SAUXEP: from the first carton of an order on a truck it is not cancelled and its address
+            // does not change. Under the order's row lock, in this transaction; idempotent.
+            if (orderOfParcel != null) {
+                orders.recordLoadingStarted(orderOfParcel);
+            }
         }
         return detail(header, load);
     }

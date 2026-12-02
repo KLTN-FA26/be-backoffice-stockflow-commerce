@@ -10,4 +10,6 @@ import java.util.UUID;
 public interface PackageLabelPrintJpaRepository extends BaseJpaRepository<PackageLabelPrintJpaEntity> {
 
     List<PackageLabelPrintJpaEntity> findByPackageIdOrderByLabelVersionAsc(UUID packageId);
+
+    List<PackageLabelPrintJpaEntity> findByPackageIdInAndReason(java.util.Collection<UUID> packageIds, String reason);
 }

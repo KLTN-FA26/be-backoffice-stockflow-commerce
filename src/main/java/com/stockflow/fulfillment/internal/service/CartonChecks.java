@@ -113,8 +113,9 @@ public interface CartonChecks {
     List<ShippingLabelSheet.ShippingLabel> labels(UUID taskId, List<String> lpns, CurrentUser actor);
 
     /**
-     * The print-all sheet of the session (owner decision LC-SHEET-0212): for every carton that has a label, is not
-     * removed and is in no shipment yet, its LPN (left) and the code of its label (right), in carton order.
+     * The print-all sheet of the session (owner decisions LC-SHEET-0212, LC-INALL2): for every carton that has a label, is
+     * not removed and whose shipment is not handed over (a carton in a shipment waiting at dispatch stays), its LPN (left)
+     * and the code of its label at the latest version (right), in carton order.
      *
      * @throws com.stockflow.common.error.BusinessException {@code LABEL_NOT_PRINTED} when no carton has a label
      */

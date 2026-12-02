@@ -356,11 +356,11 @@ public final class CartonCheck {
     /**
      * The second scan of the check (owner decisions LC-KHOP-0212, LC-Q1, 2026-12-02): the code on a carton's shipping
      * label, after its LPN. It must be the code of the label of THAT carton - the carton whose LPN is given - at its
-     * latest version; a carton whose LPN was not scanned yet is checked by it. Then the carton is LABELED, "checked", and
+     * latest version; a carton whose LPN was not scanned yet is refused ({@code LPN_NOT_SCANNED_FIRST}). Then the carton is LABELED, "checked", and
      * the version scanned is recorded. The same label again answers as it is.
      *
      * <p>Refused, in this order: {@code CARTON_NOT_IN_TASK}; {@code PACK_STATE_CONFLICT} for a removed carton;
-     * {@code LABEL_NOT_PRINTED}; {@code LPN_SCANNED_AS_LABEL} for the LPN of a carton of the session;
+     * {@code LABEL_NOT_PRINTED}; {@code LPN_NOT_SCANNED_FIRST} for a carton still TO_CHECK; {@code LPN_SCANNED_AS_LABEL} for the LPN of a carton of the session;
      * {@code LABEL_NOT_IN_SESSION} for a code that is no label of the session (or a version never printed);
      * {@code LABEL_CARTON_REMOVED}; {@code LABEL_VOIDED} for an older version, with {@code currentVersion};
      * {@code LABEL_NOT_FOR_CARTON} for the label of another carton, with its {@code lpn}; {@code LABEL_REPRINT_NEEDED}
@@ -374,6 +374,12 @@ public final class CartonCheck {
         if (carton.labelVersion == 0) {
             throw new BusinessException(ErrorCode.LABEL_NOT_PRINTED,
                     "Carton %s has no shipping label yet: print the labels first".formatted(carton.lpn));
+        }
+        if (carton.status == PackageStatus.TO_CHECK) {
+            // LC-LPN-FIRST (owner decision, 2026-12-02): the carton's LPN is scanned first, in this session; the label
+            // scan no longer checks the carton by itself.
+            throw new BusinessException(ErrorCode.LPN_NOT_SCANNED_FIRST,
+                    "Scan the LPN of carton %s first, then its shipping label".formatted(carton.lpn));
         }
         String text = scanned == null ? "" : scanned.trim();
         if (cartons.stream().anyMatch(c -> c.lpn.equalsIgnoreCase(text))) {
@@ -408,10 +414,6 @@ public final class CartonCheck {
         }
         if (carton.labelVerified()) {
             return new LabelScan(carton, true);
-        }
-        if (carton.status == PackageStatus.TO_CHECK) {
-            carton.checkedAt = now;
-            carton.checkedBy = Objects.requireNonNull(actor, "actor");
         }
         carton.status = PackageStatus.LABELED;
         carton.labelVerifiedVersion = carton.labelVersion;
