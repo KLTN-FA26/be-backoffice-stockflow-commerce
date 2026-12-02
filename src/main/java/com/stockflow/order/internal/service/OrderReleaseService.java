@@ -92,9 +92,9 @@ class OrderReleaseService implements OrderReleases {
         // batch - passes the same two guards first.
         requireNoRedeliveryInFlight(order, cases);
         // Redelivery spec G1: goods reported back for a reason Sales decide will wait for that decision once received.
-        // The DELIVERY_FAILED hold refuses a release after the receipt (Order.release / releaseLaterBatch); this closes
-        // the time between the carrier's report and the receipt, when the order is not held yet - a later batch let go
-        // then would leave before Sales decided whether the customer still wants the order.
+        // Since the team decision of 2026-12-02 the DELIVERY_FAILED hold stands from the carrier's report too; this
+        // guard still comes first so the refusal names the decision Sales owe, before and after the receipt, rather than
+        // the hold - a later batch let go would leave before Sales decided whether the customer still wants the order.
         if (order.returnAwaitingDecision() || caseAwaitsSales(order, cases)) {
             throw new BusinessException(ErrorCode.DELIVERY_FAILURE_DECISION_PENDING, ("Order %s has goods that came back "
                     + "waiting for Sales' decision; nothing more of it is released until then")

@@ -1469,7 +1469,7 @@ class RedeliveryIntegrationTest {
                 shipment);
     }
 
-    /** The warehouse confirms the return receipt of every carton of {@code shipment} into quarantine. */
+    /** The warehouse confirms the return receipt of every carton of {@code shipment} (back to its dispatch area). */
     private void confirmReceipt(UUID shipment) {
         var receipts = context.getBean(com.stockflow.procurement.internal.service.ReturnReceiptService.class);
         var clerk = new com.stockflow.common.security.CurrentUser(picker, "clerk",
@@ -1485,12 +1485,18 @@ class RedeliveryIntegrationTest {
         });
     }
 
+    /**
+     * The warehouse puts away every carton of {@code shipment} from the dispatch area it came back to (WF-05 redelivery,
+     * 2026-12-02: a carrier's return for a reason Sales decide waits there, AVAILABLE, with an optional CARRIER_RETURN
+     * task) - so the case holds them from the bins, as before.
+     */
     private void releasedFromQuarantine(UUID shipment) {
-        var quarantine = context.getBean(com.stockflow.inventory.internal.service.CartonQuarantineService.class);
         var putaway = context.getBean(com.stockflow.inventory.internal.service.PutawayService.class);
         WithCurrentUser.run(confirmedOrders.sales(), DataScope.ALL, () -> {
             for (String lpn : lpnsOf(shipment)) {
-                UUID task = quarantine.release(lpn, coordinator);
+                UUID task = jdbc.queryForObject("SELECT t.id FROM warehouse.putaway_task t JOIN inventory.stock_package "
+                        + "p ON p.id = t.stock_package_id WHERE p.lpn = ? AND t.status = 'PENDING' "
+                        + "AND t.source = 'CARRIER_RETURN'", UUID.class, lpn);
                 String bin = putaway.get(task).suggestions().stream().map(s -> s.locationCode()).findFirst()
                         .orElse("HCM-A01-1-A");
                 putaway.confirm(task, bin, lpn, coordinator);

@@ -170,8 +170,10 @@ SELECT pg_temp.expect_fail('RR6 a return receipt against a shipment AND a return
     pg_temp.receipt('qa52:r:x6', 'qa52:o1', 'qa52:s1', 'qa52:rma1', 'HCM-QC01'));
 SELECT pg_temp.expect_fail('RR7 a return receipt naming no order',
     pg_temp.receipt('qa52:r:x7', NULL, 'qa52:s1', NULL, 'HCM-QC01'));
-SELECT pg_temp.expect_fail('RR8 a return receipt naming no quarantine area',
-    pg_temp.receipt('qa52:r:x8', 'qa52:o1', 'qa52:s1', NULL, 'NO-SUCH-PLACE'));
+-- WF-05 redelivery (V20270207000200): a carrier's return for a reason Sales decide names none - its cartons go back
+-- to their dispatch areas (99_redelivery_return_to_dispatch.sql); a return request's receipt still needs one.
+SELECT pg_temp.expect_fail('RR8 a return request''s receipt naming no quarantine area',
+    pg_temp.receipt('qa52:r:x8', 'qa52:o1', NULL, 'qa52:rma1', 'NO-SUCH-PLACE'));
 -- RR9 (a return receipt naming a supplier and a reason) went with those columns (V20261113000200, 4A-9).
 \echo '--- opened only for goods coming back, of its order, at the warehouse they left, into its quarantine (09 BR-06)'
 SELECT pg_temp.expect_fail('RR10 a return receipt for a shipment that was DELIVERED, not returned',
