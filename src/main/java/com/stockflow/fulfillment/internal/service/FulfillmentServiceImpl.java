@@ -45,7 +45,6 @@ import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.persistence.Specs;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -276,7 +275,7 @@ class FulfillmentServiceImpl implements FulfillmentService {
             actor.require(FulfillmentPermissions.PICK_LISTS, Action.READ);
             filters.add((root, q, cb) -> cb.equal(root.get("assignedUserId"), actor.userId()));
         }
-        var newestFirst = Sort.by(Sort.Direction.DESC, "createdAt", "id");
+        var newestFirst = com.stockflow.common.persistence.SortWhitelist.updatedFirst();
         Page<PickJpaEntity> selected = picks.findAll(Specification.allOf(filters),
                 Pages.of(query.page(), query.size(), newestFirst));
         Map<UUID, String> names = identities.displayNames(selected.getContent().stream()

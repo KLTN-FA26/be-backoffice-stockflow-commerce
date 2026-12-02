@@ -45,7 +45,6 @@ import com.stockflow.order.api.ShipmentHandover;
 import com.stockflow.warehouse.api.WarehouseService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -179,7 +178,7 @@ class DispatchService implements Dispatching {
                     .or(Specs.contains("waybillNo", search.trim())).or(inPlanCode(search.trim())));
         }
         var found = loads.findAll(Specification.allOf(filters),
-                Pages.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt", "id")));
+                Pages.of(page, size, com.stockflow.common.persistence.SortWhitelist.updatedFirst()));
         Map<UUID, CarrierJpaEntity> carrierById = carriersOf(found.getContent().stream()
                 .map(DispatchLoadJpaEntity::getCarrierId).filter(Objects::nonNull).collect(Collectors.toSet()));
         Map<UUID, PlanVehicles.VehicleRef> vehicleOf = planVehicles.describe(found.getContent().stream()

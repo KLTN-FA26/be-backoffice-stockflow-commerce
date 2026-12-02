@@ -40,7 +40,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -175,12 +174,12 @@ class CartonCheckService implements CartonChecks {
                     pack.get("status").in(statuses));
             return cb.exists(waiting);
         });
-        // Oldest pick first: its cartons have waited longest at the dispatch area. Orders live in another module, so
+        // The pick touched last first (SORT-FIFO-0303; it was the oldest pick first). Orders live in another module, so
         // the candidates - picked, not completed, in the caller's warehouses: a bounded working set - are read whole,
         // asked about in one call, and paged here; an order out of reach is left out, one on hold is shown with its
         // reason (WF4-K2: the queue never hides it, only labelling and completing are refused).
         List<PickJpaEntity> candidates = picks.findAll(Specification.allOf(filters),
-                PageRequest.of(0, QUEUE_WORKING_SET, Sort.by(Sort.Direction.ASC, "pickedAt", "id"))).getContent();
+                PageRequest.of(0, QUEUE_WORKING_SET, com.stockflow.common.persistence.SortWhitelist.updatedFirst())).getContent();
         Map<UUID, OrderHoldState> states = orders.holdStates(candidates.stream().map(PickJpaEntity::getOrderId)
                 .toList()).stream().collect(Collectors.toMap(OrderHoldState::orderId, Function.identity()));
         Set<UUID> replacing = replacingPicks(candidates.stream().filter(pick -> states.get(pick.getOrderId()) != null
@@ -193,7 +192,7 @@ class CartonCheckService implements CartonChecks {
                         || states.get(pick.getOrderId()).status() == OrderStatus.ON_HOLD
                         || replacing.contains(pick.getId())))
                 .toList();
-        var pageable = Pages.of(page, size, Sort.by(Sort.Direction.ASC, "pickedAt", "id"));
+        var pageable = Pages.of(page, size, com.stockflow.common.persistence.SortWhitelist.updatedFirst());
         int from = (int) Math.min(pageable.getOffset(), shown.size());
         Page<PickJpaEntity> found = new PageImpl<>(shown.subList(from, Math.min(from + pageable.getPageSize(),
                 shown.size())), pageable, shown.size());
