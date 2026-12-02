@@ -1,8 +1,10 @@
 -- =============================================================================
--- Adversarial checks of the consolidation switch (V20270204000110; HOP-DONG-API §2.1, VC-13): the table holds exactly one
--- row, id 1, seeded off; a change log row records a real change with a note that is absent or not blank, and is never
--- updated nor deleted. The vehicle budget parameters and the budget per carton of an order line that this script used to
--- attack went with the carrier integration (V20270206000200; their absence is checked in 99_manual_shipping).
+-- Adversarial checks of the freight settings (V20270204000100, V20270204000110; HOP-DONG-API §2.1).
+-- (The per-carton budget of an order line, V20270204000120, went with the trip budget: V20270206000200. The
+-- overrun threshold went with the over-budget approval, V20270206000200.)
+--   - each setting table holds exactly one row, id 1, seeded with the defaults (contingency 10 %,
+--     consolidation off), and its percentages stay within 0..100 (VC-4, VC-12, VC-13, VC-14);
+--   - a change log row records a real change with a note that is absent or not blank, and is never updated nor deleted;
 -- Each rule is attacked by the statement that breaks only it (expect_fail_by names the rule). Needs the demo seed's
 -- editor. Rolled back at the end.
 -- =============================================================================
@@ -42,6 +44,15 @@ BEGIN
     RAISE NOTICE 'ok    %', label;
 END $$;
 
+-- One budget change row with every column given, so each attack changes exactly one thing.
+CREATE FUNCTION pg_temp.budget_change(c_before NUMERIC DEFAULT 10, c_after NUMERIC DEFAULT 12,
+                                      note TEXT DEFAULT NULL, by_user UUID DEFAULT md5('demo:user:editor')::uuid,
+                                      id UUID DEFAULT gen_random_uuid()) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format('INSERT INTO ordering.freight_budget_setting_change (id, changed_at, changed_by, contingency_before, '
+        || 'contingency_after, note) VALUES (%L, NOW(), %L, %s, %s, %L)',
+        id, by_user, c_before, c_after, note)
+$$;
+
 CREATE FUNCTION pg_temp.switch_change(before_value BOOLEAN DEFAULT FALSE, after_value BOOLEAN DEFAULT TRUE,
                                       note TEXT DEFAULT NULL, by_user UUID DEFAULT md5('demo:user:editor')::uuid,
                                       id UUID DEFAULT gen_random_uuid()) RETURNS TEXT LANGUAGE sql AS $$
@@ -51,6 +62,47 @@ $$;
 
 SELECT pg_temp.expect_true('F0 the demo seed has the editor to change with',
     EXISTS (SELECT 1 FROM identity.app_user WHERE id = md5('demo:user:editor')::uuid));
+
+\echo '--- the vehicle budget parameters (VC-4, VC-14)'
+SELECT pg_temp.expect_true('S1 one row, seeded with contingency 10 %',
+    (SELECT count(*) FROM ordering.freight_budget_setting) = 1
+    AND (SELECT contingency_percent = 10 AND updated_by IS NULL
+           FROM ordering.freight_budget_setting WHERE id = 1));
+SELECT pg_temp.expect_fail_by('S2 a second row', 'ck_freight_budget_setting_single', $q$
+    INSERT INTO ordering.freight_budget_setting (id, contingency_percent)
+    VALUES (2, 10) $q$);
+SELECT pg_temp.expect_fail_by('S3 a negative contingency', 'ck_freight_budget_setting_contingency', $q$
+    UPDATE ordering.freight_budget_setting SET contingency_percent = -1 WHERE id = 1 $q$);
+SELECT pg_temp.expect_fail_by('S4 a contingency above 100 %', 'ck_freight_budget_setting_contingency', $q$
+    UPDATE ordering.freight_budget_setting SET contingency_percent = 100.01 WHERE id = 1 $q$);
+SELECT pg_temp.expect_true('S5 the overrun threshold column is gone', NOT EXISTS (
+    SELECT 1 FROM information_schema.columns WHERE table_schema = 'ordering'
+       AND table_name IN ('freight_budget_setting', 'freight_budget_setting_change')
+       AND column_name LIKE '%threshold%'));
+SELECT pg_temp.expect_fail_by('S7 changed by a user who does not exist', 'fk_freight_budget_setting_updated_by', $q$
+    UPDATE ordering.freight_budget_setting SET updated_by = gen_random_uuid() WHERE id = 1 $q$);
+SELECT pg_temp.expect_ok('S8 the bounds themselves, 0 and 100', $q$
+    UPDATE ordering.freight_budget_setting SET contingency_percent = 0 WHERE id = 1 $q$);
+
+\echo '--- its change log (ck_freight_budget_setting_change_*, append-only)'
+SELECT pg_temp.expect_ok('S9 a real change, with a note',
+    pg_temp.budget_change(note => 'Ahamove raised its prices', id => md5('qa99fs:budget')::uuid));
+SELECT pg_temp.expect_ok('S10 a change without a note',
+    pg_temp.budget_change(c_after => 15));
+SELECT pg_temp.expect_fail_by('S11 a change that changed nothing', 'ck_freight_budget_setting_change_changed',
+    pg_temp.budget_change(c_after => 10));
+SELECT pg_temp.expect_fail_by('S12 a blank note', 'ck_freight_budget_setting_change_note',
+    pg_temp.budget_change(note => '   '));
+SELECT pg_temp.expect_fail_by('S13 a value after outside 0..100', 'ck_freight_budget_setting_change_ranges',
+    pg_temp.budget_change(c_after => 100.5));
+SELECT pg_temp.expect_fail_by('S14 a value before outside 0..100', 'ck_freight_budget_setting_change_ranges',
+    pg_temp.budget_change(c_before => -1));
+SELECT pg_temp.expect_fail_by('S15 changed by a user who does not exist', 'fk_freight_budget_setting_change_by',
+    pg_temp.budget_change(by_user => gen_random_uuid()));
+SELECT pg_temp.expect_fail_by('S16 a logged change rewritten', 'append-only', $q$
+    UPDATE ordering.freight_budget_setting_change SET contingency_after = 11 WHERE id = md5('qa99fs:budget')::uuid $q$);
+SELECT pg_temp.expect_fail_by('S17 a logged change deleted', 'append-only', $q$
+    DELETE FROM ordering.freight_budget_setting_change WHERE id = md5('qa99fs:budget')::uuid $q$);
 
 \echo '--- the consolidation switch (VC-13)'
 SELECT pg_temp.expect_true('C1 one row, seeded off',

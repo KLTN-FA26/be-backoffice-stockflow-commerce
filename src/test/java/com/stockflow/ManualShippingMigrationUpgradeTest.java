@@ -49,7 +49,7 @@ class ManualShippingMigrationUpgradeTest {
 
                 var result = flyway(postgres, LAST).migrate();
                 assertThat(result.migrations).extracting(m -> m.version).containsExactly("20270206000100",
-                        "20270206000200", "20270206000300", "20270206000400", "20270206000500");
+                        "20270206000200", "20270206000400", "20270206000500");
 
                 assertThat(RawSql.text(db, "SELECT waybill_no || ' ' || booked_price::bigint || ' ' "
                         + "|| (booked_price_at IS NOT NULL) FROM fulfillment.dispatch_load WHERE id = ?::uuid", noNumber))
@@ -82,18 +82,34 @@ class ManualShippingMigrationUpgradeTest {
                                ('fulfillment', 'carrier_booking'), ('fulfillment', 'carrier_service_code'),
                                ('fulfillment', 'carrier_pickup_point'), ('fulfillment', 'carrier_event'),
                                ('fulfillment', 'delivery_outcome_import'), ('fulfillment', 'delivery_outcome_import_row'),
-                               ('fulfillment', 'freight_overrun_review'), ('ordering', 'quote_shipping_estimate'),
-                               ('ordering', 'freight_budget_setting'), ('ordering', 'freight_budget_setting_change'),
+                               ('fulfillment', 'freight_overrun_review'),
                                ('ordering', 'delivery_failure_fee_suggestion'))""")).isZero();
+                // Kept (owner decision 2026-12-02, CAR-Q13 / CAR-Q12): the quote's shipping estimate and its budget
+                // parameters, the quote line's budget of one carton, and the map points of an address (Goong).
+                assertThat(RawSql.number(db, """
+                        SELECT count(*) FROM information_schema.tables
+                         WHERE (table_schema, table_name) IN (('ordering', 'quote_shipping_estimate'),
+                               ('ordering', 'freight_budget_setting'), ('ordering', 'freight_budget_setting_change'))"""))
+                        .isEqualTo(3);
+                assertThat(RawSql.number(db, "SELECT count(*) FROM ordering.freight_budget_setting")).isEqualTo(1);
+                assertThat(RawSql.number(db, """
+                        SELECT count(*) FROM information_schema.columns
+                         WHERE (table_schema, table_name, column_name) IN (('ordering', 'quote_line',
+                               'freight_budget_per_carton'), ('customer', 'address', 'latitude'),
+                               ('ordering', 'customer_order', 'shipping_latitude'), ('ordering', 'quote',
+                               'delivery_latitude'))""")).isEqualTo(4);
                 assertThat(RawSql.number(db, """
                         SELECT count(*) FROM information_schema.columns
                          WHERE table_schema IN ('fulfillment', 'ordering', 'customer')
                            AND column_name IN ('connection_type', 'api_key_sealed', 'booked_price_source',
-                               'freight_budget', 'overrun_review_id', 'carrier_event_id', 'freight_budget_per_carton',
-                               'fee_suggestion_id', 'latitude', 'shipping_latitude', 'delivery_geo_source')""")).isZero();
+                               'freight_budget', 'overrun_review_id', 'carrier_event_id', 'fee_suggestion_id')"""))
+                        .isZero();
+                assertThat(RawSql.number(db, """
+                        SELECT count(*) FROM information_schema.columns WHERE table_schema = 'ordering'
+                           AND table_name = 'order_line' AND column_name = 'freight_budget_per_carton'""")).isZero();
 
                 assertThat(RawSql.number(db, "SELECT count(*) FROM identity.permission WHERE resource IN "
-                        + "('fulfillment-carrier-events', 'fulfillment-freight-overruns', 'address-suggestions')"))
+                        + "('fulfillment-carrier-events', 'fulfillment-freight-overruns')"))
                         .isZero();
                 assertThat(RawSql.texts(db, """
                         SELECT r.code FROM identity.role_permission rp JOIN identity.app_role r ON r.id = rp.role_id

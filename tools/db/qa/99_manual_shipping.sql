@@ -9,8 +9,8 @@
 --     webhook wrote before), and never rewritten nor deleted (ck_tracking_milestone_kind, uk_tracking_milestone,
 --     fk_tracking_milestone_recorded_by, trg_tracking_milestone_append_only);
 --   - everything of the carrier integration is gone: its tables and function, the dropped columns (carrier connection,
---     booked price source / VAT / budget / overrun, milestone source, carrier event ids, geo points, fee suggestion,
---     budget per carton), the permissions of the removed features and the notifications of their categories; and the
+--     booked price source / VAT / budget / overrun, milestone source, carrier event ids, fee suggestion,
+--     the order line's budget per carton), the permissions of the removed features and the notifications of their categories; and the
 --     manual milestone permission is held by the warehouse manager and the administrator alone.
 -- Each rule is attacked by the statement that breaks only it (expect_fail_by names the rule). Needs the demo seed's
 -- editor, warehouse HCM and carrier GHN. Rolled back at the end.
@@ -151,9 +151,7 @@ SELECT pg_temp.expect_true('G1 none of its tables exists', NOT EXISTS (
          ('fulfillment', 'carrier_api_call'), ('fulfillment', 'carrier_booking'), ('fulfillment', 'carrier_service_code'),
          ('fulfillment', 'carrier_pickup_point'), ('fulfillment', 'carrier_event'),
          ('fulfillment', 'delivery_outcome_import'), ('fulfillment', 'delivery_outcome_import_row'),
-         ('fulfillment', 'freight_overrun_review'), ('ordering', 'quote_shipping_estimate'),
-         ('ordering', 'freight_budget_setting'), ('ordering', 'freight_budget_setting_change'),
-         ('ordering', 'delivery_failure_fee_suggestion'))));
+         ('fulfillment', 'freight_overrun_review'), ('ordering', 'delivery_failure_fee_suggestion'))));
 SELECT pg_temp.expect_true('G2 the carrier event guard function is gone', NOT EXISTS (
     SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
      WHERE n.nspname = 'fulfillment' AND p.proname = 'carrier_event_guard'));
@@ -173,18 +171,9 @@ SELECT pg_temp.expect_true('G3 none of its columns exists', NOT EXISTS (
          ('fulfillment', 'tracking_milestone', 'source'), ('fulfillment', 'tracking_milestone', 'carrier_event_id'),
          ('fulfillment', 'shipment_pod_file', 'carrier_event_id'),
          ('fulfillment', 'shipment_event', 'carrier_event_id'), ('fulfillment', 'shipment_event', 'raw_payload'),
-         ('ordering', 'quote_line', 'freight_budget_per_carton'), ('ordering', 'order_line', 'freight_budget_per_carton'),
+         ('ordering', 'order_line', 'freight_budget_per_carton'),
          ('ordering', 'delivery_failure_case', 'fee_suggestion_id'),
-         ('ordering', 'delivery_failure_case', 'redelivery_fee_suggested'),
-         ('ordering', 'customer_order', 'shipping_latitude'), ('ordering', 'customer_order', 'shipping_longitude'),
-         ('ordering', 'customer_order', 'shipping_geo_source'), ('ordering', 'customer_order', 'billing_latitude'),
-         ('ordering', 'customer_order', 'billing_longitude'), ('ordering', 'customer_order', 'billing_geo_source'),
-         ('ordering', 'order_address_change', 'previous_latitude'), ('ordering', 'order_address_change', 'previous_longitude'),
-         ('ordering', 'order_address_change', 'previous_geo_source'), ('ordering', 'order_address_change', 'new_latitude'),
-         ('ordering', 'order_address_change', 'new_longitude'), ('ordering', 'order_address_change', 'new_geo_source'),
-         ('ordering', 'quote', 'delivery_latitude'), ('ordering', 'quote', 'delivery_longitude'),
-         ('ordering', 'quote', 'delivery_geo_source'),
-         ('customer', 'address', 'latitude'), ('customer', 'address', 'longitude'), ('customer', 'address', 'geo_source'))));
+         ('ordering', 'delivery_failure_case', 'redelivery_fee_suggested'))));
 SELECT pg_temp.expect_true('G4 a carrier is a catalogue entry: code, name, contact, phone, status and the audit columns',
     (SELECT array_agg(column_name::text ORDER BY column_name) FROM information_schema.columns
       WHERE table_schema = 'fulfillment' AND table_name = 'carrier')
@@ -205,8 +194,7 @@ SELECT pg_temp.expect_true('G6 the notifications of the removed features and the
 SELECT pg_temp.expect_true('H1 no permission of a removed feature is left, nor granted to a role', NOT EXISTS (
     SELECT 1 FROM identity.permission
      WHERE resource IN ('fulfillment-carrier-events', 'fulfillment-delivery-outcome-imports',
-                        'fulfillment-freight-overruns', 'reporting-freight-pnl', 'sales-quote-shipping-estimates',
-                        'sales-freight-budget-settings', 'address-suggestions')));
+                        'fulfillment-freight-overruns', 'reporting-freight-pnl')));
 SELECT pg_temp.expect_true('H2 the manual milestone is the warehouse manager''s and the administrator''s alone',
     pg_temp.holders('fulfillment-tracking-milestones:UPDATE') = ARRAY['SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']
     AND (SELECT count(*) FROM identity.permission WHERE code = 'fulfillment-tracking-milestones:UPDATE'

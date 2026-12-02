@@ -1,25 +1,35 @@
--- The quote's shipping estimate, the trip budget behind it, the redelivery fee suggestion and Goong's points are gone
--- (owner decision 2026-12-02: Q7, Q13, Q14, Q12; kltn-docs 14, 17, 18; open-questions E28). Shipping is declared by
--- hand in fulfillment (V20270206000100); the quote keeps its surcharge per carton and the SHIPPING_FEE line they make.
+-- The trip budget's per-carton copy on an order line and the redelivery fee suggestion are gone (owner decision
+-- 2026-12-02: Q7, Q14; kltn-docs 14, 17; open-questions E28). The quote's shipping estimate, its budget parameters
+-- (ordering.freight_budget_setting and its change log), the budget of one carton on a quote line and the map points of
+-- an address (Goong) are KEPT, as they were (owner decision 2026-12-02, CAR-Q13 and CAR-Q12: the estimate's formula and
+-- Goong stay). Shipping is declared by hand in fulfillment (V20270206000100); the quote keeps its surcharge per carton
+-- and the SHIPPING_FEE line they make.
 --
 -- What changes:
---   1. ordering.quote_shipping_estimate (SE1-SE3 and the budget estimate a send used to need), the budget parameters
---      ordering.freight_budget_setting and their change log go; quote_line and order_line lose the budget of one
---      carton (freight_budget_per_carton) that a booking used to check its price against.
+--   0. The overrun threshold (VC-12) leaves the budget parameters: ordering.freight_budget_setting keeps its
+--      contingency only, and its change log loses the threshold columns (owner decision 2026-12-02, Q7; WF02-DP).
+--   1. order_line loses the budget of one carton (freight_budget_per_carton) that a booking used to check its price
+--      against; nothing reads it now. The quote line keeps its own.
 --   2. delivery_failure_case loses the suggestion Sales looked at (fee_suggestion_id, redelivery_fee_suggested) and
 --      ordering.delivery_failure_fee_suggestion goes; check_delivery_failure_case is rewritten without them (the
 --      fee Sales typed, its rate and VAT are untouched).
---   3. The map point an address kept (Goong) goes from the order's addresses, its address changes and the quote's
---      delivery address; guard_order_label_lock is rewritten without it.
--- No row of a kept table is removed; the dropped tables' rows go with them (no archive, QD-1).
+-- No row of a kept table is removed; the dropped table's rows go with it (no archive, QD-1).
 
--- 1. The quote's shipping estimate and the budget parameters.
-DROP TABLE ordering.quote_shipping_estimate;
-DROP TABLE ordering.freight_budget_setting_change;
-DROP TABLE ordering.freight_budget_setting;
-ALTER TABLE ordering.quote_line
-    DROP CONSTRAINT IF EXISTS ck_quote_line_freight_budget,
-    DROP COLUMN freight_budget_per_carton;
+-- 0. The overrun threshold. A log row that moved only the threshold changed nothing the log still keeps, so it goes
+-- (the log is append-only: the trigger is off for this one delete and back on right after).
+ALTER TABLE ordering.freight_budget_setting_change DISABLE TRIGGER tg_freight_budget_setting_change_append_only;
+DELETE FROM ordering.freight_budget_setting_change WHERE contingency_before = contingency_after;
+ALTER TABLE ordering.freight_budget_setting_change ENABLE TRIGGER tg_freight_budget_setting_change_append_only;
+ALTER TABLE ordering.freight_budget_setting_change
+    DROP COLUMN threshold_before,
+    DROP COLUMN threshold_after;
+ALTER TABLE ordering.freight_budget_setting_change
+    ADD CONSTRAINT ck_freight_budget_setting_change_ranges CHECK (contingency_before BETWEEN 0 AND 100
+        AND contingency_after BETWEEN 0 AND 100),
+    ADD CONSTRAINT ck_freight_budget_setting_change_changed CHECK (contingency_before <> contingency_after);
+ALTER TABLE ordering.freight_budget_setting DROP COLUMN overrun_threshold_percent;
+
+-- 1. The budget of one carton on an order line (the copy a booking weighed its price against).
 ALTER TABLE ordering.order_line
     DROP CONSTRAINT IF EXISTS ck_order_line_freight_budget,
     DROP COLUMN freight_budget_per_carton;
@@ -289,61 +299,3 @@ ALTER TABLE ordering.delivery_failure_case
     DROP COLUMN fee_suggestion_id,
     DROP COLUMN redelivery_fee_suggested;
 DROP TABLE ordering.delivery_failure_fee_suggestion;
-
--- 3. Goong's points. The label lock compares the address without them.
-CREATE OR REPLACE FUNCTION ordering.guard_order_label_lock()
-    RETURNS trigger
-    LANGUAGE plpgsql AS
-$$
-BEGIN
-    IF OLD.first_labeled_at IS NULL THEN
-        IF NEW.first_labeled_at IS NOT NULL AND NEW.status = 'ON_HOLD' THEN
-            RAISE EXCEPTION 'tg_order_label_lock: order % is on hold; its first carton is labelled once the hold is '
-                'resolved (kltn-docs 08 BR-04)', OLD.order_number
-                USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_order_label_lock';
-        END IF;
-        RETURN NEW;
-    END IF;
-    IF NEW.first_labeled_at IS DISTINCT FROM OLD.first_labeled_at THEN
-        RAISE EXCEPTION 'tg_order_label_lock: order % was first labelled at %; that does not change',
-            OLD.order_number, OLD.first_labeled_at
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_order_label_lock';
-    END IF;
-    IF ROW(NEW.shipping_recipient_name, NEW.shipping_phone, NEW.shipping_line1, NEW.shipping_line2,
-           NEW.shipping_ward_code, NEW.shipping_ward_name, NEW.shipping_province_code, NEW.shipping_province_name,
-           NEW.shipping_country_code, NEW.shipping_postal_code)
-       IS DISTINCT FROM
-       ROW(OLD.shipping_recipient_name, OLD.shipping_phone, OLD.shipping_line1, OLD.shipping_line2,
-           OLD.shipping_ward_code, OLD.shipping_ward_name, OLD.shipping_province_code, OLD.shipping_province_name,
-           OLD.shipping_country_code, OLD.shipping_postal_code) THEN
-        RAISE EXCEPTION 'tg_order_label_lock: order % has a labelled carton; its delivery address does not change '
-            '(kltn-docs 17 BR-16)', OLD.order_number
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_order_label_lock';
-    END IF;
-    RETURN NEW;
-END
-$$;
-
-ALTER TABLE ordering.customer_order
-    DROP CONSTRAINT IF EXISTS ck_customer_order_shipping_geo,
-    DROP CONSTRAINT IF EXISTS ck_customer_order_billing_geo,
-    DROP COLUMN shipping_latitude,
-    DROP COLUMN shipping_longitude,
-    DROP COLUMN shipping_geo_source,
-    DROP COLUMN billing_latitude,
-    DROP COLUMN billing_longitude,
-    DROP COLUMN billing_geo_source;
-ALTER TABLE ordering.order_address_change
-    DROP CONSTRAINT IF EXISTS ck_order_address_change_previous_geo,
-    DROP CONSTRAINT IF EXISTS ck_order_address_change_new_geo,
-    DROP COLUMN previous_latitude,
-    DROP COLUMN previous_longitude,
-    DROP COLUMN previous_geo_source,
-    DROP COLUMN new_latitude,
-    DROP COLUMN new_longitude,
-    DROP COLUMN new_geo_source;
-ALTER TABLE ordering.quote
-    DROP CONSTRAINT IF EXISTS ck_quote_delivery_geo,
-    DROP COLUMN delivery_latitude,
-    DROP COLUMN delivery_longitude,
-    DROP COLUMN delivery_geo_source;
