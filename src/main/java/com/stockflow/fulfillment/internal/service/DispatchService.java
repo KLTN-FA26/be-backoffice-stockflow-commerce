@@ -957,9 +957,30 @@ class DispatchService implements Dispatching {
             return row;
         }).toList();
         throw new BusinessException(ErrorCode.LOAD_HANDOVER_BLOCKED, "The vehicle cannot be handed over: "
-                + blocks.stream().map(b -> "%s (%s, %s %s due)".formatted(b.orderNumber(), b.reasonCode(),
-                        b.amountDue().stripTrailingZeros().toPlainString(), b.currency()))
-                .collect(Collectors.joining(", ")), List.of(), Map.of("orders", listed));
+                + blocks.stream().map(DispatchService::describeBlock)
+                        .collect(Collectors.joining(", ")), List.of(), Map.of("orders", listed));
+    }
+
+    /** One order of the refusal message: the amount only when installments are the reason, else why it is held. */
+    static String describeBlock(com.stockflow.order.api.HandoverBlock b) {
+        if (b.reasonCodes().contains("ORDER_BALANCE_NOT_PAID")) {
+            return "%s (ORDER_BALANCE_NOT_PAID, %s %s due)".formatted(b.orderNumber(),
+                    b.amountDue().stripTrailingZeros().toPlainString(), b.currency());
+        }
+        if (b.holdReason() != null) {
+            String why = switch (b.holdReason()) {
+                case "CREDIT" -> "hạn mức công nợ";
+                case "PAYMENT" -> "thanh toán";
+                case "ADDRESS" -> "địa chỉ giao";
+                case "INVENTORY" -> "tồn kho";
+                case "CUSTOMER" -> "chờ khách xác nhận";
+                case "FRAUD" -> "nghi gian lận";
+                case "DELIVERY_FAILED" -> "giao hàng không thành công";
+                default -> "lý do khác";
+            };
+            return "%s (Đơn đang bị treo: %s)".formatted(b.orderNumber(), why);
+        }
+        return "%s (%s)".formatted(b.orderNumber(), b.reasonCode());
     }
 
     private LoadDetail handOverVehicle(Locked locked, Handover request, CurrentUser actor) {
