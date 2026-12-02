@@ -87,7 +87,7 @@ class ShippingAddressChangeServiceTest {
             orderService, contracts, consentMessages, files, staged,
             new TransactionTemplate(mock(PlatformTransactionManager.class)), taxRates,
             fees,
-            Clock.fixed(NOW, ZoneOffset.UTC));
+            Clock.fixed(NOW, ZoneOffset.UTC), mock(OrderEventPublisher.class));
     private final CurrentUser sales = new CurrentUser(UUID.randomUUID(), "sales", Set.of(Role.SALES_STAFF), Set.of(),
             DataScope.ALL, Set.of(), Set.of());
     private final AtomicInteger recorded = new AtomicInteger();

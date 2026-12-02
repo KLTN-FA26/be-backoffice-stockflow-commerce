@@ -146,7 +146,32 @@ final class OrderWebMapper {
                 summary.charges() == null || summary.charges().fees() == null ? null : summary.charges().fees().stream()
                         .map(fee -> new OrderResponse.Fee(fee.kind().name(), fee.sku(), fee.amount().amount(),
                                 fee.taxRate(), fee.taxAmount().amount())).toList(),
-                extras.sourceQuoteId(), extras.sourceQuoteNumber()).withVersion(internal ? summary.version() : null);
+                extras.sourceQuoteId(), extras.sourceQuoteNumber()).withLoadingStarted(loadingStarted(summary))
+                .withVersion(internal ? summary.version() : null);
+    }
+
+    /**
+     * LC-HUY / LC-SAUXEP: whether any carton of the order has ever been scanned onto a truck - the clients hide Cancel and the
+     * address change then. True from the first scan (the order's own fact), and for an order past it that has no such
+     * fact: goods left on a vehicle, a shipment handed over, or an order partly or wholly shipped (PARTIALLY_FULFILLED,
+     * SHIPPED and what follows), also when it is held from there. Never null.
+     */
+    static boolean loadingStarted(OrderSummary summary) {
+        OrderSummary.Lifecycle life = summary.lifecycle();
+        if (life == null) {
+            return false;
+        }
+        if (life.packedForGood() || life.goodsLeftAt() != null || life.shippedAt() != null
+                || life.shipments().stream().anyMatch(s -> s.handedOverAt() != null)) {
+            return true;
+        }
+        com.stockflow.order.api.OrderStatus standing = summary.status() == com.stockflow.order.api.OrderStatus.ON_HOLD
+                && life.statusBeforeHold() != null ? life.statusBeforeHold() : summary.status();
+        return switch (standing) {
+            case PARTIALLY_FULFILLED, SHIPPED, DELIVERY_FAILED, DELIVERED, RETURN_REQUESTED, RETURNED, REFUNDED,
+                 PARTIALLY_REFUNDED, COMPLETED -> true;
+            default -> false;
+        };
     }
 
     /**
