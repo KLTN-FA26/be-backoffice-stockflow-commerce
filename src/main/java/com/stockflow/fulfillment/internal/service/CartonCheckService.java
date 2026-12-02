@@ -244,6 +244,29 @@ class CartonCheckService implements CartonChecks {
     }
 
     @Override
+    public Session reassign(UUID taskId, UUID assignedUserId, CurrentUser actor) {
+        actor.require(FulfillmentPermissions.PACKING_ASSIGNMENT, Action.UPDATE);
+        Context ctx = forWork(taskId);
+        requireWorkableOrHeld(ctx);
+        // BR-SEC-002, as for a pick task: an active warehouse staff member or manager of the task's warehouse.
+        boolean eligible = assignedUserId != null && identities
+                .assignableUsers(FulfillmentServiceImpl.ASSIGNEE_ROLES, ctx.pick().getWarehouseId()).stream()
+                .anyMatch(user -> user.userId().equals(assignedUserId));
+        if (!eligible) {
+            String message = "Assignee must be an active warehouse staff member or warehouse manager "
+                    + "assigned to this warehouse";
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, message,
+                    List.of(new FieldError("assignedUserId", message, "NotAssignable")));
+        }
+        CartonCheck check = load(ctx);
+        UUID before = check.reassign(assignedUserId);
+        store.save(check, ctx.pack());
+        log.info("Check of order {} handed from {} to {} by {}", ctx.pick().getOrderNumber(), before, assignedUserId,
+                actor.userId());
+        return view(ctx, check);
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public Session session(UUID taskId, CurrentUser actor) {
         PickJpaEntity pick = picks.findById(taskId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));

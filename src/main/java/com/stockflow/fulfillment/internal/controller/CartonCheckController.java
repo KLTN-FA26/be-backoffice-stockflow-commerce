@@ -16,6 +16,7 @@ import com.stockflow.fulfillment.internal.controller.dto.CartonCheckSessionRespo
 import com.stockflow.fulfillment.internal.controller.dto.CartonRemovalRequest;
 import com.stockflow.fulfillment.internal.controller.dto.CartonScanRequest;
 import com.stockflow.fulfillment.internal.controller.dto.CartonSelectionRequest;
+import com.stockflow.fulfillment.internal.controller.dto.PackingAssignmentRequest;
 import com.stockflow.fulfillment.internal.service.CartonChecks;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
@@ -29,6 +30,7 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -85,6 +87,20 @@ class CartonCheckController {
     public ApiResponse<CartonCheckSessionResponse> start(@PathVariable UUID taskId,
                                                          @AuthenticatedUser CurrentUser actor) {
         return ApiResponse.ok(mapper.toResponse(checks.start(taskId, actor)));
+    }
+
+    /**
+     * A warehouse manager hands the session that is in progress to another warehouse staff member (08 BR-12); the
+     * answer is the session, now held by them. 400 VALIDATION_FAILED on {@code assignedUserId} for someone who cannot
+     * take it; 409 PACK_STATE_CONFLICT unless the session is in progress or when they hold it already.
+     */
+    @PutMapping("/tasks/{taskId}/packing-assignment")
+    @RequiresPermission(resource = FulfillmentResources.PACKING_ASSIGNMENT, action = Action.UPDATE)
+    @Auditable(action = AuditAction.UPDATE, resourceType = "fulfillment-task", resourceId = "#taskId",
+            details = "{change: 'packing-session-reassigned', assignedUserId: #request.assignedUserId()}")
+    public ApiResponse<CartonCheckSessionResponse> reassign(@PathVariable UUID taskId,
+            @Valid @RequestBody PackingAssignmentRequest request, @AuthenticatedUser CurrentUser actor) {
+        return ApiResponse.ok(mapper.toResponse(checks.reassign(taskId, request.assignedUserId(), actor)));
     }
 
     @GetMapping("/tasks/{taskId}/packing-session")

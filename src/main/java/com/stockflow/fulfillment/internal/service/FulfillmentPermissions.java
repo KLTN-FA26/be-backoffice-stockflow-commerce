@@ -34,6 +34,12 @@ public final class FulfillmentPermissions {
      */
     public static final String PACKING = "fulfillment-packing";
 
+    /**
+     * UPDATE: hand a carton-check session that is in progress to another warehouse staff member (08 BR-12;
+     * V20270206000600) - the warehouse manager's.
+     */
+    public static final String PACKING_ASSIGNMENT = "fulfillment-packing-assignment";
+
     /** UPDATE: add and edit carriers in the carrier catalogue. */
     public static final String CARRIERS = "fulfillment-carriers";
 

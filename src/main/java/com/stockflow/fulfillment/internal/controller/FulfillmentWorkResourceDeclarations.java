@@ -32,6 +32,11 @@ final class FulfillmentWorkResourceDeclarations {
             actions = {Action.READ, Action.UPDATE, Action.APPROVE})
     static final class Packing { private Packing() { } }
 
+    @PermissionResource(code = FulfillmentResources.PACKING_ASSIGNMENT, group = "Fulfillment",
+            label = "Packing station: reassign a session", route = "/fulfillment/packages",
+            apiPath = "/api/v1/fulfillment/tasks", actions = {Action.UPDATE})
+    static final class PackingAssignment { private PackingAssignment() { } }
+
     @PermissionResource(code = FulfillmentResources.CARRIERS, group = "Fulfillment", label = "Carrier catalogue",
             route = "/fulfillment/carriers", apiPath = "/api/v1/fulfillment/carriers", actions = {Action.UPDATE})
     static final class Carriers { private Carriers() { } }
