@@ -38,7 +38,6 @@ import com.stockflow.inventory.api.UomConversion;
 import com.stockflow.inventory.api.UomConversionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -116,7 +115,7 @@ class QuoteService implements Quotes {
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final SortWhitelist SORT = SortWhitelist
             .of("createdAt", "validUntil", "quoteNumber", "status")
-            .withDefault("createdAt", Sort.Direction.DESC);
+            .withDefaultUpdated();
 
     private final CatalogService catalog;
     private final QuoteRepository quotes;

@@ -95,7 +95,7 @@ class QuoteController {
     }
 
     @GetMapping
-    @Operation(summary = "Quotes, newest first; a portal customer sees only their own, once sent")
+    @Operation(summary = "Quotes, changed last first; a portal customer sees only their own, once sent")
     @RequiresPermission(resource = OrderResources.QUOTES, action = Action.READ)
     public ApiResponse<PageResponse<QuoteRowResponse>> list(
             @RequestParam(name = "status", required = false) List<QuoteStatus> statuses,

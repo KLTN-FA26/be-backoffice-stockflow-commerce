@@ -226,7 +226,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
         }
         Map<String, Object> parameters = new LinkedHashMap<>();
         String where = where(status, warehouses, customers, overdue, parameters);
-        return query(where + " ORDER BY c.opened_at DESC, c.id DESC", parameters, limit);
+        return query(where + " ORDER BY c.created_at DESC, c.id DESC", parameters, limit);
     }
 
     @Override

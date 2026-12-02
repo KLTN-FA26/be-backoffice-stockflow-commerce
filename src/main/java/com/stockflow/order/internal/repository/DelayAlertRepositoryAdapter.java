@@ -279,7 +279,7 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
         List<AlertView> items = named.query("SELECT " + ALERT_COLUMNS + """
                         , o.order_number, p.code AS production_code, b.seq,
                                COALESCE(p.receiving_warehouse_id, o.shipping_warehouse_id) AS warehouse_id
-                        """ + from + " ORDER BY a.opened_at DESC, a.id LIMIT :limit OFFSET :offset", params,
+                        """ + from + " ORDER BY a.opened_at DESC, a.id DESC LIMIT :limit OFFSET :offset", params,
                 (rs, row) -> {
                     DelayAlert alert = alert(rs, row);
                     Object seq = rs.getObject("seq");

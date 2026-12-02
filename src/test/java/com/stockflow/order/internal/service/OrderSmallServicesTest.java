@@ -123,8 +123,8 @@ class OrderSmallServicesTest {
         }
 
         @Test
-        @DisplayName("the page is sorted first released first, the order number breaking ties")
-        void firstReleasedFirst() {
+        @DisplayName("the page is sorted the order touched last first (SORT-FIFO-0303), the id breaking ties")
+        void lastTouchedFirst() {
             when(search.awaitingTask(any(), any(), any(), any(Pageable.class))).thenReturn(new PageImpl<>(List.of()));
             when(customers.fullNames(any())).thenReturn(Map.of());
 
@@ -135,7 +135,7 @@ class OrderSmallServicesTest {
             assertThat(pageable.getValue().getPageNumber()).isEqualTo(2);
             assertThat(pageable.getValue().getPageSize()).isEqualTo(10);
             assertThat(pageable.getValue().getSort().stream().map(o -> o.getProperty() + ":" + o.getDirection()))
-                    .containsExactly("releasedAt:ASC", "orderNumber:ASC");
+                    .containsExactly("modifiedOrCreatedAt:DESC", "id:DESC");
         }
 
         @Test
