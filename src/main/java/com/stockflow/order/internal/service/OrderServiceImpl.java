@@ -1598,8 +1598,10 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                     .anyMatch(c -> c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN);
             if (!caseOpen) {
                 String heldFor = order.holdNote();
-                order.liftUndoneDeliveryFailure(FAILURE_UNDONE_NOTE, by, at);
-                resolveHoldRow(order, heldFor, FAILURE_UNDONE_NOTE, by, at, false);
+                // A carrier's report (a webhook) names no user; ck_order_hold_resolution wants a resolver.
+                UUID liftedBy = by != null ? by : CarrierReportUser.ID;
+                order.liftUndoneDeliveryFailure(FAILURE_UNDONE_NOTE, liftedBy, at);
+                resolveHoldRow(order, heldFor, FAILURE_UNDONE_NOTE, liftedBy, at, false);
                 restoreSuspended(order, at);
                 log.info("Order {}: its failed delivery was undone; the DELIVERY_FAILED hold is lifted, order {}",
                         order.orderNumber(), order.status());

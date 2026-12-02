@@ -234,10 +234,13 @@ class OrderLifecycleIntegrationTest {
         assertThat(statusOf(order)).isEqualTo(OrderStatus.CLOSED);
 
         List<OrderStatusChange> history = orders.history(order.orderId());
+        // WF-05 redelivery (team decision 2026-12-02): the failed delivery holds the order at once (DELIVERY_FAILED >
+        // ON_HOLD); the carrier delivering after all lifts that hold (> PARTIALLY_FULFILLED) before DELIVERED.
         assertThat(history).extracting(OrderStatusChange::to).containsExactly(OrderStatus.DRAFT,
                 OrderStatus.PENDING_CONTRACT, OrderStatus.PENDING_PAYMENT, OrderStatus.CONFIRMED, OrderStatus.READY_TO_FULFILL, OrderStatus.PICKING, OrderStatus.ON_HOLD,
                 OrderStatus.PICKING, OrderStatus.PARTIALLY_FULFILLED, OrderStatus.SHIPPED,
-                OrderStatus.DELIVERY_FAILED, OrderStatus.DELIVERED, OrderStatus.COMPLETED, OrderStatus.CLOSED);
+                OrderStatus.DELIVERY_FAILED, OrderStatus.ON_HOLD, OrderStatus.PARTIALLY_FULFILLED, OrderStatus.DELIVERED,
+                OrderStatus.COMPLETED, OrderStatus.CLOSED);
         // The first two entries are the contract's: the order drafted, then waiting for its contract.
         assertThat(history.get(6).reason()).isEqualTo("ADDRESS: sai phường");
         assertThat(history.get(6).actorId()).isEqualTo(staff);

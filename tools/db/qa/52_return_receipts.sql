@@ -305,13 +305,13 @@ SELECT pg_temp.expect_ok('RC16 a carton counted short while the receipt is a dra
     UPDATE procurement.goods_receipt_return_cartons SET counted_qty = quantity
      WHERE receipt_id = md5('qa52:r:s1')::uuid $q$);
 
-\echo '--- the ledger: a GOODS_RECEIPT reference is a RECEIPT of a carton into QUARANTINE, once (BR-08, BR-14)'
+\echo '--- the ledger: a GOODS_RECEIPT reference is a RECEIPT of a carton into QUARANTINE, or AVAILABLE into a DISPATCH area, once (BR-08, BR-14)'
 SELECT pg_temp.expect_fail('RL1 a GOODS_RECEIPT line that is not a RECEIPT', $q$
     INSERT INTO inventory.stock_movement (id, movement_type, sku, lot_number, from_location_code, to_location_code, from_status, to_status, reference_type, reference_id, occurred_at,
                                           stock_package_id)
     VALUES (gen_random_uuid(), 'MOVE', 'LY-GIAY-DEMO-12OZ-XANH', 'PO-QA52-LOT', 'HCM-A01-1-A', 'HCM-QC01', 'AVAILABLE',
             'QUARANTINE', 'GOODS_RECEIPT', md5('qa52:r:s1')::uuid, NOW(), md5('qa52:c1')::uuid) $q$);
-SELECT pg_temp.expect_fail('RL2 a return received as AVAILABLE stock (it goes into QUARANTINE, out of ATP)', $q$
+SELECT pg_temp.expect_fail('RL2 a return received AVAILABLE into a quarantine area (AVAILABLE only back into a DISPATCH area, WF-05 2026-12-02)', $q$
     UPDATE inventory.stock_package SET status = 'IN_STOCK', stock_status = 'AVAILABLE', closed_at = NULL,
            location_code = 'HCM-QC01' WHERE id = md5('qa52:c1')::uuid;
     INSERT INTO inventory.stock_movement (id, movement_type, sku, lot_number, to_location_code, to_status,

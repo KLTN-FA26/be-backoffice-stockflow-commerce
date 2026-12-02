@@ -39,6 +39,7 @@ public class OrderHoldJpaEntity extends BaseEntity {
     public String getReason() { return reason; }
     public Instant getRaisedAt() { return raisedAt; }
     public Instant getResolvedAt() { return resolvedAt; }
+    public UUID getResolvedBy() { return resolvedBy; }
     public Instant getSuspendedAt() { return suspendedAt; }
     /** Suspended under the order's failed-delivery hold, from {@code at} (never before it was raised). */
     public OrderHoldJpaEntity suspend(Instant at) {
