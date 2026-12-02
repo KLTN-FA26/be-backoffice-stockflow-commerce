@@ -68,6 +68,8 @@ class NoRoleNameAccessTest {
             new Allowed("assistant/internal/controller/dto/NextStepsResponse.java",
                     "\"PRODUCTION\", \"CARRIER\", \"SALES_MANAGER\"})",
                     "the rest of the same who-acts-next label list as the line above"),
+            new Allowed("fulfillment/internal/service/DispatchService.java", "case CUSTOMER -> \"chờ khách xác nhận\";",
+                    "HoldReason.CUSTOMER (waiting for the customer to confirm a change) worded in the handover refusal; no role is read"),
             new Allowed("assistant/internal/service/OrderNextSteps.java", "case \"CUSTOMER\" -> WaitingOn.CUSTOMER;",
                     "HoldReason.CUSTOMER (the customer asked to hold) mapped to who must act; no role is read"),
             new Allowed("assistant/internal/service/OrderNextSteps.java",

@@ -21,7 +21,8 @@ public record WaybillImportResponse(UUID importId, String fileName, UUID uploade
      * @param outcome    NEW, OVERWRITE (the load had another number: "sẽ ghi đè"), SAME or ERROR
      * @param problem    why it is not applied: MISSING_FIELDS, INVALID_WAYBILL, INVALID_VEHICLE_DETAILS,
      *                   LOAD_NOT_FOUND, LOAD_OUT_OF_SCOPE, LOAD_REPEATED, LOAD_NOT_BOOKED, LOAD_CANCELLED, LOAD_LEFT,
-     *                   WAYBILL_FROM_CARRIER_API, DUPLICATE_IN_FILE, DUPLICATE_IN_CARRIER
+     *                   DUPLICATE_IN_FILE, DUPLICATE_IN_CARRIER (WAYBILL_FROM_CARRIER_API only on imports of before
+     *                   2026-12-02)
      * @param holderCode for DUPLICATE_IN_CARRIER on a preview or an import's answer, the load holding the number
      */
     public record Line(int line, String loadCode, String waybillNo, String vehiclePlate, String driverName,

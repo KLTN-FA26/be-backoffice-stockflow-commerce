@@ -37,9 +37,8 @@ import java.util.function.UnaryOperator;
 
 /**
  * Transfers the bank feed reports (credit plan 2026-11-26 part C; kltn-docs 15 BR-02, §4.2): SePay reads the company's
- * account, as the accounting software does, so nobody types a transfer twice. Shaped like the carriers' webhook
- * ({@code CarrierEventService}): a call is kept before anything is done with it, then matched and applied, in short
- * transactions none of which is open while another runs.
+ * account, as the accounting software does, so nobody types a transfer twice. A call is kept before anything is done
+ * with it, then matched and applied, in short transactions none of which is open while another runs.
  *
  * <ol>
  *   <li><b>Kept</b> ({@code RECEIVED}): every incoming transfer, once - by SePay's id, and by the bank's reference

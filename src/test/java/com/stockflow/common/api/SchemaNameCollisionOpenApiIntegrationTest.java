@@ -46,8 +46,8 @@ class SchemaNameCollisionOpenApiIntegrationTest {
     }
 
     @Test
-    @DisplayName("a trip stop's path is a list of map points, and a carrier's pickup point keeps its own schema")
-    void mapPointAndPickupPointAreTwoSchemas() throws Exception {
+    @DisplayName("a trip stop's path is a list of map points, under a schema of its own")
+    void aTripStopsPathIsMapPoints() throws Exception {
         JsonNode schemas = schemasOf(MockMvcBuilders.webAppContextSetup(context).build(), "all");
 
         String pathItems = schemas.path("PutawayTripResponseStop").path("properties").path("path").path("items")
@@ -55,10 +55,6 @@ class SchemaNameCollisionOpenApiIntegrationTest {
         assertThat(pathItems).endsWith("/PutawayTripResponseMapPoint");
         assertThat(fieldsOf(schemas.path("PutawayTripResponseMapPoint"))).containsExactlyInAnyOrder("x", "y");
 
-        assertThat(fieldsOf(schemas.path("CarrierPickupPointsRequestPickupPoint")))
-                .contains("warehouseId", "provinceCode", "address", "contactName", "contactPhone");
-        assertThat(schemas.path("CarrierPickupPointsRequest").path("properties").path("pickupPoints").path("items")
-                .path("$ref").asText()).endsWith("/CarrierPickupPointsRequestPickupPoint");
         assertThat(schemas.has("Point")).isFalse();
     }
 

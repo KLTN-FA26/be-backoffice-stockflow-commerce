@@ -2,8 +2,9 @@
 spring:
   flyway:
     # Adds the demo seed on top of the production migrations. Deliberately a separate location,
-    # so demo stock can never reach an environment that did not ask for it. db/demo-fake makes the seeded AHAMOVE
-    # carrier an API_BOOKING one for the fake Ahamove (stockflow.fulfillment.ahamove.mode=fake, this profile's default).
+    # so demo stock can never reach an environment that did not ask for it. db/demo-fake (2026-12-03, the fake
+    # Ahamove of the removed carrier integration) is history kept so laptops that applied it still validate;
+    # V20270206000120 drops what it set.
     locations: classpath:db/migration,classpath:db/demo,classpath:db/demo-fake
   jpa:
     show-sql: true
@@ -35,11 +36,6 @@ logging:
     # org.hibernate.orm.jdbc.bind: TRACE
 
 stockflow:
-  fulfillment:
-    ahamove:
-      # A laptop books Ahamove against the fake (no network, no secrets key). AHAMOVE_MODE=live tries the real API with
-      # a staging key sealed on a carrier.
-      mode: ${AHAMOVE_MODE:fake}
   payment:
     # A fictional account (SCRUM-193) - the demo seller's, as its contracts name it - so the transfer instructions render on a laptop.
     company-bank:

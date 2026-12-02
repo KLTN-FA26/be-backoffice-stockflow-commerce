@@ -61,13 +61,13 @@ public interface Dispatching {
                       Integer vehicleSeq, String vehicleTypeCode, Instant bookedAt, UUID bookedBy,
                       Instant bookingCancelledAt, String bookingCancelReason, List<PendingUnload> pendingUnloads,
                       boolean carrierBookingToCancel, String cancelReasonCode, UUID replacementLoadId,
-                      String replacementLoadCode, String waybillNo, String carrierConnectionType,
-                      CarrierBookingView carrierBooking, List<HandoverWarning> handoverWarnings,
+                      String replacementLoadCode, String waybillNo, List<HandoverWarning> handoverWarnings,
                       String loadingStartedByName, String bookedByName, String warehouseCode,
-                      Instant driverReleasedAt, BookedPriceView bookedPrice) {
+                      BookedPriceView bookedPrice, List<TrackingMilestoneView> trackingMilestones) {
 
         public LoadDetail {
             handoverWarnings = handoverWarnings == null ? List.of() : List.copyOf(handoverWarnings);
+            trackingMilestones = trackingMilestones == null ? List.of() : List.copyOf(trackingMilestones);
         }
 
         /** Without handover warnings: every answer but the start of loading. */
@@ -81,15 +81,14 @@ public interface Dispatching {
                           UUID loadPlanId, String loadPlanCode, Integer vehicleSeq, String vehicleTypeCode,
                           Instant bookedAt, UUID bookedBy, Instant bookingCancelledAt, String bookingCancelReason,
                           List<PendingUnload> pendingUnloads, boolean carrierBookingToCancel, String cancelReasonCode,
-                          UUID replacementLoadId, String replacementLoadCode, String waybillNo,
-                          String carrierConnectionType, CarrierBookingView carrierBooking) {
+                          UUID replacementLoadId, String replacementLoadCode, String waybillNo) {
             this(loadId, code, warehouseId, warehouseName, status, carrierId, carrierCode, carrierName, vehiclePlate, driverName,
                     driverPhone, loadingStartedAt, loadingStartedBy, dispatchedAt, dispatchedBy, dispatchedByName,
                     carrierRepresentative, signatureRef, handoverNote, cancelledAt, cancelReason, shipmentCount,
                     expectedPackageCount, loadedPackageCount, version, shipments, loadPlanId, loadPlanCode, vehicleSeq,
                     vehicleTypeCode, bookedAt, bookedBy, bookingCancelledAt, bookingCancelReason, pendingUnloads,
                     carrierBookingToCancel, cancelReasonCode, replacementLoadId, replacementLoadCode, waybillNo,
-                    carrierConnectionType, carrierBooking, List.of(), null, null, null, null, null);
+                    List.of(), null, null, null, null, List.of());
         }
 
         /** The same load with the warnings the start of loading found. */
@@ -100,25 +99,28 @@ public interface Dispatching {
                     shipmentCount, expectedPackageCount, loadedPackageCount, version, shipments, loadPlanId,
                     loadPlanCode, vehicleSeq, vehicleTypeCode, bookedAt, bookedBy, bookingCancelledAt,
                     bookingCancelReason, pendingUnloads, carrierBookingToCancel, cancelReasonCode, replacementLoadId,
-                    replacementLoadCode, waybillNo, carrierConnectionType, carrierBooking, warnings,
-                    loadingStartedByName, bookedByName, warehouseCode, driverReleasedAt, bookedPrice);
+                    replacementLoadCode, waybillNo, warnings, loadingStartedByName, bookedByName, warehouseCode,
+                    bookedPrice, trackingMilestones);
         }
     }
 
     /**
-     * What the load's booking cost and what it was checked against (VC-11, VC-12; HOP-DONG-API F4); null while not
-     * booked, or booked before the price was recorded.
-     *
-     * @param price           excluding VAT; null with source UNAVAILABLE
-     * @param vat             an API carrier's VAT of its estimate; null for a typed price
-     * @param source          CARRIER_ESTIMATE, DISPATCHER or UNAVAILABLE (no price: an API carrier gave none for a
-     *                        trip that is not checked)
-     * @param freightBudget   the trip's budget; null when it had none (NONE: not checked)
-     * @param budgetStatus    FULL, PARTIAL or NONE
-     * @param overrunReviewId the approved review that let a price at or above the threshold through
+     * What the load's booking cost (VC-11): the price agreed with the carrier, excluding VAT, and when it was recorded;
+     * null while not booked, or booked before the price was recorded.
      */
-    record BookedPriceView(BigDecimal price, BigDecimal vat, String source, Instant at, BigDecimal freightBudget,
-                           String budgetStatus, BigDecimal thresholdPercent, UUID overrunReviewId) { }
+    record BookedPriceView(BigDecimal price, Instant at) { }
+
+    /**
+     * A milestone of the vehicle's journey the warehouse manager recorded (09 §4.5, decision 2026-12-02), oldest first.
+     *
+     * @param reportedAt     when the carrier said it happened
+     * @param recordedBy     who typed it; null on the rows the carrier's webhook wrote before 2026-12-02
+     */
+    record TrackingMilestoneView(String milestone, Instant reportedAt, Instant recordedAt, UUID recordedBy,
+                                 String recordedByName) { }
+
+    /** A milestone to record: PICKED_UP or IN_TRANSIT, at the time the carrier gave. */
+    record TrackingMilestoneEntry(String milestone, Instant reportedAt) { }
 
     /**
      * 4B-8 (kltn-docs 08 BR-11, 17 §4.4 step 17, 09 BR-18): an order on the vehicle whose goods may not leave yet, found
@@ -136,16 +138,6 @@ public interface Dispatching {
             reasonCodes = reasonCodes == null || reasonCodes.isEmpty() ? List.of(reasonCode) : List.copyOf(reasonCodes);
         }
     }
-
-    /**
-     * The load's latest order at an API_BOOKING carrier (3-4), null when it never had one.
-     *
-     * @param status      REQUESTED, BOOKED, FAILED, CANCELLED or CANCEL_FAILED (the carrier would not cancel it after
-     *                    the load was called off: settle it with the carrier)
-     * @param lastError   the carrier's reason for a refusal
-     */
-    record CarrierBookingView(String status, String carrierOrderId, String trackingLink, Instant requestedAt,
-                              Instant bookedAt, String lastError) { }
 
     /**
      * The answer to the controlled cancel of one vehicle: the load, now CANCELLED, and the PLANNED load that took its
@@ -262,70 +254,21 @@ public interface Dispatching {
      * details are replaced. A waybill number given is recorded (and must be the carrier's only); none given keeps the
      * number while the carrier stays the same and drops it when the carrier changes.
      *
-     * <p>VC-11, VC-12: the price agreed with the carrier, excluding VAT (O-8), is required and recorded with the trip's
-     * budget it is checked against, under the load's locks; at or above the budget plus the threshold the booking is
-     * refused until an approved review of this load, carrier and budget covers the price. Booked again, the price and
-     * budget are replaced.</p>
+     * <p>VC-11: the price agreed with the carrier, excluding VAT (O-8), is required and recorded on the load; booked
+     * again, it is replaced. Every carrier is booked outside the system and declared by hand (decision 2026-12-02).</p>
      *
      * @throws com.stockflow.common.error.BusinessException {@code INVALID_LOAD_TRANSITION} (loading started),
      *         {@code INVALID_LOAD_PLAN_TRANSITION} (the plan is not CONFIRMED), {@code CARRIER_NOT_FOUND},
-     *         {@code CARRIER_INACTIVE}, {@code WAYBILL_DUPLICATE}, {@code CARRIER_BOOKS_THROUGH_API} (an
-     *         API_BOOKING carrier is booked through its API, 09 BR-29), {@code VALIDATION_FAILED} (no agreed price),
-     *         {@code FREIGHT_OVERRUN_APPROVAL_REQUIRED}
+     *         {@code CARRIER_INACTIVE}, {@code WAYBILL_DUPLICATE}, {@code VALIDATION_FAILED} (no agreed price)
      */
     LoadDetail book(UUID loadId, Booking booking, CurrentUser actor);
 
     /**
      * The booking fell through before loading: back to PLANNED with the reason, the carrier, vehicle and waybill number
-     * cleared (the waybill history keeps the number); {@code INVALID_LOAD_TRANSITION} once loading. A load whose
-     * carrier order is held, or being placed, is not un-booked here - its order is cancelled at the carrier first
-     * ({@link Bookings#cancelBooking}), so 409 {@code CARRIER_BOOKING_IN_PROGRESS}; a claim the carrier never confirmed
-     * is released by this, the dispatcher having checked the carrier's portal.
+     * cleared (the waybill history keeps the number); {@code INVALID_LOAD_TRANSITION} once loading. The booking made
+     * with the carrier outside the system is cancelled there by the warehouse.
      */
     LoadDetail cancelBooking(UUID loadId, String reason, CurrentUser actor);
-
-    /**
-     * The carrier cancelled the order {@code bookingId} - at the booking service's request - and this load takes note,
-     * in the caller's transaction, under the load's locks and then the booking's: the booking CANCELLED and, while the
-     * load is still VEHICLE_BOOKED, the load back to PLANNED. A load that started loading meanwhile keeps its status (the
-     * caller tells the dispatcher); its handover is refused, its order being gone. Called only by the booking service.
-     */
-    LoadDetail cancelCarrierBooking(UUID loadId, UUID bookingId, String reason, CurrentUser actor);
-
-    // ---- what a carrier's webhook reported (3-5; kltn-docs 09 §4.5 step 7) ---------------------------
-    // Applied in the caller's transaction under the load's locks; nobody is the actor. Each returns whether the load
-    // changed, and throws a BusinessException when the load's state does not take the report - the caller's
-    // NEEDS_REVIEW.
-
-    /**
-     * The waybill number, with the plate and driver when given (a WEBHOOK_LOAD carrier, 09 §4.4 source 1): history
-     * source WEBHOOK. Once the vehicle left, a different number is not applied ({@code INVALID_LOAD_TRANSITION}); the
-     * same number changes nothing. A number another live load of the carrier holds is {@code WAYBILL_DUPLICATE}.
-     */
-    boolean carrierWaybill(UUID loadId, String waybill, String plate, String driver, String phone);
-
-    /** A driver took the carrier's order: name and phone on the load. */
-    boolean carrierDriverAssigned(UUID loadId, String driver, String phone);
-
-    /** The driver gave the carrier's order back: off the load. */
-    boolean carrierDriverReleased(UUID loadId);
-
-    /** What a carrier's cancel did to a load. */
-    enum CarrierCancel {
-        /** The booking CANCELLED and the load back to PLANNED, to be booked again. */
-        UNBOOKED,
-        /** The booking was no longer held: nothing changed. */
-        NOT_HELD
-    }
-
-    /**
-     * The carrier cancelled the order {@code bookingId} before the pickup (09 §4.5: "chuyến chưa ký bàn giao → về
-     * Planned, xoá thông tin đặt xe, báo Dispatch Staff"; RTM-LOADCANCEL, RTM-LOADCANCEL2): the booking CANCELLED and the
-     * load back to PLANNED with the same layout; parcels already scanned onto the truck are to be scanned off back to the
-     * dispatch area before it is booked again. The caller tells the dispatchers. Once the vehicle left,
-     * {@code INVALID_LOAD_TRANSITION}.
-     */
-    CarrierCancel carrierOrderCancelled(UUID loadId, UUID bookingId, Instant at);
 
     // ---- the waybill number (3-2; 09 §4.4, BR-23, BR-24) --------------------------------------------------------------
 
@@ -335,8 +278,8 @@ public interface Dispatching {
      * and a reason. Every change is in {@link #waybillHistory}. The same values again change nothing.
      *
      * @throws com.stockflow.common.error.BusinessException {@code LOAD_NOT_FOUND}; {@code OUT_OF_DATA_SCOPE};
-     *         {@code INVALID_LOAD_TRANSITION} (no carrier booked, or cancelled); {@code WAYBILL_FROM_CARRIER_API}
-     *         (the carrier's booking API gives it); {@code WAYBILL_DUPLICATE}; {@code VALIDATION_FAILED}; 403 for a
+     *         {@code INVALID_LOAD_TRANSITION} (no carrier booked, or cancelled); {@code WAYBILL_DUPLICATE};
+     *         {@code VALIDATION_FAILED}; 403 for a
      *         correction without the permission
      */
     LoadDetail recordWaybill(UUID loadId, WaybillEntry entry, CurrentUser actor);
@@ -345,11 +288,10 @@ public interface Dispatching {
     List<WaybillChange> waybillHistory(UUID loadId);
 
     /**
-     * Records the driver's name (and phone) on a booked or loading load, whatever its carrier: the way in for a load
-     * booked through a carrier's API, whose waybill number cannot be typed ({@code WAYBILL_FROM_CARRIER_API}) and whose
-     * webhook may never send the driver, but without whom the handover is refused ({@code LOAD_DRIVER_MISSING}). Only
-     * the driver changes, never the waybill number. The carrier's webhook may replace what is typed. The same values
-     * again change nothing. Who and when are in the audit log, as for every dispatch call.
+     * Records the driver's name (and phone) on a booked or loading load, when the carrier names the driver after the
+     * booking; without one the handover is refused ({@code LOAD_DRIVER_MISSING}). Only the driver changes, never the
+     * waybill number. The same values again change nothing. Who and when are in the audit log, as for every dispatch
+     * call.
      *
      * @throws com.stockflow.common.error.BusinessException {@code LOAD_NOT_FOUND}; {@code OUT_OF_DATA_SCOPE};
      *         {@code INVALID_LOAD_TRANSITION} (no carrier booked, cancelled, or the vehicle left: the driver is on the
@@ -358,20 +300,15 @@ public interface Dispatching {
     LoadDetail recordDriver(UUID loadId, DriverEntry entry, CurrentUser actor);
 
     /**
-     * The third step of booking through a carrier's API ({@link Bookings#book}), in the caller's transaction: under the
-     * load's locks, a load still PLANNED in a confirmed plan is booked with the carrier, the order id as its waybill
-     * number (history source API), and the claimed booking marked BOOKED. Called only by the booking service.
-     * {@code price} is what the booking service decided before it claimed the booking (VC-11: the carrier's estimate,
-     * the trip budget and the approval that covered it), recorded on the load; null records none (a trip with no budget
-     * whose carrier gave no estimate).
+     * A milestone of the vehicle's journey the carrier told the warehouse about outside the system (09 §4.5, decision
+     * 2026-12-02): PICKED_UP or IN_TRANSIT, at most once each per load, on a load that left (DISPATCHED), at a time not
+     * before it left and not in the future. Append-only; it moves neither the shipments nor the orders.
      *
-     * @throws com.stockflow.common.error.BusinessException {@code INVALID_LOAD_TRANSITION} or
-     *         {@code INVALID_LOAD_PLAN_TRANSITION} when the load moved since the booking was claimed;
-     *         {@code WAYBILL_DUPLICATE}; {@code CONFLICT} when the claim is no longer REQUESTED
+     * @throws com.stockflow.common.error.BusinessException {@code LOAD_NOT_FOUND}; {@code OUT_OF_DATA_SCOPE};
+     *         {@code VALIDATION_FAILED} (unknown milestone, a time before the departure or in the future);
+     *         {@code TRACKING_MILESTONE_LOAD_NOT_DISPATCHED}; {@code TRACKING_MILESTONE_ALREADY_RECORDED}
      */
-    LoadDetail applyCarrierBooking(UUID loadId, UUID carrierId, UUID bookingId, String orderId, String trackingLink,
-                                   com.stockflow.fulfillment.internal.domain.DispatchLoad.BookedPrice price,
-                                   CurrentUser actor);
+    LoadDetail recordTrackingMilestone(UUID loadId, TrackingMilestoneEntry entry, CurrentUser actor);
 
     /** The booked vehicle arrived: LOADING (BR-14: the plan is locked from now on). */
     LoadDetail startLoading(UUID loadId, CurrentUser actor);

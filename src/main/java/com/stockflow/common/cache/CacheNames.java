@@ -59,12 +59,6 @@ public final class CacheNames {
     /** A picked suggestion's address and point, keyed by Goong's place id (18 BR-13). */
     public static final String ADDRESS_SUGGESTION_PLACES = "addressSuggestionPlaces";
 
-    /**
-     * An API carrier's price estimate for a set of points, service codes and pickup time rounded to five minutes
-     * (kltn-docs 09 BR-30). Short on purpose: the carrier keeps no quote, and its price moves with time.
-     */
-    public static final String CARRIER_ESTIMATES = "carrierEstimates";
-
     private CacheNames() {
     }
 
@@ -86,8 +80,6 @@ public final class CacheNames {
         // Briefly: a place on Goong's map rarely moves, but its quota is the reason to cache, not freshness.
         ttls.put(ADDRESS_SUGGESTIONS, Duration.ofMinutes(10));
         ttls.put(ADDRESS_SUGGESTION_PLACES, Duration.ofMinutes(10));
-        // A dispatcher reopening the booking dialog or nudging the time sees the same table without a second call.
-        ttls.put(CARRIER_ESTIMATES, Duration.ofMinutes(3));
         return java.util.Collections.unmodifiableMap(ttls);
     }
 }

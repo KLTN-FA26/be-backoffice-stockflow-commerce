@@ -84,24 +84,21 @@ class DispatchServiceTest {
     private final LeftBehindParcels leftBehind = mock(LeftBehindParcels.class);
     private final com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository waybillChanges =
             mock(com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository.class);
-    private final com.stockflow.fulfillment.internal.repository.CarrierEventJpaRepository carrierEvents =
-            mock(com.stockflow.fulfillment.internal.repository.CarrierEventJpaRepository.class);
+    private final com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository milestones =
+            mock(com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository.class);
     private final DispatchService service = new DispatchService(loads, members, loaded, store, numbers, shipments, locks,
             packages, packageLines, picks, carriers, timeline, context, orders, warehouses, identities, planVehicles,
-            leftBehind, new Waybills(loads, waybillChanges, mock(jakarta.persistence.EntityManager.class, org.mockito.Mockito.RETURNS_DEEP_STUBS)), waybillChanges, mock(com.stockflow.fulfillment.internal.repository.CarrierBookingJpaRepository.class), carrierEvents,
+            leftBehind, new Waybills(loads, waybillChanges, mock(jakarta.persistence.EntityManager.class, org.mockito.Mockito.RETURNS_DEEP_STUBS)), waybillChanges, milestones,
             mock(VehicleRelayout.class), org.springframework.transaction.support.TransactionOperations.withoutTransaction(),
             Clock.fixed(NOW, ZoneOffset.UTC));
 
     private final CurrentUser actor = FulfillmentFixtures.user();
-    /** VC-12: the price check of a booking is FreightOverrunReviewService's (FreightBookingIntegrationTest). */
-    private final FreightOverrunReviews freight = mock(FreightOverrunReviews.class);
     private CarrierJpaEntity ghn;
     private DispatchLoad load;
     private DispatchLoadJpaEntity header;
 
     @BeforeEach
     void aCarrierAndAVehicleBeingLoaded() {
-        service.freightOverrunReviews(freight);
         ghn = new CarrierJpaEntity(UUID.randomUUID(), "GHN");
         ghn.apply("GHN", "GHN Express", null, null, "ACTIVE");
         when(carriers.findById(ghn.getId())).thenReturn(Optional.of(ghn));
@@ -238,17 +235,6 @@ class DispatchServiceTest {
                     .containsExactlyInAnyOrder(
                             org.assertj.core.groups.Tuple.tuple("PKG-1", "LPN-20261117-000008"),
                     org.assertj.core.groups.Tuple.tuple("PKG-2", null));
-        }
-
-        @Test
-        @DisplayName("the load detail exposes the last applied driver release to every trip viewer")
-        void detailCarriesDriverRelease() {
-            ghn.connect("API_BOOKING", true, null, null, null, null, null, null, null, java.util.Map.of());
-            load.carrierReleasedDriver();
-            header.apply(load.snapshot());
-            when(carrierEvents.lastDriverReleasedAt(load.id())).thenReturn(NOW.minusSeconds(120));
-
-            assertThat(service.get(load.id()).driverReleasedAt()).isEqualTo(NOW.minusSeconds(120));
         }
     }
 
@@ -470,11 +456,7 @@ class DispatchServiceTest {
             confirmedPlan();
             when(shipments.findByIdIn(any())).thenReturn(List.of());
 
-            var price = new DispatchLoad.BookedPrice(new BigDecimal("1500000"), null,
-                    com.stockflow.fulfillment.internal.domain.FreightOverrunRule.PriceSource.DISPATCHER, NOW, null,
-                    com.stockflow.fulfillment.internal.domain.LoadFreightBudget.Status.NONE, BigDecimal.TEN, null);
-            when(freight.priceForBooking(org.mockito.ArgumentMatchers.eq(vehicle.id()), any(),
-                    org.mockito.ArgumentMatchers.eq(ghn.getId()), any(), any())).thenReturn(price);
+            var price = new DispatchLoad.BookedPrice(new BigDecimal("1500000.0000"), NOW);
 
             var detail = service.book(vehicle.id(), new Dispatching.Booking(ghn.getId(), "51C-9", "An", "0900", null,
                     new BigDecimal("1500000")), actor);

@@ -5,8 +5,6 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.WarehouseScope;
-import com.stockflow.fulfillment.internal.domain.CarrierConnectionType;
-import com.stockflow.fulfillment.internal.entity.CarrierJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.WaybillChangeJpaEntity;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
@@ -22,8 +20,7 @@ import java.util.function.Supplier;
 
 /**
  * What every way of setting a load's waybill number shares (kltn-docs 09 §4.4, BR-23, BR-24): the number is unique
- * within its carrier among loads not cancelled, an API_BOOKING carrier's number comes from its booking API and from
- * nothing else, and every change is written to the history. Runs in its caller's transaction, under the load's row lock
+ * within its carrier among loads not cancelled, and every change is written to the history. Runs in its caller's transaction, under the load's row lock
  * the caller holds.
  *
  * <p>A number is checked under a transaction-scoped advisory lock on (carrier, number), taken by every path that gives
@@ -61,20 +58,6 @@ class Waybills {
                 .createNativeQuery("SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))) AS locked")
                 .setParameter("key", "waybill:" + n.carrierId() + ":" + n.waybillNo())
                 .getSingleResult());
-    }
-
-    /**
-     * A number typed or imported for a load of {@code carrier} (09 §4.4 "(4) Từ API đặt xe ... không nhập tay / file;
-     * muốn đổi thì huỷ đơn và đặt lại").
-     *
-     * @throws BusinessException 409 {@code WAYBILL_FROM_CARRIER_API} for an API_BOOKING carrier
-     */
-    void requireTypeable(CarrierJpaEntity carrier) {
-        if (CarrierConnectionType.API_BOOKING.name().equals(carrier.getConnectionType())) {
-            throw new BusinessException(ErrorCode.WAYBILL_FROM_CARRIER_API, ("Carrier %s gives the waybill number "
-                    + "when the vehicle is booked through its API: cancel the booking and book again to change it")
-                    .formatted(carrier.getCode()));
-        }
     }
 
     /**
@@ -123,12 +106,7 @@ class Waybills {
         }
         String why = reason == null || reason.isBlank() ? null : reason.strip();
         changes.saveAndFlush(new WaybillChangeJpaEntity(Identifiers.newId(), loadId, before, after, source.name(),
-                switch (source) {
-                    case WEBHOOK -> null;
-                    // The carrier's order: booked by someone, or dropped by the system when its load changed.
-                    case API -> by;
-                    default -> Objects.requireNonNull(by, "who changed it");
-                }, at,
+                Objects.requireNonNull(by, "who changed it"), at,
                 why == null ? null : why.length() <= 500 ? why : why.substring(0, 497) + "..."));
     }
 }

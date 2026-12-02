@@ -34,19 +34,17 @@ instalments. It never prints a password or a token.
 | `--customer-user CODE=USERNAME` | The sign-in of a customer when it cannot be looked up (e.g. `caphemoc=kh.caphemoc`). |
 
 Environment: `SF_DEMO_USER`, `SF_DEMO_PASSWORD` (required). `SF_DEMO_PASSWORD_<USERNAME>` (upper case, other characters
-as `_`, e.g. `SF_DEMO_PASSWORD_KH_CAPHEMOC`) overrides the password of one account. `SF_DEMO_WEBHOOK_SECRET` (16-512
-characters, optional) is the signing secret of the webhook carrier; without it a random one is generated and not shown.
+as `_`, e.g. `SF_DEMO_PASSWORD_KH_CAPHEMOC`) overrides the password of one account.
 
 Exit code: `0` ok, `1` the server refused a call, `2` stopped by the script (it does not guess), `3` an order is blocked.
 
 ## What it creates
 
 **D13 - carriers and vehicle types**
-- `XT-NAMBAC` "Vận tải Nam Bắc": `MANUAL` (the waybill is typed by hand). The standard test seed declares it too; if it
-  exists it is left alone.
-- `XT-THANGLONG` "Vận tải Thăng Long (kết nối webhook)": `WEBHOOK_LOAD` (its events are signed with a shared secret).
-  Storing the secret needs `STOCKFLOW_SECRETS_KEY` on the server; without it the API answers `503 SECRETS_UNAVAILABLE`
-  and the script only warns.
+- `XT-NAMBAC` "Vận tải Nam Bắc": a carrier of the catalogue, booked outside the system and declared by hand (owner
+  decision 2026-12-02: the waybill number, the plate, the driver and the agreed price excluding VAT - required for every
+  booking - are typed on the load by the warehouse). The standard test seed declares it too; if it exists it is left
+  alone.
 - Vehicle types `PICKUP` (small), `TRUCK-1T25`, `TRUCK-2T5`: they are presets of the migrations; the script checks they
   are `ACTIVE` with at least 2 vehicles available (a plan may not use more vehicles of a type than that), and fixes or
   creates them only if not.
@@ -116,7 +114,8 @@ There is no separate *Dispatch Staff* role in the backend: load planning and han
 
 ## Limits
 
-- No API-booking carrier (Ahamove) is created: it needs a real partner key. The seed declares Ahamove as `MANUAL`.
+- It books no vehicle: the presenter books it live, typing the agreed price (required) with the plate, the driver and
+  the waybill number. The seed declares Ahamove as an ordinary carrier like the others.
 - The sign-in is the only non-GET call of a dry run.
 - The contract needs the seller profile (`stockflow.order.seller.*`) and the production-order slip needs mail; a server
   without them answers an error and the script stops with its message.
