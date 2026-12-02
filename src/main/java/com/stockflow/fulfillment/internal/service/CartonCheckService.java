@@ -297,7 +297,8 @@ class CartonCheckService implements CartonChecks {
         CartonCheck check = load(ctx);
         check.requireWorkable(actor.userId(), isManager(actor));
         CartonCheck.LabelScan scan = check.verifyLabel(lpn, labelCode, actor.userId(), clock.instant());
-        // OWNER-PENDING LC-HUY-0212 (the new cut-off for cancel / address change). No label locks the order (owner decision
+        // REMAINING (owner confirmed LC-HUY-0212 / LC-SAUXEP / LC-DOIDC, not built yet): cancel and address change refused once the
+        // order's first carton is loaded, and an address change after labels re-issuing them at v+1. No label locks the order (owner decision
         // LC-KHOA2-0212): recordFirstLabel is not called, the order's row lock is
         // not taken here, and a cancellation or an address change is not refused because a carton is LABELED.
         store.save(check, ctx.pack());

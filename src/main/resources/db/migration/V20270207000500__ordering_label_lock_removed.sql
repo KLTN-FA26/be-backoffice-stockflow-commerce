@@ -7,8 +7,9 @@
 --   * tg_order_label_lock (ordering.guard_order_label_lock): once first_labeled_at was set it froze the order's
 --     delivery address, and refused to set it on a held order.
 -- And every order that was locked by a label is unlocked: first_labeled_at is cleared (it is not written any more).
--- OWNER-PENDING LC-HUY-0212: the new cut-off for cancelling an order and changing its address (recommended: until loading
--- starts) is still being asked; nothing replaces the label lock here, the other state checks stay as they are.
+-- The cut-off that replaces it (LC-HUY-0212 / LC-SAUXEP: cancel and address change are refused once the order's first carton is
+-- scanned onto a truck) is application logic, not part of this migration; nothing replaces the label lock here, the
+-- other state checks stay as they are.
 -- The column stays, for history and for the clients that still read it.
 
 DROP TRIGGER IF EXISTS tg_package_label_locks_order ON fulfillment.package;
