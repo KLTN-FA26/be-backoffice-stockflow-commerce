@@ -325,8 +325,27 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
                 .and(placedBetween(criteria.placedFrom(), criteria.placedBefore()))
                 .and(matches(criteria.search()))
                 .and(inWarehouses(criteria.warehouseIds()))
-                .and(feeBorneBy(criteria.feeBearer()));
+                .and(feeBorneBy(criteria.feeBearer()))
+                .and(ofCustomers(criteria.customerIds()))
+                .and(criteria.awaitingShippingWarehouse() ? awaitingShippingWarehouse() : null);
         return jpa.findAll(spec, pageable).map(OrderPersistenceMapper::toListSummary);
+    }
+
+    /** Flow audit L4, "responsibleToMe": only these customers' orders; null no limit, empty none. */
+    private static Specification<OrderJpaEntity> ofCustomers(java.util.Set<UUID> ids) {
+        if (ids == null) {
+            return null;
+        }
+        return (root, query, cb) -> ids.isEmpty() ? cb.disjunction() : root.get("customerId").in(ids);
+    }
+
+    /**
+     * Flow audit L4: confirmed by its contract with no shipping warehouse chosen - the orders the hourly follow-up
+     * reminds Sales of ({@code SalesFollowUpsAdapter.confirmedWithoutWarehouse}), so the row and the notice agree.
+     */
+    private static Specification<OrderJpaEntity> awaitingShippingWarehouse() {
+        return (root, query, cb) -> cb.and(cb.equal(root.get("status"), com.stockflow.order.api.OrderStatus.CONFIRMED),
+                cb.isNotNull(root.get("contractSignedAt")), cb.isNull(root.get("shippingWarehouseId")));
     }
 
     /**

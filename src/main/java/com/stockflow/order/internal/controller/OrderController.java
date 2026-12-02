@@ -96,6 +96,8 @@ class OrderController {
     private final com.stockflow.order.internal.service.OrderOperations operations;
     private final com.stockflow.order.internal.service.ShippingWarehouseService shippingWarehouses;
     private final com.stockflow.order.internal.service.OrderReleases releases;
+    /** Flow audit L4: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
+    private final com.stockflow.customer.api.SalesReach reach;
 
     OrderController(OrderService orderService, CustomerService customerService,
                     CustomerOrders customerOrders,
@@ -109,7 +111,9 @@ class OrderController {
                     com.stockflow.payment.api.PaymentService payments,
                     com.stockflow.order.internal.service.OrderOperations operations,
                     com.stockflow.order.internal.service.ShippingWarehouseService shippingWarehouses,
-                    com.stockflow.order.internal.service.OrderReleases releases) {
+                    com.stockflow.order.internal.service.OrderReleases releases,
+                    com.stockflow.customer.api.SalesReach reach) {
+        this.reach = reach;
         this.shippingWarehouses = shippingWarehouses;
         this.releases = releases;
         this.operations = operations;
@@ -283,14 +287,24 @@ class OrderController {
             @RequestParam(required = false) String sort,
             @Parameter(description = "D50: only orders whose cancellation or closure of the rest kept a fee borne by "
                     + "this side; COMPANY is the accountant's \"Phí do công ty chịu\" filter")
-            @RequestParam(required = false) com.stockflow.order.api.CancellationFeeBearer feeBearer) {
+            @RequestParam(required = false) com.stockflow.order.api.CancellationFeeBearer feeBearer,
+            @Parameter(description = "Flow audit L4: only the orders of the customers the caller owns or covers today "
+                    + "(empty for a caller who owns or covers none)")
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
+            @Parameter(description = "Flow audit L4: only orders confirmed by their contract whose shipping warehouse "
+                    + "is not chosen yet - with responsibleToMe, the Sales home row \"Đơn đã xác nhận, cần chọn kho "
+                    + "xuất\"; totalElements counts it")
+            @RequestParam(defaultValue = "false") boolean awaitingShippingWarehouse) {
         // Customers hold sales-orders:READ for their own orders; this list is every customer's.
         ScopeGuards.requireBackOffice(user);
         var found = orderService.list(new ListOrdersQuery(page,
                         size == null ? Pages.DEFAULT_PAGE_SIZE : size, search, OrderStatusFilter.parse(statuses),
                         customerId,
                         placedFrom, placedTo, sort,
-                        com.stockflow.order.internal.service.OrderWarehouseVisibility.limitOf(user), feeBearer));
+                        com.stockflow.order.internal.service.OrderWarehouseVisibility.limitOf(user), feeBearer,
+                        // Role screens Q-5, QUYET-DINH B4: "mine" is whom the caller answers for today, per request.
+                        responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null,
+                        awaitingShippingWarehouse));
         // One query for the names of the whole page - not one per row.
         var labels = customerService.labels(found.items().stream().map(OrderSummary::customerId).toList());
         // And one for their warehouses.
