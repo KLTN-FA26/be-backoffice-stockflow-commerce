@@ -1081,6 +1081,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             return toSummary(order);
         }
         log.info("Order {}: shipment {} delivered, order {}", order.orderNumber(), shipmentId, order.status());
+        followDeliveryFailureHold(order, by, at);
         OrderSummary summary = saved(order);
         reevaluateTripFees(order, by, at);
         return summary;
@@ -1163,6 +1164,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
         log.info("Order {}: shipment {} not delivered ({}), order {}", order.orderNumber(), shipmentId, reason,
                 order.status());
+        followDeliveryFailureHold(order, by, at);
         OrderSummary summary = saved(order);
         reevaluateTripFees(order, by, at);
         return summary;
@@ -1188,6 +1190,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             return toSummary(order);
         }
         log.info("Order {}: failure reason of shipment {} corrected to {}", order.orderNumber(), shipmentId, reason);
+        followDeliveryFailureHold(order, null, clock.instant());
         OrderSummary summary = saved(order);
         opened.ifPresent(failure -> {
             com.stockflow.order.internal.domain.OrderShipment shipment = order.shipments().stream()
@@ -1221,6 +1224,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
         log.info("Order {}: shipment {} corrected to not delivered ({}), order {}", order.orderNumber(), shipmentId,
                 reason, order.status());
+        followDeliveryFailureHold(order, by, at);
         OrderSummary summary = saved(order);
         // Round 3 (R3-2, R3-3): a redelivery whose delivery made its fee due did not arrive after all - its fee is
         // re-evaluated: the item cancelled (what was paid owed back), the fee waiting for the cause Sales record on the
@@ -1247,8 +1251,13 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         // (redelivery spec R1, recordDeliveryFailureHold). 17 §4.15 step 62 (D58 (2)): for a reason Sales decide, the
         // order does not go RETURNED, its case opens now - Sales see it and may decide while the goods are on their way -
         // and no later batch is released until the receipt (G1, OrderReleaseService).
+        boolean opensCase = order.awaitsDecisionFromReport(shipmentId)
+                && deliveryFailures.findByShipment(shipmentId).isEmpty();
+        // Team decision 2026-12-02: the order is ON_HOLD from the failure, not from the receipt (normally since the
+        // shipment's DELIVERY_FAILED already; here for a shipment reported back with no failure recorded first).
+        followDeliveryFailureHold(order, by, at);
         OrderSummary summary = saved(order);
-        if (order.awaitsDecisionFromReport(shipmentId) && deliveryFailures.findByShipment(shipmentId).isEmpty()) {
+        if (opensCase) {
             openCaseAtReport(order, shipmentId, at);
         }
         log.info("Order {}: shipment {} reported back by the carrier; order {}, its units wait for the return receipt",
@@ -1563,6 +1572,53 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         Order order = lockOrder(orderId);
         heldMeanwhile(orderId).forEach(row -> resolveWithTermination(row, note, by, at));
         return closeRest(order, CancellationReasonCode.DELIVERY_FAILED, note, fee, returns, true, by, at);
+    }
+
+    /** The note the system resolves a DELIVERY_FAILED hold with when the failure it stood on was undone. */
+    static final String FAILURE_UNDONE_NOTE = "The failed delivery was undone before Sales decided: delivered after "
+            + "all, or its reason corrected to the carrier's";
+
+    /**
+     * Team decision 2026-12-02 (WF-05 redelivery): the order is ON_HOLD for {@code DELIVERY_FAILED} from the moment a
+     * delivery of it fails for a reason Sales decide - not from the return receipt as before (17 §4.15 step 63, now
+     * superseded) - and stays so while the goods come back, are received at the dispatch area they left from and are
+     * put away or not, until Sales decide. Called after every change of a shipment's outcome, under the order's lock:
+     * <ul>
+     *   <li>a failure waits and the order is not held for it: held now ({@link Order#holdForFailedDelivery}), the hold
+     *       trail written as at the receipt ({@link #recordDeliveryFailureHold}), a hold of another reason suspended;</li>
+     *   <li>the order is held for it but the failure was undone before any case opened - the carrier delivered after
+     *       all, or the reason was corrected to the carrier's: the system lifts the hold it put on, and restores what it
+     *       suspended. A case waiting for Sales (OPEN) is theirs to decide; the system never lifts that.</li>
+     * </ul>
+     * Nothing closes, settles or cancels anything here.
+     */
+    private void followDeliveryFailureHold(Order order, UUID by, Instant at) {
+        if (order.deliveryFailureHoldUndone()) {
+            boolean caseOpen = deliveryFailures.ofOrder(order.id().value()).stream()
+                    .anyMatch(c -> c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN);
+            if (!caseOpen) {
+                String heldFor = order.holdNote();
+                order.liftUndoneDeliveryFailure(FAILURE_UNDONE_NOTE, by, at);
+                resolveHoldRow(order, heldFor, FAILURE_UNDONE_NOTE, by, at, false);
+                restoreSuspended(order, at);
+                log.info("Order {}: its failed delivery was undone; the DELIVERY_FAILED hold is lifted, order {}",
+                        order.orderNumber(), order.status());
+            }
+            return;
+        }
+        order.holdForFailedDelivery(at, by).ifPresent(hold -> {
+            if (hold.supersededHold()) {
+                // Flushed before the DELIVERY_FAILED row is inserted: uk_order_active_hold allows one hold not suspended.
+                holds.findFirstByOrderIdAndResolvedAtIsNullAndSuspendedAtIsNullOrderByRaisedAtDesc(order.id().value())
+                        .ifPresent(row -> holds.saveAndFlush(row.suspend(at)));
+            }
+            if (hold.raised()) {
+                holds.save(new OrderHoldJpaEntity(Identifiers.newId(), order.id().value(), DELIVERY_FAILED_HOLD, at,
+                        hold.heldFor(), by));
+                log.info("Order {}: held for its failed delivery ({}) until Sales decide", order.orderNumber(),
+                        hold.heldFor() == null ? "no reason" : hold.heldFor());
+            }
+        });
     }
 
     /**

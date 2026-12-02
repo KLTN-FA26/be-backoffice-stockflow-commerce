@@ -199,8 +199,9 @@ class OrderLifecycleIntegrationTest {
                 .as("G4-Q5: an order with shipments is delivered per shipment").isEqualTo(ErrorCode.ORDER_DELIVERY_VIA_SHIPMENT);
 
         orders.recordShipmentDelivered(order.orderId(), s1, staff);
+        // WF-05 redelivery (team decision 2026-12-02): ON_HOLD from the failure; delivered after all lifts it.
         assertThat(orders.recordShipmentDeliveryFailed(order.orderId(), s2, DeliveryFailureReason.CUSTOMER_ABSENT, null,
-                staff).status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+                staff).status()).isEqualTo(OrderStatus.ON_HOLD);
         OrderSummary delivered = orders.recordShipmentDelivered(order.orderId(), s2, staff);
         assertThat(delivered.status()).isEqualTo(OrderStatus.DELIVERED);
         assertThat(delivered.lifecycle().lines()).singleElement().satisfies(line -> {

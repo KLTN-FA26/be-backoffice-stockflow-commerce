@@ -1775,6 +1775,90 @@ public final class Order extends AggregateRoot {
     }
 
     /**
+     * Whether a delivery of the order failed for a reason Sales decide and nothing has settled it yet (team decision
+     * 2026-12-02, WF-05 redelivery: the order is ON_HOLD from the failure): a shipment DELIVERY_FAILED and still pending,
+     * or reported back with its return receipt not confirmed. Which reasons wait is
+     * {@link DeliveryFailureReason#waitsForSalesDecision} - the carrier's own faults (LOST, DAMAGED) keep the path they
+     * had - and a shipment recorded with no reason waits too. Nothing waits once the rest was closed (review C1).
+     */
+    public boolean failedDeliveryAwaitsSales() {
+        return shipments.stream().anyMatch(this::failureWaitsForSales);
+    }
+
+    private boolean failureWaitsForSales(OrderShipment shipment) {
+        boolean reasonWaits = shipment.failureReason() == null || shipment.failureReason().waitsForSalesDecision();
+        boolean failedPending = shipment.status() == OrderShipmentStatus.DELIVERY_FAILED && shipment.pending();
+        return reasonWaits && remainderClosedAt == null && (failedPending || shipment.awaitingReturnReceipt());
+    }
+
+    /**
+     * Holds the order ON_HOLD for {@code DELIVERY_FAILED} at the failure itself (team decision 2026-12-02, replacing 17
+     * §4.15 step 63's "when the return receipt is confirmed"): the customer has not received the goods, so the order
+     * waits from the moment the failure is recorded - while the goods travel back, are received and wait at the dispatch
+     * area or in a bin - until Sales decide. Nothing is closed, settled or cancelled here: the units stay on their
+     * shipment until its receipt ({@link #awaitDecisionOnReturn}) and the money waits for Sales.
+     *
+     * <p>As at the receipt: held from PARTIALLY_FULFILLED ({@code ck_order_delivery_failed_hold}) - lifting the hold
+     * goes back there and follows the shipments, which still know what was delivered; a hold of another reason in force
+     * is superseded (the caller suspends its row); an order held for a failed delivery already stays as it is. An order
+     * that cannot wait ({@link #canAwaitDecision}: its return path owns it, or its rest was closed) is left alone.</p>
+     *
+     * @return what it did to the hold; empty when nothing failed for Sales to decide, or the order does not wait
+     */
+    public Optional<HoldForDecision> holdForFailedDelivery(Instant at, UUID by) {
+        Optional<OrderShipment> failed = shipments.stream().filter(this::failureWaitsForSales).findFirst();
+        if (failed.isEmpty() || !canAwaitDecision()) {
+            return Optional.empty();
+        }
+        DeliveryFailureReason reason = failed.get().failureReason();
+        String heldFor = reason == null ? null : reason.name();
+        if (status == OrderStatus.ON_HOLD) {
+            if (holdReason == HoldReason.DELIVERY_FAILED) {
+                return Optional.of(new HoldForDecision(false, false, holdNote));
+            }
+            this.holdReason = HoldReason.DELIVERY_FAILED;
+            this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
+            this.holdNote = heldFor;
+            return Optional.of(new HoldForDecision(true, true, heldFor));
+        }
+        if (!status.canTransitionTo(OrderStatus.ON_HOLD)) {
+            return Optional.empty();
+        }
+        transitionTo(OrderStatus.ON_HOLD, by, reason == null ? "DELIVERY_FAILED" : "DELIVERY_FAILED_" + reason.name(),
+                at);
+        // ck_order_delivery_failure: the reason column goes with the DELIVERY_FAILED status, which the order left.
+        this.deliveryFailureReason = null;
+        this.holdReason = HoldReason.DELIVERY_FAILED;
+        this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
+        this.holdNote = heldFor;
+        followDeliveredAt();
+        return Optional.of(new HoldForDecision(true, false, heldFor));
+    }
+
+    /**
+     * Whether the DELIVERY_FAILED hold may be lifted by the system because the failure it stood on was undone before
+     * any case was opened (team decision 2026-12-02): the carrier delivered the shipment after all (a retry, or a
+     * failure corrected to a delivery), or its reason was corrected to a carrier fault. Only while no failure still
+     * waits ({@link #failedDeliveryAwaitsSales}); the caller also checks that no case of the order waits for Sales
+     * (OPEN) - returned goods received back wait on their case, which Sales decide and the system never lifts.
+     */
+    public boolean deliveryFailureHoldUndone() {
+        return heldForDeliveryFailure() && !failedDeliveryAwaitsSales();
+    }
+
+    /**
+     * Lifts the DELIVERY_FAILED hold the system put on at the failure, the failure having been undone
+     * ({@link #deliveryFailureHoldUndone}): back to PARTIALLY_FULFILLED and on with the shipments - DELIVERED when every
+     * one arrived.
+     */
+    public void liftUndoneDeliveryFailure(String note, UUID by, Instant at) {
+        if (!deliveryFailureHoldUndone()) {
+            throw new IllegalStateException("Order %s: its failed delivery still waits for Sales".formatted(orderNumber));
+        }
+        resumeFromHold(note, by, at);
+    }
+
+    /**
      * A shipment the carrier reported back for a reason Sales decide, its goods still on their way (17 §4.15 step 62):
      * its units are still on it, and the order neither goes RETURNED nor releases its next batch. An order whose rest
      * was closed decides nothing more (C1): such a shipment then comes back as a record.

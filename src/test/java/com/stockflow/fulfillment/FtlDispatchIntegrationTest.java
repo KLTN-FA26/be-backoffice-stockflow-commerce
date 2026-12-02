@@ -2460,7 +2460,8 @@ class FtlDispatchIntegrationTest {
         as(manager, "WAREHOUSE_MANAGER", body(post(correction), "{\"outcome\":\"DELIVERY_FAILED\","
                 + "\"failureReason\":\"CUSTOMER_ABSENT\",\"reason\":\"the customer says nothing arrived\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.shipment.status").value("DELIVERY_FAILED"));
-        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        // WF-05 redelivery (team decision 2026-12-02): a failure for a reason Sales decide holds the order at once.
+        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
         assertThat(jdbc.queryForObject("SELECT from_status || '>' || to_status || ':' || reason FROM "
                 + "fulfillment.delivery_outcome_correction WHERE shipment_id = ?", String.class, shipment))
                 .isEqualTo("DELIVERED>DELIVERY_FAILED:the customer says nothing arrived");
@@ -5000,8 +5001,10 @@ class FtlDispatchIntegrationTest {
         assertThat(held.status()).isEqualTo(OrderStatus.ON_HOLD);
         assertThat(held.lifecycle().holdReason()).isEqualTo(HoldReason.DELIVERY_FAILED);
         assertThat(openHolds(orderId)).containsExactly("DELIVERY_FAILED");
+        // WF-05 redelivery (team decision 2026-12-02): held at the failure itself, never RETURNED, and the receipt
+        // writes no transition of its own.
         assertThat(statusHistory(orderId)).as("never RETURNED while the goods were on their way back (step 62)")
-                .endsWith("DELIVERY_FAILED>PARTIALLY_FULFILLED", "PARTIALLY_FULFILLED>ON_HOLD");
+                .endsWith("DELIVERY_FAILED>ON_HOLD");
 
         JsonNode waiting = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
         assertThat(waiting.path("status").asText()).isEqualTo("OPEN");
@@ -5328,7 +5331,8 @@ class FtlDispatchIntegrationTest {
         assertThat(jdbc.queryForMap("SELECT status, receipt_id, goods_back_at FROM ordering.delivery_failure_case "
                 + "WHERE id = ?", caseId)).containsEntry("status", "OPEN").containsEntry("receipt_id", null)
                 .containsEntry("goods_back_at", null);
-        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        // WF-05 redelivery (team decision 2026-12-02): ON_HOLD from the failure, before the receipt.
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
         JsonNode onItsWay = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
         assertThat(onItsWay.path("awaitingReceipt").asBoolean()).isTrue();
         assertThat(onItsWay.path("awaitingDecision").asBoolean()).isTrue();
