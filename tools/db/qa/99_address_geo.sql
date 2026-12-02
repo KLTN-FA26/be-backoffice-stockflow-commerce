@@ -71,13 +71,7 @@ SELECT pg_temp.expect_fail('G10 half a billing point', $q$
     UPDATE ordering.customer_order SET billing_latitude = 10.776889
      WHERE id = (SELECT id FROM ordering.customer_order ORDER BY id LIMIT 1) $q$);
 
--- 17 BR-16: once labelled, the point is part of the locked delivery address.
-SELECT pg_temp.expect_true('G11 the seed has a labelled order',
-    EXISTS (SELECT 1 FROM ordering.customer_order WHERE first_labeled_at IS NOT NULL));
-SELECT pg_temp.expect_fail('G12 a labelled order''s point does not change', $q$
-    UPDATE ordering.customer_order
-       SET shipping_latitude = 10.776889, shipping_longitude = 106.700806, shipping_geo_source = 'GOONG'
-     WHERE id = (SELECT id FROM ordering.customer_order WHERE first_labeled_at IS NOT NULL ORDER BY id LIMIT 1) $q$);
+-- (A labelled order no longer locks its address, owner decision LC-KHOA2-0212: the G11/G12 checks of that lock are gone.)
 
 -- An address change keeps the point of each side (the history is append-only: rows are inserted).
 SELECT pg_temp.expect_fail('G13 half a point on the new side of an address change', $q$
