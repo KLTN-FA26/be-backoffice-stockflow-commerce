@@ -353,39 +353,10 @@ SELECT pg_temp.expect_fail_by('F63 a ledger line of goods that went back to the 
     VALUES (gen_random_uuid(), 'SUPPLIER_RETURN', 'LY-GIAY-DEMO-12OZ-XANH', 'HCM-QC01', 'HCM-A01-2-B', 'DAMAGED',
             'DAMAGE_REPORT', gen_random_uuid(), NOW(), (SELECT package_id FROM qa10_carton WHERE n = 1)) $q$);
 
--- 3-1: what each kind of carrier connection needs (V20261108001300).
+-- 3-1: a carrier is a catalogue entry declared by hand (V20270206000120: the connection types, webhook and API columns
+-- and the service codes went; the column-absent checks are in 99_manual_shipping).
 INSERT INTO fulfillment.carrier (id, code, name, status) VALUES (md5('qa:carrier:f64')::uuid, 'QA-AHA', 'QA Ahamove',
                                                                   'ACTIVE');
-SELECT pg_temp.expect_fail('F64 a manual carrier with webhooks enabled', $q$
-    UPDATE fulfillment.carrier SET webhook_enabled = TRUE WHERE id = md5('qa:carrier:f64')::uuid $q$);
-SELECT pg_temp.expect_fail('F65 a signing carrier without its secret', $q$
-    UPDATE fulfillment.carrier SET connection_type = 'WEBHOOK_LOAD' WHERE id = md5('qa:carrier:f64')::uuid $q$);
-SELECT pg_temp.expect_fail('F66 a secret stored in clear', $q$
-    UPDATE fulfillment.carrier SET connection_type = 'WEBHOOK_LOAD', webhook_secret_sealed = 'my-signing-secret'
-    WHERE id = md5('qa:carrier:f64')::uuid $q$);
-SELECT pg_temp.expect_fail('F67 a carrier booked through its API without the webhook header credential', $q$
-    UPDATE fulfillment.carrier SET connection_type = 'API_BOOKING', api_environment = 'STAGING',
-           api_account = '84908000000', api_key_sealed = 'v1:AAAAAAAAAAAAAAAAAAAAAAAA'
-    WHERE id = md5('qa:carrier:f64')::uuid $q$);
-SELECT pg_temp.expect_ok('F68 a carrier booked through its API with everything it needs', $q$
-    UPDATE fulfillment.carrier SET connection_type = 'API_BOOKING', webhook_enabled = TRUE, api_environment = 'STAGING',
-           api_account = '84908000000', api_key_sealed = 'v1:AAAAAAAAAAAAAAAAAAAAAAAA', webhook_auth_header = 'apikey',
-           webhook_auth_value_sealed = 'v1:BBBBBBBBBBBBBBBBBBBBBBBB',
-           failure_reason_map = '{"Khách không nghe máy": "CUSTOMER_ABSENT"}'
-    WHERE id = md5('qa:carrier:f64')::uuid $q$);
-SELECT pg_temp.expect_fail('F69 a failure reason mapped to no internal reason', $q$
-    UPDATE fulfillment.carrier SET failure_reason_map = '{"Xe hỏng": "BROKEN_TRUCK"}'
-    WHERE id = md5('qa:carrier:f64')::uuid $q$);
-SELECT pg_temp.expect_ok('F70 a service code for a truck size in a city', $q$
-    INSERT INTO fulfillment.carrier_service_code (id, carrier_id, vehicle_type_id, province_code, carrier_city_code,
-                                                  service_code)
-    VALUES (md5('qa:svc:f70')::uuid, md5('qa:carrier:f64')::uuid,
-            (SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-1T25'), '79', 'SGN', 'SGN-TRUCK-1000') $q$);
-SELECT pg_temp.expect_fail('F71 a second service code for the same truck size in the same city', $q$
-    INSERT INTO fulfillment.carrier_service_code (id, carrier_id, vehicle_type_id, province_code, carrier_city_code,
-                                                  service_code)
-    VALUES (gen_random_uuid(), md5('qa:carrier:f64')::uuid,
-            (SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-1T25'), '79', 'SGN', 'SGN-TRUCK-OTHER') $q$);
 
 -- 3-2: the waybill number on a load, its history (V20261108001400).
 INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, carrier_id, vehicle_plate, status,
@@ -461,77 +432,15 @@ SELECT pg_temp.expect_fail('F85 the same file kept twice with one load', $q$
     VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'waybill-imports/2026/11/09/qa-f78.csv', 'van-don.csv', 'text/csv',
             10, md5('demo:user:approver')::uuid, NOW()) $q$);
 
--- 3-4: booking through a carrier's API - pickup points, orders at the carrier, the call log (V20261108001600).
-SELECT pg_temp.expect_ok('F86 a pickup point of the carrier at a warehouse', $q$
-    INSERT INTO fulfillment.carrier_pickup_point (id, carrier_id, warehouse_id, province_code, address)
-    VALUES (gen_random_uuid(), md5('qa:carrier:f64')::uuid, md5('demo:wh:HCM')::uuid, '79',
-            '1 Lê Lợi, Bến Nghé, Quận 1, Hồ Chí Minh') $q$);
-SELECT pg_temp.expect_fail('F87 a second pickup point of the carrier at that warehouse', $q$
-    INSERT INTO fulfillment.carrier_pickup_point (id, carrier_id, warehouse_id, province_code, address)
-    VALUES (gen_random_uuid(), md5('qa:carrier:f64')::uuid, md5('demo:wh:HCM')::uuid, '79', '2 Lê Lợi') $q$);
-SELECT pg_temp.expect_ok('F88 an order claimed at the carrier for a load', $q$
-    INSERT INTO fulfillment.carrier_booking (id, load_id, carrier_id, service_code, stops, status, requested_by,
-                                             requested_at)
-    VALUES (md5('qa:cb:f88')::uuid, md5('qa:load:f72')::uuid, md5('qa:carrier:f64')::uuid, 'SGN-TRUCK-1000',
-            '[{"seq":1,"shipmentCode":"SO-QA-1"}]', 'REQUESTED', md5('demo:user:approver')::uuid, NOW()) $q$);
-SELECT pg_temp.expect_fail('F89 a second order in flight for the same load', $q$
-    INSERT INTO fulfillment.carrier_booking (id, load_id, carrier_id, service_code, stops, status, requested_by,
-                                             requested_at)
-    VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, md5('qa:carrier:f64')::uuid, 'SGN-TRUCK-1000',
-            '[{"seq":1,"shipmentCode":"SO-QA-1"}]', 'REQUESTED', md5('demo:user:approver')::uuid, NOW()) $q$);
-SELECT pg_temp.expect_fail('F90 an order booked without the carrier''s id', $q$
-    UPDATE fulfillment.carrier_booking SET status = 'BOOKED', booked_at = NOW() WHERE id = md5('qa:cb:f88')::uuid $q$);
-SELECT pg_temp.expect_fail('F91 a token call logged with its key', $q$
-    INSERT INTO fulfillment.carrier_api_call (id, carrier_id, operation, outcome, http_status, request_body,
-                                              duration_ms, called_at)
-    VALUES (gen_random_uuid(), md5('qa:carrier:f64')::uuid, 'TOKEN', 'OK', 200, '{"api_key":"k"}', 10, NOW()) $q$);
-SELECT pg_temp.expect_ok('F92 a booking call that got no answer', $q$
-    INSERT INTO fulfillment.carrier_api_call (id, carrier_id, booking_id, operation, outcome, request_body, error,
-                                              duration_ms, called_at)
-    VALUES (md5('qa:cac:f92')::uuid, md5('qa:carrier:f64')::uuid, md5('qa:cb:f88')::uuid, 'BOOK', 'NO_ANSWER', '{}',
-            'SocketTimeoutException', 10000, NOW()) $q$);
-SELECT pg_temp.expect_fail('F93 the call log rewritten (append-only)', $q$
-    UPDATE fulfillment.carrier_api_call SET error = NULL WHERE id = md5('qa:cac:f92')::uuid $q$);
-SELECT pg_temp.expect_ok('F94 a claim the carrier never confirmed, with why', $q$
-    UPDATE fulfillment.carrier_booking SET status = 'UNCONFIRMED', last_error = 'no answer'
-     WHERE id = md5('qa:cb:f88')::uuid $q$);
-SELECT pg_temp.expect_fail('F95 a new claim while an unconfirmed one holds the load', $q$
-    INSERT INTO fulfillment.carrier_booking (id, load_id, carrier_id, service_code, stops, status, requested_by,
-                                             requested_at)
-    VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, md5('qa:carrier:f64')::uuid, 'SGN-TRUCK-1000',
-            '[{"seq":1,"shipmentCode":"SO-QA-1"}]', 'REQUESTED', md5('demo:user:approver')::uuid, NOW()) $q$);
+-- 3-4: the waybill history keeps a row the system wrote itself (source API, nobody named); the pickup points, carrier
+-- orders and the call log went with the carrier integration (V20270206000120).
 SELECT pg_temp.expect_ok('F96 the system dropping a carrier order names nobody', $q$
     INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by,
                                             changed_at, reason)
     VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'WB-QA-F72', NULL, 'API', NULL, NOW(),
             'A shipment was taken off') $q$);
 
--- 3-5: what carriers report through their webhooks, and the journey (V20261108001700).
-SELECT pg_temp.expect_ok('F97 a webhook call kept as received', $q$
-    INSERT INTO fulfillment.carrier_event (id, carrier_id, carrier_code, received_at, payload, signature_valid, result)
-    VALUES (md5('qa:ce:f97')::uuid, md5('qa:carrier:f64')::uuid, 'QA-F64', NOW(), '{"loadCode":"LD-QA-F72"}', true,
-            'RECEIVED') $q$);
-SELECT pg_temp.expect_ok('F98 the call decided for review, matched to its load', $q$
-    UPDATE fulfillment.carrier_event SET result = 'NEEDS_REVIEW', result_note = 'before the vehicle left',
-           decided_at = NOW(), load_id = md5('qa:load:f72')::uuid, warehouse_id = md5('demo:wh:HCM')::uuid
-     WHERE id = md5('qa:ce:f97')::uuid $q$);
-SELECT pg_temp.expect_fail('F99 a decided call applied again', $q$
-    UPDATE fulfillment.carrier_event SET result = 'APPLIED' WHERE id = md5('qa:ce:f97')::uuid $q$);
-SELECT pg_temp.expect_fail('F100 a call with a bad credential matched to a load', $q$
-    INSERT INTO fulfillment.carrier_event (id, carrier_id, carrier_code, received_at, payload, signature_valid, result,
-                                           result_note, decided_at, load_id, warehouse_id)
-    VALUES (gen_random_uuid(), md5('qa:carrier:f64')::uuid, 'QA-F64', NOW(), '{}', false, 'INVALID_SIGNATURE', 'x',
-            NOW(), md5('qa:load:f72')::uuid, md5('demo:wh:HCM')::uuid) $q$);
-SELECT pg_temp.expect_ok('F101 a vehicle picked up, as the carrier reported', $q$
-    INSERT INTO fulfillment.tracking_milestone (id, load_id, milestone, carrier_reported_at, source, carrier_event_id,
-                                                recorded_at)
-    VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'PICKED_UP', NOW(), 'CARRIER_WEBHOOK',
-            md5('qa:ce:f97')::uuid, NOW()) $q$);
-SELECT pg_temp.expect_fail('F102 the same milestone twice for one load', $q$
-    INSERT INTO fulfillment.tracking_milestone (id, load_id, milestone, carrier_reported_at, source, carrier_event_id,
-                                                recorded_at)
-    VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'PICKED_UP', NOW(), 'CARRIER_WEBHOOK',
-            md5('qa:ce:f97')::uuid, NOW()) $q$);
+-- 3-5: the journey milestones are typed by the warehouse manager (V20270206000120); their checks are in 99_manual_shipping.
 
 -- 3-6: a delivery corrected by hand, a proof of delivery (V20261108001800).
 SELECT pg_temp.expect_ok('F103 a delivery corrected to a failure, with its reason and why', $q$

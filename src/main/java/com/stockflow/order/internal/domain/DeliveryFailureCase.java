@@ -90,12 +90,9 @@ public final class DeliveryFailureCase {
      * @param feeNet             the fee Sales entered, before VAT, whole dong, 0 or more
      * @param feeTaxRate         the STANDARD VAT rate of the decision day, a percentage
      * @param feeTax             its VAT, whole dong, half up; 0 with a fee of 0
-     * @param feeSuggestionId    the suggestion Sales looked at ({@code delivery_failure_fee_suggestion}); null when
-     *                           none was asked
-     * @param feeSuggested       that suggestion's amount; null when none was asked or it priced nothing
      */
     public record Redelivery(RedeliveryMode mode, UUID travelsWithBatchId, BigDecimal feeNet, BigDecimal feeTaxRate,
-                             BigDecimal feeTax, UUID feeSuggestionId, BigDecimal feeSuggested) {
+                             BigDecimal feeTax) {
 
         public Redelivery {
             Objects.requireNonNull(mode, "mode");
@@ -110,9 +107,6 @@ public final class DeliveryFailureCase {
             }
             if (feeNet.signum() == 0 && feeTax.signum() != 0) {
                 throw new IllegalArgumentException("A redelivery fee of 0 carries no VAT");
-            }
-            if (feeSuggestionId == null && feeSuggested != null) {
-                throw new IllegalArgumentException("A suggested fee comes from a suggestion");
             }
         }
 

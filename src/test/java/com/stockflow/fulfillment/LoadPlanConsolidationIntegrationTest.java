@@ -37,10 +37,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "stockflow.fulfillment.packing.dim-divisor=6000", "stockflow.fulfillment.load-planning.solver-budget=PT2S",
         "stockflow.fulfillment.load-planning.solver-wall-limit=PT2S",
         "stockflow.test.context=freight-booking",
-        "stockflow.fulfillment.ahamove.mode=fake",
         "stockflow.security.secrets.key=",
         "stockflow.upload-inspection.enabled=false",
-        "stockflow.fulfillment.carrier-booking-sweep-interval=PT24H", ThreadStatements.PROPERTY})
+        ThreadStatements.PROPERTY})
 class LoadPlanConsolidationIntegrationTest extends FreightBookingSupport {
 
     /** A shipment of an order going to {@code line1} in Bến Nghé, Hồ Chí Minh. */

@@ -17,18 +17,18 @@ import java.security.SecureRandom;
 import java.util.Base64;
 
 /**
- * Seals a secret the application must store and read back - a carrier's API key, the secret a carrier signs its
- * webhooks with (kltn-docs 09 §4.1: "không hiển thị lại sau khi lưu") - so that a dump of the database, a backup or a
- * row copied into {@code platform.legacy_archive} does not carry it in clear.
+ * Seals a secret the application must store and read back - the e-invoice provider's account password (kltn-docs 21:
+ * "không hiển thị lại sau khi lưu") - so that a dump of the database, a backup or a row copied into
+ * {@code platform.legacy_archive} does not carry it in clear.
  *
  * <p>AES-256-GCM with a random 96-bit nonce per seal: authenticated, so a sealed value that was changed fails to open
- * rather than opening to garbage. The {@code context} is bound in as associated data - say
- * {@code "carrier:<id>:api-key"} - so a sealed value copied into another row or another column does not open there
- * either: nobody can move one carrier's key onto another by editing the table.</p>
+ * rather than opening to garbage. The {@code context} is bound in as associated data - a name for the row and the
+ * column - so a sealed value copied into another row or another column does not open there either: nobody can move
+ * one account's password onto another by editing the table.</p>
  *
  * <p>The stored form is {@code v1:<base64(nonce || ciphertext || tag)>}; the version prefix leaves room for another
- * scheme or key without guessing what an old row holds. Hashing would not do: the key is sent to the carrier, so it
- * has to come back.</p>
+ * scheme or key without guessing what an old row holds. Hashing would not do: the password is sent to the provider, so
+ * it has to come back.</p>
  */
 @Component
 public class SecretCipher {
@@ -51,7 +51,7 @@ public class SecretCipher {
         String configured = properties == null ? null : properties.key();
         if (configured == null || configured.isBlank()) {
             this.key = null;
-            log.warn("stockflow.security.secrets.key is not set: carrier API keys and webhook secrets cannot be "
+            log.warn("stockflow.security.secrets.key is not set: the e-invoice provider's password cannot be "
                     + "saved until it is (STOCKFLOW_SECRETS_KEY, openssl rand -base64 32)");
             return;
         }

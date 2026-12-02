@@ -8,14 +8,12 @@ import com.stockflow.fulfillment.internal.domain.LoadPlanStatus;
 import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.domain.loadplanning.CargoPackage;
 import com.stockflow.fulfillment.internal.domain.loadplanning.LoadPlanResult;
-import com.stockflow.fulfillment.internal.entity.CarrierBookingJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadPackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadPlanJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadPlanPackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadPlanVehicleJpaEntity;
-import com.stockflow.fulfillment.internal.repository.CarrierBookingJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
@@ -65,14 +63,12 @@ class PlanVehicles {
     private final DispatchLoadShipmentJpaRepository loadMembers;
     private final DispatchLoadPackageJpaRepository loaded;
     private final DispatchLoadStore loadStore;
-    private final CarrierBookingJpaRepository carrierBookings;
-    private final Waybills waybills;
 
     @SuppressWarnings("java:S107")
     PlanVehicles(LoadPlanJpaRepository plans, LoadPlanStore planStore, LoadPlanVehicleJpaRepository vehicles,
                  LoadPlanPackageJpaRepository planMembers, DispatchLoadJpaRepository loads,
                  DispatchLoadShipmentJpaRepository loadMembers, DispatchLoadPackageJpaRepository loaded,
-                 DispatchLoadStore loadStore, CarrierBookingJpaRepository carrierBookings, Waybills waybills) {
+                 DispatchLoadStore loadStore) {
         this.plans = plans;
         this.planStore = planStore;
         this.vehicles = vehicles;
@@ -81,8 +77,6 @@ class PlanVehicles {
         this.loadMembers = loadMembers;
         this.loaded = loaded;
         this.loadStore = loadStore;
-        this.carrierBookings = carrierBookings;
-        this.waybills = waybills;
     }
 
     /** The plan of a load plan's vehicle, its row locked (taken before the vehicle's load's own lock). */
@@ -293,8 +287,6 @@ class PlanVehicles {
                 }
                 if (callOffIfEmpty(load, at)) {
                     touchedPlans.add(header.getLoadPlanVehicleId());
-                } else {
-                    unbookCarrierOrder(load, at);
                 }
                 loadStore.save(load, header);
                 log.info("Shipment {} of a cancelled order taken off load {}{}", shipmentId, load.code(),
@@ -303,23 +295,6 @@ class PlanVehicles {
             });
         }
         completePlansOf(touchedPlans, at, null);
-    }
-
-    /** A booked load riding on a carrier order made for its old drop-offs goes back to PLANNED, its number with it. */
-    private void unbookCarrierOrder(DispatchLoad load, Instant at) {
-        if (load.status() != LoadStatus.VEHICLE_BOOKED || load.waybillNo() == null) {
-            return;
-        }
-        boolean onOrder = carrierBookings.findLive(load.id()).filter(b -> CarrierBookingJpaEntity.BOOKED
-                .equals(b.getStatus()) && load.waybillNo().equals(b.getCarrierOrderId())).isPresent();
-        if (!onOrder) {
-            return;
-        }
-        String before = load.waybillNo();
-        String reason = "A shipment was taken off: the carrier's order no longer matches the drop-offs - book again";
-        load.cancelBooking(reason, null, at);
-        waybills.record(load.id(), before, null, WaybillSource.API, null, at, reason);
-        log.info("Load {}: carrier order {} dropped, a shipment being taken off", load.code(), before);
     }
 
     /**

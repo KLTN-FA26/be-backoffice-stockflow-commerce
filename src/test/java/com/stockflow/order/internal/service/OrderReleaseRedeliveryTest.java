@@ -60,7 +60,7 @@ class OrderReleaseRedeliveryTest {
                 Map.of(UUID.randomUUID(), 4), List.of(), Instant.parse("2026-12-01T03:00:00Z"));
         failure.redeliver(new DeliveryFailureCase.Redelivery(mode,
                 mode == RedeliveryMode.WITH_NEXT_BATCH ? UUID.randomUUID() : null, BigDecimal.ZERO, BigDecimal.TEN,
-                BigDecimal.ZERO, null, null), DeliveryFailureReason.CUSTOMER_ABSENT, "deliver", STAFF, NOW);
+                BigDecimal.ZERO), DeliveryFailureReason.CUSTOMER_ABSENT, "deliver", STAFF, NOW);
         failure.release(STAFF, NOW);
         return failure;
     }
@@ -122,7 +122,7 @@ class OrderReleaseRedeliveryTest {
                 UUID.randomUUID(), "RR-8", WAREHOUSE, DeliveryFailureReason.CUSTOMER_ABSENT, null,
                 Map.of(UUID.randomUUID(), 4), List.of(), Instant.parse("2026-12-01T03:00:00Z"));
         failure.redeliver(new DeliveryFailureCase.Redelivery(RedeliveryMode.OWN_TRIP, null, BigDecimal.ZERO,
-                BigDecimal.TEN, BigDecimal.ZERO, null, null), DeliveryFailureReason.CUSTOMER_ABSENT, "deliver", STAFF,
+                BigDecimal.TEN, BigDecimal.ZERO), DeliveryFailureReason.CUSTOMER_ABSENT, "deliver", STAFF,
                 NOW);
         when(cases.ofOrder(order.id().value())).thenReturn(List.of(failure));
         when(batches.onItsWayOut(order)).thenReturn(Optional.of(new com.stockflow.order.internal.domain.DeliveryBatch(
@@ -167,7 +167,7 @@ class OrderReleaseRedeliveryTest {
                 UUID.randomUUID(), receipt, WAREHOUSE, DeliveryFailureReason.REFUSED, null,
                 Map.of(UUID.randomUUID(), 4), List.of(), Instant.parse("2026-12-01T03:00:00Z"));
         failure.redeliver(new DeliveryFailureCase.Redelivery(RedeliveryMode.WITH_NEXT_BATCH, partner, BigDecimal.ZERO,
-                BigDecimal.TEN, BigDecimal.ZERO, null, null), DeliveryFailureReason.REFUSED, "deliver", STAFF, decided);
+                BigDecimal.TEN, BigDecimal.ZERO), DeliveryFailureReason.REFUSED, "deliver", STAFF, decided);
         return failure;
     }
 }

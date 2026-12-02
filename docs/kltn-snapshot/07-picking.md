@@ -118,7 +118,7 @@ Picking là **bước mở đầu luồng Fulfillment**: Picking → [Kiểm th�
    - chuyển mọi dòng `Staged` → `Picked`, **trừ tồn** của các thùng tại khu chờ xuất, ghi dòng sổ `PICK`; thùng → `Consumed`; khoản phân bổ → `Consumed`;
    - task → `Picked`; nhân viên kho mang thùng sang khu xuất hàng; phần kiểm thùng mở ([08](../08-packing/README.md)).
 
-   Đợt `BEFORE_DELIVERY` chưa thu **không chặn** bước này: bàn giao sẽ bị chặn ở [09](../09-shipping/README.md). Quản lý kho có thể giữ thùng ở khu chờ xuất tới khi khách thanh toán.
+   Đợt `BEFORE_DELIVERY` chưa thu **không chặn** bước này, [09](../09-shipping/README.md) cũng chỉ cảnh báo khi bàn giao *(Quyết định 02/12/2026)*. Quản lý kho có thể giữ thùng ở khu chờ xuất tới khi khách thanh toán.
 
 ### 4.4. Thiếu hàng (Short pick)
 
@@ -196,7 +196,7 @@ stateDiagram-v2
 
 ### Business rules
 
-- **BR-01:** Chỉ đơn **đã release** mới có task. Đợt thanh toán `ON_SIGNING` được kiểm **trước release** (đơn còn `Pending Payment` không release — [17](../../ecommerce/17-order-management/README.md)); đợt `BEFORE_DELIVERY` được kiểm **khi bàn giao** cho đơn vị vận chuyển ([09](../09-shipping/README.md)). Lúc lấy hàng không kiểm lại.
+- **BR-01:** Chỉ đơn **đã release** mới có task. Đợt thanh toán `ON_SIGNING` được kiểm **trước release** (đơn còn `Pending Payment` không release — [17](../../ecommerce/17-order-management/README.md)); đợt `BEFORE_DELIVERY` chỉ được **cảnh báo khi bàn giao** cho đơn vị vận chuyển, không chặn ([09](../09-shipping/README.md)). Lúc lấy hàng không kiểm lại.
 - **BR-02:** Chỉ lấy các **thùng đã phân bổ** cho đơn; không lấy thùng `Quarantine`, thùng của đơn khác, hay thùng đang ở khu chờ xuất.
 - **BR-03:** **Phân bổ nguyên thùng** (kể cả phân bổ lại và phân bổ bổ sung):
   1. Chỉ từ thùng `In Stock`, tồn `Available`, ở bin cho phép lấy của **kho xuất** của đơn; không bao giờ lấy từ khu `STAGING` hay `QUARANTINE`.
@@ -227,7 +227,7 @@ stateDiagram-v2
 | Khách huỷ đơn khi đang lấy | Task `Cancelled`; thùng đã lấy vào hàng chờ cất lại, cất nguyên thùng |
 | Đơn `Awaiting Stock` (thiếu một phần, chờ Đơn sản xuất) | Quản lý kho chọn: lấy trước các thùng đã có về khu chờ xuất và giữ cho đơn; hoặc (Sale cho phép giao một phần) lấy sang `DISPATCH` để giao trước; hoặc chờ đủ hàng mới tạo task |
 | Phần hàng còn thiếu đã nhập kho xuất, đơn đang có task `Staged` | Quản lý kho phân bổ bổ sung → thêm dòng vào cùng task → picker lấy thùng bổ sung về khu chờ xuất → chuyển cả tác vụ sang khu xuất hàng |
-| Đơn đủ hàng nhưng khách chưa thanh toán đợt `BEFORE_DELIVERY` | Quản lý kho có thể lấy về khu chờ xuất và giữ tới khi khách thanh toán; hoặc lấy thẳng sang `DISPATCH` — bàn giao vẫn bị chặn ở [09](../09-shipping/README.md) |
+| Đơn đủ hàng nhưng khách chưa thanh toán đợt `BEFORE_DELIVERY` | Quản lý kho có thể lấy về khu chờ xuất và giữ tới khi khách thanh toán; hoặc lấy thẳng sang `DISPATCH` — bàn giao vẫn được, [09](../09-shipping/README.md) chỉ cảnh báo |
 | Đơn bị huỷ khi thùng đang ở khu chờ xuất | Task `Cancelled`; nhả phân bổ; dòng `Staged` vào hàng chờ cất lại, cất về bin bằng dòng sổ `MOVE` |
 | Đơn đang treo khi task `Staged` | Không chuyển cả tác vụ sang khu xuất hàng được tới khi gỡ treo; thùng vẫn giữ ở khu chờ xuất |
 | Các thùng của một dòng đơn nằm rải nhiều vị trí / lô | Mỗi thùng một dòng; picker đi theo lộ trình trên bản đồ (gần nhất trước) |
@@ -248,6 +248,6 @@ stateDiagram-v2
 | [06 · Warehouse Map & Slotting](../06-warehouse-map-slotting/README.md) / [05 · Putaway](../05-putaway/README.md) | Khu xuất hàng `DISPATCH`, khu chờ xuất `STAGING`, khu `QUARANTINE`; vị trí thùng do putaway / slotting quyết định |
 | [03 · Receipt](../03-receipt/README.md) | Thùng thành phẩm nhập vào kho xuất theo Đơn sản xuất là nguồn tồn để lấy, kể cả phần bổ sung cho đơn `Awaiting Stock`; ngày nhập là căn cứ FIFO |
 | [01 · Product Creation](../01-product-creation/README.md) | Quy cách thùng (số cái chuẩn / thùng) của SKU |
-| [09 · Shipping](../09-shipping/README.md) | Đợt `BEFORE_DELIVERY` chưa thu chặn bàn giao, không chặn lấy hàng |
+| [09 · Shipping](../09-shipping/README.md) | Đợt `BEFORE_DELIVERY` chưa thu chỉ cảnh báo khi bàn giao, không chặn bàn giao hay lấy hàng |
 | [11 · Intra-warehouse Transfer](../11-intra-warehouse-transfer/README.md) | Di chuyển thủ công nguyên thùng sang bin lấy hàng (`is_pickable`); bổ sung tự động khi cạn là phạm vi sau (C24) |
 | [00 · System Overview §5](../../00-system-overview/README.md) | Bước 1 của luồng Fulfillment |

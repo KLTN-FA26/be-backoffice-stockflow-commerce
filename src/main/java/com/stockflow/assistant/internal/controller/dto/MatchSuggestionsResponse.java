@@ -38,6 +38,8 @@ public record MatchSuggestionsResponse(
             UUID installmentId,
             String contractNumber,
             String orderNumber,
+            @Schema(description = "The installment's customer, so the transfer screen can open its assign dialog "
+                    + "with the customer chosen") UUID customerId,
             @JsonInclude(JsonInclude.Include.ALWAYS) @Schema(nullable = true) String customerName,
             @Schema(description = "The installment's name in the contract's plan", example = "Đợt 2") String label,
             @Schema(description = "The installment's transfer reference, what the content should have said",

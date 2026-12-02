@@ -4,9 +4,8 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
 /**
- * The driver of a booked or loading vehicle, typed by the dispatcher (WF4-DRIVER; kltn-docs 09 §4.2 steps 6 and 8):
- * the way in for a load booked through a carrier's API, whose waybill number cannot be typed. The driver alone: the
- * waybill number is never touched.
+ * The driver of a booked or loading vehicle, typed by the dispatcher (WF4-DRIVER; kltn-docs 09 §4.2 steps 6 and 8)
+ * when the carrier names the driver after the booking. The driver alone: the waybill number is never touched.
  *
  * @param driverName  the driver who will sign the manifest
  * @param driverPhone left out: the phone the load has is kept

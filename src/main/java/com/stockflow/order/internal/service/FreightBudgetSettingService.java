@@ -28,8 +28,8 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * The vehicle budget parameters (VC-4, VC-12, VC-14; HOP-DONG-API §3.2 S1-S3): the Sales Manager keeps the contingency
- * and the overrun threshold, Sales read them, and every change that moves a value is logged with who and why. Who
+ * The vehicle budget parameters (VC-4, VC-12, VC-14; HOP-DONG-API §3.2 S1-S3): the Sales Manager keeps the contingency,
+ * Sales read it, and every change that moves a value is logged with who and why. Who
  * keeps a parameter is not who uses it: the permission says so (VC-14), not this class.
  *
  * <p>An update locks the one row first ({@code SELECT ... FOR UPDATE}), then compares the version the screen read, then
@@ -60,21 +60,20 @@ public class FreightBudgetSettingService implements FreightBudgetSettings {
      * @param updatedAt     when they last changed; null while they are the seeded defaults
      * @param updatedByName who changed them last; null while they are the seeded defaults
      */
-    public record View(BigDecimal contingencyPercent, BigDecimal overrunThresholdPercent, long version,
+    public record View(BigDecimal contingencyPercent, long version,
                        Instant updatedAt, UUID updatedBy, String updatedByName) {
     }
 
     /** One logged change. */
     public record ChangeView(UUID id, Instant changedAt, UUID changedById, String changedByName,
-                             BigDecimal contingencyBefore, BigDecimal contingencyAfter, BigDecimal thresholdBefore,
-                             BigDecimal thresholdAfter, String note) {
+                             BigDecimal contingencyBefore, BigDecimal contingencyAfter, String note) {
     }
 
     @Override
     @Transactional(readOnly = true)
     public Current current() {
         FreightBudgetSettingJpaEntity row = single(settings.findSingle());
-        return new Current(row.getContingencyPercent(), row.getOverrunThresholdPercent(), row.getVersion());
+        return new Current(row.getContingencyPercent(), row.getVersion());
     }
 
     /** S1. */
@@ -94,27 +93,24 @@ public class FreightBudgetSettingService implements FreightBudgetSettings {
      */
     @Transactional
     @Auditable(action = AuditAction.UPDATE, resourceType = "freight-budget-setting")
-    public View update(long expectedVersion, BigDecimal contingencyPercent, BigDecimal overrunThresholdPercent,
+    public View update(long expectedVersion, BigDecimal contingencyPercent,
                        String note, UUID actor) {
         Objects.requireNonNull(actor, "actor");
         FreightBudgetSettingJpaEntity row = single(settings.lockSingle());
         if (row.getVersion() != expectedVersion) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK);
         }
-        FreightBudgetSetting current = new FreightBudgetSetting(row.getContingencyPercent(),
-                row.getOverrunThresholdPercent());
-        Optional<FreightBudgetSetting.Change> change = current.change(contingencyPercent, overrunThresholdPercent,
-                note);
+        FreightBudgetSetting current = new FreightBudgetSetting(row.getContingencyPercent());
+        Optional<FreightBudgetSetting.Change> change = current.change(contingencyPercent, note);
         if (change.isEmpty()) {
             return view(row);
         }
         FreightBudgetSetting after = change.get().after();
-        row.apply(after.contingencyPercent(), after.overrunThresholdPercent(), actor);
+        row.apply(after.contingencyPercent(), actor);
         // Flushed now so the answer carries the version the next save must name.
         FreightBudgetSettingJpaEntity saved = settings.saveAndFlush(row);
         changes.save(new FreightBudgetSettingChangeJpaEntity(Identifiers.newId(), clock.instant(), actor,
-                current.contingencyPercent(), after.contingencyPercent(), current.overrunThresholdPercent(),
-                after.overrunThresholdPercent(), change.get().note()));
+                current.contingencyPercent(), after.contingencyPercent(), change.get().note()));
         return view(saved);
     }
 
@@ -128,13 +124,13 @@ public class FreightBudgetSettingService implements FreightBudgetSettings {
         Map<UUID, String> names = people.isEmpty() ? Map.of() : identity.displayNames(people);
         return found.map(c -> new ChangeView(c.getId(), c.getChangedAt(), c.getChangedBy(),
                 names.get(c.getChangedBy()), c.getContingencyBefore(), c.getContingencyAfter(),
-                c.getThresholdBefore(), c.getThresholdAfter(), c.getNote()));
+                c.getNote()));
     }
 
     private View view(FreightBudgetSettingJpaEntity row) {
         UUID by = row.getUpdatedBy();
         String name = by == null ? null : identity.displayNames(Set.of(by)).get(by);
-        return new View(row.getContingencyPercent(), row.getOverrunThresholdPercent(), row.getVersion(),
+        return new View(row.getContingencyPercent(), row.getVersion(),
                 by == null ? null : row.getLastModifiedAt(), by, name);
     }
 

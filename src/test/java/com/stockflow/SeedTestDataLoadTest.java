@@ -1,7 +1,5 @@
 package com.stockflow;
 
-import com.stockflow.common.security.SecretCipher;
-import com.stockflow.common.security.SecretCipherProperties;
 import com.stockflow.support.DemoData;
 import com.stockflow.support.RawSql;
 import org.flywaydb.core.Flyway;
@@ -12,11 +10,9 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.utility.MountableFile;
 
 import java.nio.file.Path;
-import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -28,8 +24,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * ON_ERROR_STOP=1 -f} on a freshly migrated database - and what it claims to describe checked on the result.
  *
  * <p>A fresh container per test, for the two places the seed is loaded: a database migrated with {@code db/migration}
- * only (a deployed environment), loaded without the Ahamove key, and one with {@code db/demo} as well (the
- * {@code local} profile), loaded with the key sealed the way {@code seal_ahamove_key.py} seals it. Nothing turns a trigger off in
+ * only (a deployed environment), and one with {@code db/demo} as well (the {@code local} profile). There is no
+ * carrier key to seal: every carrier is booked outside the system and declared by hand (decision 2026-12-02). Nothing
+ * turns a trigger off in
  * the seed, so loading at all already proves every row passes the deferred constraint triggers; the checks below are
  * the facts the demo walks through: every state of the documents, stock only in whole LPN cartons whose ledger adds
  * up, lots that are production orders, returned cartons in quarantine, and no reference to nothing.</p>
@@ -62,14 +59,11 @@ class SeedTestDataLoadTest {
                 documentsInEveryState(db);
                 stockInWholeCartons(db);
                 outbound(db);
-                assertThat(RawSql.text(db, "SELECT connection_type || '|' || (api_key_sealed IS NULL) FROM "
-                        + "fulfillment.carrier WHERE id = ?", AHAMOVE)).as("Ahamove without a key").isEqualTo("MANUAL|true");
-                // Review S-2: a MANUAL carrier has no API traffic; its trips carry typed waybill numbers instead.
-                for (String table : List.of("fulfillment.carrier_booking", "fulfillment.carrier_api_call",
-                        "fulfillment.carrier_event")) {
-                    assertThat(RawSql.number(db, "SELECT count(*) FROM " + table + " WHERE created_by = 'seed'"))
-                            .as("%s without the key", table).isZero();
-                }
+                // Ahamove is an ordinary carrier of the catalogue: a name and a contact, booked outside the system.
+                assertThat(RawSql.text(db, "SELECT status || '|' || contact_phone FROM fulfillment.carrier WHERE id = ?",
+                        AHAMOVE)).as("Ahamove, declared by hand").isEqualTo("ACTIVE|1900545411");
+                assertThat(RawSql.number(db, "SELECT count(*) FROM fulfillment.tracking_milestone WHERE created_by = "
+                        + "'seed'")).as("journey milestones typed by the warehouse manager").isPositive();
             }
             noOrphans(pg, database);
 
@@ -80,8 +74,8 @@ class SeedTestDataLoadTest {
     }
 
     @Test
-    @DisplayName("next to db/demo, the seed makes Ahamove API_BOOKING with a key the application opens")
-    void loadsNextToTheDemoWithTheAhamoveKey() throws Exception {
+    @DisplayName("next to db/demo, the seed loads and the demo's own rows are still there")
+    void loadsNextToTheDemo() throws Exception {
         try (var pg = new PostgreSQLContainer<>("postgres:16-alpine")) {
             pg.start();
             pg.copyFileToContainer(MountableFile.forHostPath(SEED), "/tmp/seed.sql");
@@ -89,26 +83,11 @@ class SeedTestDataLoadTest {
             String database = pg.getDatabaseName();
             migrate(pg, database, "classpath:db/migration", "classpath:db/demo");
 
-            byte[] key = new byte[32];
-            new SecureRandom().nextBytes(key);
-            var cipher = new SecretCipher(new SecretCipherProperties(Base64.getEncoder().encodeToString(key)));
-            String apiKey = "staging-key-" + UUID.randomUUID();
-            String token = "webhook-token-" + UUID.randomUUID();
-            ExecResult load = psql(pg, database, List.of(
-                    "-v", "ahamove_api_key_sealed=" + cipher.seal(apiKey, "carrier:" + AHAMOVE + ":api-key"),
-                    "-v", "ahamove_webhook_auth_sealed=" + cipher.seal(token, "carrier:" + AHAMOVE + ":webhook-auth-value"),
-                    "-v", "ahamove_api_account=84909000111"));
+            ExecResult load = psql(pg, database, List.of());
             assertThat(load.getExitCode()).withFailMessage(load.getStderr()).isZero();
 
             try (Connection db = connect(pg, database)) {
-                assertThat(RawSql.text(db, "SELECT connection_type || '|' || api_environment || '|' || api_account || '|' "
-                        + "|| webhook_enabled || '|' || webhook_auth_header FROM fulfillment.carrier WHERE id = ?", AHAMOVE))
-                        .isEqualTo("API_BOOKING|STAGING|84909000111|true|X-Ahamove-Token");
-                assertThat(cipher.open(RawSql.text(db, "SELECT api_key_sealed FROM fulfillment.carrier WHERE id = ?",
-                        AHAMOVE), "carrier:" + AHAMOVE + ":api-key")).isEqualTo(apiKey);
-                assertThat(cipher.open(RawSql.text(db, "SELECT webhook_auth_value_sealed FROM fulfillment.carrier WHERE "
-                        + "id = ?", AHAMOVE), "carrier:" + AHAMOVE + ":webhook-auth-value")).isEqualTo(token);
-                ahamoveTraffic(db);
+                outbound(db);
                 // The demo's own rows are still there, next to the seed's.
                 assertThat(RawSql.number(db, "SELECT count(*) FROM warehouse.warehouse WHERE id = ?",
                         DemoData.WAREHOUSE_HCM)).isOne();
@@ -322,16 +301,6 @@ class SeedTestDataLoadTest {
                 "DELIVERY_FAILED");
         assertThat(RawSql.number(db, "SELECT count(*) FROM fulfillment.shipment WHERE created_by = 'seed' AND "
                 + "tracking_number IS NOT NULL")).as("trips with a waybill number").isPositive();
-    }
-
-    /** With the key, Ahamove's bookings, API calls and webhook events, failures included (review S-2). */
-    private static void ahamoveTraffic(Connection db) throws Exception {
-        outbound(db);
-        assertThat(byStatus(db, "fulfillment.carrier_booking")).containsKeys("BOOKED", "FAILED");
-        assertThat(RawSql.number(db, "SELECT count(*) FROM fulfillment.carrier_api_call WHERE created_by = 'seed'"))
-                .isPositive();
-        assertThat(RawSql.texts(db, "SELECT DISTINCT result FROM fulfillment.carrier_event WHERE created_by = 'seed'"))
-                .contains("APPLIED", "INVALID_SIGNATURE", "UNMATCHED", "DUPLICATE");
     }
 
     private static Map<String, Long> byStatus(Connection db, String table) throws Exception {

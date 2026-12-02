@@ -429,6 +429,20 @@ class FulfillmentTaskContextIntegrationTest {
     }
 
     @Test
+    @DisplayName("handing a carton-check session over (08 BR-12) is the warehouse manager's: a picker is refused, a manager "
+            + "reaches the task (404 for one that does not exist), a body without an assignee is a validation error")
+    void packingAssignmentPermission() throws Exception {
+        String url = "/api/v1/fulfillment/tasks/" + UUID.randomUUID() + "/packing-assignment";
+        String body = "{\"assignedUserId\":\"" + pickerHcm + "\"}";
+        call(put(url).header("Authorization", token(pickerHcm, "WAREHOUSE_STAFF")).contentType("application/json")
+                .content(body)).andExpect(status().isForbidden());
+        call(put(url).header("Authorization", token(managerHcm, "WAREHOUSE_MANAGER")).contentType("application/json")
+                .content(body)).andExpect(status().isNotFound());
+        call(put(url).header("Authorization", token(managerHcm, "WAREHOUSE_MANAGER")).contentType("application/json")
+                .content("{}")).andExpect(status().isBadRequest());
+    }
+
+    @Test
     @DisplayName("the list is limited to the caller's warehouses and filters by status, warehouse and assignee")
     void listScopeAndFilters() throws Exception {
         UUID inHcm = taskRow(HCM, pickerHcm, "PENDING");

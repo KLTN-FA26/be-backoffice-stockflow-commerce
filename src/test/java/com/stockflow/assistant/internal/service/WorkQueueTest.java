@@ -96,7 +96,9 @@ class WorkQueueTest {
                 org.assertj.core.groups.Tuple.tuple("awaitingStock", WorkQueue.Severity.INFO),
                 org.assertj.core.groups.Tuple.tuple("productionOrdersLate", WorkQueue.Severity.CRITICAL));
         assertThat(sections.getFirst().count()).isEqualTo(3);
-        assertThat(sections.getFirst().href()).isEqualTo("/admin/orders?status=ON_HOLD");
+        assertThat(sections).extracting(WorkQueue.Section::href).as("the order list's own status labels")
+                .startsWith("/admin/orders?status=On%20Hold", "/admin/orders?status=Pending%20Payment",
+                        "/admin/orders?status=Awaiting%20Stock");
     }
 
     @Test
@@ -155,7 +157,8 @@ class WorkQueueTest {
     void amountsInWholeVnd() {
         com.stockflow.payment.api.PaymentQueues payments = mock(com.stockflow.payment.api.PaymentQueues.class);
         com.stockflow.customer.api.CustomerService customers = mock(com.stockflow.customer.api.CustomerService.class);
-        WorkQueueReads real = new WorkQueueReads(null, null, null, null, null, payments, null, customers);
+        WorkQueueReads real = new WorkQueueReads(null, null, null, null, null, payments, null, customers,
+                new Messages(new StaticMessageSource()));
         UUID customer = UUID.randomUUID();
         when(payments.transfersToReview(WorkQueueReads.ITEMS)).thenReturn(com.stockflow.common.api.PageResponse.of(
                 List.of(new com.stockflow.payment.api.PaymentQueues.TransferToReview(UUID.randomUUID(),
@@ -170,7 +173,7 @@ class WorkQueueTest {
 
         assertThat(real.bankTransactionsToReview(narrowing).items().getFirst().label()).isEqualTo("50.000.000 VND");
         assertThat(real.overdueInstallments(narrowing).items().getFirst().detail())
-                .isEqualTo("2026-11-20 · 12.500.001 VND");
+                .isEqualTo("20/11/2026 · 12.500.001 VND");
     }
 
     @Test
@@ -205,7 +208,8 @@ class WorkQueueTest {
         assertThat(narrowing.getValue().warehouseId()).isEqualTo(HCM);
         assertThat(narrowing.getValue().warehousePrefix()).isEqualTo("HCM");
         assertThat(narrowing.getValue().today()).isEqualTo(LocalDate.of(2026, 11, 27));
-        assertThat(found.sections().getFirst().href()).contains("warehouseId=" + HCM);
+        assertThat(found.sections().getFirst().href()).as("the receipt list reads no warehouse; its scope narrows it")
+                .isEqualTo("/admin/receipts?status=In%20Putaway");
         verify(reads, never()).bankTransactionsToReview(any());
     }
 

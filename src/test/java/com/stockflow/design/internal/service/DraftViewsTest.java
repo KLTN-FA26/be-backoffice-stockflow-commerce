@@ -48,7 +48,8 @@ class DraftViewsTest {
     private final DesignProjectJpaRepository projects = mock(DesignProjectJpaRepository.class);
     private final IdentityService identities = mock(IdentityService.class);
     private final DraftViews views = new DraftViews(products, documents, mock(DesignArtifactJpaRepository.class),
-            mock(FileTransfers.class), snapshots, customerSkus, customers, units, projects, identities);
+            mock(FileTransfers.class), snapshots, customerSkus, customers, units, projects, identities,
+            mock(com.stockflow.product.api.PrintConfigs.class));
 
     private static DesignDraftJpaEntity design(UUID customer, UUID product, DesignStatus status) {
         return new DesignDraftJpaEntity(UUID.randomUUID(), customer, product, "Ly", null, status);

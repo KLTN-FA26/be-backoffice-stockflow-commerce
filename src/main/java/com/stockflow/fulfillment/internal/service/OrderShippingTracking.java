@@ -33,9 +33,9 @@ import java.util.stream.Collectors;
  * How the goods of a customer's own order travel, vehicle by vehicle (3-6; kltn-docs 17 BR-27, §5.2 "theo dõi giao
  * hàng"; 09 §4.5 step 9): for each vehicle that left with goods of the order - one carrying only part of a shipment too
  * (LP-3: a shipment's parcels may span vehicles), as soon as it leaves - the carrier's name, the waybill number,
- * the plate, the journey's milestones as the carrier reported them (picked up, on its way, returning, returned) with
- * their times, and each of the order's shipments on it with its outcome and when (delivered, not delivered, back). A
- * carrier without webhooks reports no milestone: the shipments' outcomes, recorded by the warehouse, are the journey.
+ * the plate, the journey's milestones the warehouse manager recorded as the carrier told them (picked up, on its way)
+ * with their times, and each of the order's shipments on it with its outcome and when (delivered, not delivered,
+ * back). A vehicle with no milestone recorded shows none: the shipments' outcomes are the journey.
  *
  * <p>The customer is the one signed in, resolved here; another customer's order, or none, is 404 either way. Never the
  * driver, the waybill files or the proof of delivery (17 BR-27: asked of Sales through the chat).</p>

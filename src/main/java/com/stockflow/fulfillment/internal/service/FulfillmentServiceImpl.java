@@ -58,7 +58,7 @@ class FulfillmentServiceImpl implements FulfillmentService {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(FulfillmentServiceImpl.class);
 
     /** Who a pick can be given to: the two warehouse roles that work orders. */
-    private static final Set<String> ASSIGNEE_ROLES = Set.of(
+    static final Set<String> ASSIGNEE_ROLES = Set.of(
             Role.WAREHOUSE_STAFF.authority(), Role.WAREHOUSE_MANAGER.authority());
 
     private final PickJpaRepository picks;

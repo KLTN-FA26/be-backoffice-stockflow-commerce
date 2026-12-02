@@ -221,11 +221,6 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 // 4B-3 (14 BR-21): the rate fixed on the accepted quote line; the tax is the line's total at it.
                 orderLine.withTax(line.taxRate());
             }
-            if (line.freightBudgetPerCarton() != null) {
-                // VC-11: the shipping budget of one carton as the quote was sent, so a booking can weigh the price of
-                // a vehicle against the share of the goods on it.
-                orderLine.withFreightBudgetPerCarton(line.freightBudgetPerCarton());
-            }
             orderLine.withRequestedDeliveryDate(line.requestedDeliveryDate());
             if (line.designSnapshotId() != null) {
                 orderLine.recordDesignChecksum(designs.verifySnapshotForSku(line.designSnapshotId(), command.customerId(), line.sku().code()).checksum());
@@ -826,8 +821,9 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 blocks.add(new com.stockflow.order.api.HandoverBlock(orderId, order.orderNumber().value(),
                         reasons.get(0), reasons, due == null ? java.math.BigDecimal.ZERO : due,
                         order.total().currency().getCurrencyCode(),
-                        batch.map(com.stockflow.order.internal.domain.BatchInFlight::seq).orElse(null),
-                        batch.map(com.stockflow.order.internal.domain.BatchInFlight::windowStart).orElse(null)));
+                        batch.map(com.stockflow.order.internal.domain.BatchInFlight::seq).orElse(null), null,
+                        order.status() == com.stockflow.order.api.OrderStatus.ON_HOLD && order.holdReason() != null
+                                ? order.holdReason().name() : null));
             }
         }
         return blocks;

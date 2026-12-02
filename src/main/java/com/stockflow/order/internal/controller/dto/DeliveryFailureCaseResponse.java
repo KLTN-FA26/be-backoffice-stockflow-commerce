@@ -120,11 +120,6 @@ public record DeliveryFailureCaseResponse(
         @Schema(description = "Its VAT, whole VND", nullable = true) BigDecimal redeliveryFeeTax,
         @Schema(description = "redeliveryFeeNet + redeliveryFeeTax: what the fee item owes once the trip delivering "
                 + "the goods again has its outcome (failedTripFee then)", nullable = true) BigDecimal redeliveryFeeTotal,
-        @Schema(description = "The suggestion Sales looked at when deciding", nullable = true) UUID feeSuggestionId,
-        @Schema(description = "That suggestion's amount, VND before VAT; null when none was asked or it priced "
-                + "nothing", nullable = true) BigDecimal redeliveryFeeSuggested,
-        @Schema(description = "Where that suggestion came from (parse tolerantly: more sources later)",
-                example = "VEHICLE_RENTAL_ESTIMATE", nullable = true) String feeSuggestionSource,
         @Schema(description = "awaitingDecision: the batch WITH_NEXT_BATCH would ride with now; null when there is "
                 + "none (only OWN_TRIP or TERMINATE then)", nullable = true) NextBatch nextBatch,
         @Schema(description = "What may be decided now: OWN_TRIP, WITH_NEXT_BATCH, TERMINATE (terminating a "

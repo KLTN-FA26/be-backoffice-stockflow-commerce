@@ -1,5 +1,5 @@
 -- =============================================================================
--- Coordinates of an address (kltn-docs 18 BR-13, 14 BR-24, 17 BR-32, 09 BR-29; V20270201000100-300): every table
+-- Coordinates of an address (kltn-docs 18 BR-13, 14 BR-24, 17 BR-32; V20270201000100-300): every table
 -- that keeps a point refuses half a point, an unknown source and a point outside Vietnam, and a labelled order's
 -- point is locked with the rest of its delivery address (tg_order_label_lock). Needs the demo seed; rolled back.
 -- =============================================================================
@@ -95,23 +95,11 @@ SELECT pg_temp.expect_ok('G13b a whole point on the new side, none on the previo
            'VN', (SELECT id FROM identity.app_user ORDER BY id LIMIT 1), NOW(), 21.180561, 105.762390, 'GOONG'
       FROM ordering.customer_order o ORDER BY o.id LIMIT 1 $q$);
 
--- An API carrier's pickup point (09 BR-29).
-SELECT pg_temp.expect_ok('G14 a pickup point with a whole Goong point', $q$
-    INSERT INTO fulfillment.carrier_pickup_point (id, carrier_id, warehouse_id, province_code, address, latitude,
-                                                  longitude, geo_source, version, created_at, created_by)
-    SELECT gen_random_uuid(), (SELECT id FROM fulfillment.carrier ORDER BY id LIMIT 1),
-           (SELECT id FROM warehouse.warehouse ORDER BY id LIMIT 1), '01', 'Lô CN3 KCN Quang Minh, Mê Linh, Hà Nội',
-           21.180561, 105.762390, 'GOONG', 0, NOW(), 'qa' $q$);
-SELECT pg_temp.expect_fail('G15 a pickup point with half a point', $q$
-    UPDATE fulfillment.carrier_pickup_point SET geo_source = NULL WHERE created_by = 'qa' $q$);
-SELECT pg_temp.expect_fail('G16 a pickup point outside Vietnam', $q$
-    UPDATE fulfillment.carrier_pickup_point SET latitude = 48.856613, longitude = 2.352222 WHERE created_by = 'qa' $q$);
-
 -- The grant (V20270201000400): whoever may enter an address may ask for suggestions.
-SELECT pg_temp.expect_true('G17 every role that edits an address book or a pickup point may ask for suggestions',
+SELECT pg_temp.expect_true('G17 every role that edits an address book may ask for suggestions',
     NOT EXISTS (SELECT 1 FROM identity.role_permission rp JOIN identity.permission p ON p.id = rp.permission_id
                  WHERE p.code IN ('customer-addresses:CREATE', 'customer-addresses:UPDATE',
-                                  'sales-order-addresses:UPDATE', 'fulfillment-carriers:UPDATE')
+                                  'sales-order-addresses:UPDATE')
                    AND NOT EXISTS (SELECT 1 FROM identity.role_permission g
                                      JOIN identity.permission s ON s.id = g.permission_id
                                     WHERE g.role_id = rp.role_id AND s.code = 'address-suggestions:READ')));

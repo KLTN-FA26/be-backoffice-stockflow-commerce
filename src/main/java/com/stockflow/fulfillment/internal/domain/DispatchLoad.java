@@ -205,7 +205,7 @@ public final class DispatchLoad {
     private String cancelReason;
     private UnloadReasonCode cancelReasonCode;
     private String waybillNo;
-    /** VC-11: what the booking cost and what it was checked against; null while not booked (or booked before). */
+    /** VC-11: what the booking cost; null while not booked (or booked before the price was recorded). */
     private BookedPrice bookedPrice;
     private final long version;
     private final Map<UUID, Member> members = new LinkedHashMap<>();
@@ -232,49 +232,21 @@ public final class DispatchLoad {
     }
 
     /**
-     * <b>What a booking cost</b> (VC-11, VC-12; HOP-DONG-API §1.9-§1.10): before this the price a vehicle was booked at
-     * was recorded nowhere, so a trip could not be set against its budget or the shipping fee. The price is excluding
-     * VAT - an API carrier's estimate of the planned vehicle at booking time less its VAT ({@code vat}), or the price
-     * the dispatcher agreed with a carrier booked by hand (O-8, no VAT recorded) - with the trip's budget, whether every
-     * carton had one, the threshold read and the approved review that let a price at or above it through. It is the
-     * booking's: a booking taken off takes it along into its history, and a booking made again replaces it. The
-     * estimate of a quote is never a customer price; this is a cost, never shown to the customer.
+     * <b>What a booking cost</b> (VC-11; decision 2026-12-02): the price the warehouse agreed with the carrier, typed
+     * when it records the booking, excluding VAT. It is the booking's: a booking taken off takes it along into its
+     * history, and a booking made again replaces it. A cost, never shown to the customer. Stated again as
+     * {@code ck_dispatch_load_booked_price}.
      *
-     * <p>A trip that is not checked (budget NONE or PARTIAL) booked through an API carrier that gave no price records
-     * {@code source} UNAVAILABLE with no price (review fix 2026-12-01): the P&L tells it from a booking of before the
-     * change, which has no record at all.</p>
-     *
-     * <p>Stated again as {@code ck_dispatch_load_booked_price} (V20270204000420, V20270204000430).</p>
-     *
-     * @param price           excluding VAT; null exactly when {@code source} is UNAVAILABLE
-     * @param freightBudget   {@code B_L}; null exactly when {@code budgetStatus} is NONE
-     * @param overrunReviewId the approved review covering a price at or above the threshold; null otherwise
+     * @param price excluding VAT, whole VND, not negative
+     * @param at    when it was recorded
      */
-    public record BookedPrice(java.math.BigDecimal price, java.math.BigDecimal vat,
-                              FreightOverrunRule.PriceSource source, Instant at, java.math.BigDecimal freightBudget,
-                              LoadFreightBudget.Status budgetStatus, java.math.BigDecimal thresholdPercent,
-                              UUID overrunReviewId) {
+    public record BookedPrice(java.math.BigDecimal price, Instant at) {
 
         public BookedPrice {
-            Objects.requireNonNull(source, "source");
+            Objects.requireNonNull(price, "price");
             Objects.requireNonNull(at, "at");
-            Objects.requireNonNull(budgetStatus, "budgetStatus");
-            Objects.requireNonNull(thresholdPercent, "thresholdPercent");
-            if ((price == null) != (source == FreightOverrunRule.PriceSource.UNAVAILABLE)) {
-                throw new IllegalArgumentException("a price exactly when its source is not UNAVAILABLE");
-            }
-            if (price == null && (vat != null || overrunReviewId != null
-                    || budgetStatus == LoadFreightBudget.Status.FULL)) {
-                throw new IllegalArgumentException("no price only for an unchecked trip, with no VAT and no approval");
-            }
-            if (price != null && price.signum() < 0 || vat != null && vat.signum() < 0) {
-                throw new IllegalArgumentException("a price and its VAT are not negative");
-            }
-            if (vat != null && source != FreightOverrunRule.PriceSource.CARRIER_ESTIMATE) {
-                throw new IllegalArgumentException("only a carrier's estimate carries VAT: a typed price is without");
-            }
-            if ((budgetStatus == LoadFreightBudget.Status.NONE) != (freightBudget == null)) {
-                throw new IllegalArgumentException("a trip budget exactly when the status is not NONE");
+            if (price.signum() < 0) {
+                throw new IllegalArgumentException("a price is not negative");
             }
         }
     }
@@ -464,9 +436,8 @@ public final class DispatchLoad {
 
     /**
      * {@link #book(UUID, String, String, String, String, UUID, Instant)} with what the booking cost (VC-11): booked again
-     * before loading, the price and the budget it was checked against are replaced with the new booking's - a booking
-     * with the same details at another price is a change. Null records no price (a trip with no budget whose carrier
-     * gave no estimate).
+     * before loading, the price is replaced with the new booking's - a booking with the same details at another price
+     * is a change.
      */
     public boolean book(UUID carrier, String plate, String driver, String phone, String waybill, UUID by,
                         Instant at, BookedPrice price) {
@@ -530,54 +501,9 @@ public final class DispatchLoad {
     }
 
     /**
-     * A driver took the carrier's order (an API carrier's webhook, kltn-docs 09 §4.5 "tài xế nhận đơn"): the driver's
-     * name and phone go on the load while its vehicle is booked or loading. Only what the carrier sends is written: a
-     * name or phone it leaves out keeps the one recorded (a name typed by the dispatcher survives a phone-only event;
-     * a driver given back comes off through {@link #carrierReleasedDriver}). The plate is not touched: the carrier
-     * sends none, and it is given at the handover.
-     *
-     * @return whether it changed anything
-     * @throws BusinessException {@code INVALID_LOAD_TRANSITION} with no vehicle booked, or once the vehicle left with
-     *         another driver on its signed manifest
-     */
-    public boolean carrierAssignedDriver(String driver, String phone) {
-        String name = trimmed(driver) != null ? trimmed(driver) : driverName;
-        String number = trimmed(phone) != null ? trimmed(phone) : driverPhone;
-        if (status == LoadStatus.DISPATCHED && Objects.equals(name, driverName) && Objects.equals(number, driverPhone)) {
-            return false;
-        }
-        requireVehicleExpected("a driver taking the order");
-        if (Objects.equals(name, driverName) && Objects.equals(number, driverPhone)) {
-            return false;
-        }
-        driverName = name;
-        driverPhone = number;
-        return true;
-    }
-
-    /**
-     * The driver gave the carrier's order back and the carrier looks for another (09 §4.5 "tài xế huỷ sau khi nhận"):
-     * the driver comes off the load, the event log keeping who it was.
-     *
-     * @return whether there was a driver to take off
-     * @throws BusinessException {@code INVALID_LOAD_TRANSITION} once the vehicle left, or with no vehicle booked
-     */
-    public boolean carrierReleasedDriver() {
-        requireVehicleExpected("a driver giving the order back");
-        if (driverName == null && driverPhone == null) {
-            return false;
-        }
-        driverName = null;
-        driverPhone = null;
-        return true;
-    }
-
-    /**
-     * The driver's name (and phone) typed on a booked or loading vehicle: for a load whose carrier does not send the
-     * driver - or has not yet, as an API carrier's webhook does when a driver takes the order (09 §4.5) - and the
-     * handover is refused without one ({@code LOAD_DRIVER_MISSING}). It is the driver alone: the waybill number, which an
-     * API carrier's booking gives, is not touched. A phone left null keeps the one recorded; the carrier's webhook
-     * may replace what is typed. The same values again change nothing.
+     * The driver's name (and phone) typed on a booked or loading vehicle, when the carrier names the driver only after
+     * the booking; the handover is refused without one ({@code LOAD_DRIVER_MISSING}). It is the driver alone: the
+     * waybill number is not touched. A phone left null keeps the one recorded. The same values again change nothing.
      *
      * @return whether it changed the load
      * @throws BusinessException {@code VALIDATION_FAILED} for a blank name; {@code INVALID_LOAD_TRANSITION} with no
@@ -621,8 +547,7 @@ public final class DispatchLoad {
 
     /**
      * The load can be booked with {@code carrier} now: before loading, nothing left to scan off, and the same carrier as
-     * a booking it holds (BR-16). What {@link #book} refuses first - the service asks it before it checks the price
-     * (VC-12), so a load that cannot be booked at all says so rather than talking of its budget.
+     * a booking it holds (BR-16). What {@link #book} refuses first.
      *
      * @throws BusinessException {@code INVALID_LOAD_TRANSITION}, {@code LOAD_UNLOAD_PENDING},
      *         {@code LOAD_CARRIER_CHANGE_NEEDS_CANCEL}
@@ -642,7 +567,7 @@ public final class DispatchLoad {
     }
 
     /**
-     * The same price, budget and approval - the time it was recorded aside, which a booking made again moves. Amounts
+     * The same price - the time it was recorded aside, which a booking made again moves. Amounts
      * by value, never by {@code equals}: a price read back from NUMERIC(19,4) has four decimals, the one just worked
      * out none, and {@code equals} would call the same booking a change (review fix 2026-12-01).
      */
@@ -650,10 +575,7 @@ public final class DispatchLoad {
         if (a == null || b == null) {
             return a == b;
         }
-        return sameAmount(a.price(), b.price()) && sameAmount(a.vat(), b.vat()) && a.source() == b.source()
-                && sameAmount(a.freightBudget(), b.freightBudget()) && a.budgetStatus() == b.budgetStatus()
-                && sameAmount(a.thresholdPercent(), b.thresholdPercent())
-                && Objects.equals(a.overrunReviewId(), b.overrunReviewId());
+        return sameAmount(a.price(), b.price());
     }
 
     private static boolean sameAmount(java.math.BigDecimal a, java.math.BigDecimal b) {
@@ -711,38 +633,8 @@ public final class DispatchLoad {
     }
 
     /**
-     * The carrier cancelled its order before the pickup (09 §4.5 table "Đơn bị huỷ (trước khi lấy hàng)": a load not
-     * signed for goes back to PLANNED, its booking cleared, the history kept by the caller; RTM-LOADCANCEL 18/11). From
-     * VEHICLE_BOOKED, or from LOADING (RTM-LOADCANCEL2, 19/11): the load keeps its manifest and its plan's layout, the
-     * parcels scanned on are taken off the count (none loaded any more) and are to be scanned off back to the dispatch
-     * area ({@link #confirmUnload}) before the vehicle is booked again.
-     *
-     * @return whether it changed the load
-     * @throws BusinessException {@code INVALID_LOAD_TRANSITION} in any other status
-     */
-    public boolean carrierCancelledBooking(String reason, Instant at) {
-        if (status == LoadStatus.LOADING) {
-            String why = Objects.requireNonNullElse(trimmed(reason), "The carrier cancelled the order");
-            for (Loaded parcel : List.copyOf(loaded.values())) {
-                if (parcel.active()) {
-                    loaded.put(parcel.packageId(), unloaded(parcel, null, at));
-                    Unload earlier = unloads.get(parcel.packageId());
-                    if (earlier == null || !earlier.pending()) {
-                        unloads.put(parcel.packageId(), new Unload(parcel.packageId(), parcel.shipmentId(), why, at,
-                                null, null));
-                    }
-                }
-            }
-            status = LoadStatus.VEHICLE_BOOKED;
-            loadingStartedAt = null;
-            loadingStartedBy = null;
-        }
-        return cancelBooking(reason, null, at);
-    }
-
-    /**
-     * RTM-LOADCANCEL2: parcels left on a truck whose order the carrier cancelled are scanned off back to the dispatch
-     * area first ({@code LOAD_UNLOAD_PENDING}).
+     * Parcels still to come off the vehicle (a cancelled order's, a vehicle called off under control) are scanned off
+     * back to the dispatch area first ({@code LOAD_UNLOAD_PENDING}).
      */
     private void requireNothingToUnload(String what) {
         if (status.isOpen() && !pendingUnloads().isEmpty()) {
@@ -893,7 +785,7 @@ public final class DispatchLoad {
      * naming the parcels ({@code LOAD_NOT_FULLY_LOADED}): the plan placed them on this vehicle. The driver's name and
      * the vehicle plate are on the manifest, and the carrier's waybill number is required ({@code LOAD_WAYBILL_MISSING};
      * 09 BR-23). So is the driver's name ({@code LOAD_DRIVER_MISSING}, owner decision WF4-DRIVER 12/11): it is on the
-     * load before the signature - booked, typed, sent by the carrier's webhook or recorded by
+     * load before the signature - typed with the booking or recorded by
      * {@link #recordDriver} - and the carrier's representative who signs is never taken for the driver. Already
      * dispatched: nothing changes.
      *

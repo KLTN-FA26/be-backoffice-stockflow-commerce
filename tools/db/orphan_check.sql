@@ -8,7 +8,7 @@
 -- cannot be orphaned, so this file no longer counts those (the old "live" and "C1".."C4" rows were vacuous: they counted
 -- rows the database already refuses). What is left is the references that carry a value without a key.
 --
---   section 1  value references (SKU, order number, LPN, carrier code) and ids whose column has no key: every row is
+--   section 1  value references (SKU, order number, LPN) and ids whose column has no key: every row is
 --              the number of children whose target is missing, and every row must be 0.
 --   section 2  foreign keys and CHECKs the database holds NOT VALID (empty = nothing to clean).
 --   section 3  reference-looking columns (uuid / text named *_id, *_by, *_code, *_number, *_no, sku, lpn) with neither a key nor an entry
@@ -40,8 +40,6 @@ WITH checks(reference, orphans) AS (
         (SELECT count(*) FROM ordering.delivery_failure_case_carton c WHERE NOT EXISTS (SELECT 1 FROM product.customer_skus p WHERE p.sku = c.sku))),
     ('ordering.delivery_failure_case_carton.lpn -> inventory.stock_package.lpn',
         (SELECT count(*) FROM ordering.delivery_failure_case_carton c WHERE NOT EXISTS (SELECT 1 FROM inventory.stock_package p WHERE p.lpn = c.lpn))),
-    ('fulfillment.carrier_event.carrier_code -> fulfillment.carrier.code',
-        (SELECT count(*) FROM fulfillment.carrier_event c WHERE c.carrier_code IS NOT NULL AND NOT EXISTS (SELECT 1 FROM fulfillment.carrier p WHERE p.code = c.carrier_code))),
     ('fulfillment.pick.order_number -> ordering.customer_order.order_number',
         (SELECT count(*) FROM fulfillment.pick c WHERE c.order_number IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ordering.customer_order p WHERE p.order_number = c.order_number))),
     ('inventory.stock_movement.order_number -> ordering.customer_order.order_number',
@@ -102,7 +100,6 @@ WITH reviewed(col, why) AS (
     ('ordering.delivery_failure_case_carton.lpn', 'counted in section 1'),
     ('ordering.order_carton_removal.package_id', 'history row: the removed package''s id as a correlation key, no foreign key by design (WF4-F2C)'),
     ('ordering.order_carton_removal.lpn', 'history row: the removed carton''s LPN as it was, kept even if the stock row goes (WF4-F2C)'),
-    ('fulfillment.carrier_event.carrier_code', 'counted in section 1'),
     ('fulfillment.pick.order_number', 'counted in section 1'),
     ('inventory.stock_movement.order_number', 'counted in section 1'),
     ('inventory.stock_reservation.order_number', 'counted in section 1'),
@@ -122,13 +119,10 @@ WITH reviewed(col, why) AS (
     ('payment.order_settlement.contract_number', 'counted in section 1'),
     ('notification.delivery_log.template_code', 'a plain code naming the e-mail the application composed: there is no template table (V20261228000100)'),
     ('chat.message.client_message_id', 'the sending client''s own id of the message: idempotency key of a retried send'),
-    ('fulfillment.carrier_booking.carrier_order_id', 'the carrier''s own id'),
     ('fulfillment.dispatch_load.request_id', 'idempotency key'),
-    ('fulfillment.freight_overrun_review.request_id', 'idempotency key'),
     ('fulfillment.dispatch_load_package.scan_id', 'idempotency key of the scan'),
     ('fulfillment.load_plan.request_id', 'idempotency key'),
     ('fulfillment.shipment.request_id', 'idempotency key'),
-    ('fulfillment.shipment_event.carrier_event_id', 'the carrier''s event id'),
     ('inventory.stock_lot.purchase_order_id', 'purchase orders are gone; historical id only'),
     ('inventory.stock_lot.supplier_id', 'suppliers are gone; historical id only'),
     ('inventory.stock_movement.reference_id', 'polymorphic: reference_type names the table'),
@@ -153,10 +147,7 @@ WITH reviewed(col, why) AS (
     ('ordering.order_remainder_closure.closure_id', 'the closure''s own key (unique); payment settles the closure under the same id'),
     ('ordering.order_shipment_loss_closure.closure_id', 'the lost shipment''s closure key (unique, WF-05 Q-12); payment settles it under the same id'),
     ('inventory.stock_lot.purchase_order_number', 'purchase orders are gone; historical text only'),
-    ('fulfillment.carrier_booking.service_code', 'the carrier''s own service vocabulary'),
     ('fulfillment.waybill_import_row.load_code', 'text from an uploaded file; an unmatched row is the point'),
-    ('fulfillment.delivery_outcome_import_row.shipment_code', 'text from an uploaded file; an unmatched row is the point'),
-    ('fulfillment.delivery_outcome_import_row.carrier_code', 'text from an uploaded file; an unmatched row is the point'),
     ('customer.customer_legal_profile.bank_account_number', 'the customer''s bank account at its bank, free text'),
     ('payment.refund_record.payee_account_number', 'snapshot of the account a refund was paid to, free text (audit r3 RAD-6)'),
     ('invoicing.einvoice.agreement_number', 'the number the two parties gave their written agreement, free text'),
@@ -204,7 +195,7 @@ WITH reviewed(col, why) AS (
     ('ordering.sales_contract.verification_code', 'the contract''s own public lookup code (unique, printed on its certificate page)')
 ), reviewed_pattern(pat, why) AS (
     VALUES
-    ('%reason_code', 'enumeration code, checked by a CHECK'),    ('%province_code', 'address code'),    ('%ward_code', 'address code'),    ('%postal_code', 'address code'),    ('%country_code', 'address code'),    ('carrier_city_code', 'the carrier''s city code'),    ('%tax_code', 'tax identifier of a party'),    ('lot_number', 'copy of the lot, which the row reaches by a keyed lot id or the lot table itself'),    ('%waybill_no', 'the carrier''s waybill number, free text'),    ('tracking_number', 'the carrier''s tracking number'),    ('scanned_code', 'what a scanner read, kept verbatim'),    ('scanned_location_code', 'what a scanner read, kept verbatim'),    ('label_code', 'the carton''s own label'),    ('vehicle_code', 'snapshot of the vehicle type''s code'),    ('service_code', 'the carrier''s own service vocabulary')
+    ('%reason_code', 'enumeration code, checked by a CHECK'),    ('%province_code', 'address code'),    ('%ward_code', 'address code'),    ('%postal_code', 'address code'),    ('%country_code', 'address code'),    ('%tax_code', 'tax identifier of a party'),    ('lot_number', 'copy of the lot, which the row reaches by a keyed lot id or the lot table itself'),    ('%waybill_no', 'the carrier''s waybill number, free text'),    ('tracking_number', 'the carrier''s tracking number'),    ('scanned_code', 'what a scanner read, kept verbatim'),    ('scanned_location_code', 'what a scanner read, kept verbatim'),    ('label_code', 'the carton''s own label'),    ('vehicle_code', 'snapshot of the vehicle type''s code')
 )
 SELECT 'unreviewed' AS section, c.table_schema || '.' || c.table_name || '.' || c.column_name AS reference
 FROM information_schema.columns c
