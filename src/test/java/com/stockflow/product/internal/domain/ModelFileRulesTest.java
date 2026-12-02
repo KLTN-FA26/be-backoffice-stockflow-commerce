@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ModelFileRulesTest {
 
     private static final CupModel CUP = new CupModel(90, 60, 110, 3, 6, 8, "paper-white");
-    private static final BagModel BAG = new BagModel(260, 120, 320, 40, "twisted", "kraft-brown");
+    private static final BagModel BAG = new BagModel(260, 120, 320, 40, 0, "kraft-brown");
     private static final List<TemplateModel3d.Surface> BODY = List.of(surface("BODY", "print:BODY"));
 
     private static TemplateModel3d.Surface surface(String code, String mesh) {
@@ -46,12 +46,15 @@ class ModelFileRulesTest {
     }
 
     @Test
-    void aBagsTopFoldMayMoveOnlyWithItsHeightKeepingThePrintedHeight() {
-        assertThat(ModelFileRules.changedMeasurements(BAG, new BagModel(260, 120, 330, 50, "flat", "kraft-white")))
+    void everyFigureOfABagComesFromTheFileButTheMaterialIsFree() {
+        // kltn-docs 01 §4.10 (2026-12-03): the top fold and the bottom margin are measured on the file, like a cup's bands
+        assertThat(ModelFileRules.changedMeasurements(BAG, new BagModel(260, 120, 320, 40, 0, "kraft-white")))
                 .isEmpty();
-        assertThat(ModelFileRules.changedMeasurements(BAG, new BagModel(260, 120, 320, 50, "twisted", "kraft-brown")))
-                .containsExactly("model.heightMm - model.topFoldMm");
-        assertThat(ModelFileRules.changedMeasurements(BAG, new BagModel(270, 130, 320, 40, "twisted", "kraft-brown")))
+        assertThat(ModelFileRules.changedMeasurements(BAG, new BagModel(260, 120, 330, 50, 0, "kraft-brown")))
+                .containsExactly("model.heightMm", "model.topFoldMm");
+        assertThat(ModelFileRules.changedMeasurements(BAG, new BagModel(260, 120, 320, 40, 10, "kraft-brown")))
+                .containsExactly("model.bottomMarginMm");
+        assertThat(ModelFileRules.changedMeasurements(BAG, new BagModel(270, 130, 320, 40, 0, "kraft-brown")))
                 .containsExactly("model.widthMm", "model.gussetMm");
     }
 

@@ -23,9 +23,9 @@ import java.util.stream.Collectors;
  * template with a file maps every print area to exactly that mesh.
  *
  * <p>The values a file determines are the ones the 3D model shows: a cup's diameters, height and printed band; a bag's
- * width, gusset and printed height (height less top fold, so the fold may move if the height moves with it); the kind
- * of model; and the mesh map. Everything else - limits, names, a cup's rim, material, handle - is
- * the Sales Manager's and changes freely. Numbers are compared as stored to 0.01 mm, so a client re-sending the values
+ * width, gusset, height, top fold and bottom band (all measured on the file since kltn-docs 01 §4.10, 2026-12-03); the
+ * kind of model; and the mesh map. Everything else - limits, names, a cup's rim, material - is the Sales Manager's and
+ * changes freely. Numbers are compared as stored to 0.01 mm, so a client re-sending the values
  * it read is never refused.</p>
  *
  * <p>Pure and stateless.</p>
@@ -88,10 +88,9 @@ public final class ModelFileRules {
                 BagModel now = (BagModel) requested;
                 compare(changed, "model.widthMm", was.widthMm(), now.widthMm());
                 compare(changed, "model.gussetMm", was.gussetMm(), now.gussetMm());
-                // The model shows the printed height, not where the fold starts: each side rounded as stored first.
-                if (printedHeight(was) != printedHeight(now)) {
-                    changed.add("model.heightMm - model.topFoldMm");
-                }
+                compare(changed, "model.heightMm", was.heightMm(), now.heightMm());
+                compare(changed, "model.topFoldMm", was.topFoldMm(), now.topFoldMm());
+                compare(changed, "model.bottomMarginMm", was.bottomMarginMm(), now.bottomMarginMm());
             }
         }
         return List.copyOf(changed);
@@ -147,10 +146,6 @@ public final class ModelFileRules {
         if (hundredths(was) != hundredths(now)) {
             changed.add(field);
         }
-    }
-
-    private static long printedHeight(BagModel bag) {
-        return hundredths(bag.heightMm()) - hundredths(bag.topFoldMm());
     }
 
     /** Millimetres in hundredths, as the template keeps them. */

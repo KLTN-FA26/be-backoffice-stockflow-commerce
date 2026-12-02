@@ -126,7 +126,7 @@ final class TemplateShapes {
                 model.put("gussetMm", bag.gussetMm());
                 model.put("heightMm", bag.heightMm());
                 model.put("topFoldMm", bag.topFoldMm());
-                model.put("handle", bag.handle());
+                model.put("bottomMarginMm", bag.bottomMarginMm());
                 model.put("material", bag.material());
             }
         }
