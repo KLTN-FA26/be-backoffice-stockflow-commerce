@@ -183,9 +183,8 @@ class PickListService implements PickLists {
             List<PickLine> shortages = added.stream().filter(line -> line.status() == PickLineStatus.SHORT).toList();
             if (!shortages.isEmpty()) {
                 PickLine first = shortages.getFirst();
-                holdForInventoryIfHoldable(pick.getOrderId(), by, ("Carton %s (%d x %s) counted missing at %s before "
-                        + "the task: %d line(s) short").formatted(first.lpn(), first.allocatedQty(), first.sku(),
-                        PickList.expectedAt(first), shortages.size()));
+                holdForInventoryIfHoldable(pick.getOrderId(), by, HoldNotes.plannedShort(first.lpn(),
+                        first.allocatedQty(), first.sku(), PickList.expectedAt(first), shortages.size()));
                 log.info("Task {} of order {}: {} line(s) planned SHORT, their cartons written off by an approved count",
                         pick.getId(), pick.getOrderNumber(), shortages.size());
             }
@@ -586,8 +585,8 @@ class PickListService implements PickLists {
         }
         writeBack(list, stored, Set.of(line.id()));
         // 07 §4.4 step 9, BR-09: the order stops (INVENTORY); it does not cancel, and no stock is deducted.
-        holdForInventory(pick.getOrderId(), actor.userId(), "Short pick: carton %s (%d x %s) at %s, %s".formatted(
-                line.lpn(), line.allocatedQty(), line.sku(), PickList.expectedAt(line), reason));
+        holdForInventory(pick.getOrderId(), actor.userId(), HoldNotes.shortPick(line.lpn(), line.allocatedQty(),
+                line.sku(), PickList.expectedAt(line), reason));
         // BR-09: the books and the shelf disagree, so the carton is counted blind (or the count holding it answers),
         // which also keeps it out of allocation until the variance is decided (20 BR-11). The picker took none of it.
         var recount = consumption.requestRecount(requireHold(line, "reported short"), line.id(), 0);
@@ -650,7 +649,7 @@ class PickListService implements PickLists {
             picks.save(pick);
         }
         if (!list.hasShortLines() && !lacksRemovedCartons(pick)) {
-            resumeAfterInventory(pick, actor.userId(), "Short pick reallocated: line %s".formatted(lineId));
+            resumeAfterInventory(pick, actor.userId(), HoldNotes.shortReallocated());
         }
         log.info("Short line {} of task {} reallocated to {} new line(s)", lineId, taskId, added.size());
         Map<String, String> barcodes = barcodesOf(List.of(shortLine.sku()));
@@ -665,8 +664,7 @@ class PickListService implements PickLists {
             // would simply be missing from it): the order must not go to the floor short of a carton unnoticed.
             OrderSummary order = orders.findById(orderId).orElse(null);
             if (order != null && order.status() == com.stockflow.order.api.OrderStatus.READY_TO_FULFILL) {
-                holdForInventoryIfHoldable(orderId, decidedBy, ("Carton counted missing: the order's "
-                        + "allocation %s is a shortage").formatted(reservationId));
+                holdForInventoryIfHoldable(orderId, decidedBy, HoldNotes.countedMissingNoTask());
             }
             return;
         }
@@ -680,8 +678,8 @@ class PickListService implements PickLists {
         }
         PickLine line = turned.get();
         writeBack(list, stored, Set.of(line.id()));
-        holdForInventoryIfHoldable(orderId, decidedBy, "Carton %s (%d x %s) counted missing at %s".formatted(line.lpn(),
-                line.allocatedQty(), line.sku(), PickList.expectedAt(line)));
+        holdForInventoryIfHoldable(orderId, decidedBy, HoldNotes.countedMissing(line.lpn(), line.allocatedQty(),
+                line.sku(), PickList.expectedAt(line)));
         log.info("Pick line {} of task {} short: its carton {} was written off by an approved count", line.id(),
                 pick.getId(), line.lpn());
     }
@@ -729,7 +727,7 @@ class PickListService implements PickLists {
             pickLines.save(row);
         });
         if (!list.hasShortLines() && !lacksRemovedCartons(pick)) {
-            resumeAfterInventory(pick, actor.userId(), "Removed carton %s replaced".formatted(removed.lpn()));
+            resumeAfterInventory(pick, actor.userId(), HoldNotes.removedReplaced(removed.lpn()));
         }
         if (!added.isEmpty() && orders.findById(pick.getOrderId()).orElseThrow().status()
                 != com.stockflow.order.api.OrderStatus.ON_HOLD) {
@@ -744,8 +742,9 @@ class PickListService implements PickLists {
 
     @Override
     public void holdForRemovedCarton(UUID taskId, UUID lineId, CurrentUser actor) {
-        holdForLackingCarton(taskId, lineId, actor, true, "Carton %s (%d x %s) removed at the check station: the "
-                + "warehouse manager replaces it", "Order {} held INVENTORY: carton {} was removed at the check station");
+        holdForLackingCarton(taskId, lineId, actor, true,
+                removed -> HoldNotes.removedAtStation(removed.lpn(), removed.allocatedQty(), removed.sku()),
+                "Order {} held INVENTORY: carton {} was removed at the check station");
     }
 
     @Override
@@ -774,8 +773,7 @@ class PickListService implements PickLists {
             return false;
         }
         try {
-            orders.resolveHold(orderId, "Partial shipment allowed: the carton removed at the check station is no longer "
-                    + "waited for", by);
+            orders.resolveHold(orderId, HoldNotes.partialAllowed(), by);
         } catch (BusinessException e) {
             // E.g. an installment on signing still unpaid: the hold stays for Sales to resolve by hand.
             log.warn("Order {}: hold for a removed carton not lifted: {}", order.orderNumber(), e.getMessage());
@@ -787,8 +785,9 @@ class PickListService implements PickLists {
 
     @Override
     public void holdForCancelledShipment(UUID taskId, UUID lineId, String shipmentCode, CurrentUser actor) {
-        holdForLackingCarton(taskId, lineId, actor, false, "Shipment " + shipmentCode.replace("%", "%%") + " cancelled before "
-                + "dispatch: carton %s (%d x %s) is to be replaced by the warehouse manager",
+        holdForLackingCarton(taskId, lineId, actor, false,
+                removed -> HoldNotes.shipmentCancelled(shipmentCode, removed.lpn(), removed.allocatedQty(),
+                        removed.sku()),
                 "Order {} held INVENTORY: carton {} left a shipment cancelled before dispatch");
     }
 
@@ -800,7 +799,7 @@ class PickListService implements PickLists {
      * Sales allowed already, for a carton removed at the check station ({@code removedAtStation}).
      */
     private void holdForLackingCarton(UUID taskId, UUID lineId, CurrentUser actor, boolean removedAtStation,
-                                      String noteFormat, String logFormat) {
+                                      java.util.function.Function<PickLine, String> note, String logFormat) {
         PickJpaEntity pick = lockPick(taskId);
         WarehouseScope.requireWarehouse(pick.getWarehouseId());
         OrderSummary order = TaskAccess.orderInFulfilment(orders, pick);
@@ -820,8 +819,7 @@ class PickListService implements PickLists {
         if (lacking(pick, order, list).getOrDefault(removed.orderLineId(), 0) < removed.allocatedQty()) {
             return;
         }
-        holdForInventory(pick.getOrderId(), actor.userId(), noteFormat.formatted(removed.lpn(), removed.allocatedQty(),
-                removed.sku()));
+        holdForInventory(pick.getOrderId(), actor.userId(), note.apply(removed));
         log.info(logFormat, pick.getOrderNumber(), removed.lpn());
     }
 

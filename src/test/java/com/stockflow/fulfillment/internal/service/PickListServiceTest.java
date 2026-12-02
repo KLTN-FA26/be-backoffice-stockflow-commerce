@@ -573,7 +573,7 @@ class PickListServiceTest {
             verify(consumption, never()).consumeForPick(any(), any(), any());
             ArgumentCaptor<String> note = ArgumentCaptor.forClass(String.class);
             verify(orders).putOnHold(eq(task.getOrderId()), eq(HoldReason.INVENTORY), note.capture(), eq(picker));
-            assertThat(note.getValue()).contains("LPN-SKU-A").contains("NOT_FOUND");
+            assertThat(note.getValue()).contains("LPN-SKU-A").contains("không thấy thùng").doesNotContain("NOT_FOUND");
             verify(consumption).requestRecount(reservation, row.getId(), 0);
         }
 
@@ -585,7 +585,7 @@ class PickListServiceTest {
             assertThat(view.shortReason()).isEqualTo(ShortPickReason.DAMAGED);
             ArgumentCaptor<String> note = ArgumentCaptor.forClass(String.class);
             verify(orders).putOnHold(eq(task.getOrderId()), eq(HoldReason.INVENTORY), note.capture(), eq(picker));
-            assertThat(note.getValue()).contains("DAMAGED");
+            assertThat(note.getValue()).contains("thùng hỏng").doesNotContain("DAMAGED");
             verify(consumption).requestRecount(reservation, row.getId(), 0);
         }
 
