@@ -376,14 +376,15 @@ class DispatchService implements Dispatching {
     }
 
     /**
-     * Unloading takes the carton's LPN, or the code of its shipping label resolved to its LPN (the recommended option of
-     * LC-DOXE, pending the owner's word; any version of the label finds the carton, and nothing here refuses an unload).
+     * The parcel a loader scanned: a repack parcel by its label code, or a shipping carton by its LPN - the code its
+     * shipping label prints (team plan 4C-6, kltn-docs 08 §4.3 step 6) - the newest labelled carton of that LPN.
+     * Unloading uses it as it always has (owner decision: unloading is not changed by the label codes).
      */
-    private PackageJpaEntity parcelScannedByLpn(String code) {
+    private PackageJpaEntity parcelScanned(String code) {
         String upper = code.toUpperCase(Locale.ROOT);
-        return packages.findLabeledByLpn(upper).stream().findFirst()
-                .or(() -> packages.findByLabelCode(ShippingLabelCode.parse(code).labelCode())
-                        .filter(PackageJpaEntity::isCarton))
+        return packages.findByLabelCode(code)
+                .or(() -> packages.findByLabelCode(upper))
+                .or(() -> packages.findLabeledByLpn(upper).stream().findFirst())
                 .orElseThrow(() -> new BusinessException(ErrorCode.PACKAGE_NOT_FOUND, "No package labelled " + code));
     }
 
@@ -854,7 +855,7 @@ class DispatchService implements Dispatching {
     public LoadDetail unload(UUID loadId, String packageCode, CurrentUser actor) {
         Locked locked = lockForChange(loadId);
         String code = packageCode == null ? "" : packageCode.trim();
-        PackageJpaEntity parcel = parcelScannedByLpn(code);
+        PackageJpaEntity parcel = parcelScanned(code);
         Instant now = clock.instant();
         boolean changed = locked.load().confirmUnload(parcel.getId(), parcel.getLabelCode(), actor.userId(), now);
         return finishUnload(locked, parcel, changed, "scanned off", now, actor.userId());

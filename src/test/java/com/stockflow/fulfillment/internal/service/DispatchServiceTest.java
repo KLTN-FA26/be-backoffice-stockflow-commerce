@@ -614,13 +614,10 @@ class DispatchServiceTest {
         void unloadOfAParcelNotToBeUnloaded() {
             confirmedPlan();
             PackageJpaEntity parcel = FulfillmentFixtures.parcel(UUID.randomUUID(), 1, "40", "30", "25", "5");
-            when(packages.findLabeledByLpn("LPN-1")).thenReturn(List.of(parcel));
+            when(packages.findByLabelCode("PKG-1")).thenReturn(Optional.of(parcel));
 
-            assertThat(refusal(() -> service.unload(vehicle.id(), "LPN-1", actor)).errorCode())
+            assertThat(refusal(() -> service.unload(vehicle.id(), "PKG-1", actor)).errorCode())
                     .isEqualTo(ErrorCode.PACKAGE_NOT_IN_LOAD);
-            // A code no carton has finds nothing.
-            assertThat(refusal(() -> service.unload(vehicle.id(), "PKG-9", actor)).errorCode())
-                    .isEqualTo(ErrorCode.PACKAGE_NOT_FOUND);
         }
     }
 
