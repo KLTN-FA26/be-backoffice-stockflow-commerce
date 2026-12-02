@@ -2,7 +2,7 @@
 -- Adversarial check of the consolidation rule a load plan is created under (V20270204000400; HOP-DONG-API §2.3, VC-13):
 -- a load plan says which rule it was created under, with no default. The freight overrun reviews, the booked price's
 -- source / VAT / budget columns and the cancelled booking's source / budget that this script used to attack went with
--- the carrier integration (V20270206000100); the price that remains is attacked in 99_manual_shipping.
+-- the carrier integration (V20270207000200); the price that remains is attacked in 99_manual_shipping.
 -- Needs the demo seed's warehouse HCM. Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on

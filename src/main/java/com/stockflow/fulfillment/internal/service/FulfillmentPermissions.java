@@ -75,7 +75,7 @@ public final class FulfillmentPermissions {
 
     /**
      * UPDATE: record a milestone of a vehicle's journey the carrier told the warehouse about - picked up, on its way
-     * (kltn-docs 09 §4.5, decision 2026-12-02; V20270206000100). Warehouse manager and system admin.
+     * (kltn-docs 09 §4.5, decision 2026-12-02; V20270207000200). Warehouse manager and system admin.
      */
     public static final String TRACKING_MILESTONES = "fulfillment-tracking-milestones";
 

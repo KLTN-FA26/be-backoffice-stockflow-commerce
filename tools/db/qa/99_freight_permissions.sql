@@ -2,7 +2,7 @@
 -- Checks of the freight permissions that remain (V20270204000130; HOP-DONG-API §2.1): the four codes exist (the budget
 -- parameter's contingency, VC-14, and the consolidation switch, VC-13); each is held by exactly the roles the plan
 -- names; no customer holds any; every role that gained one moved its authorisation version (ADR-0008). The overrun and
--- freight P&L permissions this script used to check were removed by V20270206000400 (their absence is checked in
+-- freight P&L permissions this script used to check were removed by V20270207000400 (their absence is checked in
 -- 99_manual_shipping). Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
