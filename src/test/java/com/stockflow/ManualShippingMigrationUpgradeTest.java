@@ -16,10 +16,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * number is not on the load yet and has no price but whose BOOK answer carries one, a load the API priced at nothing
  * (UNAVAILABLE), one priced by its estimate over budget under an approved review, milestones the webhook wrote, a POD
  * file it sent, a custom role holding removed permissions. Afterwards: the order id is the waybill number (history
- * source API), the price is the answer's excluding VAT, UNAVAILABLE has no time either, the estimate's price is kept,
- * RETURNED is gone and PICKED_UP stays, the POD file stays with nobody as uploader, AHAMOVE is a plain carrier, the
- * integration's tables, columns and permissions are gone, the milestone permission is the two roles', and every role
- * that changed moved its version.
+ * source API), the price is the answer's excluding VAT, UNAVAILABLE takes its vehicle type's rental price, the
+ * estimate's price is kept, RETURNED is gone and PICKED_UP stays, the POD file stays with nobody as uploader, AHAMOVE
+ * is a plain carrier, the integration's tables, columns and permissions are gone, the milestone permission is the two
+ * roles', and every role that changed moved its version.
  */
 class ManualShippingMigrationUpgradeTest {
 
@@ -57,9 +57,14 @@ class ManualShippingMigrationUpgradeTest {
                         .isEqualTo("AHM-777 1650000 true");
                 assertThat(RawSql.text(db, "SELECT source || ' ' || new_waybill_no FROM fulfillment.waybill_change "
                         + "WHERE load_id = ?::uuid AND new_waybill_no = 'AHM-777'", noNumber)).isEqualTo("API AHM-777");
-                assertThat(RawSql.text(db, "SELECT coalesce(booked_price::text, '-') || ' ' "
-                        + "|| coalesce(booked_price_at::text, '-') FROM fulfillment.dispatch_load WHERE id = ?::uuid",
-                        unavailable)).as("no price, no time").isEqualTo("- -");
+                assertThat(RawSql.text(db, """
+                        SELECT (l.booked_price = round(vt.rental_price, 0)) || ' ' || (l.booked_price_at IS NOT NULL)
+                          FROM fulfillment.dispatch_load l
+                          JOIN fulfillment.load_plan_vehicle v ON v.id = l.load_plan_vehicle_id
+                          JOIN fulfillment.vehicle_type vt ON vt.id = v.vehicle_type_id
+                         WHERE l.id = ?::uuid""", unavailable))
+                        .as("an API booking with no price takes its vehicle type's reference rental price")
+                        .isEqualTo("true true");
                 assertThat(RawSql.text(db, "SELECT booked_price::bigint FROM fulfillment.dispatch_load "
                         + "WHERE id = ?::uuid", estimated)).as("the estimate's price, excluding VAT, kept")
                         .isEqualTo("1650000");

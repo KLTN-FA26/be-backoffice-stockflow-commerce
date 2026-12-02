@@ -8,12 +8,18 @@
 --      a. a load booked through Ahamove and still holding that order (carrier_booking BOOKED) but no waybill number
 --         gets the Ahamove order id as its waybill number - unique per carrier among live loads, history row source API;
 --      b. a booked load with no recorded price gets the price excluding VAT of the Ahamove order it rides on, read
---         from the order's booking answer (total_price - vat_fee) when that answer can be read; otherwise it stays
---         without a price (booked before prices were recorded) - nothing is invented;
---      c. a price "UNAVAILABLE" (an API booking that gave none) is no price: booked_price_at cleared with it;
---      d. the journey milestones only a webhook could write (RETURNING, RETURNED) are removed; PICKED_UP and
+--         from the order's booking answer (total_price - vat_fee) when that answer can be read;
+--      c. a booked load of a carrier that was booked through its API and still has no price after 1b (an API booking
+--         that gave none - "UNAVAILABLE" - or a booking made before prices were recorded) gets the reference rental
+--         price, excluding VAT, of its plan vehicle's type (fulfillment.vehicle_type.rental_price); a type without one
+--         takes the rental price of the priced type nearest by payload; with no priced type at all, a price by payload
+--         (up to 1 t: 1 200 000; up to 2.5 t: 1 800 000; up to 5 t: 2 600 000; above: 3 500 000 VND). Every booking
+--         of such a carrier then carries an agreed price, as a booking typed by hand must (owner decision 2026-12-02, CAR-NOPRICE);
+--      d. a price left without a value anywhere else (a manual booking made before prices were recorded keeps none)
+--         loses its time with it;
+--      e. the journey milestones only a webhook could write (RETURNING, RETURNED) are removed; PICKED_UP and
 --         IN_TRANSIT stay as the history the customer saw;
---      e. the event publications of the removed listeners and the scheduler lock of the removed sweeper go.
+--      f. the event publications of the removed listeners and the scheduler lock of the removed sweeper go.
 --   2. fulfillment.dispatch_load keeps booked_price and booked_price_at (its old price CHECKs are dropped before 1b); the VAT, source, trip budget, threshold and
 --      overrun review columns go. load_booking_cancellation likewise.
 --   3. tracking_milestone loses source and carrier_event_id and gains recorded_by (who typed it; NULL on the rows the
@@ -57,7 +63,7 @@ SELECT gen_random_uuid(), f.id, NULL, f.carrier_order_id, 'API', f.requested_by,
        'Carrier integration removed (2026-12-02): the Ahamove order id is the waybill number', 0, NOW(), 'flyway'
   FROM filled f;
 
--- The old price CHECKs tie a price to its source and budget, which 1b and 1c no longer set: they go first.
+-- The old price CHECKs tie a price to its source and budget, which 1b - 1d no longer set: they go first.
 ALTER TABLE fulfillment.dispatch_load
     DROP CONSTRAINT IF EXISTS ck_dispatch_load_booked_price,
     DROP CONSTRAINT IF EXISTS ck_dispatch_load_price_planned,
@@ -110,15 +116,40 @@ UPDATE fulfillment.dispatch_load l
 
 DROP FUNCTION fulfillment.tmp_ahamove_price_excl_vat(text);
 
--- 1c. No price is no price: the record of when it was taken goes with it (the new CHECK pairs them).
+-- 1c. A booking of an API carrier still without a price takes the reference rental price of its vehicle's type.
+WITH api_load AS (
+    SELECT l.id, l.booked_at, vt.rental_price, vt.max_payload_kg
+      FROM fulfillment.dispatch_load l
+      JOIN fulfillment.carrier c ON c.id = l.carrier_id AND c.connection_type = 'API_BOOKING'
+      LEFT JOIN fulfillment.load_plan_vehicle v ON v.id = l.load_plan_vehicle_id
+      LEFT JOIN fulfillment.vehicle_type vt ON vt.id = v.vehicle_type_id
+     WHERE l.booked_price IS NULL AND l.status IN ('VEHICLE_BOOKED', 'LOADING', 'DISPATCHED')
+), priced AS (
+    SELECT a.id, a.booked_at, round(COALESCE(a.rental_price,
+               (SELECT t.rental_price FROM fulfillment.vehicle_type t
+                 WHERE t.rental_price IS NOT NULL AND t.rental_price > 0
+                 ORDER BY abs(t.max_payload_kg - COALESCE(a.max_payload_kg, 1000)), t.rental_price, t.id LIMIT 1),
+               CASE WHEN COALESCE(a.max_payload_kg, 1000) <= 1000 THEN 1200000
+                    WHEN a.max_payload_kg <= 2500 THEN 1800000
+                    WHEN a.max_payload_kg <= 5000 THEN 2600000
+                    ELSE 3500000 END), 0) AS price
+      FROM api_load a
+)
+UPDATE fulfillment.dispatch_load l
+   SET booked_price = p.price, booked_price_at = COALESCE(l.booked_at, NOW()), version = l.version + 1,
+       last_modified_at = NOW(), last_modified_by = 'flyway'
+  FROM priced p
+ WHERE p.id = l.id;
+
+-- 1d. No price is no price: the record of when it was taken goes with it (the new CHECK pairs them).
 UPDATE fulfillment.dispatch_load SET booked_price_at = NULL WHERE booked_price IS NULL AND booked_price_at IS NOT NULL;
 
--- 1d. Milestones only a carrier's webhook could report.
+-- 1e. Milestones only a carrier's webhook could report.
 ALTER TABLE fulfillment.tracking_milestone DISABLE TRIGGER trg_tracking_milestone_append_only;
 DELETE FROM fulfillment.tracking_milestone WHERE milestone NOT IN ('PICKED_UP', 'IN_TRANSIT');
 ALTER TABLE fulfillment.tracking_milestone ENABLE TRIGGER trg_tracking_milestone_append_only;
 
--- 1e. Events of the removed listeners would be retried for ever; the removed sweeper's lock row is idle.
+-- 1f. Events of the removed listeners would be retried for ever; the removed sweeper's lock row is idle.
 DELETE FROM public.event_publication
  WHERE event_type IN ('com.stockflow.contracts.CarrierBookingCancelled',
                       'com.stockflow.fulfillment.internal.service.CarrierPodReported',
