@@ -383,11 +383,11 @@ INSERT INTO s_product VALUES
     ('HOP-BANH', 4, 'HOPM', 'Hộp giấy đựng bánh in logo', 'hop-giay-dung-banh-in-logo', 'TO_HOP',
      'Tô và hộp giấy in logo', 'HOP-BANH-M', 'Hộp giấy đựng bánh in logo - cỡ M', 'KICH_THUOC=M', 'hộp', 300, 60, 40,
      40, 9.0, 0.03, 20, 15, 8, 3400, FALSE,
-     '{"kind": "parametric-bag", "widthMm": 200, "gussetMm": 150, "heightMm": 80, "topFoldMm": 0, "handle": "none", "material": "kraft-white"}'),
+     '{"kind": "parametric-bag", "widthMm": 200, "gussetMm": 150, "heightMm": 80, "topFoldMm": 0, "bottomMarginMm": 0, "material": "kraft-white"}'),
     ('TUI-GIAY', 5, 'TUIL', 'Túi giấy xi măng in logo', 'tui-giay-xi-mang-in-logo', 'TUI_GIAY', 'Túi giấy in logo',
      'TUI-GIAY-L', 'Túi giấy xi măng in logo - cỡ L', 'KICH_THUOC=L', 'túi', 500, 50, 35, 30, 10.0, 0.02, 32, 22, 1,
      2800, TRUE,
-     '{"kind": "parametric-bag", "widthMm": 320, "gussetMm": 110, "heightMm": 220, "topFoldMm": 40, "handle": "twisted", "material": "kraft-brown"}');
+     '{"kind": "parametric-bag", "widthMm": 320, "gussetMm": 110, "heightMm": 220, "topFoldMm": 40, "bottomMarginMm": 0, "material": "kraft-brown"}');
 
 INSERT INTO product.categories (id, parent_id, code, name, slug, path, depth, sort_order, is_active, version,
                                 created_at, created_by)

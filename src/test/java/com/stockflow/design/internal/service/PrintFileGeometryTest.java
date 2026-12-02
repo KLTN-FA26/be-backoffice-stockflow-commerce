@@ -41,7 +41,7 @@ class PrintFileGeometryTest {
 
     /** A bag: W 260, g 120, H 320, T 40 - every side 280 mm tall. */
     static PrintConfig bag() {
-        return template(new BagModel(260, 120, 320, 40, "twisted", "kraft-brown"), List.of(
+        return template(new BagModel(260, 120, 320, 40, 0, "kraft-brown"), List.of(
                 new PrintArea("FRONT", "Mặt trước", 0, 0, 260, 280, new PrintAreaShape.Rect(), "front"),
                 new PrintArea("BACK", "Mặt sau", 0, 0, 260, 280, new PrintAreaShape.Rect(), "back"),
                 new PrintArea("LEFT", "Hông trái", 0, 0, 120, 280, new PrintAreaShape.Rect(), "left"),
