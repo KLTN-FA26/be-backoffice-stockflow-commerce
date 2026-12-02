@@ -122,6 +122,13 @@ class CartonCheckServiceTest {
     private PackJpaEntity pack;
     private CartonCheck check;
 
+    /** Issue the labels, then scan each CHECKED carton's label against it: what "labelled" meant before the second scan. */
+    private void labelAndScan(List<String> lpns) {
+        var session = service.label(pick.getId(), lpns, actor);
+        session.cartons().stream().filter(c -> "CHECKED".equals(c.status()) && c.labelBarcode() != null)
+                .forEach(c -> service.scanLabel(pick.getId(), c.lpn(), c.labelBarcode(), actor));
+    }
+
     private static CurrentUser user(UUID id, Set<PermissionCode> permissions) {
         return new CurrentUser(id, "u-" + id, Set.of(Role.WAREHOUSE_STAFF), permissions, DataScope.ALL, Set.of(),
                 Set.of());
@@ -186,19 +193,19 @@ class CartonCheckServiceTest {
     }
 
     @Nested
-    @DisplayName("the first label locks the order (08 BR-04, 17 BR-12)")
+    @DisplayName("no label locks the order (owner decision LC-KHOA2-0212)")
     class FirstLabel {
 
         @Test
-        @DisplayName("labelling anything calls recordFirstLabel once; scanning alone does not")
+        @DisplayName("issuing and scanning labels never calls recordFirstLabel")
         void onlyWhenSomethingIsLabelled() {
             started();
             service.check(pick.getId(), "LPN-1", actor);
             verify(orders, never()).recordFirstLabel(any());
 
-            service.label(pick.getId(), null, actor);
+            labelAndScan(null);
 
-            verify(orders).recordFirstLabel(orderId);
+            verify(orders, never()).recordFirstLabel(any());
             assertThat(check.carton("LPN-1").orElseThrow().status()).isEqualTo(PackageStatus.LABELED);
         }
 
@@ -220,10 +227,10 @@ class CartonCheckServiceTest {
         void repeatedLabelDoesNotLockAgain() {
             started();
             service.check(pick.getId(), "LPN-1", actor);
-            service.label(pick.getId(), List.of("LPN-1"), actor);
-            service.label(pick.getId(), List.of("LPN-1"), actor);
+            labelAndScan(List.of("LPN-1"));
+            labelAndScan(List.of("LPN-1"));
 
-            verify(orders, org.mockito.Mockito.times(1)).recordFirstLabel(orderId);
+            verify(orders, never()).recordFirstLabel(any());
         }
 
         @Test
@@ -247,7 +254,7 @@ class CartonCheckServiceTest {
             started();
             service.check(pick.getId(), "LPN-1", actor);
             service.check(pick.getId(), "LPN-2", actor);
-            service.label(pick.getId(), null, actor);
+            labelAndScan(null);
         }
 
         @Test
@@ -306,7 +313,7 @@ class CartonCheckServiceTest {
             started();
             service.check(pick.getId(), "LPN-1", actor);
             service.check(pick.getId(), "LPN-2", actor);
-            service.label(pick.getId(), null, actor);
+            labelAndScan(null);
         }
 
         @Test
@@ -384,7 +391,7 @@ class CartonCheckServiceTest {
         void partialCompletion() {
             started();
             service.check(pick.getId(), "LPN-1", actor);
-            service.label(pick.getId(), null, actor);
+            labelAndScan(null);
             service.remove(pick.getId(), "LPN-2", "wet", actor);
 
             service.complete(pick.getId(), new PackingCompletion(null, true, "one carton wet"), actor);
@@ -478,7 +485,7 @@ class CartonCheckServiceTest {
         private void labelled() {
             started();
             service.check(pick.getId(), "LPN-1", actor);
-            service.label(pick.getId(), null, actor);
+            labelAndScan(null);
         }
 
         @Test
@@ -497,7 +504,7 @@ class CartonCheckServiceTest {
         void afterCompletion() {
             labelled();
             service.check(pick.getId(), "LPN-2", actor);
-            service.label(pick.getId(), null, actor);
+            labelAndScan(null);
             service.complete(pick.getId(), PackingCompletion.whole(), actor);
             org.mockito.Mockito.clearInvocations(store);
 
@@ -527,7 +534,7 @@ class CartonCheckServiceTest {
             var session = service.label(pick.getId(), null, actor);
 
             assertThat(versionOf(session, "LPN-1")).isEqualTo(1);
-            verify(orders, org.mockito.Mockito.times(1)).recordFirstLabel(orderId);
+            verify(orders, never()).recordFirstLabel(any());
         }
 
         @Test
@@ -536,7 +543,7 @@ class CartonCheckServiceTest {
         void correctedSpecUntilPlanned() {
             labelled();
             service.check(pick.getId(), "LPN-2", actor);
-            service.label(pick.getId(), null, actor);
+            labelAndScan(null);
             service.complete(pick.getId(), PackingCompletion.whole(), actor);
             CartonCheck.Carton one = check.carton("LPN-1").orElseThrow();
             check.saved();   // the store wrote the cartons (mocked here)
@@ -691,7 +698,7 @@ class CartonCheckServiceTest {
         void otherOperationsStayOpen() {
             started();
             service.check(pick.getId(), "LPN-1", actor);
-            service.label(pick.getId(), List.of("LPN-1"), actor);
+            labelAndScan(List.of("LPN-1"));
             held(com.stockflow.order.api.HoldReason.CUSTOMER);
 
             assertThat(service.session(pick.getId(), actor).holdReason()).isEqualTo("CUSTOMER");
@@ -713,7 +720,7 @@ class CartonCheckServiceTest {
 
             assertThat(service.start(pick.getId(), actor).holdReason()).isNull();
             assertThat(service.check(pick.getId(), "LPN-1", actor).holdReason()).isNull();
-            service.label(pick.getId(), null, actor);
+            labelAndScan(null);
 
             assertThat(check.carton("LPN-1").orElseThrow().status()).isEqualTo(PackageStatus.LABELED);
         }
@@ -727,7 +734,7 @@ class CartonCheckServiceTest {
             refusal(() -> service.label(pick.getId(), null, actor));
             orderIs(order(OrderStatus.PICKING, BigDecimal.ZERO));
 
-            service.label(pick.getId(), null, actor);
+            labelAndScan(null);
 
             assertThat(check.carton("LPN-1").orElseThrow().status()).isEqualTo(PackageStatus.LABELED);
         }
@@ -761,7 +768,7 @@ class CartonCheckServiceTest {
             started();
             service.check(pick.getId(), "LPN-1", actor);
             service.check(pick.getId(), "LPN-2", actor);
-            service.label(pick.getId(), null, actor);
+            labelAndScan(null);
             var done = service.complete(pick.getId(), PackingCompletion.whole(), actor);
             ShipmentJpaEntity waiting = waiting(done.shipmentId());
             when(shipments.findByPackIdOrderByReadyAtAscIdAsc(pack.getId())).thenReturn(List.of(waiting));
@@ -787,7 +794,7 @@ class CartonCheckServiceTest {
             started();
             service.check(pick.getId(), "LPN-1", actor);
             service.check(pick.getId(), "LPN-2", actor);
-            service.label(pick.getId(), null, actor);
+            labelAndScan(null);
             var done = service.complete(pick.getId(), PackingCompletion.whole(), actor);
             ShipmentJpaEntity gone = waiting(done.shipmentId());
             when(shipments.findByPackIdOrderByReadyAtAscIdAsc(pack.getId())).thenReturn(List.of(gone));
@@ -809,7 +816,7 @@ class CartonCheckServiceTest {
             started();
             service.check(pick.getId(), "LPN-1", actor);
             service.check(pick.getId(), "LPN-2", actor);
-            service.label(pick.getId(), null, actor);
+            labelAndScan(null);
             var done = service.complete(pick.getId(), PackingCompletion.whole(), actor);
             UUID kept = UUID.randomUUID();
             // LPN-2 sits in another shipment, which did not cancel (it left on a vehicle)

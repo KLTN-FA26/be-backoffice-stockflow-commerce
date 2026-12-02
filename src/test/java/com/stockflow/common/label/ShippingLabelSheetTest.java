@@ -84,12 +84,13 @@ class ShippingLabelSheetTest {
     }
 
     @Test
-    @DisplayName("the QR code and the Code 128 barcode both read back as the LPN")
-    void theSymbolsCarryTheLpn() throws IOException {
+    @DisplayName("the QR code and the Code 128 barcode both read back as the label code with its version; the LPN is small text")
+    void theSymbolsCarryTheLabelCode() throws IOException {
         byte[] pdf = ShippingLabelSheet.render(fonts, List.of(label("LPN-20261113-000042")));
         BufferedImage page = render(pdf, 0);
-        assertThat(LabelDecoding.decode(page, BarcodeFormat.QR_CODE)).isEqualTo("LPN-20261113-000042");
-        assertThat(LabelDecoding.decode(page, BarcodeFormat.CODE_128)).isEqualTo("LPN-20261113-000042");
+        assertThat(LabelDecoding.decode(page, BarcodeFormat.QR_CODE)).isEqualTo("SO-20261113-0001-C1-V1");
+        assertThat(LabelDecoding.decode(page, BarcodeFormat.CODE_128)).isEqualTo("SO-20261113-0001-C1-V1");
+        assertThat(text(pdf, 1)).contains("LPN: LPN-20261113-000042").contains("SO-20261113-0001-C1-V1");
     }
 
     @Test
@@ -133,7 +134,7 @@ class ShippingLabelSheetTest {
             assertThat(document.getNumberOfPages()).as("never spills onto a second page").isOne();
         }
         assertThat(text(pdf, 1)).contains("…");
-        assertThat(LabelDecoding.decode(render(pdf, 0), BarcodeFormat.CODE_128)).isEqualTo("LPN-20261113-000007");
+        assertThat(LabelDecoding.decode(render(pdf, 0), BarcodeFormat.CODE_128)).isEqualTo("SO-20261113-0001-C1-V1");
     }
 
     @Test
@@ -144,6 +145,6 @@ class ShippingLabelSheetTest {
         byte[] pdf = ShippingLabelSheet.render(fonts, List.of(odd));
         String text = text(pdf, 1);
         assertThat(text).contains("Khách").contains("?").contains("label v3").doesNotContain("😀");
-        assertThat(LabelDecoding.decode(render(pdf, 0), BarcodeFormat.QR_CODE)).isEqualTo("LPN-20261113-000009");
+        assertThat(LabelDecoding.decode(render(pdf, 0), BarcodeFormat.QR_CODE)).isEqualTo("SO-1-C1-V3");
     }
 }
