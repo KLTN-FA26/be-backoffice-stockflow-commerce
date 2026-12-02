@@ -111,6 +111,9 @@ public class QuoteLineJpaEntity {
     @Column(name = "shipping_surcharge_per_carton", precision = 19, scale = 4)
     private BigDecimal shippingSurchargePerCarton;
 
+    /** Migration ordering_quote_line_batches_and_surcharge (VC-11): the budget of one carton as the revision was sent. */
+    @Column(name = "freight_budget_per_carton", precision = 19, scale = 4)
+    private BigDecimal freightBudgetPerCarton;
 
     @ElementCollection(fetch = FetchType.LAZY)
     @CollectionTable(name = "quote_price_tier", schema = "ordering",
@@ -151,15 +154,17 @@ public class QuoteLineJpaEntity {
     }
 
     /**
-     * The shipping of a carton line (VC-2, VC-10). The array is rewritten only when it changed, so saving the
+     * The shipping of a carton line (VC-2, VC-10, VC-11). The array is rewritten only when it changed, so saving the
      * quote for another reason does not touch the column.
      */
-    public void applyShipping(List<Integer> batchCartons, BigDecimal shippingSurchargePerCarton) {
+    public void applyShipping(List<Integer> batchCartons, BigDecimal shippingSurchargePerCarton,
+                              BigDecimal freightBudgetPerCarton) {
         Integer[] next = batchCartons == null ? null : batchCartons.toArray(Integer[]::new);
         if (!java.util.Arrays.equals(next, this.batchCartons)) {
             this.batchCartons = next;
         }
         this.shippingSurchargePerCarton = shippingSurchargePerCarton;
+        this.freightBudgetPerCarton = freightBudgetPerCarton;
     }
 
     /** A line drafted before 4B-2, written back as it was: a blank, a design, units. */
@@ -175,6 +180,7 @@ public class QuoteLineJpaEntity {
         this.taxRate = null;
         this.batchCartons = null;
         this.shippingSurchargePerCarton = null;
+        this.freightBudgetPerCarton = null;
         this.sku = null;
         this.uomConversionId = null;
         this.unitsPerCarton = null;
@@ -215,4 +221,5 @@ public class QuoteLineJpaEntity {
     public List<Tier> getTiers() { return tiers; }
     public List<Integer> getBatchCartons() { return batchCartons == null ? null : List.of(batchCartons); }
     public BigDecimal getShippingSurchargePerCarton() { return shippingSurchargePerCarton; }
+    public BigDecimal getFreightBudgetPerCarton() { return freightBudgetPerCarton; }
 }

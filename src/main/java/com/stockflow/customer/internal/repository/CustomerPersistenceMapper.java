@@ -30,7 +30,7 @@ final class CustomerPersistenceMapper {
                 entity.getPhone(), entity.getLine1(), entity.getLine2(), entity.getWardCode(),
                 entity.getWardName(), entity.getProvinceCode(), entity.getProvinceName(),
                 entity.getCountryCode(), entity.getPostalCode(), entity.isDefaultAddress(),
-                entity.getVersion());
+                entity.getVersion(), entity.getGeo());
     }
 
     static CustomerJpaEntity toNewEntity(Customer customer) {
@@ -46,6 +46,7 @@ final class CustomerPersistenceMapper {
                 address.recipientName(), address.phone(), address.line1(), address.line2(), address.wardCode(),
                 address.wardName(), address.provinceCode(), address.provinceName(), address.countryCode(),
                 address.postalCode(), address.defaultAddress());
+        entity.applyGeo(address.geo());
         return entity;
     }
 
@@ -61,6 +62,7 @@ final class CustomerPersistenceMapper {
                 address.line2(), address.wardCode(), address.wardName(), address.provinceCode(),
                 address.provinceName(), address.countryCode(), address.postalCode(),
                 address.defaultAddress());
+        entity.applyGeo(address.geo());
     }
 
     static CustomerSummary toSummary(CustomerJpaEntity entity) {

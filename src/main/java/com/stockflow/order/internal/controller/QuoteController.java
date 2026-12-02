@@ -194,8 +194,9 @@ class QuoteController {
             + "threshold below its reference (the customer's own price, else the variant's standard price), or with none, "
             + "stays a DRAFT waiting for the Sales Manager instead: priceReviewPending says which (14 BR-10). Refused "
             + "without its delivery address (422 QUOTE_DELIVERY_ADDRESS_REQUIRED), origin warehouse (422 "
-            + "QUOTE_ORIGIN_WAREHOUSE_REQUIRED, 409 QUOTE_ORIGIN_WAREHOUSE_INACTIVE) or every line's surcharge (422 "
-            + "QUOTE_SHIPPING_SURCHARGE_MISSING)")
+            + "QUOTE_ORIGIN_WAREHOUSE_REQUIRED, 409 QUOTE_ORIGIN_WAREHOUSE_INACTIVE), every line's surcharge (422 "
+            + "QUOTE_SHIPPING_SURCHARGE_MISSING) or a budget estimated for exactly this offer (409 "
+            + "QUOTE_SHIPPING_ESTIMATE_STALE)")
     @RequiresPermission(resource = OrderResources.QUOTES, action = Action.UPDATE)
     public ApiResponse<QuoteResponse> send(@PathVariable UUID quoteId, @Valid @RequestBody QuoteRequests.Version request,
                                            @AuthenticatedUser CurrentUser user) {

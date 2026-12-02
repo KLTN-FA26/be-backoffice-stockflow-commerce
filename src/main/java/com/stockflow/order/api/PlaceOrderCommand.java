@@ -50,10 +50,12 @@ public record PlaceOrderCommand(
     /**
      * VC-8: the delivery address the customer accepted on the quote, as the quote kept it - the order is delivered
      * there, whatever the address book says now. Required fields as the order's address snapshot needs them.
+     *
+     * @param geo the point the quote kept, or null
      */
     public record AgreedAddress(String recipientName, String phone, String line1, String line2, String wardCode,
                                 String wardName, String provinceCode, String provinceName, String countryCode,
-                                String postalCode) {
+                                String postalCode, com.stockflow.common.domain.GeoPoint geo) {
 
         public AgreedAddress {
             if (recipientName == null || phone == null || line1 == null || wardCode == null || wardName == null

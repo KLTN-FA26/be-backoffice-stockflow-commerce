@@ -1034,6 +1034,10 @@ public enum ErrorCode {
     /** HOP-DONG-API-2 LE: a delivery batch is estimated only while nothing of it was handed over and it is not closed. */
     LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE("Only a delivery batch with nothing handed over and not closed can be estimated",
             409),
+    /** HOP-DONG-API-2 SE: the Sales shipping estimate of a quote, before any order exists. */
+    QUOTE_SHIPPING_ESTIMATE_NOTHING_ESTIMABLE("No line has a carton with a size and weight to estimate", 422),
+    QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE("No active vehicle type to estimate with", 409),
+    QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS("Too many cartons to estimate at once", 422),
     // ---- The shipping fee from the vehicle budget (shipping fee plan 2026-12-01, HOP-DONG-API §3.1; VC-1 .. VC-15)
     /** VC-7: a quote is sent only with the delivery address the customer will accept with it. */
     QUOTE_DELIVERY_ADDRESS_REQUIRED("Choose the delivery address before sending the quote", 422),
@@ -1048,6 +1052,9 @@ public enum ErrorCode {
     /** VC-2: every carton line carries its surcharge (0 allowed) before the quote is sent. */
     QUOTE_SHIPPING_SURCHARGE_MISSING("Every line needs its shipping surcharge per carton (0 is allowed) before sending",
             422),
+    /** VC-14, HOP-DONG-API §1.8: the budget snapshotted at send must be of the offer as it is. */
+    QUOTE_SHIPPING_ESTIMATE_STALE("Estimate the shipping budget again: the lines, the batches, the address or the "
+            + "warehouse changed since", 409),
     /**
      * VC-16: the customer accepts the offer at the cartons Sales set, or asks for a revision; the shipping fee and its
      * budget were reckoned on exactly those cartons and batches.

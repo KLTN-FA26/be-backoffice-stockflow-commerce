@@ -454,7 +454,7 @@ class CustomerServiceImpl implements CustomerService {
                     command.recipientName(), command.phone(), command.line1(), command.line2(),
                     command.wardCode(), command.wardName(), command.provinceCode(),
                     command.provinceName(), command.countryCode(), command.postalCode(),
-                    command.defaultAddress(), version);
+                    command.defaultAddress(), version, command.geo());
         } catch (IllegalArgumentException invalid) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, invalid.getMessage());
         }
@@ -470,13 +470,14 @@ class CustomerServiceImpl implements CustomerService {
         return new CustomerAddressSummary(address.id(), customerId, address.type().name(),
                 address.recipientName(), address.phone(), address.line1(), address.line2(),
                 address.wardCode(), address.wardName(), address.provinceCode(), address.provinceName(),
-                address.countryCode(), address.postalCode(), address.defaultAddress(), address.version());
+                address.countryCode(), address.postalCode(), address.defaultAddress(), address.version(),
+                address.geo());
     }
 
     private static CheckoutCustomer.CheckoutAddress toCheckoutAddress(CustomerAddress address) {
         return new CheckoutCustomer.CheckoutAddress(address.recipientName(), address.phone(),
                 address.line1(), address.line2(), address.wardCode(), address.wardName(),
                 address.provinceCode(), address.provinceName(), address.countryCode(),
-                address.postalCode());
+                address.postalCode(), address.geo());
     }
 }

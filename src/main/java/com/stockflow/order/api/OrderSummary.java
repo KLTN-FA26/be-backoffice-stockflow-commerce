@@ -1,5 +1,6 @@
 package com.stockflow.order.api;
 
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.common.domain.Money;
 
 import java.math.BigDecimal;
@@ -267,7 +268,16 @@ public record OrderSummary(
 
     public record AddressSummary(String recipientName, String phone, String line1, String line2,
                                  String wardCode, String wardName, String provinceCode,
-                                 String provinceName, String countryCode, String postalCode) {
+                                 String provinceName, String countryCode, String postalCode,
+                                 /* the address's point on the map, or null (kltn-docs 14 BR-24, 09 BR-29) */
+                                 GeoPoint geo) {
+        /** An address not placed on the map. */
+        public AddressSummary(String recipientName, String phone, String line1, String line2, String wardCode,
+                              String wardName, String provinceCode, String provinceName, String countryCode,
+                              String postalCode) {
+            this(recipientName, phone, line1, line2, wardCode, wardName, provinceCode, provinceName, countryCode,
+                    postalCode, null);
+        }
     }
 
     /**
