@@ -20,6 +20,8 @@
  *
  * <p><b>Lock order</b> (CHAT-HOP-DONG §3.6), every path the same way round so no two of them deadlock:</p>
  * <pre>
+ * customer opens one     : chat-open:&lt;customerId&gt; advisory lock (transaction-scoped) -&gt; then as any conversation
+ *                          write (the cap of D2 is counted under it)
  * any conversation write : conversation FOR UPDATE -&gt; its internal_request rows FOR UPDATE (by id) -&gt; message / card
  *                          rows -&gt; read markers; customer, identity and order reads (plain) after the lock
  * merge                  : source and target conversations FOR UPDATE in ascending id -&gt; the source's open requests

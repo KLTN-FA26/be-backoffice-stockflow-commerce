@@ -177,17 +177,19 @@ class ChatMergeIntegrationTest {
     void crossedMergesDoNotDeadlock() throws Exception {
         UUID first = chat.active(alice, sales);
         UUID second = chat.openFresh(alice, "Hoi them");
+        // The token is stubbed here, once: stubbing the shared JwtDecoder mock from two threads is not safe.
+        String token = new SecuredMvc(mvc, decoder).token(Role.SALES_STAFF, sales);
         java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
             java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
             java.util.concurrent.Future<Integer> one = pool.submit(() -> {
                 start.await();
-                return chat.staff(Role.SALES_STAFF, sales, merge(first, second)).andReturn().getResponse()
+                return mvc.perform(merge(first, second).header("Authorization", token)).andReturn().getResponse()
                         .getStatus();
             });
             java.util.concurrent.Future<Integer> other = pool.submit(() -> {
                 start.await();
-                return chat.staff(Role.SALES_STAFF, sales, merge(second, first)).andReturn().getResponse()
+                return mvc.perform(merge(second, first).header("Authorization", token)).andReturn().getResponse()
                         .getStatus();
             });
             start.countDown();
@@ -283,6 +285,34 @@ class ChatMergeIntegrationTest {
         chat.open(alice, "{\"fresh\":true,\"subject\":\"Con nua\"}").andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("CHAT_TOO_MANY_OPEN_CONVERSATIONS"))
                 .andExpect(jsonPath("$.details.openConversationIds.length()").value(3));
+    }
+
+    @Test
+    @DisplayName("D2 under concurrency: two fresh opens at once with one place left under the cap - the per-customer "
+            + "chat-open lock lets exactly one through")
+    void theCapHoldsUnderConcurrency() throws Exception {
+        chat.openGeneral(alice, "Xin chao");
+        chat.openFresh(alice, "Thiet ke moi");
+        String token = new SecuredMvc(mvc, decoder).token(Role.CUSTOMER, alice.account());
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.Callable<Integer> open = () -> {
+                start.await();
+                return mvc.perform(post(MINE).header("Authorization", token)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"fresh\":true,\"subject\":\"Cung luc\"}"))
+                        .andReturn().getResponse().getStatus();
+            };
+            java.util.concurrent.Future<Integer> one = pool.submit(open);
+            java.util.concurrent.Future<Integer> other = pool.submit(open);
+            start.countDown();
+            assertThat(java.util.List.of(one.get(60, java.util.concurrent.TimeUnit.SECONDS),
+                    other.get(60, java.util.concurrent.TimeUnit.SECONDS))).containsExactlyInAnyOrder(201, 409);
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation WHERE customer_id = ? AND general AND"
+                + " status NOT IN ('RESOLVED', 'AUTO_CLOSED', 'CLOSED')", Long.class, alice.customer())).isEqualTo(3L);
     }
 
     @Test

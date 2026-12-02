@@ -27,6 +27,14 @@ public interface ConversationRepository extends AggregateRepository<Conversation
      */
     Optional<Conversation> findOpenAbout(UUID customerId, ContextRef ref);
 
+    /**
+     * Serialises opening a conversation of {@code customerId} until this transaction ends (CHAT-HOP-DONG D2): a
+     * transaction-scoped advisory lock {@code chat-open:<customerId>}, taken before the open ones are looked up and
+     * counted, so two opens at once neither both pass the cap nor both open a general conversation. Taken before any
+     * conversation row lock ({@code chat/package-info.java}).
+     */
+    void lockOpening(UUID customerId);
+
     /** The customer's open general conversations (D2: the cap counts them), the newest first. */
     List<UUID> openGeneralOf(UUID customerId);
 

@@ -91,7 +91,8 @@ public class CustomerChatService {
      * việc"); without a document, the newest open <i>general</i> conversation is (D3: a card landing in it does not
      * make it a document's, F2). {@code fresh} opens a new one whatever is open (D2: the customer's second, third
      * general conversation, F1), with a required subject, up to {@link ChatProperties#maxOpenGeneralPerCustomer} open
-     * general ones. The first message, when given, is posted into it. The view says whether one was reused.
+     * general ones. The first message, when given, is posted into it. The view says whether one was reused. Opens of
+     * one customer are serialised ({@link ConversationRepository#lockOpening}), so the cap holds under concurrency.
      *
      * @throws BusinessException {@code CHAT_CONTEXT_NOT_FOUND} for a document that is not the customer's (BR-02);
      *                           {@code VALIDATION_FAILED} ({@code refusal.chat.subjectRequired}) for a fresh one without
@@ -102,6 +103,9 @@ public class CustomerChatService {
         ChatCallers.CustomerCaller caller = callers.customer(user);
         List<ContextResolver.Resolved> about = command.about() == null ? List.of()
                 : List.of(contexts.requireOwnedBy(command.about(), caller.customerId(), true));
+        // Lock order: chat-open:<customer> first, then any conversation row. Without it two opens at once both
+        // count under the cap, or both find no general conversation and open two.
+        conversations.lockOpening(caller.customerId());
         boolean reused;
         Conversation c;
         if (command.fresh()) {

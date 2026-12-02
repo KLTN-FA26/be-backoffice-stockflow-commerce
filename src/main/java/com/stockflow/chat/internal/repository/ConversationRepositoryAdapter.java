@@ -167,6 +167,13 @@ class ConversationRepositoryAdapter implements ConversationRepository {
         return found.stream().findFirst().flatMap(this::findById);
     }
 
+    /** {@code pg_advisory_xact_lock} returns void, hence the outer select; released at commit or rollback. */
+    @Override
+    public void lockOpening(UUID customerId) {
+        entityManager.createNativeQuery("SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(:key, 0)))"
+                + " AS locked").setParameter("key", "chat-open:" + customerId).getSingleResult();
+    }
+
     @Override
     public List<UUID> openGeneralOf(UUID customerId) {
         @SuppressWarnings("unchecked")
