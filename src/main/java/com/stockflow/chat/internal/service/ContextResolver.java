@@ -48,9 +48,14 @@ public class ContextResolver {
     private final CustomerDesigns designs;
     private final CustomerDocuments documents;
     private final IssuedEInvoices einvoices;
+    private final com.stockflow.product.api.ProductPublication variants;
+    /** A variant's status as a chat chip shows it when it is not on the storefront. */
+    private static final String UNLISTED = "UNLISTED";
 
     public ContextResolver(ProductService products, CustomerSkus customerSkus, CustomerDesigns designs,
-                           CustomerDocuments documents, IssuedEInvoices einvoices) {
+                           CustomerDocuments documents, IssuedEInvoices einvoices,
+                           com.stockflow.product.api.ProductPublication variants) {
+        this.variants = variants;
         this.products = products;
         this.customerSkus = customerSkus;
         this.designs = designs;
@@ -100,11 +105,16 @@ public class ContextResolver {
             case CONTRACT -> documents.contract(id).map(d -> resolved(ref, d));
             case PRODUCTION_ORDER -> documents.productionOrder(id).map(d -> resolved(ref, d));
             case EINVOICE -> einvoices.find(id).map(e -> new Resolved(ref, e.customerId(), e.code(), e.status()));
+            // Labelled "product · variant"; PUBLISHED while on the storefront (13 BR-19), else UNLISTED.
+            case VARIANT -> variants.variantCommerceOf(id).map(v -> new Resolved(ref, null,
+                    products.findById(v.productId()).map(p -> p.name() + " · " + v.name()).orElse(v.name()),
+                    v.publishedAt() != null && "ACTIVE".equals(v.status())
+                            && v.productStatus() == ProductStatus.PUBLISHED ? ProductStatus.PUBLISHED.name() : UNLISTED));
         };
     }
 
     private static boolean visibleToCustomer(Resolved found) {
-        if (found.ref().kind() == ContextKind.PRODUCT) {
+        if (found.ref().kind() == ContextKind.PRODUCT || found.ref().kind() == ContextKind.VARIANT) {
             return Objects.equals(found.status(), ProductStatus.PUBLISHED.name());
         }
         boolean staffPaper = found.ref().kind() == ContextKind.QUOTE || found.ref().kind() == ContextKind.CONTRACT

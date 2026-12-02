@@ -46,6 +46,9 @@ public interface ProductPublication {
      */
     Map<UUID, String> variantImageUrls(Set<UUID> productIds);
 
+    /** A catalogue variant's storefront content and publication by its id alone; empty for an unknown id. */
+    java.util.Optional<VariantCommerce> variantCommerceOf(UUID variantId);
+
     /** A variant's storefront content and publication (kltn-docs 13 BR-19); {@code NOT_FOUND} if not of the product. */
     VariantCommerce variantCommerce(UUID productId, UUID variantId);
 

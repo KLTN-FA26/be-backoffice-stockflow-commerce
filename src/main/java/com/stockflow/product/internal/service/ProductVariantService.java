@@ -568,6 +568,11 @@ public class ProductVariantService {
     private static final int MAX_SEO_TITLE = 255;
 
     @Transactional(readOnly = true)
+    public java.util.Optional<VariantJpaEntity> findVariant(UUID variantId) {
+        return variants.findById(variantId);
+    }
+
+    @Transactional(readOnly = true)
     public VariantJpaEntity commerceOf(UUID productId, UUID variantId) {
         requireProduct(productId);
         return requireVariant(productId, variantId);
