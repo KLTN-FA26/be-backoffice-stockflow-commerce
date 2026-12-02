@@ -75,10 +75,12 @@ class FulfillmentController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) UUID warehouseId,
             @RequestParam(required = false) UUID assignedUserId,
+            @RequestParam(required = false) UUID orderId,
+            @RequestParam(required = false) String search,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size) {
         return ApiResponse.ok(fulfillment
-                .listTasks(actor, new FulfillmentTaskQuery(status, warehouseId, assignedUserId, page,
+                .listTasks(actor, new FulfillmentTaskQuery(status, warehouseId, assignedUserId, orderId, search, page,
                         size == null ? Pages.DEFAULT_PAGE_SIZE : size))
                 .map(mapper::toResponse));
     }
