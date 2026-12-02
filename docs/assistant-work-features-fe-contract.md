@@ -54,7 +54,7 @@ user, its own bucket.
 { orderNumber, status, statusLabel,
   blockers: [{ code, waitingOn: "CUSTOMER"|"SALES"|"ACCOUNTANT"|"WAREHOUSE"|"PRODUCTION"|"CARRIER"|"SALES_MANAGER",
                title, detail, nextStep, batchSeq|null, amountDue|null, href|null }],
-  notChecked: ["HANDOVER"|"PRODUCTION_ORDERS"|"STOCK_HELD"|"INSTALLMENTS"],
+  notChecked: ["CONTRACT"|"HANDOVER"|"PRODUCTION_ORDERS"|"STOCK_HELD"|"INSTALLMENTS"],
   movingNormally: boolean,
   blockersTruncated: boolean }
 ```
@@ -63,7 +63,17 @@ user, its own bucket.
 Vietnamese by default), never model text. `notChecked` lists the checks the user's permissions do not reach, or that
 failed: show "không kiểm được phần này", never "không có gì chặn".
 
-- `code`: `CONTRACT_NOT_SIGNED` (DRAFT: waits on SALES to send it; PENDING_CONTRACT: on the CUSTOMER to sign),
+- `code`, for an order not signed yet (DRAFT, PENDING_CONTRACT), one reason read from its live contract - the order
+  status alone no longer says whose move it is: `CONTRACT_NOT_DRAWN_UP` (SALES: no live contract),
+  `CONTRACT_NOT_SENT` (SALES: a draft nothing else waits on), `CONTRACT_CREDIT_REVIEW_PENDING` (ACCOUNTANT: not sent
+  because its credit check failed, 15 BR-11; href `/admin/orders/credit-holds`, where the contract credit reviews are
+  listed), `CONTRACT_CREDIT_REJECTED` (SALES: accounting refused the latest review; change the payment plan and send
+  again), `CONTRACT_TERMS_REVIEW_PENDING` (SALES_MANAGER: non-standard terms waiting for approval),
+  `CONTRACT_TERMS_REJECTED` (SALES; given beside `CONTRACT_CREDIT_REJECTED` when both stand),
+  `CONTRACT_AWAITING_CUSTOMER_SIGNATURE` (CUSTOMER: sent; `detail` gives the day to sign by when there is one),
+  `CONTRACT_SIGN_BY_PASSED` (SALES: sent and that day has passed; nothing is cancelled, Sales chase, extend or cancel),
+  `CONTRACT_AWAITING_COMPANY_SIGNATURE` (SALES_MANAGER: the customer signed, the company signs -
+  `sales-contract-signatures:APPROVE`); `notChecked` names `CONTRACT` when the contract could not be read. Then
   `SIGNING_INSTALLMENT_UNPAID` (CUSTOMER), `ON_HOLD` (by hold reason: CREDIT → ACCOUNTANT, href
   `/admin/orders/credit-holds`; FRAUD → SALES_MANAGER; INVENTORY → WAREHOUSE; CUSTOMER → CUSTOMER; the rest → SALES),
   `INSTALLMENT_DUE` (CUSTOMER; `amountDue` the batch's figure from the handover check), `DELIVERY_WINDOW_NOT_OPEN`

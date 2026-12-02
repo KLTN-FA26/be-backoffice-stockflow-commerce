@@ -6,27 +6,27 @@
 classpath (`knowledge/`), with `index.txt`, the list `KnowledgeService` indexes on start, and only it: a file removed
 here has its passages removed from the index on the next start.
 
-- Source: `origin/develop` at commit `580688e2c814f9d2cbda7b6e694fdd86404c84b5`, committed 2026-11-29T20:19:27+07:00
+- Source: `origin/develop` at commit `af9ee2d10f8d058ca821b38d06453363192c91eb`, committed 2026-12-01T23:49:32+07:00
 - Refresh: `python -I -X utf8 tools/sync_kltn_docs.py --docs <kltn-docs clone>`; check without writing: add `--check`
 
 | File | kltn-docs path | Why the assistant searches it | SHA-256 |
 |---|---|---|---|
-| `glossary.md` | `docs/glossary/README.md` | terms, statuses, abbreviations, roles, and the terms no longer used (§8) | `744db2422f75` |
-| `01-product-creation.md` | `docs/warehouse/01-product-creation/README.md` | SKU master data, the carton spec, product approval (four eyes), product statuses | `a9ae0fc8b3a8` |
-| `03-receipt.md` | `docs/warehouse/03-receipt/README.md` | receiving finished goods against production orders, return receipts | `69b5902f8bbb` |
-| `05-putaway.md` | `docs/warehouse/05-putaway/README.md` | putaway tasks and trips, bin rules, OVERFLOW | `10edb5d59d59` |
+| `glossary.md` | `docs/glossary/README.md` | terms, statuses, abbreviations, roles, and the terms no longer used (§8) | `b154fb760961` |
+| `01-product-creation.md` | `docs/warehouse/01-product-creation/README.md` | SKU master data, the carton spec, product approval (four eyes), product statuses | `d25d1dfe8125` |
+| `03-receipt.md` | `docs/warehouse/03-receipt/README.md` | receiving finished goods against production orders, return receipts | `26346f559ae0` |
+| `05-putaway.md` | `docs/warehouse/05-putaway/README.md` | putaway tasks and trips, bin rules, OVERFLOW | `83aa5ef4ad4f` |
 | `06-warehouse-map-slotting.md` | `docs/warehouse/06-warehouse-map-slotting/README.md` | bins, areas and their statuses, staging, the capacity board | `3387c0143e5c` |
-| `07-picking.md` | `docs/warehouse/07-picking/README.md` | pick tasks by carton, staging, short picks, put-back | `39ada1f4ebf4` |
+| `07-picking.md` | `docs/warehouse/07-picking/README.md` | pick tasks by carton, staging, short picks, put-back | `918bf1f5a328` |
 | `08-packing.md` | `docs/warehouse/08-packing/README.md` | carton check and shipping labels | `f92af00db824` |
-| `09-shipping.md` | `docs/warehouse/09-shipping/README.md` | load plans, carriers, handover, delivery results | `5f2ddcc5e9f6` |
+| `09-shipping.md` | `docs/warehouse/09-shipping/README.md` | load plans, carriers, handover, delivery results | `38b61028f457` |
 | `11-intra-warehouse-transfer.md` | `docs/warehouse/11-intra-warehouse-transfer/README.md` | moving cartons inside one warehouse | `f9d4789033b6` |
-| `20-inventory-control.md` | `docs/warehouse/20-inventory-control/README.md` | stock statuses, ATP, counts, adjustments, quarantine, the movement ledger | `2c00a52f6a47` |
-| `13-catalog.md` | `docs/ecommerce/13-catalog/README.md` | internal prices: a customer's own price list and a variant's standard price, tiers by carton, MOQ, price per piece; the reference price a quote's price review is measured against | `fd575df7e53e` |
-| `14-cart-and-order.md` | `docs/ecommerce/14-cart-and-order/README.md` | quotes, orders and sales contracts | `97d4ab581b4c` |
-| `15-payment.md` | `docs/ecommerce/15-payment/README.md` | installments, payment receipts, receivables and credit, refunds, cancellation fees | `96ab983b2839` |
-| `17-order-management.md` | `docs/ecommerce/17-order-management/README.md` | the order lifecycle, production orders, holds, cancellation, returns | `5736e8d685b7` |
-| `18-customer-information.md` | `docs/ecommerce/18-customer-information/README.md` | wholesale customers, their terms and statuses | `80864c168c2b` |
-| `21-e-invoice.md` | `docs/ecommerce/21-e-invoice/README.md` | VAT e-invoices per delivery | `e4e5cf3a4d9e` |
+| `20-inventory-control.md` | `docs/warehouse/20-inventory-control/README.md` | stock statuses, ATP, counts, adjustments, quarantine, the movement ledger | `679ad7b0d054` |
+| `13-catalog.md` | `docs/ecommerce/13-catalog/README.md` | internal prices: a customer's own price list and a variant's standard price, tiers by carton, MOQ, price per piece; the reference price a quote's price review is measured against | `b102c159b07b` |
+| `14-cart-and-order.md` | `docs/ecommerce/14-cart-and-order/README.md` | quotes, orders and sales contracts | `0172117831e5` |
+| `15-payment.md` | `docs/ecommerce/15-payment/README.md` | installments, payment receipts, receivables and credit, refunds, cancellation fees | `687900df3c61` |
+| `17-order-management.md` | `docs/ecommerce/17-order-management/README.md` | the order lifecycle, production orders, holds, cancellation, returns | `033d95f87116` |
+| `18-customer-information.md` | `docs/ecommerce/18-customer-information/README.md` | wholesale customers, their terms and statuses | `4ad78bf64b04` |
+| `21-e-invoice.md` | `docs/ecommerce/21-e-invoice/README.md` | VAT e-invoices per delivery | `e294db4d81ae` |
 
 Left out:
 
