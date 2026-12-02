@@ -44,6 +44,8 @@ public interface VariantJpaRepository extends BaseJpaRepository<VariantJpaEntity
 
     boolean existsBySku(String sku);
 
+    boolean existsBySlug(String slug);
+
     boolean existsBySkuAndStatus(String sku, VariantStatus status);
 
     boolean existsByProductIdAndAttributeSignature(UUID productId, String attributeSignature);

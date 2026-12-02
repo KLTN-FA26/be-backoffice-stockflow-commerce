@@ -1,0 +1,163 @@
+package com.stockflow.product;
+
+import com.stockflow.catalog.internal.service.CatalogCommerceService;
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.security.CurrentUser;
+import com.stockflow.common.security.CurrentUserProvider;
+import com.stockflow.common.security.DataScope;
+import com.stockflow.product.api.CreateProductCommand;
+import com.stockflow.product.api.ProductService;
+import com.stockflow.product.api.ProductSummary;
+import com.stockflow.product.api.TaxClass;
+import com.stockflow.product.api.VariantCommerce;
+import com.stockflow.product.internal.service.ProductTaxonomyService;
+import com.stockflow.product.internal.service.ProductTaxonomyService.CategoryDetails;
+import com.stockflow.product.internal.service.ProductVariantService;
+import com.stockflow.product.internal.service.ProductVariantService.NewVariant;
+import com.stockflow.support.IntegrationTest;
+import com.stockflow.support.PostgresContainer;
+import com.stockflow.support.ReferenceRows;
+import jakarta.persistence.EntityManager;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.when;
+
+/**
+ * A catalogue variant's own slug, SEO and storefront marking (kltn-docs 13 BR-09, BR-18, BR-19; owner decisions
+ * Q13-Q17 of 2026-12-02), through the catalogue service the back office calls. Nothing the storefront shows changes
+ * yet: these are the variant's own columns and their rules.
+ */
+@IntegrationTest
+@Import(PostgresContainer.class)
+class VariantPublicationIntegrationTest {
+
+    @Autowired ProductService products;
+    @Autowired ProductVariantService variants;
+    @Autowired ProductTaxonomyService taxonomy;
+    @Autowired CatalogCommerceService catalog;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired EntityManager entityManager;
+    @Autowired TransactionTemplate tx;
+    @MockitoBean CurrentUserProvider users;
+
+    UUID editor;
+    String suffix;
+    ProductSummary cup;
+    UUID extra;
+
+    @BeforeEach
+    void cup() {
+        editor = tx.execute(s -> ReferenceRows.user(entityManager));
+        when(users.current()).thenReturn(Optional.of(new CurrentUser(editor, "test-" + editor, Set.of(), Set.of(),
+                DataScope.ALL, Set.of())));
+        suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        UUID brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null).id();
+        UUID category = taxonomy.createCategory("CAT-" + suffix, null,
+                new CategoryDetails("Ly", 0, null, null, null, true)).id();
+        cup = products.create(new CreateProductCommand("LG-" + suffix, "Ly giấy " + suffix, brand, category,
+                "Ly in logo", null, TaxClass.STANDARD, List.of()));
+        extra = variants.add(cup.productId(), new NewVariant("LG-" + suffix + ".16", "Ly 16oz", null, null)).id();
+    }
+
+    private void approve() {
+        products.submit(cup.productId(), editor);
+        products.approve(cup.productId(), tx.execute(s -> ReferenceRows.user(entityManager)));
+    }
+
+    /** A published image of the variant's own, written as the upload flow leaves it (in a transaction: no autocommit). */
+    private void publishedImageOf(UUID variantId) {
+        tx.executeWithoutResult(s -> jdbc.update("INSERT INTO product.media (id, variant_id, kind, url, is_published, "
+                + "published_at, published_by, created_by) VALUES (?, ?, 'IMAGE', 'https://cdn.example.test/x.png', "
+                + "true, now(), ?, 'qa')", UUID.randomUUID(), variantId, editor));
+    }
+
+    private VariantCommerce read() {
+        return catalog.variant(cup.productId(), extra);
+    }
+
+    private static void refused(Runnable call, ErrorCode code) {
+        assertThatThrownBy(call::run).isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.errorCode()).isEqualTo(code));
+    }
+
+    @Test
+    @DisplayName("a new variant's slug is its SKU folded like a product's code; a second one folding the same gets a suffix")
+    void slugFromSku() {
+        assertThat(read().slug()).isEqualTo("lg-" + suffix.toLowerCase() + "-16");
+        UUID twin = variants.add(cup.productId(), new NewVariant("LG-" + suffix + "-16", "Ly 16oz B", null, null)).id();
+        String twinSlug = catalog.variant(cup.productId(), twin).slug();
+        assertThat(twinSlug).startsWith("lg-" + suffix.toLowerCase() + "-16-").hasSize(read().slug().length() + 9);
+    }
+
+    @Test
+    @DisplayName("marking needs an approved product, an ACTIVE variant and a published image of its own - no template")
+    void markingChecklist() {
+        refused(() -> catalog.publishVariant(cup.productId(), extra), ErrorCode.PRODUCT_NOT_APPROVED);
+        approve();
+        refused(() -> catalog.publishVariant(cup.productId(), extra), ErrorCode.PRODUCT_GALLERY_REQUIRED);
+        publishedImageOf(extra);
+
+        VariantCommerce marked = catalog.publishVariant(cup.productId(), extra);
+        assertThat(marked.publishedAt()).isNotNull();
+        assertThat(marked.publishedBy()).as("the marker's user id, as a product's publisher").isEqualTo(editor.toString());
+        // Q13: the product is only approved - marked, waiting for the product's own publication.
+        assertThat(marked.productStatus().name()).isEqualTo("APPROVED");
+        assertThat(jdbc.queryForObject("SELECT first_published_at IS NOT NULL FROM product.variants WHERE id = ?",
+                Boolean.class, extra)).as("the trigger stamps the first marking").isTrue();
+
+        assertThat(catalog.unpublishVariant(cup.productId(), extra).publishedAt()).isNull();
+        assertThat(read().firstPublishedAt()).as("unmarking keeps the first marking").isNotNull();
+    }
+
+    @Test
+    @DisplayName("slug and SEO: edited at the version read, unique, and frozen once the variant has been on the storefront")
+    void editingCommerce() {
+        VariantCommerce before = read();
+        VariantCommerce edited = catalog.editVariant(cup.productId(), extra, before.version(), "Ly Giấy 16 Oz",
+                "Ly giấy 16oz in logo", "Mô tả SEO");
+        assertThat(edited.slug()).as("normalised like a product's slug").isEqualTo("ly-giay-16-oz");
+        assertThat(edited.seoTitle()).isEqualTo("Ly giấy 16oz in logo");
+        refused(() -> catalog.editVariant(cup.productId(), extra, before.version(), "other", null, null),
+                ErrorCode.OPTIMISTIC_LOCK);
+
+        String defaultSlug = jdbc.queryForObject("SELECT slug FROM product.variants WHERE product_id = ? AND is_default",
+                String.class, cup.productId());
+        refused(() -> catalog.editVariant(cup.productId(), extra, read().version(), defaultSlug, null, null),
+                ErrorCode.CATALOG_SLUG_EXISTS);
+
+        approve();
+        publishedImageOf(extra);
+        catalog.publishVariant(cup.productId(), extra);
+        catalog.unpublishVariant(cup.productId(), extra);
+        refused(() -> catalog.editVariant(cup.productId(), extra, read().version(), "ly-moi", null, null),
+                ErrorCode.CONFLICT);
+        assertThat(catalog.editVariant(cup.productId(), extra, read().version(), "ly-giay-16-oz", "SEO mới", null)
+                .seoTitle()).as("the SEO still changes, the slug does not").isEqualTo("SEO mới");
+    }
+
+    @Test
+    @DisplayName("an obsolete variant leaves the storefront for good: its marking goes with it")
+    void obsoleteUnmarks() {
+        approve();
+        publishedImageOf(extra);
+        catalog.publishVariant(cup.productId(), extra);
+        variants.obsolete(cup.productId(), extra);
+        assertThat(read().publishedAt()).isNull();
+        refused(() -> catalog.publishVariant(cup.productId(), extra), ErrorCode.INVALID_VARIANT_TRANSITION);
+    }
+}

@@ -162,4 +162,32 @@ public class CatalogCommerceService {
                 listings.bySlug(slug).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         return products.publishedImages(listing.productId());
     }
+
+    /* ── A variant's storefront content and publication (kltn-docs 13 BR-18, BR-19, Q13-Q17) ─────────────── */
+
+    @Transactional(readOnly = true)
+    public com.stockflow.product.api.VariantCommerce variant(UUID productId, UUID variantId) {
+        return products.variantCommerce(productId, variantId);
+    }
+
+    /** The slug is normalised as a product's was ({@link Listing#normalizeSlug}); the product module checks the rest. */
+    public com.stockflow.product.api.VariantCommerce editVariant(UUID productId, UUID variantId, long version,
+                                                                 String slug, String seoTitle, String seoDescription) {
+        var edited = products.editVariantCommerce(productId, variantId, version, Listing.normalizeSlug(slug),
+                seoTitle, seoDescription);
+        events.publishEvent(new CatalogListingChanged(productId));
+        return edited;
+    }
+
+    public com.stockflow.product.api.VariantCommerce publishVariant(UUID productId, UUID variantId) {
+        var marked = products.publishVariant(productId, variantId);
+        events.publishEvent(new CatalogListingChanged(productId));
+        return marked;
+    }
+
+    public com.stockflow.product.api.VariantCommerce unpublishVariant(UUID productId, UUID variantId) {
+        var unmarked = products.unpublishVariant(productId, variantId);
+        events.publishEvent(new CatalogListingChanged(productId));
+        return unmarked;
+    }
 }

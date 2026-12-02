@@ -38,4 +38,24 @@ public interface ProductPublication {
     void publish(UUID productId);
 
     void unpublish(UUID productId);
+
+    /** A variant's storefront content and publication (kltn-docs 13 BR-19); {@code NOT_FOUND} if not of the product. */
+    VariantCommerce variantCommerce(UUID productId, UUID variantId);
+
+    /**
+     * Edits a variant's slug and SEO, read at {@code version} (13 BR-18). The slug comes normalised; once the variant
+     * has been on the storefront it cannot change ({@code CONFLICT}); taken by another variant is
+     * {@code CATALOG_SLUG_EXISTS}.
+     */
+    VariantCommerce editVariantCommerce(UUID productId, UUID variantId, long version, String slug, String seoTitle,
+                                        String seoDescription);
+
+    /**
+     * Marks a variant to go on the storefront (13 BR-19, Q13): its product approved or published, the variant ACTIVE,
+     * with at least one published image of its own. No print template needed (Q14). Marking a marked one is a no-op.
+     */
+    VariantCommerce publishVariant(UUID productId, UUID variantId);
+
+    /** Takes a variant off the storefront; never blocks its designs, its customers' SKUs, quotes or orders. */
+    VariantCommerce unpublishVariant(UUID productId, UUID variantId);
 }

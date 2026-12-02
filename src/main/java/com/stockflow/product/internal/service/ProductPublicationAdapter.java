@@ -195,6 +195,49 @@ class ProductPublicationAdapter implements ProductPublication {
         products.publication(id, false, actor());
     }
 
+    @Override
+    public com.stockflow.product.api.VariantCommerce variantCommerce(UUID productId, UUID variantId) {
+        return commerce(read(productId).status(), variants.commerceOf(productId, variantId));
+    }
+
+    @Override
+    public com.stockflow.product.api.VariantCommerce editVariantCommerce(UUID productId, UUID variantId,
+                                                                         long version, String slug, String seoTitle,
+                                                                         String seoDescription) {
+        var product = lock(productId);
+        return commerce(product.status(),
+                variants.editCommerce(productId, variantId, version, slug, seoTitle, seoDescription));
+    }
+
+    /** Checklist of kltn-docs 13 BR-19: the product locked first, then a published image of the variant's own. */
+    @Override
+    public com.stockflow.product.api.VariantCommerce publishVariant(UUID productId, UUID variantId) {
+        var product = lock(productId);
+        boolean ownImage = approvedMedia(List.of(productId)).stream()
+                .anyMatch(m -> variantId.equals(m.variantId()));
+        if (!ownImage && variants.commerceOf(productId, variantId).getStatus()
+                == com.stockflow.product.internal.domain.VariantStatus.ACTIVE) {
+            throw new BusinessException(ErrorCode.PRODUCT_GALLERY_REQUIRED,
+                    "The variant needs a published image of its own to go on the storefront");
+        }
+        return commerce(product.status(), variants.publishVariant(productId, variantId, actor()));
+    }
+
+    @Override
+    public com.stockflow.product.api.VariantCommerce unpublishVariant(UUID productId, UUID variantId) {
+        var product = lock(productId);
+        return commerce(product.status(), variants.unpublishVariant(productId, variantId));
+    }
+
+    private static com.stockflow.product.api.VariantCommerce commerce(
+            ProductStatus productStatus, com.stockflow.product.internal.entity.VariantJpaEntity v) {
+        return new com.stockflow.product.api.VariantCommerce(v.getProductId(), v.getId(), v.getSku(), v.getName(),
+                v.getStatus().name(), productStatus, v.getSlug(), v.getSeoTitle(), v.getSeoDescription(),
+                v.getPublishedAt(), v.getPublishedBy(),
+                // The trigger stamps first_published_at in the database; a variant just marked has not been re-read.
+                v.getFirstPublishedAt() != null ? v.getFirstPublishedAt() : v.getPublishedAt(), v.getVersion());
+    }
+
     /** The published images: whoever published one, its uploader included (ADR-0012 dropped four-eyes). */
     private List<ProductCommerceRepository.PublishedMedia> approvedMedia(Collection<UUID> ids) {
         return products.publishedMedia(ids);
