@@ -1,7 +1,5 @@
 package com.stockflow.order;
 
-import com.stockflow.common.error.BusinessException;
-import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.customer.api.SaveCreditTermsCommand;
@@ -43,7 +41,6 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * FTL-CREDIT (owner decision, SCRUM-193): every order ships as a full truckload (kltn-docs 09 BR-08), and what a
@@ -165,9 +162,9 @@ class FullTruckloadOnCreditIntegrationTest {
     }
 
     @Test
-    @DisplayName("FTL-CREDIT: a deposit on signing with the rest before delivery still does not leave with the rest "
-            + "unpaid (409 ORDER_BALANCE_NOT_PAID); once it is in, it does")
-    void depositFullTruckloadStillLeavesPaid() {
+    @DisplayName("FTL-CREDIT, owner decision 02/12/2026 (09 BR-04): a deposit on signing with the rest before delivery "
+            + "leaves with the rest unpaid - the rest stays owed")
+    void depositFullTruckloadLeavesWithTheRestOwed() {
         ConfirmedOrders.Signed signed = signed(2, share("Deposit", "ON_SIGNING", "30", 0),
                 share("Before delivery", "BEFORE_DELIVERY", "70", null));                 // 10M: 3M, then 7M
         confirmedOrders.pay(signed);
@@ -175,12 +172,8 @@ class FullTruckloadOnCreditIntegrationTest {
 
         assertThat(payments.installmentStanding(signed.orderId()).dueBeforeHandover())
                 .isEqualByComparingTo("7000000");
-        Throwable refused = catchThrowable(() -> handOver(reload(signed.orderId())));
-        assertThat(refused).isInstanceOf(BusinessException.class);
-        assertThat(((BusinessException) refused).errorCode()).isEqualTo(ErrorCode.ORDER_BALANCE_NOT_PAID);
-
-        confirmedOrders.pay(customer, signed.seq(2), new BigDecimal("7000000"));
-        assertThat(payments.installmentStanding(signed.orderId()).dueBeforeHandover()).isZero();
         assertThat(handOver(reload(signed.orderId())).status()).isEqualTo(OrderStatus.SHIPPED);
+        assertThat(payments.installmentStanding(signed.orderId()).dueBeforeHandover()).as("still owed")
+                .isEqualByComparingTo("7000000");
     }
 }

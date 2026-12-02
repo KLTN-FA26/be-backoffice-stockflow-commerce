@@ -564,7 +564,7 @@ public final class Order extends AggregateRoot {
             return false;
         }
         requireNotCancelled("its goods are not handed over");
-        requireHandoverPaid(installmentsDue);
+        // Owner decision 02/12/2026 (09 BR-04): money still owed before delivery is a warning, never a refusal.
         transitionTo(OrderStatus.SHIPPED, by, null, handedOverAt);
         this.shippedAt = handedOverAt;
         return true;
@@ -1267,8 +1267,7 @@ public final class Order extends AggregateRoot {
      * PARTIALLY_FULFILLED → PARTIALLY_FULFILLED while some units are still to go, → SHIPPED once every unit is
      * shipped or closed (09 BR-03, unless split - here split is allowed). The same shipment again changes nothing.
      *
-     * <p>Refused while the order is on hold, cancelled, or not yet picking; refused when the order's terms want money
-     * before the goods leave and it has not all arrived ({@code ORDER_BALANCE_NOT_PAID}, G3-Q4); refused when more
+     * <p>Refused while the order is on hold, cancelled, or not yet picking; refused when more
      * units would leave than the line has left ({@code ORDER_SHIPMENT_QUANTITY_EXCEEDED}). Everything handed over at
      * once from PICKING is refused too: the order is packed first.</p>
      *
@@ -1281,8 +1280,9 @@ public final class Order extends AggregateRoot {
     /**
      * Whether goods of the order may leave the warehouse now - the gate of {@link #recordHandover} without recording
      * anything (SCRUM-392 LP-3: a vehicle of a load plan leaves with part of a shipment, which is handed over only with
-     * its last vehicle). Refused while the order is cancelled, on hold or not yet picking, and when its terms want money
-     * before the goods leave that has not all arrived ({@code ORDER_BALANCE_NOT_PAID}, G3-Q4).
+     * its last vehicle). Refused while the order is cancelled, on hold or not yet picking. Money its terms want before
+     * the goods leave and a delivery window not open yet are warnings only, never refusals (owner decision 02/12/2026,
+     * 09 BR-04): {@link #handoverBlockReasons} names them.
      *
      * @param installmentsDue as for {@link #markShipped(Instant, UUID, BigDecimal)}
      */
@@ -1291,8 +1291,9 @@ public final class Order extends AggregateRoot {
     }
 
     /**
-     * 4B-8: as above, for the delivery batch in flight - its installments (those tied to it, or to no batch) and, from
-     * 09 BR-04 / 17 BR-29, not before the first day of its delivery window in force.
+     * 4B-8: as above, for the delivery batch in flight. Its installments still owed and its delivery window not open
+     * yet no longer refuse the goods (owner decision 02/12/2026, 09 BR-04, 17 BR-29): they are warnings, listed by
+     * {@link #handoverBlockReasons}; the parameters are kept for that one reading.
      *
      * @param batch null: the order has no delivery schedule, or none released by batch
      * @param day   the day the goods would leave, in the business calendar
@@ -1304,18 +1305,15 @@ public final class Order extends AggregateRoot {
                     status == OrderStatus.ON_HOLD ? "resolve the hold before handing goods over"
                             : "only a picking, packed or partly shipped order hands goods over");
         }
-        requireHandoverPaid(installmentsDue);
-        if (batch != null && batch.windowStart() != null && day != null && day.isBefore(batch.windowStart())) {
-            throw new BusinessException(ErrorCode.DELIVERY_BATCH_WINDOW_NOT_OPEN, ("Delivery batch %d of order %s is "
-                    + "delivered from %s, not on %s; move its window if the customer takes it early")
-                    .formatted(batch.seq(), orderNumber, batch.windowStart(), day));
-        }
     }
 
     /**
-     * Every reason {@link #requireHandoverAllowed(BigDecimal, BatchInFlight, java.time.LocalDate)} would refuse the
-     * goods now, as error codes, in the order that method checks them (its own answer is the first). Empty when the
-     * goods may leave. A vehicle's refusal lists them all, so one signing shows everything still in the way.
+     * Every reason to stop or warn about the goods leaving now, as error codes: first what
+     * {@link #requireHandoverAllowed(BigDecimal, BatchInFlight, java.time.LocalDate)} refuses (cancelled, not in a
+     * status that hands over, on hold), then the warnings that do not refuse (owner decision 02/12/2026, 09 BR-04):
+     * money owed before delivery ({@code ORDER_BALANCE_NOT_PAID}) and the delivery window not open yet
+     * ({@code DELIVERY_BATCH_WINDOW_NOT_OPEN}) - see {@code HandoverBlock#refusesHandover}. Empty when there is nothing
+     * to say.
      */
     public java.util.List<String> handoverBlockReasons(BigDecimal installmentsDue, BatchInFlight batch,
                                                        java.time.LocalDate day) {
@@ -1329,10 +1327,8 @@ public final class Order extends AggregateRoot {
         } catch (BusinessException refused) {
             reasons.add(refused.errorCode().name());
         }
-        try {
-            requireHandoverPaid(installmentsDue);
-        } catch (BusinessException refused) {
-            reasons.add(refused.errorCode().name());
+        if (paidByContract() && installmentsDue != null && installmentsDue.signum() > 0) {
+            reasons.add(ErrorCode.ORDER_BALANCE_NOT_PAID.name());
         }
         if (batch != null && batch.windowStart() != null && day != null && day.isBefore(batch.windowStart())) {
             reasons.add(ErrorCode.DELIVERY_BATCH_WINDOW_NOT_OPEN.name());
@@ -2434,20 +2430,6 @@ public final class Order extends AggregateRoot {
      */
     public BigDecimal amountDueBeforeHandover() {
         return BigDecimal.ZERO;
-    }
-
-    /**
-     * What the installments want before the goods leave ({@code installmentsDue}): the caller reads it for the batch
-     * on its way (4B-8: those on signing, and those before delivery tied to that batch or to none), or for the whole
-     * order when it does not release by batch.
-     */
-    private void requireHandoverPaid(BigDecimal installmentsDue) {
-        BigDecimal due = paidByContract() && installmentsDue != null ? installmentsDue : BigDecimal.ZERO;
-        if (due.signum() > 0) {
-            throw new BusinessException(ErrorCode.ORDER_BALANCE_NOT_PAID,
-                    "Order %s still owes %s %s before its goods may leave".formatted(orderNumber,
-                            due.stripTrailingZeros().toPlainString(), total().currency().getCurrencyCode()));
-        }
     }
 
     // ---- after delivery ------------------------------------------------------------------------------------------

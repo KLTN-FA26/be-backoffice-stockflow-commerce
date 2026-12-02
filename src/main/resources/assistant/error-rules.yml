@@ -35,8 +35,8 @@ errors:
   LOAD_HANDOVER_BLOCKED:
     rules: ["09 BR-18", "09 BR-04", "15 BR-08"]
     nextSteps:
-      - "Xem danh sách đơn bị chặn trong thông báo lỗi: mỗi đơn ghi lý do và số tiền còn thiếu."
-      - "Đợt trả trước giao chưa thu đủ thì Kế toán ghi phiếu thu khi tiền về; đơn đang treo thì người có quyền gỡ treo."
+      - "Xem danh sách đơn bị chặn trong thông báo lỗi: mỗi đơn ghi lý do."
+      - "Đơn đang treo thì người có quyền gỡ treo. Đợt thanh toán trước khi giao chưa thu và chưa tới cửa sổ giao chỉ là cảnh báo, không chặn bàn giao."
       - "Hoặc bỏ shipment của đơn đó khỏi kế hoạch chuyến xe để bàn giao phần còn lại."
   ORDER_BALANCE_NOT_PAID:
     rules: ["15 BR-08", "09 BR-04"]

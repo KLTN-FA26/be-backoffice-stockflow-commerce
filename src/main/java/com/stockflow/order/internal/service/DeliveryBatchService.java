@@ -123,7 +123,8 @@ public class DeliveryBatchService {
      *
      * @param dueBeforeHandover exactly {@code PaymentService.dueBeforeHandover} of the batch
      * @param blocksHandover    {@code dueBeforeHandover} above zero while the batch still has goods to hand over (not
-     *                          DELIVERED nor CLOSED)
+     *                          DELIVERED nor CLOSED). The name is kept for the API; since the owner decision of
+     *                          02/12/2026 (09 BR-04) this money is a warning at the handover, never a refusal
      * @param installments      the unpaid installments on signing, and before delivery of this batch or of none; null
      *                          for a caller who may not read installments (BE-2 review S2-4)
      */

@@ -163,7 +163,7 @@ SELECT pg_temp.expect_fail('BR7 a release is written once', $q$
     VALUES (md5('qa29:b1')::uuid, md5('qa29:order')::uuid, 1, md5('demo:wh:HCM')::uuid, NOW(),
             md5('demo:user:editor')::uuid) $q$);
 
-\echo '--- a shipment of a batch: released, and not before its window (09 BR-04)'
+\echo '--- a shipment of a batch: released; before its window only warned (09 BR-04, owner decision 02/12/2026)'
 INSERT INTO fulfillment.shipment (id, order_id, status, code, warehouse_id, ready_at, created_at)
 VALUES (md5('qa29:shipment1')::uuid, md5('qa29:order')::uuid, 'READY_TO_DISPATCH', 'SO-QA-DB-S1',
         md5('demo:wh:HCM')::uuid, NOW(), NOW()),
@@ -175,10 +175,19 @@ SELECT pg_temp.expect_fail('BR8 a shipment naming a batch that is not released',
     INSERT INTO ordering.order_shipment (id, order_id, status, amount, handed_over_at, delivery_batch_id)
     VALUES (md5('qa29:shipment2')::uuid, md5('qa29:order')::uuid, 'HANDED_OVER', 1100000, NOW() + interval '60 days',
             md5('qa29:b2')::uuid) $q$);
-SELECT pg_temp.expect_fail('BR9 batch 1 handed over before its window opens', $q$
-    INSERT INTO ordering.order_shipment (id, order_id, status, amount, handed_over_at, delivery_batch_id)
-    VALUES (md5('qa29:shipment1')::uuid, md5('qa29:order')::uuid, 'HANDED_OVER', 1100000, NOW(),
-            md5('qa29:b1')::uuid) $q$);
+-- BR9 (owner decision 02/12/2026, 09 BR-04): batch 1 handed over before its window opens is no longer refused - the
+-- application only warns. The row goes in and is undone, so the window checks below see batch 1 with nothing left.
+DO $$
+BEGIN
+    BEGIN
+        INSERT INTO ordering.order_shipment (id, order_id, status, amount, handed_over_at, delivery_batch_id)
+        VALUES (md5('qa29:shipment1')::uuid, md5('qa29:order')::uuid, 'HANDED_OVER', 1100000, NOW(),
+                md5('qa29:b1')::uuid);
+        RAISE EXCEPTION USING ERRCODE = 'P0099', MESSAGE = 'qa29: undo BR9';
+    EXCEPTION WHEN SQLSTATE 'P0099' THEN
+        RAISE NOTICE 'ok    BR9 batch 1 handed over before its window opens: allowed, a warning only';
+    END;
+END $$;
 
 \echo '--- the window moves with a reason and evidence, before anything of the batch left, never out of order (17 BR-28)'
 SELECT pg_temp.expect_fail('BR11 a window in the past', $q$
@@ -295,10 +304,19 @@ SELECT pg_temp.expect_ok('BR22 now batch 2 is released (batch 1 handed over in f
     INSERT INTO ordering.delivery_batch_release (delivery_batch_id, order_id, seq, warehouse_id, released_at, released_by)
     VALUES (md5('qa29:b2')::uuid, md5('qa29:order')::uuid, 2, md5('demo:wh:HCM')::uuid, NOW(),
             md5('demo:user:editor')::uuid) $q$);
-SELECT pg_temp.expect_fail('BR23 batch 2 handed over before the window in force (day 49), though the signed contract said 44', $q$
-    INSERT INTO ordering.order_shipment (id, order_id, status, amount, handed_over_at, delivery_batch_id)
-    VALUES (md5('qa29:shipment2')::uuid, md5('qa29:order')::uuid, 'HANDED_OVER', 1100000,
-            NOW() + interval '45 days', md5('qa29:b2')::uuid) $q$);
+-- BR23 (owner decision 02/12/2026, 09 BR-04): batch 2 handed over before its window in force (day 49) is no longer
+-- refused - the application only warns. The row goes in and is undone, so the checks below see the same data.
+DO $$
+BEGIN
+    BEGIN
+        INSERT INTO ordering.order_shipment (id, order_id, status, amount, handed_over_at, delivery_batch_id)
+        VALUES (md5('qa29:shipment2')::uuid, md5('qa29:order')::uuid, 'HANDED_OVER', 1100000,
+                NOW() + interval '45 days', md5('qa29:b2')::uuid);
+        RAISE EXCEPTION USING ERRCODE = 'P0099', MESSAGE = 'qa29: undo BR23';
+    EXCEPTION WHEN SQLSTATE 'P0099' THEN
+        RAISE NOTICE 'ok    BR23 batch 2 handed over before the window in force (day 49): allowed, a warning only';
+    END;
+END $$;
 
 \echo '--- one pick per order and batch (uk_fulfillment_pick_order_batch)'
 INSERT INTO fulfillment.pick (id, order_id, order_number, warehouse_id, status, created_at, delivery_batch_id)

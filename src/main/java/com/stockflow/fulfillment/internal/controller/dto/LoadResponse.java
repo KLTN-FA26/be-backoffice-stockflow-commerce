@@ -71,9 +71,10 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
                            BigDecimal overrunThresholdPercent, UUID overrunReviewId, String freightCheck) {
 
     /**
-     * 4B-8 (kltn-docs 08 BR-11, 09 BR-18): an order on the vehicle whose goods may not leave yet, answered when loading
-     * starts - the handover refuses the vehicle until it may. {@code reasonCodes} lists every reason (money owed and a
-     * window not yet open together), {@code reasonCode} is the first, kept for callers that read one.
+     * 4B-8 (kltn-docs 08 BR-11, 09 BR-18): an order on the vehicle with something to warn about, answered when loading
+     * starts and while loading. {@code reasonCodes} lists every reason, {@code reasonCode} is the first, kept for callers
+     * that read one. ORDER_BALANCE_NOT_PAID and DELIVERY_BATCH_WINDOW_NOT_OPEN never refuse the handover (owner decision
+     * 02/12/2026, 09 BR-04); a hold does.
      */
     public record HandoverWarning(UUID orderId, String orderNumber, String reasonCode, List<String> reasonCodes,
                                   java.math.BigDecimal amountDue, String currency,

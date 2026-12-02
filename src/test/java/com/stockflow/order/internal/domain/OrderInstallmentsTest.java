@@ -16,7 +16,6 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 4B-6: an order of a signed contract is paid by its installments (kltn-docs 15 BR-07, BR-08, BR-13) - confirmed when
@@ -64,8 +63,9 @@ class OrderInstallmentsTest {
     }
 
     @Test
-    @DisplayName("its goods wait for the installments paid before delivery, not for its placeholder terms (BR-08)")
-    void handoverWaitsForInstallmentsBeforeDelivery() {
+    @DisplayName("owner decision 02/12/2026 (09 BR-04): installments unpaid before delivery no longer refuse the "
+            + "handover - they are listed as a warning only")
+    void unpaidInstallmentsBeforeDeliveryOnlyWarn() {
         Order order = signedWaitingOnSigning();
         order.confirmByInstallments(NOW);
         order.lines().forEach(line -> order.attachReservations(line.id(), List.of(UUID.randomUUID())));
@@ -75,19 +75,20 @@ class OrderInstallmentsTest {
         order.release(warehouse, "HCM", SALES, NOW);
         order.startPicking(SALES, NOW);
 
-        assertThatThrownBy(() -> order.requireHandoverAllowed(new BigDecimal("600000")))
-                .extracting(OrderInstallmentsTest::code).isEqualTo(ErrorCode.ORDER_BALANCE_NOT_PAID);
-        assertThatThrownBy(() -> order.recordGoodsLeft(NOW, null, new BigDecimal("1")))
-                .as("SCRUM-392 LP-3: goods leaving on a load plan's vehicle go through the same gate")
-                .extracting(OrderInstallmentsTest::code).isEqualTo(ErrorCode.ORDER_BALANCE_NOT_PAID);
-        assertThat(order.goodsLeftAt()).isNull();
+        order.requireHandoverAllowed(new BigDecimal("600000"));
+        assertThat(order.handoverBlockReasons(new BigDecimal("600000"), null, null)).as("still warned")
+                .containsExactly("ORDER_BALANCE_NOT_PAID");
+        assertThat(order.recordGoodsLeft(NOW, null, new BigDecimal("1")))
+                .as("SCRUM-392 LP-3: goods leaving on a load plan's vehicle go through the same gate").isTrue();
+        assertThat(order.goodsLeftAt()).isEqualTo(NOW);
         order.requireHandoverAllowed(BigDecimal.ZERO);
         order.requireHandoverAllowed(null);
         assertThat(order.amountDueBeforeHandover()).as("the order itself knows of no money").isEqualByComparingTo("0");
     }
 
     @Test
-    @DisplayName("09 BR-18: every reason the goods may not leave is listed - money owed and the window not open together")
+    @DisplayName("09 BR-18: every reason is listed - money owed and the window not open together - and neither "
+            + "refuses the handover (owner decision 02/12/2026)")
     void handoverBlockReasonsListsEveryReason() {
         Order order = signedWaitingOnSigning();
         order.confirmByInstallments(NOW);
@@ -106,6 +107,7 @@ class OrderInstallmentsTest {
         assertThat(order.handoverBlockReasons(new BigDecimal("600000"), null, today))
                 .containsExactly("ORDER_BALANCE_NOT_PAID");
         assertThat(order.handoverBlockReasons(BigDecimal.ZERO, early, today.plusDays(14))).isEmpty();
+        order.requireHandoverAllowed(new BigDecimal("600000"), early, today);
     }
 
     @Test

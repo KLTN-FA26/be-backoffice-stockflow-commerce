@@ -219,7 +219,8 @@ class DispatchService implements Dispatching {
     /**
      * The warnings of "start loading" that still hold while the vehicle is loading (kltn-docs 09 section 4.2 step 7,
      * owner decision WF4-A7-WARN): the same check against the orders on board, made now and never stored - money
-     * collected or a window opened since makes the warning go. As at the start of loading, only a vehicle of a load
+     * collected or a window opened since makes the warning go. Money owed and a window not open never refuse the
+     * handover (owner decision 02/12/2026). As at the start of loading, only a vehicle of a load
      * plan is checked.
      */
     private List<Dispatching.HandoverWarning> currentHandoverWarnings(DispatchLoadJpaEntity header, DispatchLoad load) {
@@ -769,13 +770,13 @@ class DispatchService implements Dispatching {
                             java.util.TreeMap::new))
                     .forEach((orderId, row) -> named(row, () -> orders.requirePlanCarriesTheRest(orderId,
                             inPlan.getOrDefault(orderId, List.of()))));
-            // 4B-8 (17 §4.4 step 17, 08 BR-11): loading goes ahead, but the orders that may not leave yet are named now -
-            // the handover will refuse the vehicle until they may (09 BR-18).
+            // 4B-8 (17 §4.4 step 17, 08 BR-11): loading goes ahead, but the orders with something to warn about are named
+            // now - a hold will refuse the handover (09 BR-18); money owed and a window not open only warn (09 BR-04).
             Set<UUID> orderIds = onBoard.stream().map(rows::get).filter(Objects::nonNull)
                     .map(ShipmentJpaEntity::getOrderId).collect(Collectors.toCollection(java.util.TreeSet::new));
             List<com.stockflow.order.api.HandoverBlock> blocks = orderIds.isEmpty() ? List.of()
                     : orders.handoverBlocks(orderIds, now);
-            blocks.forEach(block -> log.warn("Load {}: order {} may not be handed over yet ({}, {} {} due)",
+            blocks.forEach(block -> log.warn("Load {}: order {} warned at loading start ({}, {} {} due)",
                     load.code(), block.orderNumber(), block.reasonCode(),
                     block.amountDue().stripTrailingZeros().toPlainString(), block.currency()));
             warnings = warningsOf(blocks);
@@ -1122,15 +1123,17 @@ class DispatchService implements Dispatching {
 
     /**
      * 4B-8 (09 BR-18): the vehicle is signed over whole or not at all - while any order on it may not let its goods
-     * leave (an installment before delivery of its batch unpaid, its batch's window not open, a hold), the handover is
-     * refused before anything is recorded, listing every such order with why and what it owes ({@code details.orders}).
-     * Each order is checked again under its own lock as it is handed over.
+     * leave (a hold, a status that does not hand over), the handover is refused before anything is recorded, listing
+     * every such order with why ({@code details.orders}). An installment before delivery unpaid and a delivery window
+     * not open yet are warnings only (owner decision 02/12/2026, 09 BR-04): they never refuse the vehicle, and are shown
+     * as {@code handoverWarnings} while it loads. Each order is checked again under its own lock as it is handed over.
      */
     private void requireEveryOrderMayLeave(Set<UUID> orderIds, Instant at) {
         if (orderIds.isEmpty()) {
             return;
         }
-        List<com.stockflow.order.api.HandoverBlock> blocks = orders.handoverBlocks(orderIds, at);
+        List<com.stockflow.order.api.HandoverBlock> blocks = orders.handoverBlocks(orderIds, at).stream()
+                .filter(com.stockflow.order.api.HandoverBlock::refusesHandover).toList();
         if (blocks.isEmpty()) {
             return;
         }

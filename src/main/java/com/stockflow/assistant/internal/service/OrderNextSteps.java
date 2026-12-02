@@ -34,7 +34,9 @@ import java.util.Optional;
  * a note, an INVENTORY hold by the warehouse's count; the shipping warehouse chosen by Sales; stock not held and
  * production not received waiting for the production coordinator's producers; an order held in full released by the
  * warehouse manager, and a released one picked by the warehouse. A delivery window not open yet is a date, not a
- * person: Sales are named because only they may move it, with the customer's consent (17 BR-28).</p>
+ * person: Sales are named because only they may move it, with the customer's consent (17 BR-28). Both an instalment
+ * due before delivery and a window not open yet are warnings only since the owner decision of 02/12/2026 (09 BR-04):
+ * the warehouse may hand the goods over, and the bundle's words say so.</p>
  *
  * <p><b>Not checked is not "nothing".</b> {@code notChecked} carries {@link OrderBlockers}' unchecked parts, plus
  * {@code INSTALLMENTS} when a payment reason was found whose amount the caller may not see
