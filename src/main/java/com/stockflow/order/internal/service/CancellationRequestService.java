@@ -17,7 +17,6 @@ import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.repository.CancellationRequestSearch;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,21 +36,24 @@ public class CancellationRequestService {
     private static final Logger log = LoggerFactory.getLogger(CancellationRequestService.class);
 
     private static final SortWhitelist SORT = SortWhitelist.of("requestedAt", "status")
-            .withDefault("requestedAt", Sort.Direction.DESC);
+            .withDefaultUpdated();
 
     private final CancellationRequestRepository requests;
     private final CancellationRequestSearch search;
     private final OrderServiceImpl orders;
     private final OrderService orderService;
     private final Clock clock;
+    private final com.stockflow.order.internal.repository.OrderTouch orderTouch;
 
     CancellationRequestService(CancellationRequestRepository requests, CancellationRequestSearch search,
-                               OrderServiceImpl orders, OrderService orderService, Clock clock) {
+                               OrderServiceImpl orders, OrderService orderService, Clock clock,
+                               com.stockflow.order.internal.repository.OrderTouch orderTouch) {
         this.requests = requests;
         this.search = search;
         this.orders = orders;
         this.orderService = orderService;
         this.clock = clock;
+        this.orderTouch = orderTouch;
     }
 
     @Transactional(readOnly = true)
@@ -116,6 +118,8 @@ public class CancellationRequestService {
         CancellationRequest request = load(orderId, requestId);
         request.reject(by, note, clock.instant());
         log.info("Cancellation request {} rejected", requestId);
+        // The order is not changed by a refusal, but what the coordinator reads on it is: the request is answered.
+        orderTouch.touch(java.util.List.of(orderId));
         return requests.save(request);
     }
 

@@ -202,6 +202,9 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
             OrderJpaEntity managed = existing.get();
             OrderStatus previous = managed.getStatus();
             OrderPersistenceMapper.applyToEntity(order, managed);
+            // Saved means changed, even when only a shipment or a line below the row did: the back-office list shows
+            // the orders touched last first, and auditing stamps the row only when one of its own columns moved.
+            managed.touchedAt(clock.instant());
             boolean stepwise = !steps.isEmpty() && steps.getFirst().from() == previous
                     && steps.getLast().to() == order.status();
             if (stepwise) {

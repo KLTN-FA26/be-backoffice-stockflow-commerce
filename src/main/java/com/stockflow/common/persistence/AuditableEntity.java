@@ -3,6 +3,7 @@ package com.stockflow.common.persistence;
 import jakarta.persistence.Column;
 import jakarta.persistence.EntityListeners;
 import jakarta.persistence.MappedSuperclass;
+import org.hibernate.annotations.Formula;
 import org.springframework.data.annotation.CreatedBy;
 import org.springframework.data.annotation.CreatedDate;
 import org.springframework.data.annotation.LastModifiedBy;
@@ -30,6 +31,9 @@ import java.time.Instant;
 @EntityListeners(AuditingEntityListener.class)
 public abstract class AuditableEntity {
 
+    /** The sort property of {@link #modifiedOrCreatedAt}; the name a Spring Data {@code Sort} refers to it by. */
+    public static final String UPDATED_SORT = "modifiedOrCreatedAt";
+
     @CreatedDate
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -45,6 +49,29 @@ public abstract class AuditableEntity {
     @LastModifiedBy
     @Column(name = "last_modified_by", length = 100)
     private String lastModifiedBy;
+
+    /**
+     * When the row last changed, falling back to when it was created: {@code last_modified_at} is nullable, and a row
+     * written by a script or a migration never had it set. A list sorted by the bare column would put those rows first
+     * (PostgreSQL sorts NULL as the largest value, so descending starts with them); sorted by this one, they sit where
+     * their creation puts them. Read-only - Hibernate renders the expression into SELECT and ORDER BY and never writes
+     * it - and never exposed: it is the sort key behind {@link #UPDATED_SORT}, which {@code SortWhitelist} uses for the
+     * default order of every list (owner decision SORT-COL-0303).
+     */
+    @Formula("coalesce(last_modified_at, created_at)")
+    private Instant modifiedOrCreatedAt;
+
+    /**
+     * Marks the row as changed at {@code at} although none of its own columns did: something an observer sees as part
+     * of it moved (a shipment, a line, a payment). Auditing only stamps {@code last_modified_at} when Hibernate finds the
+     * entity dirty, and a change to a child row never does - without this, "newest change first" would not list a row
+     * whose only news is below it. Never moves the stamp back.
+     */
+    protected void touch(Instant at) {
+        if (at != null && (lastModifiedAt == null || at.isAfter(lastModifiedAt))) {
+            lastModifiedAt = at;
+        }
+    }
 
     public Instant getCreatedAt() { return createdAt; }
     public String getCreatedBy() { return createdBy; }
