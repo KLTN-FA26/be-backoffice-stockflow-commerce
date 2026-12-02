@@ -405,7 +405,7 @@ and makes the new shipment.
 
 Every order ships as a full truckload through a load plan (`LoadPlanService`: plan row → shipments → dispatch loads, in
 that order); parcel carriers, delivery-mode choice and COD are gone. **The system talks to no carrier** (owner decision
-2026-12-02, `V20270206000100`): the warehouse books a vehicle outside the system and records it on the load
+2026-12-02, `V20270206000120`): the warehouse books a vehicle outside the system and records it on the load
 (`POST /fulfillment/loads/{id}/booking`: carrier, plate, driver, waybill number, and the agreed price excluding VAT,
 required); the waybill number is typed or imported from the template file and required before the handover (09
 BR-23). After the vehicle left, the warehouse manager types the milestones the carrier told them (`PICKED_UP`,

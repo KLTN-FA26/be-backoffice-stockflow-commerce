@@ -353,7 +353,7 @@ SELECT pg_temp.expect_fail_by('F63 a ledger line of goods that went back to the 
     VALUES (gen_random_uuid(), 'SUPPLIER_RETURN', 'LY-GIAY-DEMO-12OZ-XANH', 'HCM-QC01', 'HCM-A01-2-B', 'DAMAGED',
             'DAMAGE_REPORT', gen_random_uuid(), NOW(), (SELECT package_id FROM qa10_carton WHERE n = 1)) $q$);
 
--- 3-1: a carrier is a catalogue entry declared by hand (V20270206000100: the connection types, webhook and API columns
+-- 3-1: a carrier is a catalogue entry declared by hand (V20270206000120: the connection types, webhook and API columns
 -- and the service codes went; the column-absent checks are in 99_manual_shipping).
 INSERT INTO fulfillment.carrier (id, code, name, status) VALUES (md5('qa:carrier:f64')::uuid, 'QA-AHA', 'QA Ahamove',
                                                                   'ACTIVE');
@@ -433,14 +433,14 @@ SELECT pg_temp.expect_fail('F85 the same file kept twice with one load', $q$
             10, md5('demo:user:approver')::uuid, NOW()) $q$);
 
 -- 3-4: the waybill history keeps a row the system wrote itself (source API, nobody named); the pickup points, carrier
--- orders and the call log went with the carrier integration (V20270206000100).
+-- orders and the call log went with the carrier integration (V20270206000120).
 SELECT pg_temp.expect_ok('F96 the system dropping a carrier order names nobody', $q$
     INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by,
                                             changed_at, reason)
     VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'WB-QA-F72', NULL, 'API', NULL, NOW(),
             'A shipment was taken off') $q$);
 
--- 3-5: the journey milestones are typed by the warehouse manager (V20270206000100); their checks are in 99_manual_shipping.
+-- 3-5: the journey milestones are typed by the warehouse manager (V20270206000120); their checks are in 99_manual_shipping.
 
 -- 3-6: a delivery corrected by hand, a proof of delivery (V20261108001800).
 SELECT pg_temp.expect_ok('F103 a delivery corrected to a failure, with its reason and why', $q$

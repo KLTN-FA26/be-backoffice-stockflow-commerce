@@ -4,7 +4,7 @@ spring:
     # Adds the demo seed on top of the production migrations. Deliberately a separate location,
     # so demo stock can never reach an environment that did not ask for it. db/demo-fake (2026-12-03, the fake
     # Ahamove of the removed carrier integration) is history kept so laptops that applied it still validate;
-    # V20270206000100 drops what it set.
+    # V20270206000120 drops what it set.
     locations: classpath:db/migration,classpath:db/demo,classpath:db/demo-fake
   jpa:
     show-sql: true
