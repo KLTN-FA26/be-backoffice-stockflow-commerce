@@ -41,7 +41,12 @@ import java.util.UUID;
  *       the assignee's, and nobody is asked to answer what they cannot read. A colleague handed a conversation, or a
  *       cover whose cover ended with conversations still open (F9: those do not move back), reads those until they
  *       end - and no more.</li>
+ *   <li>whoever reads the conversation a merged one went into reads the merged one too (CHAT-HOP-DONG D7): its
+ *       messages stayed where they were, and the target's history is read through it.</li>
  * </ul>
+ *
+ * <p>The person asked an internal question (D4) reads the question, never the conversation: being asked grants no
+ * read here (16 §2, decided 2026-11-29).</p>
  *
  * <p>Anyone else - another salesperson, a former owner, a cover past its last day - is answered
  * {@code CHAT_CONVERSATION_NOT_FOUND} (404), exactly as for an id that does not exist (A2): a refusal that named the
@@ -85,7 +90,9 @@ public class ChatAccess {
             return false;
         }
         return user.can(ChatCallers.SUPERVISION, Action.READ) || openAssignee(user.userId(), c)
-                || ownership.mayActFor(user.userId(), c.customerId(), today());
+                || ownership.mayActFor(user.userId(), c.customerId(), today())
+                || (c.mergedIntoId() != null && conversations.findById(c.mergedIntoId())
+                        .map(target -> mayRead(user, target)).orElse(false));
     }
 
     /**
@@ -146,7 +153,9 @@ public class ChatAccess {
             return false;
         }
         return openAssignee(userId, c) || salesStaff.holdsPermission(userId, SUPERVISES)
-                || ownership.mayActFor(userId, c.customerId(), today());
+                || ownership.mayActFor(userId, c.customerId(), today())
+                || (c.mergedIntoId() != null && conversations.findById(c.mergedIntoId())
+                        .map(target -> mayReadAs(userId, target)).orElse(false));
     }
 
     /**

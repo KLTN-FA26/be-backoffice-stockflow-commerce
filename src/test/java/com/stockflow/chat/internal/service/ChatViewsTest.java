@@ -60,6 +60,7 @@ class ChatViewsTest {
         views = new ChatViews(mock(ConversationRepository.class), mock(ChatMessageRepository.class),
                 mock(ReadMarkers.class), mock(ContextResolver.class), mock(AgentDirectory.class),
                 mock(ChatPresence.class), mock(CustomerService.class), new ObjectMapper(), properties,
+                mock(com.stockflow.chat.internal.domain.InternalRequestRepository.class),
                 Clock.fixed(T0, ZoneOffset.UTC));
     }
 
@@ -90,16 +91,22 @@ class ChatViewsTest {
     }
 
     @Test
-    @DisplayName("a supervisor is offered what the agent in charge is, and takes an escalated conversation further")
+    @DisplayName("a supervisor steers what the agent in charge steers, answers only once it is escalated to them or they "
+            + "took it over (CHAT-HOP-DONG D6.3), and takes an escalated conversation further")
     void aSupervisor() {
         ChatConversationView view = row(active(), SUPERVISOR);
         assertThat(view.nextStatuses()).isEqualTo(row(active(), AGENT).nextStatuses());
-        assertThat(view.canReply()).isTrue();
+        assertThat(view.canReply()).as("16 BR-12: someone else's conversation is answered by its agent").isFalse();
+        assertThat(view.handling().canTakeOver()).as("so the supervisor is offered to take it over").isTrue();
+        assertThat(row(active(), AGENT).handling().canTakeOver()).isFalse();
         assertThat(view.canAssign()).isTrue();
         assertOffersWhatTheAggregateAccepts(this::active, SUPERVISOR);
 
         assertThat(row(escalated(), SUPERVISOR).nextStatuses())
                 .containsExactlyInAnyOrder(ConversationStatus.ACTIVE, ConversationStatus.RESOLVED);
+        assertThat(row(escalated(), SUPERVISOR).canReply()).as("escalated to them: they answer").isTrue();
+        assertThat(row(escalated(), Actor.agent(Identifiers.newId(), true)).canReply())
+                .as("another supervisor still takes it over first").isFalse();
         assertThat(row(escalated(), AGENT).nextStatuses()).as("escalated: the supervisor's").isEmpty();
         assertThat(row(escalated(), AGENT).canReply()).as("the agent still answers the customer").isTrue();
         assertOffersWhatTheAggregateAccepts(this::escalated, SUPERVISOR);
@@ -157,10 +164,13 @@ class ChatViewsTest {
         for (ConversationStatus target : ASKED_FOR) {
             Conversation c = fresh.get();
             if (offered.contains(target)) {
-                c.changeStatus(viewer, target, "ly do", T0, WINDOW);
+                // An escalation names its supervisor and a wait on another team has its question (D4, D6): the
+                // service supplies both; the view offers the move itself.
+                c.changeStatus(viewer, target, "ly do", SUPERVISOR.userId(), T0, WINDOW, true);
                 assertThat(c.status()).isEqualTo(target);
             } else {
-                assertThatThrownBy(() -> c.changeStatus(viewer, target, "ly do", T0, WINDOW))
+                assertThatThrownBy(() -> c.changeStatus(viewer, target, "ly do", SUPERVISOR.userId(), T0, WINDOW,
+                        true))
                         .as(target + " withheld from the view is refused").isInstanceOf(BusinessException.class);
             }
         }
@@ -195,7 +205,8 @@ class ChatViewsTest {
 
     private Conversation escalated() {
         Conversation c = active();
-        c.changeStatus(AGENT, ConversationStatus.ESCALATED, "Giam gia vuot han muc", T0, WINDOW);
+        c.changeStatus(AGENT, ConversationStatus.ESCALATED, "Giam gia vuot han muc", SUPERVISOR.userId(), T0, WINDOW,
+                false);
         return c;
     }
 }

@@ -13,6 +13,7 @@ import com.stockflow.chat.internal.domain.ContextRef;
 import com.stockflow.payment.api.VietQr;
 import com.stockflow.contracts.EInvoiceIssued;
 import com.stockflow.contracts.InstallmentDue;
+import com.stockflow.contracts.OrderCancelled;
 import com.stockflow.contracts.ProductionOrderStopped;
 import com.stockflow.contracts.QuoteStatusChanged;
 import com.stockflow.contracts.SalesContractStatusChanged;
@@ -20,7 +21,10 @@ import com.stockflow.contracts.SampleRoundChanged;
 import com.stockflow.contracts.ShipmentStatusChanged;
 import com.stockflow.design.api.QuoteRequests;
 import com.stockflow.invoicing.api.IssuedEInvoices;
+import com.stockflow.order.api.AfterSalesCards;
 import com.stockflow.order.api.ContractCards;
+import com.stockflow.order.api.ProductionProgressCards;
+import com.stockflow.product.api.CustomerSkus;
 import com.stockflow.order.api.QuoteCards;
 import com.stockflow.order.api.SampleRoundCards;
 import com.stockflow.payment.api.CompanyBankAccount;
@@ -46,6 +50,15 @@ import java.util.UUID;
  * so each is idempotent: a card for a document step already carded is refreshed, never posted twice (a quote's
  * revision, a sample round, an installment, an invoice, a shipment event each name their card).</p>
  *
+ * <p><b>After-sales and progress cards</b> (CHAT-HOP-DONG D11): a cancellation request, a return request, a delivery
+ * failure and a production order's progress each have <i>one card per document</i>, posted the first time it is heard
+ * of and updated in place as it moves - never one card per event. They show, they never act (16 BR-03): the decision is
+ * the order module's. A conversation opened for one starts no SLA clock ({@code asksSales = false}).</p>
+ *
+ * <p><b>Merged conversations</b> (D7): a card re-posted into the conversation its own was merged into leaves its old
+ * copy SUPERSEDED with {@code payload.movedTo}; the lookups here skip such a copy, so the moved card is the one kept
+ * in step.</p>
+ *
  * <p><b>BR-06, BR-10, BR-11.</b> The quote request, sample approval and transfer cards are posted here by the system,
  * never typed: there is no endpoint that posts them from a person's text. The transfer details come from configuration
  * (the company's account) and the installment (amount, content), with a VietQR code drawn from them.</p>
@@ -67,12 +80,19 @@ public class DocumentCards {
     private final CustomerInstallments installments;
     private final PaymentService payments;
     private final IssuedEInvoices einvoices;
+    private final AfterSalesCards afterSales;
+    private final ProductionProgressCards progress;
+    private final CustomerSkus customerSkus;
     private final ObjectMapper json;
 
     public DocumentCards(ChatCards cards, ChatMessageRepository messages, ContextResolver contexts,
                          QuoteRequests quoteRequests, QuoteCards quotes, ContractCards contracts,
                          SampleRoundCards samples, CustomerInstallments installments, PaymentService payments,
-                         IssuedEInvoices einvoices, ObjectMapper json) {
+                         IssuedEInvoices einvoices, AfterSalesCards afterSales, ProductionProgressCards progress,
+                         CustomerSkus customerSkus, ObjectMapper json) {
+        this.afterSales = afterSales;
+        this.progress = progress;
+        this.customerSkus = customerSkus;
         this.cards = cards;
         this.messages = messages;
         this.contexts = contexts;
@@ -476,6 +496,210 @@ public class DocumentCards {
         cards.supersede(ref, CardKind.ORDER_STATUS, posted);
     }
 
+    // ---- after-sales and progress (CHAT-HOP-DONG D11) ----------------------------------------------------------------
+
+    /**
+     * D11.1: a cancellation request was asked or decided - its card, posted the first time, then kept in step: PENDING
+     * open, APPROVED acted, REJECTED closed, EXPIRED expired.
+     */
+    public void cancellationChanged(UUID requestId) {
+        afterSales.cancellation(requestId).ifPresent(request -> {
+            ObjectNode payload = json.createObjectNode();
+            payload.put("requestId", request.requestId().toString());
+            payload.put("orderId", request.orderId().toString());
+            payload.put("orderNumber", request.orderNumber());
+            payload.put("status", request.status());
+            payload.put("reasonCode", request.reasonCode());
+            payload.putPOJO("requestedAt", request.requestedAt());
+            payload.putPOJO("decidedAt", request.decidedAt());
+            payload.put("decisionNote", request.decisionNote());
+            payload.put("retainedAmount", request.retainedAmount());
+            payload.put("currency", request.currency());
+            CardState state = switch (request.status()) {
+                case "APPROVED" -> CardState.ACTED;
+                case "REJECTED" -> CardState.CLOSED;
+                case "EXPIRED" -> CardState.EXPIRED;
+                default -> CardState.OPEN;
+            };
+            documentCard(new ContextRef(ContextKind.ORDER, request.orderId()), List.of(),
+                    CardKind.CANCELLATION_REQUEST, "requestId", request.requestId(), request.customerId(), payload,
+                    state, "Yêu cầu huỷ đơn " + request.orderNumber());
+        });
+    }
+
+    /**
+     * D11.1 extra: an order cancelled with no cancellation-request card (Sales cancelled it directly) is told in chat as
+     * an ORDER_STATUS card, once ({@code eventKey} {@code {orderId}@CANCELLED}).
+     */
+    public void orderCancelledDirectly(OrderCancelled event) {
+        if (event.customerId() == null || event.orderId() == null) {
+            return;
+        }
+        ContextRef ref = new ContextRef(ContextKind.ORDER, event.orderId());
+        if (!messages.cardsAbout(ref, CardKind.CANCELLATION_REQUEST).isEmpty()) {
+            return;
+        }
+        String eventKey = event.orderId() + "@CANCELLED";
+        boolean told = messages.cardsAbout(ref, CardKind.ORDER_STATUS).stream()
+                .anyMatch(c -> eventKey.equals(cards.readPayload(c.card().payloadJson()).path("eventKey").asText()));
+        if (told || !owned(ref, event.customerId())) {
+            return;
+        }
+        ObjectNode payload = json.createObjectNode();
+        payload.put("eventKey", eventKey);
+        payload.put("orderId", event.orderId().toString());
+        payload.put("orderNumber", event.orderNumber());
+        payload.put("status", "CANCELLED");
+        payload.put("reasonCode", event.reasonCode());
+        payload.putPOJO("occurredAt", event.cancelledAt());
+        UUID posted = cards.post(new ChatCards.NewCard(event.customerId(), ref, List.of(), CardKind.ORDER_STATUS,
+                payload, "Đơn " + event.orderNumber() + ": CANCELLED", null, false)).messageId();
+        cards.supersede(ref, CardKind.ORDER_STATUS, posted);
+    }
+
+    /**
+     * D11.2: a return request moved (asked, approved, rejected, received, awaiting its refund, resolved, closed) - its
+     * card: open until resolved (acted), rejected (closed), cancelled or expired (cancelled).
+     */
+    public void returnChanged(UUID returnRequestId) {
+        afterSales.returnRequest(returnRequestId).ifPresent(request -> {
+            ObjectNode payload = json.createObjectNode();
+            payload.put("returnRequestId", request.returnRequestId().toString());
+            payload.put("rmaNumber", request.rmaNumber());
+            payload.put("orderId", request.orderId().toString());
+            payload.put("orderNumber", request.orderNumber());
+            payload.put("status", request.status());
+            payload.putPOJO("returnDeadline", request.returnDeadline());
+            var lines = payload.putArray("lines");
+            for (AfterSalesCards.ReturnLine line : request.lines()) {
+                ObjectNode row = lines.addObject();
+                row.put("sku", line.sku());
+                row.put("productName", customerSkus.find(line.sku()).map(sku -> sku.name()).orElse(null));
+                row.put("requestedQuantity", line.requestedQuantity());
+                if (line.approvedQuantity() == null) {
+                    row.putNull("approvedQuantity");
+                } else {
+                    row.put("approvedQuantity", line.approvedQuantity());
+                }
+            }
+            payload.put("refundedAmount", request.refundedAmount());
+            payload.put("currency", request.currency());
+            payload.putPOJO("updatedAt", request.updatedAt());
+            CardState state = switch (request.status()) {
+                case "RESOLVED" -> CardState.ACTED;
+                case "REJECTED" -> CardState.CLOSED;
+                case "CANCELLED", "EXPIRED" -> CardState.CANCELLED;
+                default -> CardState.OPEN;
+            };
+            documentCard(new ContextRef(ContextKind.ORDER, request.orderId()), List.of(), CardKind.RETURN_REQUEST,
+                    "returnRequestId", request.returnRequestId(), request.customerId(), payload, state,
+                    "Yêu cầu trả hàng " + request.rmaNumber());
+        });
+    }
+
+    /**
+     * D11.3: a delivery failure case opened or moved - its card: open while waiting or being delivered again, acted once
+     * delivered again, cancelled when what was not delivered was cancelled. No internal note, no carton list.
+     */
+    public void deliveryFailureChanged(UUID caseId) {
+        afterSales.deliveryFailure(caseId).ifPresent(failure -> {
+            ObjectNode payload = json.createObjectNode();
+            payload.put("caseId", failure.caseId().toString());
+            payload.put("orderId", failure.orderId().toString());
+            payload.put("orderNumber", failure.orderNumber());
+            payload.put("shipmentId", failure.shipmentId() == null ? null : failure.shipmentId().toString());
+            payload.putNull("shipmentCode");
+            payload.put("status", failure.status());
+            payload.put("reasonCode", failure.reasonCode());
+            payload.put("redeliveryMode", failure.redeliveryMode());
+            if (failure.travelsWithBatchSeq() == null) {
+                payload.putNull("travelsWithBatchSeq");
+            } else {
+                payload.put("travelsWithBatchSeq", failure.travelsWithBatchSeq());
+            }
+            payload.put("feeGross", failure.feeGross());
+            payload.put("currency", failure.currency());
+            payload.put("redeliveredShipmentId", failure.redeliveredShipmentId() == null ? null
+                    : failure.redeliveredShipmentId().toString());
+            payload.putNull("redeliveredShipmentCode");
+            payload.putPOJO("updatedAt", failure.updatedAt());
+            CardState state = switch (failure.status()) {
+                case "REDELIVERED" -> CardState.ACTED;
+                case "CANCELLED" -> CardState.CANCELLED;
+                default -> CardState.OPEN;
+            };
+            documentCard(new ContextRef(ContextKind.ORDER, failure.orderId()), List.of(), CardKind.DELIVERY_FAILURE,
+                    "caseId", failure.caseId(), failure.customerId(), payload, state,
+                    "Giao không thành công: đơn " + failure.orderNumber());
+        });
+    }
+
+    /**
+     * D11.4 [OWNER] O9: a production order's progress - sent, sample rounds, approved, delayed, goods received,
+     * stopped - on one card about the production order: acted once everything arrived, closed when stopped. Customer-safe
+     * milestones only: no producer, no cost (17 BR-36).
+     */
+    public void productionProgressChanged(UUID productionOrderId) {
+        if (productionOrderId == null) {
+            return;
+        }
+        progress.card(productionOrderId).ifPresent(production -> {
+            ObjectNode payload = json.createObjectNode();
+            payload.put("productionOrderId", production.productionOrderId().toString());
+            payload.put("productionOrderCode", production.productionOrderCode());
+            payload.put("orderId", production.orderId().toString());
+            payload.put("orderNumber", production.orderNumber());
+            if (production.batchSeq() == null) {
+                payload.putNull("batchSeq");
+            } else {
+                payload.put("batchSeq", production.batchSeq());
+            }
+            payload.put("stage", production.stage());
+            payload.putPOJO("expectedCompletionDate", production.expectedCompletionDate());
+            payload.put("cartonsOrdered", production.cartonsOrdered());
+            payload.put("cartonsReceived", production.cartonsReceived());
+            payload.putPOJO("updatedAt", production.updatedAt());
+            CardState state = switch (production.stage()) {
+                case "ARRIVED" -> CardState.ACTED;
+                case "STOPPED" -> CardState.CLOSED;
+                default -> CardState.OPEN;
+            };
+            documentCard(new ContextRef(ContextKind.PRODUCTION_ORDER, production.productionOrderId()),
+                    List.of(new ContextRef(ContextKind.ORDER, production.orderId())), CardKind.PRODUCTION_PROGRESS,
+                    "productionOrderId", production.productionOrderId(), production.customerId(), payload, state,
+                    "Tiến độ in đợt " + (production.batchSeq() == null ? "" : production.batchSeq()) + " đơn "
+                            + production.orderNumber());
+        });
+    }
+
+    /**
+     * One card per document (D11): the card of {@code kind} about {@code about} naming {@code id} in {@code field} is
+     * updated in place - its state only while it is still OPEN, a decided card keeps its end - or posted the first time,
+     * already in its state. A redelivered event finds the same card and the same payload: nothing changes.
+     */
+    private void documentCard(ContextRef about, List<ContextRef> related, CardKind kind, String field, UUID id,
+                              UUID customerId, ObjectNode payload, CardState state, String fallbackText) {
+        Optional<ChatMessage> existing = card(about, kind, field, id);
+        if (existing.isPresent()) {
+            ChatMessage card = existing.get();
+            CardState next = card.card().state() == CardState.OPEN && state != CardState.OPEN ? state : null;
+            if (next == null && card.card().state() == CardState.OPEN && sameAsStored(payload,
+                    cards.readPayload(card.card().payloadJson()))) {
+                return;
+            }
+            cards.update(card.id(), next, payload, Actor.system(), null, null);
+            return;
+        }
+        if (!owned(about, customerId)) {
+            return;
+        }
+        UUID posted = cards.post(new ChatCards.NewCard(customerId, about, related, kind, payload, fallbackText, null,
+                false)).messageId();
+        if (state != CardState.OPEN) {
+            cards.update(posted, state, null, Actor.system(), null, null);
+        }
+    }
+
     // ---- payloads ---------------------------------------------------------------------------------------------------
 
     public ObjectNode quotePayload(QuoteCards.Card quote) {
@@ -511,10 +735,17 @@ public class DocumentCards {
         return fresh;
     }
 
-    /** The card of {@code kind} about {@code ref} whose payload names {@code value} in {@code field}. */
+    /**
+     * The card of {@code kind} about {@code ref} whose payload names {@code value} in {@code field} - not a copy a merge
+     * moved elsewhere (SUPERSEDED with {@code movedTo}, D7): the moved card is the one kept in step.
+     */
     private Optional<ChatMessage> card(ContextRef ref, CardKind kind, String field, UUID value) {
         return messages.cardsAbout(ref, kind).stream()
-                .filter(c -> value.toString().equals(cards.readPayload(c.card().payloadJson()).path(field).asText()))
+                .filter(c -> {
+                    JsonNode payload = cards.readPayload(c.card().payloadJson());
+                    return value.toString().equals(payload.path(field).asText())
+                            && !(c.card().state() == CardState.SUPERSEDED && payload.hasNonNull("movedTo"));
+                })
                 .findFirst();
     }
 

@@ -182,6 +182,23 @@ public enum ErrorCode {
      * hand the conversation over, which makes them a reader.
      */
     CHAT_MENTION_NOT_READER("Someone you mentioned cannot read this conversation; hand it over to them instead", 409),
+    /**
+     * The customer already has the most open general conversations allowed (CHAT-HOP-DONG D2,
+     * {@code stockflow.chat.max-open-general-per-customer}); {@code details.openConversationIds} names them.
+     */
+    CHAT_TOO_MANY_OPEN_CONVERSATIONS("You already have the most open conversations allowed; continue one of them", 409),
+    /** Two conversations that cannot be merged (D7): the localized reason says why. */
+    CHAT_MERGE_NOT_ALLOWED("These conversations cannot be merged", 409),
+    /** An internal question already answered or withdrawn (D4): it does not change any more. */
+    CHAT_INTERNAL_REQUEST_CLOSED("This internal question was already answered or withdrawn", 409),
+    /** "Waiting on another team" names nobody (D4): ask a colleague first. */
+    CHAT_INTERNAL_REQUEST_REQUIRED("Ask a colleague first: say whom the conversation waits for", 409),
+    /** The person asked does not answer internal questions ({@code chat-internal-requests:UPDATE}, D4). */
+    CHAT_CONSULTEE_NOT_AVAILABLE("This person does not answer internal questions", 409),
+    /** An escalation names no active chat supervisor (D6). */
+    CHAT_ESCALATION_TARGET_INVALID("Escalate to an active chat supervisor", 409),
+    /** Only the assigned agent snoozes their own open conversation (D8). */
+    CHAT_SNOOZE_NOT_ALLOWED("Only the agent in charge snoozes an open conversation", 409),
     /** The inventory item already has a unit with this code (its base unit included). */
     UOM_CONVERSION_DUPLICATE("This SKU already has a unit of measure with this code", 409),
     /** 01 BR-03: one active carton per SKU ({@code uk_uom_conversions_one_carton}); the other is retired first. */
@@ -486,6 +503,11 @@ public enum ErrorCode {
     CHAT_MESSAGE_NOT_FOUND("Message not found", 404),
     /** A saved reply that does not exist, is archived, or is another agent's own. */
     CHAT_CANNED_RESPONSE_NOT_FOUND("Saved reply not found", 404),
+    /**
+     * An internal question that does not exist, or that the caller neither asked, was asked, nor supervises
+     * (CHAT-HOP-DONG D4): one answer for both.
+     */
+    CHAT_INTERNAL_REQUEST_NOT_FOUND("Internal question not found", 404),
     /** WF-05 E2 (kltn-docs 21 §5.1): the e-invoice's status does not allow this - an issued invoice above all, which is never cancelled or changed (TT 91 Điều 10). */
     EINVOICE_INVALID_TRANSITION("The e-invoice's status does not allow this", 409),
     /** WF-05 E2 (21 BR-03): only a draft e-invoice is corrected. */

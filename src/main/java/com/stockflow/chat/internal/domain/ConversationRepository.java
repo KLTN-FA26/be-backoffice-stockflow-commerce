@@ -22,9 +22,19 @@ public interface ConversationRepository extends AggregateRepository<Conversation
 
     /**
      * The customer's newest conversation about {@code ref} that has not ended (16 §4.1: reuse an open one); with a null
-     * {@code ref}, the newest open one about nothing in particular.
+     * {@code ref}, the newest open <i>general</i> one (CHAT-HOP-DONG D3: opened about no document, whatever was
+     * attached to it since - F2).
      */
     Optional<Conversation> findOpenAbout(UUID customerId, ContextRef ref);
+
+    /** The customer's open general conversations (D2: the cap counts them), the newest first. */
+    List<UUID> openGeneralOf(UUID customerId);
+
+    /** The conversations merged into {@code targetId} (D7), the oldest merge first. */
+    List<Conversation> mergedInto(UUID targetId);
+
+    /** Conversations whose agent's reminder is due by {@code now} (D8), at most {@code limit}. */
+    List<UUID> snoozeDue(Instant now, int limit);
 
     /**
      * The customer's conversations, any status, the most recently active first; only those about {@code about}, and
@@ -105,7 +115,8 @@ public interface ConversationRepository extends AggregateRepository<Conversation
 
     /**
      * The facts the supervisor's report counts (BR-09: first response, resolution, CSAT), of the conversations opened
-     * in {@code [from, to)}, of one agent or all, at most {@code limit}.
+     * in {@code [from, to)}, of one agent or all, at most {@code limit}. A merged conversation is left out (D7): its
+     * customer's question lives on in the one it went into, and counting the duplicate would show it never answered.
      */
     List<ConversationFacts> openedBetween(Instant from, Instant to, UUID agentId, int limit);
 

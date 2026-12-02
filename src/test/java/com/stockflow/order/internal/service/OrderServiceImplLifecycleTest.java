@@ -246,6 +246,16 @@ class OrderServiceImplLifecycleTest {
         verify(repository, org.mockito.Mockito.times(1)).save(order);
         verify(requests, org.mockito.Mockito.times(1)).save(pending);
         assertThat(pending.decisionNote()).contains("labelled").contains("can no longer be cancelled");
+        // CHAT-HOP-DONG D11.1 (F13): the expiry is said, once, for whoever follows the request (the chat's card).
+        org.mockito.ArgumentCaptor<Object> said = org.mockito.ArgumentCaptor.forClass(Object.class);
+        verify(events, org.mockito.Mockito.atLeastOnce()).publish(said.capture());
+        assertThat(said.getAllValues()).filteredOn(com.stockflow.contracts.OrderCancellationRequestDecided.class::isInstance)
+                .singleElement().satisfies(event -> {
+                    var decided = (com.stockflow.contracts.OrderCancellationRequestDecided) event;
+                    assertThat(decided.requestId()).isEqualTo(pending.id());
+                    assertThat(decided.outcome()).isEqualTo("EXPIRED");
+                    assertThat(decided.customerId()).isEqualTo(order.customerId());
+                });
     }
 
     @Test

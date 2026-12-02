@@ -28,11 +28,13 @@ public class ChatLifecycle {
     private final ConversationRepository conversations;
     private final ConversationWriter writer;
     private final ChatNotifier notifier;
+    private final ChatStaffNotices staffNotices;
     private final ChatProperties properties;
     private final Clock clock;
 
     public ChatLifecycle(ConversationRepository conversations, ConversationWriter writer, ChatNotifier notifier,
-                         ChatProperties properties, Clock clock) {
+                         ChatStaffNotices staffNotices, ChatProperties properties, Clock clock) {
+        this.staffNotices = staffNotices;
         this.conversations = conversations;
         this.writer = writer;
         this.notifier = notifier;
@@ -59,6 +61,27 @@ public class ChatLifecycle {
     @Transactional(readOnly = true)
     public List<UUID> pastReopenWindow() {
         return conversations.pastReopenWindow(clock.instant(), properties.slaJobBatch());
+    }
+
+    @Transactional(readOnly = true)
+    public List<UUID> snoozeDue() {
+        return conversations.snoozeDue(clock.instant(), properties.slaJobBatch());
+    }
+
+    /**
+     * An agent's reminder is due (CHAT-HOP-DONG D8): under the conversation's lock, asked again - the customer may have
+     * written, or the agent cancelled it, since the list was read - then woken, logged and the agent told (B9).
+     */
+    public boolean wakeSnoozed(UUID conversationId) {
+        Conversation c = writer.lock(conversationId);
+        UUID agent = c.snoozedBy();
+        Instant due = c.wakeIfDue(clock.instant());
+        if (due == null) {
+            return false;
+        }
+        writer.save(c, c.assignedAgentId());
+        staffNotices.snoozeDue(c, agent, due);
+        return true;
     }
 
     /** A late first answer: FIRST_RESPONSE_OVERDUE logged and the supervisors told, once. */

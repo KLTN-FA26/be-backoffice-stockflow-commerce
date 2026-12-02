@@ -562,6 +562,14 @@ stockflow:
     # 16 BR-13: a salesperson who claims a conversation of a customer with no Sales owner becomes the owner. Off, only a
     # Sales Manager assigns owners and a claim takes the conversation alone.
     claim-makes-owner: ${CHAT_CLAIM_MAKES_OWNER:true}
+    # CHAT-HOP-DONG D2 [OWNER] O1: the most open general conversations a customer may have at once; 0 for no cap.
+    max-open-general-per-customer: ${CHAT_MAX_OPEN_GENERAL_PER_CUSTOMER:3}
+    # D10 B2: an away agent hears "the customer wrote" at most once per conversation per period; not while online (O8).
+    staff-notice-period: ${CHAT_STAFF_NOTICE_PERIOD:PT15M}
+    staff-notice-when-online: ${CHAT_STAFF_NOTICE_WHEN_ONLINE:false}
+    # D8: an agent's reminder ("Nhắc tôi sau") is set between these from now.
+    snooze-min: ${CHAT_SNOOZE_MIN:PT5M}
+    snooze-max: ${CHAT_SNOOZE_MAX:P30D}
 
   # The back-office AI assistant (ADR-0014, docs/assistant-design.md §11). Off by default; with no key it still starts
   # and answers 503 ASSISTANT_DISABLED. The key comes from the environment only, never from this file.

@@ -35,6 +35,8 @@ public record ChatEvent(String type, UUID conversationId, @JsonInclude(JsonInclu
     public static final String TYPING = "typing";
     public static final String CONVERSATION_UPDATED = "conversation.updated";
     public static final String PRESENCE = "presence";
+    /** An internal question asked, answered or withdrawn (CHAT-HOP-DONG §3.3): to the asker and the person asked. */
+    public static final String INTERNAL_REQUEST_UPDATED = "internal-request.updated";
 
     /** Someone is typing (or stopped). Ephemeral: never stored. */
     public record Typing(UUID userId, String side, boolean typing) {

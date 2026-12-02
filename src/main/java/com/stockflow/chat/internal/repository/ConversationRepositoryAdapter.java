@@ -11,7 +11,6 @@ import com.stockflow.chat.internal.domain.ConversationRepository;
 import com.stockflow.chat.internal.domain.InboxFilter;
 import com.stockflow.chat.internal.domain.LogEntry;
 import com.stockflow.chat.internal.domain.ReadScope;
-import com.stockflow.chat.internal.domain.SenderType;
 import com.stockflow.chat.internal.domain.Slice;
 import com.stockflow.chat.internal.entity.ConversationContextJpaEntity;
 import com.stockflow.chat.internal.entity.ConversationEventJpaEntity;
@@ -68,17 +67,33 @@ class ConversationRepositoryAdapter implements ConversationRepository {
             + " and (m.sender_id is null or m.sender_id <> :unreadBy))";
     private static final List<String> STAFF_SEES = Audience.STAFF.sees().stream().map(Enum::name).toList();
     /**
-     * An open conversation the reader answers for (assigned to them, or of a customer they own or cover) in which a
-     * message from the customer is after their read marker: {@code InboxFilter.AwaitingReply}. Only the customer's
-     * own, not deleted, messages count - a system line or a colleague's note makes nobody wait. The sender type is
-     * bound ({@code :awaitingSender}, {@link SenderType#CUSTOMER}) rather than written into the SQL: it is who wrote
-     * the message, not a role, and a literal would read like a role name deciding access (NoRoleNameAccessTest).
+     * An open conversation the reader answers for (assigned to them, or of a customer they own or cover) whose
+     * customer's message nobody answered yet: {@code InboxFilter.AwaitingReply}, over {@code awaiting_reply_since}
+     * (CHAT-HOP-DONG D12.1). Unanswered, not unread (F9): reading a conversation does not answer the customer.
      */
     private static final String AWAITING_REPLY = " and c.status not in " + ENDED + " and (c.assigned_agent_id ="
-            + " :awaitingReader or c.customer_id = any(cast(:awaitingCustomers as uuid[]))) and exists (select 1 from"
-            + " chat.message m left join chat.participant_read r on r.conversation_id = m.conversation_id and"
-            + " r.user_id = :awaitingReader where m.conversation_id = c.id and m.sender_type = :awaitingSender and"
+            + " :awaitingReader or c.customer_id = any(cast(:awaitingCustomers as uuid[])))"
+            + " and c.awaiting_reply_since is not null";
+    /**
+     * A note mentions the reader after their read marker (D12.5, the mentions inbox): {@code chat.message_mention} of a
+     * note not deleted, past {@code participant_read}.
+     */
+    private static final String MENTIONED = " and exists (select 1 from chat.message_mention mm join chat.message m"
+            + " on m.id = mm.message_id left join chat.participant_read r on r.conversation_id = m.conversation_id and"
+            + " r.user_id = :mentionedTo where mm.user_id = :mentionedTo and m.conversation_id = c.id and"
             + " m.deleted_at is null and m.seq > coalesce(r.last_read_seq, 0))";
+    /** {@code Conversation#waitingOn} as SQL, one predicate per {@code WaitingOn} (D12.1). */
+    private static final Map<Conversation.WaitingOn, String> WAITING_ON = Map.of(
+            Conversation.WaitingOn.SALES_CLAIM, "c.status in ('NEW', 'QUEUED')",
+            Conversation.WaitingOn.SALES, "(c.status in ('ASSIGNED', 'REOPENED') or (c.status = 'ACTIVE' and"
+                    + " c.awaiting_reply_since is not null))",
+            Conversation.WaitingOn.CUSTOMER, "c.status = 'WAITING_ON_CUSTOMER'",
+            Conversation.WaitingOn.INTERNAL, "c.status = 'WAITING_ON_INTERNAL'",
+            Conversation.WaitingOn.SUPERVISOR, "c.status = 'ESCALATED'",
+            Conversation.WaitingOn.NONE, "(c.status in " + ENDED + " or (c.status = 'ACTIVE' and"
+                    + " c.awaiting_reply_since is null))");
+    private static final String PRIORITY = "(c.requeued_at is not null) desc, " + OVERDUE
+            + " desc, coalesce(c.last_message_at, c.created_at) desc, c.id desc";
 
     private final ConversationJpaRepository conversations;
     private final ConversationContextJpaRepository contexts;
@@ -125,20 +140,21 @@ class ConversationRepositoryAdapter implements ConversationRepository {
     public Conversation save(Conversation conversation) {
         Conversation.Snapshot s = conversation.snapshot();
         ConversationJpaEntity entity = conversations.findById(s.id()).orElseGet(() -> new ConversationJpaEntity(s.id(),
-                s.customerId(), s.orderId(), s.subject(), s.openedByType(), s.openedBy(), s.continuedFromId()));
+                s.customerId(), s.orderId(), s.subject(), s.openedByType(), s.openedBy(), s.continuedFromId(),
+                s.general()));
         entity.apply(s.status(), s.assignedAgentId(), s.assignedAt(), s.statusChangedAt(), s.firstResponseDueAt(),
                 s.firstRespondedAt(), s.firstResponseAlertedAt(), s.resolutionDueAt(), s.resolutionAlertedAt(),
                 s.escalationReason(), s.escalatedToId(), s.resolvedAt(), s.resolvedBy(), s.autoClosedAt(),
                 s.closedAt(), s.reopenUntil(), s.lastCustomerMessageAt(), s.lastMessageAt(), s.lastMessageSeq(),
-                s.csatScore(), s.csatComment(), s.csatSubmittedAt(), s.mergedIntoId(), s.requeuedAt());
+                s.csatScore(), s.csatComment(), s.csatSubmittedAt(), s.mergedIntoId(), s.requeuedAt(),
+                s.awaitingReplySince(), s.escalatedAt(), s.snoozedUntil(), s.snoozedBy(), s.mergedAt(), s.mergedBy());
         return toDomain(conversations.saveAndFlush(entity));
     }
 
-    /** With no {@code ref}: the newest open conversation about nothing in particular (no context at all). */
+    /** With no {@code ref}: the newest open general conversation (D3), whatever was attached to it later. */
     @Override
     public Optional<Conversation> findOpenAbout(UUID customerId, ContextRef ref) {
-        String about = ref == null
-                ? " and not exists (select 1 from chat.conversation_context x where x.conversation_id = c.id)" : ABOUT;
+        String about = ref == null ? " and c.general" : ABOUT;
         Query query = entityManager.createNativeQuery("select c.id from chat.conversation c where c.customer_id = "
                         + ":customer and c.status not in " + ENDED + about + " order by c.created_at desc, c.id desc"
                         + " limit 1")
@@ -149,6 +165,33 @@ class ConversationRepositoryAdapter implements ConversationRepository {
         @SuppressWarnings("unchecked")
         List<UUID> found = query.getResultList();
         return found.stream().findFirst().flatMap(this::findById);
+    }
+
+    @Override
+    public List<UUID> openGeneralOf(UUID customerId) {
+        @SuppressWarnings("unchecked")
+        List<UUID> found = entityManager.createNativeQuery("select c.id from chat.conversation c where c.customer_id ="
+                        + " :customer and c.general and c.status not in " + ENDED
+                        + " order by c.created_at desc, c.id desc")
+                .setParameter("customer", customerId).getResultList();
+        return found;
+    }
+
+    @Override
+    public List<Conversation> mergedInto(UUID targetId) {
+        @SuppressWarnings("unchecked")
+        List<UUID> found = entityManager.createNativeQuery("select c.id from chat.conversation c where"
+                        + " c.merged_into_id = :target order by c.merged_at, c.id")
+                .setParameter("target", targetId).getResultList();
+        return load(found);
+    }
+
+    @Override
+    public List<UUID> snoozeDue(Instant now, int limit) {
+        return ids("""
+                select c.id from chat.conversation c
+                 where c.snoozed_until <= :at
+                 order by c.snoozed_until, c.id limit :limit""", now, limit);
     }
 
     @Override
@@ -193,10 +236,32 @@ class ConversationRepositoryAdapter implements ConversationRepository {
             where.append(AWAITING_REPLY);
             params.put("awaitingReader", filter.awaiting().reader());
             params.put("awaitingCustomers", ReadScopeSql.array(filter.awaiting().customers()));
-            params.put("awaitingSender", SenderType.CUSTOMER.name());
         }
-        return slice(where.toString(), " order by (c.requeued_at is not null) desc, " + OVERDUE
-                + " desc, coalesce(c.last_message_at, c.created_at) desc, c.id desc", params, page, size);
+        if (filter.snoozed() == InboxFilter.Snoozed.EXCLUDE) {
+            where.append(" and (c.snoozed_by is null or c.snoozed_by <> :snoozeViewer)");
+            params.put("snoozeViewer", filter.viewer());
+        } else if (filter.snoozed() == InboxFilter.Snoozed.ONLY) {
+            where.append(" and c.snoozed_by = :snoozeViewer");
+            params.put("snoozeViewer", filter.viewer());
+        }
+        if (filter.mentionedTo() != null) {
+            where.append(MENTIONED);
+            params.put("mentionedTo", filter.mentionedTo());
+        }
+        if (!filter.waitingOn().isEmpty()) {
+            where.append(filter.waitingOn().stream().sorted().map(WAITING_ON::get)
+                    .collect(Collectors.joining(" or ", " and (", ")")));
+        }
+        if (filter.escalatedTo() != null) {
+            where.append(" and c.status = 'ESCALATED' and c.escalated_to_id = :escalatedTo");
+            params.put("escalatedTo", filter.escalatedTo());
+        }
+        String order = switch (filter.sort()) {
+            case PRIORITY -> PRIORITY;
+            case WAITING_LONGEST -> "c.awaiting_reply_since asc nulls last, " + PRIORITY;
+            case RECENT -> "coalesce(c.last_message_at, c.created_at) desc, c.id desc";
+        };
+        return slice(where.toString(), " order by " + order, params, page, size);
     }
 
     @Override
@@ -358,7 +423,8 @@ class ConversationRepositoryAdapter implements ConversationRepository {
                         select c.id, c.assigned_agent_id, c.created_at, c.first_responded_at,
                                c.first_response_alerted_at, c.resolved_at, c.csat_score
                           from chat.conversation c
-                         where c.created_at >= :from and c.created_at < :to""" + (agentId == null ? ""
+                         where c.created_at >= :from and c.created_at < :to
+                           and c.merged_into_id is null""" + (agentId == null ? ""
                         : " and c.assigned_agent_id = :agent") + " order by c.created_at, c.id limit :limit")
                 .setParameter("from", from).setParameter("to", to).setParameter("limit", limit);
         if (agentId != null) {
@@ -455,6 +521,7 @@ class ConversationRepositoryAdapter implements ConversationRepository {
                 e.getLastMessageAt(), e.getLastMessageSeq(),
                 e.getCsatScore() == null ? null : e.getCsatScore().intValue(), e.getCsatComment(),
                 e.getCsatSubmittedAt(), e.getContinuedFromId(), e.getMergedIntoId(), e.getRequeuedAt(),
-                e.getCreatedAt(), e.getVersion()));
+                e.isGeneral(), e.getAwaitingReplySince(), e.getEscalatedAt(), e.getSnoozedUntil(), e.getSnoozedBy(),
+                e.getMergedAt(), e.getMergedBy(), e.getCreatedAt(), e.getVersion()));
     }
 }

@@ -65,6 +65,11 @@ class DocumentCardsTest {
     private final CustomerInstallments installments = mock(CustomerInstallments.class);
     private final PaymentService payments = mock(PaymentService.class);
     private final QuoteCards quotes = mock(QuoteCards.class);
+    private final com.stockflow.order.api.AfterSalesCards afterSales = mock(com.stockflow.order.api.AfterSalesCards.class);
+    private final com.stockflow.order.api.ProductionProgressCards progress =
+            mock(com.stockflow.order.api.ProductionProgressCards.class);
+    private final com.stockflow.product.api.CustomerSkus customerSkus =
+            mock(com.stockflow.product.api.CustomerSkus.class);
     private DocumentCards documents;
 
     private final UUID customer = UUID.randomUUID();
@@ -73,7 +78,8 @@ class DocumentCardsTest {
     @BeforeEach
     void setUp() {
         documents = new DocumentCards(cards, messages, contexts, quoteRequests, quotes,
-                contracts, mock(SampleRoundCards.class), installments, payments, einvoices, json);
+                contracts, mock(SampleRoundCards.class), installments, payments, einvoices, afterSales, progress,
+                customerSkus, json);
         when(contexts.find(any())).thenAnswer(call -> Optional.of(new ContextResolver.Resolved(call.getArgument(0),
                 customer, "X", "ANY")));
         when(cards.post(any())).thenReturn(new PostedCard(UUID.randomUUID(), UUID.randomUUID(), 1));
@@ -363,5 +369,148 @@ class DocumentCardsTest {
                 SenderType.SYSTEM, null, null, null, UUID.randomUUID(),
                 new ChatMessage.Card(kind, payload, CardState.OPEN, null), Instant.now(), null, null, null, null,
                 null);
+    }
+
+    // ---- CHAT-HOP-DONG D11: the after-sales and progress cards, one per document -----------------------------------
+
+    @Test
+    @DisplayName("D11.1 CANCELLATION_REQUEST: posted once about the order (no SLA clock), then updated in place; "
+            + "a redelivered event changes nothing")
+    void cancellationCard() throws Exception {
+        UUID request = UUID.randomUUID();
+        Instant asked = Instant.parse("2026-12-02T03:00:00Z");
+        ContextRef ref = new ContextRef(ContextKind.ORDER, order);
+        when(afterSales.cancellation(request)).thenReturn(Optional.of(new com.stockflow.order.api.AfterSalesCards
+                .CancellationCard(request, order, "SO-1", customer, "PENDING", "CUSTOMER_REQUEST", asked, null,
+                null, null, "VND")));
+        documents.cancellationChanged(request);
+        ArgumentCaptor<ChatCards.NewCard> posted = ArgumentCaptor.forClass(ChatCards.NewCard.class);
+        verify(cards).post(posted.capture());
+        assertThat(posted.getValue().kind()).isEqualTo(CardKind.CANCELLATION_REQUEST);
+        assertThat(posted.getValue().about()).isEqualTo(ref);
+        assertThat(posted.getValue().asksSales()).isFalse();
+        assertThat(posted.getValue().payload().path("status").asText()).isEqualTo("PENDING");
+
+        ChatMessage card = card(CardKind.CANCELLATION_REQUEST, json.writeValueAsString(posted.getValue().payload()));
+        when(messages.cardsAbout(ref, CardKind.CANCELLATION_REQUEST)).thenReturn(List.of(card));
+        documents.cancellationChanged(request);
+        verify(cards, never()).update(any(), any(), any(), any(), any(), any());
+
+        when(afterSales.cancellation(request)).thenReturn(Optional.of(new com.stockflow.order.api.AfterSalesCards
+                .CancellationCard(request, order, "SO-1", customer, "REJECTED", "CUSTOMER_REQUEST", asked,
+                asked.plusSeconds(60), "Da in", null, "VND")));
+        documents.cancellationChanged(request);
+        verify(cards).update(eq(card.id()), eq(CardState.CLOSED), any(), eq(Actor.system()), isNull(), isNull());
+        verify(cards).post(any());
+    }
+
+    @Test
+    @DisplayName("D11.1 extra: an order cancelled with no request card is told as an ORDER_STATUS card, once")
+    void orderCancelledDirectly() throws Exception {
+        ContextRef ref = new ContextRef(ContextKind.ORDER, order);
+        com.stockflow.contracts.OrderCancelled cancelled = new com.stockflow.contracts.OrderCancelled(order, "SO-1",
+                customer, "CONFIRMED", "SALES_DECISION", null, BigDecimal.ZERO, BigDecimal.ZERO, "VND",
+                UUID.randomUUID(), Instant.now());
+        documents.orderCancelledDirectly(cancelled);
+        ArgumentCaptor<ChatCards.NewCard> posted = ArgumentCaptor.forClass(ChatCards.NewCard.class);
+        verify(cards).post(posted.capture());
+        assertThat(posted.getValue().kind()).isEqualTo(CardKind.ORDER_STATUS);
+        assertThat(posted.getValue().payload().path("eventKey").asText()).isEqualTo(order + "@CANCELLED");
+
+        when(messages.cardsAbout(ref, CardKind.ORDER_STATUS)).thenReturn(List.of(card(CardKind.ORDER_STATUS,
+                json.writeValueAsString(posted.getValue().payload()))));
+        documents.orderCancelledDirectly(cancelled);
+        when(messages.cardsAbout(ref, CardKind.CANCELLATION_REQUEST))
+                .thenReturn(List.of(card(CardKind.CANCELLATION_REQUEST, "{}")));
+        documents.orderCancelledDirectly(cancelled);
+        verify(cards).post(any());
+    }
+
+    @Test
+    @DisplayName("D11.2 RETURN_REQUEST: posted with its lines (product names from the customer's SKUs); resolved, the "
+            + "same card ACTED")
+    void returnCard() throws Exception {
+        UUID rma = UUID.randomUUID();
+        ContextRef ref = new ContextRef(ContextKind.ORDER, order);
+        when(customerSkus.find("SKU-1")).thenReturn(Optional.of(new com.stockflow.product.api.CustomerSku(
+                UUID.randomUUID(), UUID.randomUUID(), "SKU-1", "Coc giay 12oz", customer, null, null, null, "ACTIVE")));
+        when(afterSales.returnRequest(rma)).thenReturn(Optional.of(returnCard(rma, "REQUESTED")));
+        documents.returnChanged(rma);
+        ArgumentCaptor<ChatCards.NewCard> posted = ArgumentCaptor.forClass(ChatCards.NewCard.class);
+        verify(cards).post(posted.capture());
+        assertThat(posted.getValue().kind()).isEqualTo(CardKind.RETURN_REQUEST);
+        assertThat(posted.getValue().payload().path("lines").get(0).path("productName").asText())
+                .isEqualTo("Coc giay 12oz");
+
+        ChatMessage card = card(CardKind.RETURN_REQUEST, json.writeValueAsString(posted.getValue().payload()));
+        when(messages.cardsAbout(ref, CardKind.RETURN_REQUEST)).thenReturn(List.of(card));
+        when(afterSales.returnRequest(rma)).thenReturn(Optional.of(returnCard(rma, "RESOLVED")));
+        documents.returnChanged(rma);
+        verify(cards).update(eq(card.id()), eq(CardState.ACTED), any(), eq(Actor.system()), isNull(), isNull());
+        verify(cards).post(any());
+    }
+
+    @Test
+    @DisplayName("D11.3 DELIVERY_FAILURE: one card per case; delivered again - ACTED; a copy a merge moved is skipped")
+    void deliveryFailureCard() throws Exception {
+        UUID failure = UUID.randomUUID();
+        ContextRef ref = new ContextRef(ContextKind.ORDER, order);
+        when(afterSales.deliveryFailure(failure)).thenReturn(Optional.of(failureCard(failure, "OPEN")));
+        documents.deliveryFailureChanged(failure);
+        ArgumentCaptor<ChatCards.NewCard> posted = ArgumentCaptor.forClass(ChatCards.NewCard.class);
+        verify(cards).post(posted.capture());
+        assertThat(posted.getValue().kind()).isEqualTo(CardKind.DELIVERY_FAILURE);
+        assertThat(posted.getValue().payload().has("internalNote")).isFalse();
+
+        ChatMessage movedAway = new ChatMessage(UUID.randomUUID(), UUID.randomUUID(), 1, MessageKind.CARD,
+                Visibility.CUSTOMER, SenderType.SYSTEM, null, null, null, UUID.randomUUID(),
+                new ChatMessage.Card(CardKind.DELIVERY_FAILURE, "{\"caseId\":\"" + failure + "\",\"movedTo\":\"x\"}",
+                        CardState.SUPERSEDED, null), Instant.now(), null, null, null, null, null);
+        ChatMessage live = card(CardKind.DELIVERY_FAILURE, json.writeValueAsString(posted.getValue().payload()));
+        when(messages.cardsAbout(ref, CardKind.DELIVERY_FAILURE)).thenReturn(List.of(movedAway, live));
+        when(afterSales.deliveryFailure(failure)).thenReturn(Optional.of(failureCard(failure, "REDELIVERED")));
+        documents.deliveryFailureChanged(failure);
+        verify(cards).update(eq(live.id()), eq(CardState.ACTED), any(), eq(Actor.system()), isNull(), isNull());
+        verify(cards, never()).update(eq(movedAway.id()), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("D11.4 PRODUCTION_PROGRESS: about the production order, related to the order, no producer; arrived - "
+            + "ACTED")
+    void productionProgressCard() throws Exception {
+        UUID production = UUID.randomUUID();
+        ContextRef ref = new ContextRef(ContextKind.PRODUCTION_ORDER, production);
+        when(progress.card(production)).thenReturn(Optional.of(progressCard(production, "PRINTING", 0)));
+        documents.productionProgressChanged(production);
+        ArgumentCaptor<ChatCards.NewCard> posted = ArgumentCaptor.forClass(ChatCards.NewCard.class);
+        verify(cards).post(posted.capture());
+        assertThat(posted.getValue().kind()).isEqualTo(CardKind.PRODUCTION_PROGRESS);
+        assertThat(posted.getValue().about()).isEqualTo(ref);
+        assertThat(posted.getValue().related()).containsExactly(new ContextRef(ContextKind.ORDER, order));
+        assertThat(posted.getValue().payload().has("producerId")).isFalse();
+
+        ChatMessage card = card(CardKind.PRODUCTION_PROGRESS, json.writeValueAsString(posted.getValue().payload()));
+        when(messages.cardsAbout(ref, CardKind.PRODUCTION_PROGRESS)).thenReturn(List.of(card));
+        when(progress.card(production)).thenReturn(Optional.of(progressCard(production, "ARRIVED", 10)));
+        documents.productionProgressChanged(production);
+        verify(cards).update(eq(card.id()), eq(CardState.ACTED), any(), eq(Actor.system()), isNull(), isNull());
+        verify(cards).post(any());
+    }
+
+    private com.stockflow.order.api.AfterSalesCards.ReturnCard returnCard(UUID rma, String status) {
+        return new com.stockflow.order.api.AfterSalesCards.ReturnCard(rma, "RMA-1", order, "SO-1", customer, status,
+                null, List.of(new com.stockflow.order.api.AfterSalesCards.ReturnLine("SKU-1", 2, null)), null, "VND",
+                Instant.now());
+    }
+
+    private com.stockflow.order.api.AfterSalesCards.DeliveryFailureCard failureCard(UUID failure, String status) {
+        return new com.stockflow.order.api.AfterSalesCards.DeliveryFailureCard(failure, order, "SO-1", customer,
+                UUID.randomUUID(), status, "REFUSED", null, null, null, "VND", null, Instant.now());
+    }
+
+    private com.stockflow.order.api.ProductionProgressCards.Card progressCard(UUID production, String stage,
+                                                                              int received) {
+        return new com.stockflow.order.api.ProductionProgressCards.Card(production, "LSX-1", order, "SO-1", customer,
+                1, stage, LocalDate.of(2026, 12, 20), 10, received, Instant.now());
     }
 }
