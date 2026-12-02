@@ -968,15 +968,15 @@ class DispatchService implements Dispatching {
                     b.amountDue().stripTrailingZeros().toPlainString(), b.currency());
         }
         if (b.holdReason() != null) {
-            String why = switch (b.holdReason()) {
-                case "CREDIT" -> "hạn mức công nợ";
-                case "PAYMENT" -> "thanh toán";
-                case "ADDRESS" -> "địa chỉ giao";
-                case "INVENTORY" -> "tồn kho";
-                case "CUSTOMER" -> "chờ khách xác nhận";
-                case "FRAUD" -> "nghi gian lận";
-                case "DELIVERY_FAILED" -> "giao hàng không thành công";
-                default -> "lý do khác";
+            String why = switch (com.stockflow.order.api.HoldReason.valueOf(b.holdReason())) {
+                case CREDIT -> "hạn mức công nợ";
+                case PAYMENT -> "thanh toán";
+                case ADDRESS -> "địa chỉ giao";
+                case INVENTORY -> "tồn kho";
+                case CUSTOMER -> "chờ khách xác nhận";
+                case FRAUD -> "nghi gian lận";
+                case DELIVERY_FAILED -> "giao hàng không thành công";
+                case OTHER -> "lý do khác";
             };
             return "%s (Đơn đang bị treo: %s)".formatted(b.orderNumber(), why);
         }
