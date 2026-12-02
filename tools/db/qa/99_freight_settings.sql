@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Adversarial checks of the freight settings (V20270204000100, V20270204000110; HOP-DONG-API §2.1).
--- (The per-carton budget of an order line, V20270204000120, went with the trip budget: V20270206000200. The
--- overrun threshold went with the over-budget approval, V20270206000200.)
+-- (The per-carton budget of an order line, V20270204000120, went with the trip budget: V20270206000130. The
+-- overrun threshold went with the over-budget approval, V20270206000130.)
 --   - each setting table holds exactly one row, id 1, seeded with the defaults (contingency 10 %,
 --     consolidation off), and its percentages stay within 0..100 (VC-4, VC-12, VC-13, VC-14);
 --   - a change log row records a real change with a note that is absent or not blank, and is never updated nor deleted;

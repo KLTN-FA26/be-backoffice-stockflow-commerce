@@ -616,7 +616,7 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   own cartons out of quarantine and put away (`CartonReturns.putAwayOf`, review S3). Rows decided before PR 2 keep the
   old `ck_delivery_failure_case_fee` branch, are never invoiced, and do not block a release (review m1).
 - **No fee suggestion** (decision 2026-12-02, Q14): delivering again is booking another vehicle; Sales type the
-  redelivery fee, as the contract allows (`V20270206000200` dropped the rental-price suggestion).
+  redelivery fee, as the contract allows (`V20270206000130` dropped the rental-price suggestion).
 
 Lock order: order row → (installments) → SKU advisory locks. A case is written only under its order's lock.
 
