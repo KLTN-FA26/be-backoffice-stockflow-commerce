@@ -171,7 +171,7 @@ public class WorkQueue {
             WorkQueueReads.Read read = definition.read().apply(reads, narrowing);
             Severity severity = read.count() == 0 ? Severity.INFO : read.urgent() ? Severity.CRITICAL
                     : definition.base();
-            return new Section(definition.key(), title, read.count(), severity, hrefOf(definition, narrowing),
+            return new Section(definition.key(), title, read.count(), severity, hrefOf(definition),
                     read.items(), false);
         } catch (PermissionDeniedException refused) {
             // The guard holds more than the permission (a back-office check): the section is not the user's.
@@ -179,15 +179,15 @@ public class WorkQueue {
         } catch (RuntimeException failed) {
             log.error("Assistant work queue: section {} could not be read for user {}", definition.key(),
                     narrowing.user().userId(), failed);
-            return new Section(definition.key(), title, null, Severity.INFO, hrefOf(definition, narrowing), List.of(),
+            return new Section(definition.key(), title, null, Severity.INFO, hrefOf(definition), List.of(),
                     true);
         }
     }
 
-    /** The screen a section opens, with the warehouse asked for where the screen filters by it. */
-    private static String hrefOf(Definition definition, WorkQueueReads.Narrowing narrowing) {
+    /** The screen a section opens. */
+    private static String hrefOf(Definition definition) {
         return switch (definition.key()) {
-            case "receiptsToPutAway" -> WorkLinks.goodsReceipts("IN_PUTAWAY", narrowing.warehouseId());
+            case "receiptsToPutAway" -> WorkLinks.goodsReceipts("IN_PUTAWAY");
             // No screen lists batches across orders; each item opens its order, whose page shows the schedule.
             case "batchesDueToday" -> WorkLinks.ordersList();
             default -> definition.href();

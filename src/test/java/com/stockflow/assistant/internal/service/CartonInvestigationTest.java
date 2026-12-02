@@ -17,11 +17,15 @@ import com.stockflow.warehouse.api.StorageLocationView;
 import com.stockflow.warehouse.api.WarehouseService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.i18n.LocaleContextHolder;
+import org.springframework.context.support.ReloadableResourceBundleMessageSource;
 import org.springframework.context.support.StaticMessageSource;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -170,5 +174,30 @@ class CartonInvestigationTest {
 
         assertThat(found.whereToLook()).extracting(CartonInvestigation.Place::why)
                 .containsExactly("LAST_RECORDED", "QUARANTINE");
+    }
+
+    @Test
+    @DisplayName("where to look reads in the user's language: the carton's and the stock's status as words, never "
+            + "IN_STOCK or QUARANTINE")
+    void whereToLookInVietnamese() {
+        caller(ToolPermissions.STOCK_PACKAGES);
+        when(cartons.history(any(), anyInt())).thenReturn(carton(false, "QUARANTINE", List.of()));
+        StorageLocationView area = new StorageLocationView(UUID.randomUUID(), StorageLocationView.Kind.AREA, HCM,
+                "HCM-QRT01", StorageLocationView.Status.ACTIVE, StorageLocationView.Status.ACTIVE, true);
+        when(warehouses.areasOf(HCM, StorageLocationView.AreaType.QUARANTINE)).thenReturn(List.of(area));
+        ReloadableResourceBundleMessageSource source = new ReloadableResourceBundleMessageSource();
+        source.setBasenames("classpath:i18n/messages");
+        source.setDefaultEncoding(StandardCharsets.UTF_8.name());
+        source.setFallbackToSystemLocale(false);
+        LocaleContextHolder.setLocale(Locale.forLanguageTag("vi"));
+        try {
+            CartonInvestigation.Investigation found = new CartonInvestigation(cartons, warehouses, trips, fulfillment,
+                    receipts, identity, currentUsers, new Messages(source)).investigate("LPN-000123");
+
+            assertThat(found.whereToLook()).extracting(CartonInvestigation.Place::detail).containsExactly(
+                    "Nơi sổ sách ghi thùng ở lần cuối (trạng thái trong kho).", "Khu cách ly (cách ly).");
+        } finally {
+            LocaleContextHolder.resetLocaleContext();
+        }
     }
 }

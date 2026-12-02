@@ -158,7 +158,7 @@ public class CartonInvestigation {
         Map<String, Place> places = new LinkedHashMap<>();
         String last = carton.locationCode();
         if (last != null) {
-            add(places, last, "LAST_RECORDED", carton.status());
+            add(places, last, "LAST_RECORDED", label("StockPackageStatus", carton.status()));
         }
         for (CartonHistoryQueries.OpenWork open : carton.openWork()) {
             if (open.kind() == CartonHistoryQueries.WorkKind.PUTAWAY_TASK) {
@@ -183,7 +183,8 @@ public class CartonInvestigation {
             warehouses.areasOf(carton.warehouseId(), StorageLocationView.AreaType.QUARANTINE)
                     .forEach(area -> quarantineAreas.add(area.locationCode()));
             if (!quarantineAreas.contains(last)) {
-                quarantineAreas.forEach(area -> add(places, area, "QUARANTINE", carton.stockStatus()));
+                String stockStatus = label("StockStatus", carton.stockStatus());
+                quarantineAreas.forEach(area -> add(places, area, "QUARANTINE", stockStatus));
             }
         }
         if (last != null) {
@@ -201,6 +202,11 @@ public class CartonInvestigation {
                     .forEach(area -> add(places, area.locationCode(), "RECEIVING_AREA", null));
         }
         return List.copyOf(places.values());
+    }
+
+    /** A status as the reader's word for it ({@code label.<type>.<CODE>}); a code with no label reads as itself. */
+    private String label(String type, String code) {
+        return code == null ? null : messages.get("label." + type + "." + code, code);
     }
 
     private void add(Map<String, Place> places, String code, String why, String fact) {
