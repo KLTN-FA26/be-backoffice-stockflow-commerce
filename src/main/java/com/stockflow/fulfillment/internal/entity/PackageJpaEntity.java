@@ -85,6 +85,18 @@ public class PackageJpaEntity extends BaseEntity {
         return row;
     }
 
+    /** As the full call, for a carton whose label was never scanned (the rows of tests and of cartons shipped before). */
+    @SuppressWarnings("java:S107")
+    public void applyCarton(PackageStatus status, Instant checkedAt, UUID checkedBy, Instant labeledAt,
+                            UUID labeledBy, int labelVersion, BigDecimal weightKg, BigDecimal lengthCm,
+                            BigDecimal widthCm, BigDecimal heightCm, BigDecimal dimWeightKg, boolean rotatable,
+                            UUID shipmentId, Instant removedAt, UUID removedBy,
+                            CartonCheck.RemovalReason removalReason, String removalNote) {
+        applyCarton(status, checkedAt, checkedBy, labeledAt, labeledBy, labelVersion, weightKg, lengthCm, widthCm,
+                heightCm, dimWeightKg, rotatable, shipmentId, removedAt, removedBy, removalReason, removalNote,
+                null, null, null, false);
+    }
+
     /** What the check station decided about a shipping carton (4C-6). */
     @SuppressWarnings("java:S107")
     public void applyCarton(PackageStatus status, Instant checkedAt, UUID checkedBy, Instant labeledAt,

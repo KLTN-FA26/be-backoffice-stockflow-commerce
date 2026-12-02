@@ -486,9 +486,9 @@ class CartonCheckServiceTest {
         void whileWorking() {
             labelled();
 
-            assertThat(refusal(() -> service.reprint(pick.getId(), "LPN-1", null, colleague)).errorCode())
+            assertThat(refusal(() -> service.reprint(pick.getId(), "LPN-1", null, null, colleague)).errorCode())
                     .isEqualTo(ErrorCode.PACKING_TAKEN);
-            assertThat(versionOf(service.reprint(pick.getId(), "LPN-1", null, manager), "LPN-1")).isEqualTo(2);
+            assertThat(versionOf(service.reprint(pick.getId(), "LPN-1", null, null, manager), "LPN-1")).isEqualTo(2);
         }
 
         @Test
@@ -501,11 +501,11 @@ class CartonCheckServiceTest {
             service.complete(pick.getId(), PackingCompletion.whole(), actor);
             org.mockito.Mockito.clearInvocations(store);
 
-            assertThat(refusal(() -> service.reprint(pick.getId(), "LPN-1", null, colleague)).errorCode())
+            assertThat(refusal(() -> service.reprint(pick.getId(), "LPN-1", null, null, colleague)).errorCode())
                     .isEqualTo(ErrorCode.PACKING_TAKEN);
             verify(store, never()).save(any(), any());
-            assertThat(versionOf(service.reprint(pick.getId(), "LPN-1", null, actor), "LPN-1")).isEqualTo(2);
-            assertThat(versionOf(service.reprint(pick.getId(), "LPN-1", null, manager), "LPN-1")).isEqualTo(3);
+            assertThat(versionOf(service.reprint(pick.getId(), "LPN-1", null, null, actor), "LPN-1")).isEqualTo(2);
+            assertThat(versionOf(service.reprint(pick.getId(), "LPN-1", null, null, manager), "LPN-1")).isEqualTo(3);
         }
 
         @Test
@@ -513,9 +513,9 @@ class CartonCheckServiceTest {
         void retryWithFromVersion() {
             labelled();
 
-            assertThat(versionOf(service.reprint(pick.getId(), "LPN-1", 1, actor), "LPN-1")).isEqualTo(2);
-            assertThat(versionOf(service.reprint(pick.getId(), "LPN-1", 1, actor), "LPN-1")).isEqualTo(2);
-            assertThat(versionOf(service.reprint(pick.getId(), "LPN-1", 2, actor), "LPN-1")).isEqualTo(3);
+            assertThat(versionOf(service.reprint(pick.getId(), "LPN-1", 1, null, actor), "LPN-1")).isEqualTo(2);
+            assertThat(versionOf(service.reprint(pick.getId(), "LPN-1", 1, null, actor), "LPN-1")).isEqualTo(2);
+            assertThat(versionOf(service.reprint(pick.getId(), "LPN-1", 2, null, actor), "LPN-1")).isEqualTo(3);
         }
 
         @Test
@@ -543,7 +543,7 @@ class CartonCheckServiceTest {
             when(itemControls.cartonSpecsOfLpns(any())).thenAnswer(everyLpn(new CartonSpec("SKU-A", "CARTON", 10,
                     new BigDecimal("70"), new BigDecimal("40"), new BigDecimal("40"), new BigDecimal("14"), true)));
 
-            service.reprint(pick.getId(), "LPN-1", null, actor);
+            service.reprint(pick.getId(), "LPN-1", null, null, actor);
             assertThat(one.lengthCm()).isEqualByComparingTo("70");
             assertThat(one.weightKg()).isEqualByComparingTo("14");
 
@@ -551,7 +551,7 @@ class CartonCheckServiceTest {
                     mock(com.stockflow.fulfillment.internal.entity.LoadPlanPackageJpaEntity.class)));
             when(itemControls.cartonSpecsOfLpns(any())).thenAnswer(everyLpn(new CartonSpec("SKU-A", "CARTON", 10,
                     new BigDecimal("80"), new BigDecimal("40"), new BigDecimal("40"), new BigDecimal("15"), true)));
-            service.reprint(pick.getId(), "LPN-1", null, actor);
+            service.reprint(pick.getId(), "LPN-1", null, null, actor);
             assertThat(one.lengthCm()).as("planned: frozen").isEqualByComparingTo("70");
             assertThat(one.labelVersion()).isEqualTo(3);
         }
@@ -563,10 +563,10 @@ class CartonCheckServiceTest {
         @Test
         @DisplayName("a check not started has no label; a cancelled one is PACK_STATE_CONFLICT")
         void notStartedOrCancelled() {
-            assertThat(refusal(() -> service.reprint(pick.getId(), "LPN-1", null, actor)).errorCode())
+            assertThat(refusal(() -> service.reprint(pick.getId(), "LPN-1", null, null, actor)).errorCode())
                     .isEqualTo(ErrorCode.PACK_STATE_CONFLICT);
             check.cancel(NOW, java.util.Set.of());
-            assertThat(refusal(() -> service.reprint(pick.getId(), "LPN-1", null, actor)).errorCode())
+            assertThat(refusal(() -> service.reprint(pick.getId(), "LPN-1", null, null, actor)).errorCode())
                     .isEqualTo(ErrorCode.PACK_STATE_CONFLICT);
         }
     }
@@ -695,7 +695,7 @@ class CartonCheckServiceTest {
             held(com.stockflow.order.api.HoldReason.CUSTOMER);
 
             assertThat(service.session(pick.getId(), actor).holdReason()).isEqualTo("CUSTOMER");
-            assertThat(service.reprint(pick.getId(), "LPN-1", null, actor).cartons()).isNotEmpty();
+            assertThat(service.reprint(pick.getId(), "LPN-1", null, null, actor).cartons()).isNotEmpty();
             service.remove(pick.getId(), "LPN-2", "wet", actor);
             assertThat(check.carton("LPN-2").orElseThrow().status()).isEqualTo(PackageStatus.REMOVED);
         }

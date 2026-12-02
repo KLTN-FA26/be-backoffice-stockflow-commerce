@@ -90,6 +90,9 @@ class CartonCheckTest {
         check.check("LPN-A2", WORKER, NOW);
         check.check("LPN-B1", WORKER, NOW);
         check.label(null, specs(), DIVISOR, WORKER, NOW);
+        // The second scan: each label against its own carton (owner decisions LC-KHOP-0212, LC-Q1).
+        check.cartons().stream().filter(c -> c.status() == PackageStatus.CHECKED)
+                .forEach(c -> check.verifyLabel(c.lpn(), c.labelBarcode(), WORKER, NOW));
     }
 
     @Nested

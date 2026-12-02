@@ -439,6 +439,11 @@ public final class CartonCheck {
      * @throws BusinessException {@code CARTON_NOT_IN_TASK}; {@code LABEL_NOT_PRINTED} for a carton with no label;
      *         {@code PACK_STATE_CONFLICT} for one removed
      */
+    public Carton reprint(String lpn, Spec spec, int divisor, boolean planned, Integer fromVersion) {
+        return reprint(lpn, null, spec, divisor, planned, fromVersion, null, Instant.EPOCH);
+    }
+
+    /** As the full call, for a reprint whose reason and printer the caller does not name (tests of the carton's rules). */
     public Carton reprint(String lpn, ReprintReason reason, Spec spec, int divisor, boolean planned,
                           Integer fromVersion, UUID actor, Instant now) {
         Carton carton = requireCarton(lpn);

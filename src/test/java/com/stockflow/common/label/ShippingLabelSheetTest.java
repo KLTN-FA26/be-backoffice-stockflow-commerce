@@ -28,7 +28,7 @@ class ShippingLabelSheetTest {
     private final LabelFonts fonts = new LabelFonts();
 
     private static ShippingLabel label(String lpn, String address, boolean rotatable) {
-        return new ShippingLabel("SO-20261113-0001", lpn, "SO-20261113-0001-C1", 1, "LY-GIAY-DEMO-12OZ-XANH", 1,
+        return new ShippingLabel("SO-20261113-0001", lpn, "SO-20261113-0001-C1", "SO-20261113-0001-C1-V1", 1, "LY-GIAY-DEMO-12OZ-XANH", 1,
                 new BigDecimal("52.500"), new BigDecimal("306.375"), new BigDecimal("215"), new BigDecimal("95"),
                 new BigDecimal("90"), rotatable, "Nguyen Van An", "0900000001", address, "Kho TP.HCM",
                 "1 Đường Số 7, Phường Tân Thuận, TP.HCM");
@@ -139,7 +139,7 @@ class ShippingLabelSheetTest {
     @Test
     @DisplayName("a character neither font has (emoji, CJK) is replaced, never thrown at mid-render; blank and null texts print")
     void undrawableCharacters() throws IOException {
-        ShippingLabel odd = new ShippingLabel("SO-1", "LPN-20261113-000009", "SO-1-C1", 3, null, 1, null, null, null, null,
+        ShippingLabel odd = new ShippingLabel("SO-1", "LPN-20261113-000009", "SO-1-C1", "SO-1-C1-V3", 3, null, 1, null, null, null, null,
                 null, true, "Khách 😀 田中", null, "Địa chỉ \u0007 🚀", null, null);
         byte[] pdf = ShippingLabelSheet.render(fonts, List.of(odd));
         String text = text(pdf, 1);
