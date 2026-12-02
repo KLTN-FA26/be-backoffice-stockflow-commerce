@@ -264,11 +264,22 @@ class PickListService implements PickLists {
     @Override
     @Transactional(readOnly = true)
     public List<PickRouteStop> route(UUID taskId, CurrentUser actor) {
+        return route(taskId, null, null, actor);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<PickRouteStop> route(UUID taskId, Collection<UUID> lineIds, Integer cartons, CurrentUser actor) {
+        if (cartons != null && cartons < 1) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "cartons must be at least 1, was " + cartons);
+        }
+        Set<UUID> chosen = lineIds == null || lineIds.isEmpty() ? null : Set.copyOf(lineIds);
         PickJpaEntity pick = picks.findById(taskId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         TaskAccess.requireVisible(pick, actor);
         List<PickLineJpaEntity> stored = pickLines.findByPickIdOrderBySequenceNoAscIdAsc(taskId);
         Map<String, List<UUID>> linesAt = new LinkedHashMap<>();
-        stored.stream().filter(line -> line.getStatus() == PickLineStatus.OPEN && line.getLocationCode() != null)
+        stored.stream().filter(line -> line.getStatus() == PickLineStatus.OPEN && line.getLocationCode() != null
+                        && (chosen == null || chosen.contains(line.getId())))
                 .forEach(line -> linesAt.computeIfAbsent(line.getLocationCode(), code -> new ArrayList<>())
                         .add(line.getId()));
         if (linesAt.isEmpty()) {
@@ -282,10 +293,29 @@ class PickListService implements PickLists {
                 .map(PickLineJpaEntity::getLocationCode)
                 .orElseGet(() -> pick.getStagingLocationCode() != null ? pick.getStagingLocationCode()
                         : dispatchAreaOf(pick.getWarehouseId()));
-        return walkingRoutes.route(pick.getWarehouseId(), origin, linesAt.keySet()).stream()
+        List<PickRouteStop> stops = walkingRoutes.route(pick.getWarehouseId(), origin, linesAt.keySet()).stream()
                 .map(stop -> new PickRouteStop(stop.sequence(), stop.locationCode(), stop.x(), stop.y(), stop.path(),
                         linesAt.getOrDefault(stop.locationCode(), List.of())))
                 .toList();
+        return cartons == null ? stops : firstCartons(stops, cartons);
+    }
+
+    /**
+     * The walk cut after its first {@code cartons} cartons: the walk is nearest first, so these are the nearest ones;
+     * the last stop keeps only the lines still wanted.
+     */
+    static List<PickRouteStop> firstCartons(List<PickRouteStop> stops, int cartons) {
+        List<PickRouteStop> kept = new ArrayList<>();
+        int left = cartons;
+        for (PickRouteStop stop : stops) {
+            if (left == 0) {
+                break;
+            }
+            List<UUID> taken = stop.lineIds().subList(0, Math.min(left, stop.lineIds().size()));
+            kept.add(new PickRouteStop(stop.sequence(), stop.locationCode(), stop.x(), stop.y(), stop.path(), taken));
+            left -= taken.size();
+        }
+        return kept;
     }
 
     /** The warehouse's usable dispatch area, the first by code when it has several; null when it has none. */

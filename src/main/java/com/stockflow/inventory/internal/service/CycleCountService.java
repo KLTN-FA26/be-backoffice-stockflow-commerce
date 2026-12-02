@@ -92,8 +92,8 @@ class CycleCountService implements CycleCounts {
     // ------------------------------------------------------------------ reads
 
     @Override
-    public PageResponse<CycleCountSummary> list(String status, UUID warehouse, boolean showExpected, int page,
-                                                int size) {
+    public PageResponse<CycleCountSummary> list(String status, UUID warehouse, UUID assignee, boolean showExpected,
+                                                int page, int size) {
         Pageable paging = Pages.of(page, size);
         CycleCountStatus wanted = parse(status);
         Set<UUID> scoped;
@@ -103,9 +103,9 @@ class CycleCountService implements CycleCounts {
         } else {
             scoped = WarehouseScope.restriction().map(allowed -> Set.copyOf(allowed.ids())).orElse(null);
         }
-        long total = counts.count(wanted, scoped);
+        long total = counts.count(wanted, scoped, assignee);
         List<CycleCountSummary> found = total == 0 ? List.of()
-                : counts.findHeaders(wanted, scoped, paging.getOffset(), paging.getPageSize()).stream()
+                : counts.findHeaders(wanted, scoped, assignee, paging.getOffset(), paging.getPageSize()).stream()
                         .map(header -> CycleCountViewMapper.summary(header, showExpected)).toList();
         return PageResponse.of(found, paging.getPageNumber(), paging.getPageSize(), total);
     }
