@@ -24,6 +24,9 @@ ALTER TABLE fulfillment.package
     ADD COLUMN label_verified_by uuid,
     ADD COLUMN legacy_label boolean NOT NULL DEFAULT false;
 
+ALTER TABLE fulfillment.package
+    ADD CONSTRAINT fk_package_label_verified_by FOREIGN KEY (label_verified_by) REFERENCES identity.app_user(id);
+
 COMMENT ON COLUMN fulfillment.package.label_verified_version IS 'LC-IN-0212: the version of the shipping label that was scanned against this carton''s LPN at the check station; the carton is checked only while it equals label_version (08 BR-08)';
 COMMENT ON COLUMN fulfillment.package.legacy_label IS 'LC-CU-b: labelled the old way (the label carried the LPN, no label code was scanned) and not handed over yet; printing its label again clears it';
 

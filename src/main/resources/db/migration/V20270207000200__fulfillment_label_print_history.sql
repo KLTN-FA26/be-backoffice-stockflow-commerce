@@ -20,6 +20,7 @@ CREATE TABLE fulfillment.package_label_print (
     CONSTRAINT uk_package_label_print_version UNIQUE (package_id, label_version),
     CONSTRAINT fk_package_label_print_package FOREIGN KEY (package_id) REFERENCES fulfillment.package(id)
         ON DELETE RESTRICT,
+    CONSTRAINT fk_package_label_print_printed_by FOREIGN KEY (printed_by) REFERENCES identity.app_user(id),
     CONSTRAINT ck_package_label_print_version CHECK (label_version >= 1),
     CONSTRAINT ck_package_label_print_kind CHECK (kind IN ('FIRST', 'REPRINT', 'LEGACY_MIGRATION')),
     CONSTRAINT ck_package_label_print_reason CHECK (
