@@ -154,21 +154,6 @@ public class ResourceServerSecurityConfig {
         return new StockflowJwtAuthenticationConverter(lookup, warehouses.getIfAvailable());
     }
 
-    /** Carriers' webhooks (3-5): anonymous, their credential checked by the endpoint. */
-    static final String CARRIER_WEBHOOKS = "/api/v1/fulfillment/carrier-webhooks/";
-
-    /**
-     * The request's bearer token - except on carriers' webhooks. A carrier configured with {@code Authorization: Bearer
-     * <value>} (one of Ahamove's options, 09 §4.5 step 3) sends its own credential there, which is not this
-     * application's JWT: read as one, the call would be refused with 401 before the endpoint could check it, and never
-     * logged.
-     */
-    static org.springframework.security.oauth2.server.resource.web.BearerTokenResolver carrierWebhooksCarryNoToken() {
-        var standard = new org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver();
-        return request -> request.getRequestURI() != null && request.getRequestURI().startsWith(CARRIER_WEBHOOKS)
-                ? null : standard.resolve(request);
-    }
-
     /** Everything else: the API itself, plus the rest of actuator. CORS policy: {@link CorsConfig}. */
     @Bean
     @Order(2)
@@ -229,10 +214,6 @@ public class ResourceServerSecurityConfig {
                         // The mail provider's delivery reports (SCRUM-352): it cannot hold a token, so its Svix
                         // signature is the credential, checked by the endpoint. POST only.
                         .requestMatchers(HttpMethod.POST, "/api/v1/notifications/webhooks/resend").permitAll()
-                        // Carriers' webhooks (3-5, kltn-docs 09 §4.5): a carrier holds no token; the header credential
-                        // or the HMAC signature it was configured with is the credential, checked by the service. POST
-                        // only.
-                        .requestMatchers(HttpMethod.POST, "/api/v1/fulfillment/carrier-webhooks/*").permitAll()
                         // The bank feed's webhook (credit plan 2026-11-26 part C): SePay holds no token; the HMAC
                         // signature or the API key the webhook was configured with is the credential, checked by the
                         // service. POST only.
@@ -249,7 +230,6 @@ public class ResourceServerSecurityConfig {
                                 "/api/v1/production-order-files/*/print-files/*/originals/*").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth -> oauth
-                        .bearerTokenResolver(carrierWebhooksCarryNoToken())
                         .authenticationManagerResolver(authenticationManagers(jwtDecoder, converter,
                                 personalTokens.getIfAvailable(), runAs, events.getIfAvailable(),
                                 observations.getIfAvailable(() -> ObservationRegistry.NOOP)))

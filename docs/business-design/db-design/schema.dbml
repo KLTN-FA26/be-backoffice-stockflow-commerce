@@ -350,17 +350,6 @@ Enum ordering.delivery_failure_case_status {
   CANCELLED
 }
 
-Enum ordering.delivery_failure_fee_suggestion_mode {
-  OWN_TRIP
-  WITH_NEXT_BATCH
-}
-
-Enum ordering.delivery_failure_fee_suggestion_not_priced_because {
-  NO_PRICED_VEHICLE
-  TIMED_OUT
-  NOTHING_ESTIMABLE
-}
-
 Enum ordering.order_cancellation_request_reason_code {
   CUSTOMER_REQUEST
   PAYMENT_NOT_RECEIVED
@@ -918,82 +907,9 @@ Enum design.design_review_round_design_outcome {
   RETURNED
 }
 
-Enum fulfillment.carrier_api_environment {
-  STAGING
-  PRODUCTION
-}
-
-Enum fulfillment.carrier_connection_type {
-  MANUAL
-  WEBHOOK_LOAD
-  API_BOOKING
-}
-
 Enum fulfillment.carrier_status {
   ACTIVE
   INACTIVE
-}
-
-Enum fulfillment.carrier_api_call_operation {
-  TOKEN
-  SERVICES
-  BOOK
-  CANCEL
-  STATUS
-  ESTIMATE
-}
-
-Enum fulfillment.carrier_api_call_outcome {
-  OK
-  REFUSED
-  NO_ANSWER
-}
-
-Enum fulfillment.carrier_booking_status {
-  REQUESTED
-  BOOKED
-  FAILED
-  UNCONFIRMED
-  CANCELLED
-  CANCEL_FAILED
-}
-
-Enum fulfillment.carrier_event_event_kind {
-  WAYBILL
-  DRIVER_ASSIGNED
-  DRIVER_RELEASED
-  PICKED_UP
-  IN_TRANSIT
-  DELIVERED
-  DELIVERY_FAILED
-  RETURNING
-  RETURNED
-  ORDER_CANCELLED
-  CANCELLED_ON_REQUEST
-  ORDER_COMPLETED
-  OTHER
-}
-
-Enum fulfillment.carrier_event_result {
-  RECEIVED
-  APPLIED
-  DUPLICATE
-  STALE
-  IGNORED
-  UNMATCHED
-  INVALID_SIGNATURE
-  NEEDS_REVIEW
-  UNVERIFIED
-}
-
-Enum fulfillment.carrier_event_source {
-  WEBHOOK
-  FILE
-}
-
-Enum fulfillment.delivery_outcome_import_row_verdict {
-  ACCEPTED
-  ERROR
 }
 
 Enum fulfillment.dispatch_load_status {
@@ -1009,23 +925,6 @@ Enum fulfillment.dispatch_load_unload_reason_code {
   SAI_XE
   KIEN_KHONG_VUA
   KHAC
-}
-
-Enum fulfillment.freight_overrun_review_budget_status {
-  FULL
-  PARTIAL
-}
-
-Enum fulfillment.freight_overrun_review_price_source {
-  CARRIER_ESTIMATE
-  DISPATCHER
-}
-
-Enum fulfillment.freight_overrun_review_status {
-  REQUESTED
-  APPROVED
-  REJECTED
-  WITHDRAWN
 }
 
 Enum fulfillment.load_estimate_mode {
@@ -1152,13 +1051,6 @@ Enum fulfillment.shipment_event_status {
 Enum fulfillment.tracking_milestone_milestone {
   PICKED_UP
   IN_TRANSIT
-  RETURNING
-  RETURNED
-}
-
-Enum fulfillment.tracking_milestone_source {
-  CARRIER_WEBHOOK
-  MANUAL
 }
 
 Enum fulfillment.vehicle_type_kind {
@@ -2539,8 +2431,6 @@ Table ordering.delivery_failure_case [headercolor: #C0392B] {
   redelivery_fee_net               decimal(19,4)
   redelivery_fee_tax_rate          decimal(5,2)
   redelivery_fee_tax               decimal(19,4)
-  fee_suggestion_id                uuid
-  redelivery_fee_suggested         decimal(19,4)
   redelivery_fee_cancelled_at      timestamptz
   redelivery_fee_state             varchar(16)
   redelivery_fee_refund_owed       decimal(19,4) [not null, default: 0]
@@ -2589,31 +2479,15 @@ Table ordering.delivery_failure_fee_refund_void [headercolor: #C0392B] {
   created_at timestamptz [not null, default: `now()`]
 }
 
-Table ordering.delivery_failure_fee_suggestion [headercolor: #C0392B] {
-  id                    uuid [pk]
-  case_id               uuid [not null]
-  mode                  ordering.delivery_failure_fee_suggestion_mode [not null]
-  travels_with_batch_id uuid
-  amount                decimal(19,4)
-  currency              varchar(3)
-  source                varchar(32) [not null]
-  not_priced_because    ordering.delivery_failure_fee_suggestion_not_priced_because
-  basis                 jsonb [not null]
-  computed_by           uuid [not null]
-  computed_at           timestamptz [not null]
-  created_at            timestamptz [not null, default: `now()`]
-}
-
 Table ordering.freight_budget_setting [headercolor: #C0392B] {
-  id                        smallint [pk, default: 1]
-  contingency_percent       decimal(5,2) [not null]
-  overrun_threshold_percent decimal(5,2) [not null]
-  updated_by                uuid
-  version                   bigint [not null, default: 0]
-  created_at                timestamptz [not null, default: `now()`]
-  created_by                varchar(100)
-  last_modified_at          timestamptz
-  last_modified_by          varchar(100)
+  id                  smallint [pk, default: 1]
+  contingency_percent decimal(5,2) [not null]
+  updated_by          uuid
+  version             bigint [not null, default: 0]
+  created_at          timestamptz [not null, default: `now()`]
+  created_by          varchar(100)
+  last_modified_at    timestamptz
+  last_modified_by    varchar(100)
 }
 
 Table ordering.freight_budget_setting_change [headercolor: #C0392B] {
@@ -2622,8 +2496,6 @@ Table ordering.freight_budget_setting_change [headercolor: #C0392B] {
   changed_by         uuid [not null]
   contingency_before decimal(5,2) [not null]
   contingency_after  decimal(5,2) [not null]
-  threshold_before   decimal(5,2) [not null]
-  threshold_after    decimal(5,2) [not null]
   note               varchar(500)
   created_at         timestamptz [not null, default: `now()`]
 }
@@ -2774,22 +2646,21 @@ Table ordering.order_hold [headercolor: #C0392B] {
 }
 
 Table ordering.order_line [headercolor: #C0392B] {
-  id                        uuid [pk]
-  order_id                  uuid [not null]
-  sku                       varchar(64) [not null]
-  quantity                  int [not null]
-  unit_price                decimal(19,4) [not null]
-  currency                  varchar(3) [not null]
-  design_snapshot_id        uuid
-  design_checksum           varchar(64)
-  cancelled_quantity        int [not null, default: 0]
-  requested_delivery_date   date
-  uom_conversion_id         uuid
-  cartons                   int
-  units_per_carton          int
-  tax_rate                  decimal(5,2)
-  tax_amount                decimal(19,4)
-  freight_budget_per_carton decimal(19,4)
+  id                      uuid [pk]
+  order_id                uuid [not null]
+  sku                     varchar(64) [not null]
+  quantity                int [not null]
+  unit_price              decimal(19,4) [not null]
+  currency                varchar(3) [not null]
+  design_snapshot_id      uuid
+  design_checksum         varchar(64)
+  cancelled_quantity      int [not null, default: 0]
+  requested_delivery_date date
+  uom_conversion_id       uuid
+  cartons                 int
+  units_per_carton        int
+  tax_rate                decimal(5,2)
+  tax_amount              decimal(19,4)
 }
 
 Table ordering.order_line_reservation [headercolor: #C0392B] {
@@ -4576,138 +4447,17 @@ Table design.design_snapshot [headercolor: #AA4A9E] {
 // =============================================================================
 
 Table fulfillment.carrier [headercolor: #2C7873] {
-  id                             uuid [pk]
-  code                           varchar(32) [not null, unique]
-  name                           varchar(120) [not null]
-  contact_name                   varchar(120)
-  contact_phone                  varchar(32)
-  status                         fulfillment.carrier_status [not null, default: 'ACTIVE']
-  version                        bigint [not null, default: 0]
-  created_at                     timestamptz [not null, default: `now()`]
-  created_by                     varchar(100)
-  last_modified_at               timestamptz
-  last_modified_by               varchar(100)
-  connection_type                fulfillment.carrier_connection_type [not null, default: 'MANUAL']
-  webhook_enabled                boolean [not null, default: false]
-  webhook_secret_sealed          text
-  webhook_auth_header            varchar(64)
-  webhook_auth_value_sealed      text
-  api_environment                fulfillment.carrier_api_environment
-  api_account                    varchar(64)
-  api_key_sealed                 text
-  failure_reason_map             jsonb [not null, default: `'{}'::jsonb`]
-  webhook_auth_value_next_sealed text
-}
-
-Table fulfillment.carrier_api_call [headercolor: #2C7873] {
   id               uuid [pk]
-  carrier_id       uuid [not null]
-  booking_id       uuid
-  operation        fulfillment.carrier_api_call_operation [not null]
-  outcome          fulfillment.carrier_api_call_outcome [not null]
-  http_status      int
-  request_body     text
-  response_body    text
-  error            varchar(1000)
-  duration_ms      int [not null]
-  called_at        timestamptz [not null]
-  version          bigint [not null, default: 0]
-  created_at       timestamptz [not null, default: `now()`]
-  created_by       varchar(100)
-  last_modified_at timestamptz
-  last_modified_by varchar(100)
-}
-
-Table fulfillment.carrier_booking [headercolor: #2C7873] {
-  id               uuid [pk]
-  load_id          uuid [not null]
-  carrier_id       uuid [not null]
-  service_code     varchar(64) [not null]
-  stops            jsonb [not null]
-  order_time       timestamptz
-  status           fulfillment.carrier_booking_status [not null]
-  carrier_order_id varchar(64)
-  tracking_link    varchar(500)
-  requested_by     uuid [not null]
-  requested_at     timestamptz [not null]
-  booked_at        timestamptz
-  cancelled_at     timestamptz
-  cancel_reason    varchar(500)
-  cancel_attempts  int [not null, default: 0]
-  last_error       varchar(1000)
-  version          bigint [not null, default: 0]
-  created_at       timestamptz [not null, default: `now()`]
-  created_by       varchar(100)
-  last_modified_at timestamptz
-  last_modified_by varchar(100)
-}
-
-Table fulfillment.carrier_event [headercolor: #2C7873] {
-  id                  uuid [pk]
-  carrier_id          uuid
-  carrier_code        varchar(64) [not null]
-  received_at         timestamptz [not null]
-  payload             text [not null]
-  signature_valid     boolean [not null]
-  event_kind          fulfillment.carrier_event_event_kind
-  carrier_reference   varchar(128)
-  carrier_reported_at timestamptz
-  dedupe_key          varchar(64)
-  warehouse_id        uuid
-  load_id             uuid
-  shipment_id         uuid
-  result              fulfillment.carrier_event_result [not null]
-  result_note         varchar(1000)
-  decided_at          timestamptz
-  resolved_by         uuid
-  resolved_at         timestamptz
-  resolution_note     varchar(1000)
-  version             bigint [not null, default: 0]
-  created_at          timestamptz [not null, default: `now()`]
-  created_by          varchar(100)
-  last_modified_at    timestamptz
-  last_modified_by    varchar(100)
-  source              fulfillment.carrier_event_source [not null, default: 'WEBHOOK']
-  outcome_import_id   uuid
-  outcome_import_line int
-}
-
-Table fulfillment.carrier_pickup_point [headercolor: #2C7873] {
-  id               uuid [pk]
-  carrier_id       uuid [not null]
-  warehouse_id     uuid [not null]
-  province_code    varchar(20) [not null]
-  address          varchar(500) [not null]
+  code             varchar(32) [not null, unique]
+  name             varchar(120) [not null]
   contact_name     varchar(120)
   contact_phone    varchar(32)
+  status           fulfillment.carrier_status [not null, default: 'ACTIVE']
   version          bigint [not null, default: 0]
   created_at       timestamptz [not null, default: `now()`]
   created_by       varchar(100)
   last_modified_at timestamptz
   last_modified_by varchar(100)
-  latitude         decimal(9,6)
-  longitude        decimal(9,6)
-  geo_source       varchar(16)
-  indexes {
-    (carrier_id, warehouse_id) [unique]
-  }
-}
-
-Table fulfillment.carrier_service_code [headercolor: #2C7873] {
-  id                uuid [pk]
-  carrier_id        uuid [not null]
-  vehicle_type_id   uuid [not null]
-  province_code     varchar(20) [not null]
-  carrier_city_code varchar(32) [not null]
-  service_code      varchar(64) [not null]
-  version           bigint [not null, default: 0]
-  created_at        timestamptz [not null, default: `now()`]
-  created_by        varchar(100)
-  last_modified_at  timestamptz
-  last_modified_by  varchar(100)
-  indexes {
-    (carrier_id, vehicle_type_id, province_code) [unique]
-  }
 }
 
 Table fulfillment.consolidation_setting [headercolor: #2C7873] {
@@ -4749,90 +4499,43 @@ Table fulfillment.delivery_outcome_correction [headercolor: #2C7873] {
   undone_delivered_at timestamptz
 }
 
-Table fulfillment.delivery_outcome_import [headercolor: #2C7873] {
-  id               uuid [pk]
-  file_name        varchar(255) [not null]
-  file_sha256      varchar(64) [not null]
-  uploaded_by      uuid [not null]
-  uploaded_at      timestamptz [not null]
-  rows_total       int [not null]
-  rows_accepted    int [not null]
-  rows_rejected    int [not null]
-  version          bigint [not null, default: 0]
-  created_at       timestamptz [not null, default: `now()`]
-  created_by       varchar(100)
-  last_modified_at timestamptz
-  last_modified_by varchar(100)
-}
-
-Table fulfillment.delivery_outcome_import_row [headercolor: #2C7873] {
-  id               uuid [pk]
-  import_id        uuid [not null]
-  line_no          int [not null]
-  waybill_no       varchar(255)
-  outcome          varchar(255)
-  failure_reason   varchar(500)
-  reported_at      varchar(255)
-  recipient        varchar(255)
-  note             varchar(500)
-  shipment_code    varchar(255)
-  carrier_code     varchar(255)
-  load_id          uuid
-  verdict          fulfillment.delivery_outcome_import_row_verdict [not null]
-  problem          varchar(32)
-  version          bigint [not null, default: 0]
-  created_at       timestamptz [not null, default: `now()`]
-  created_by       varchar(100)
-  last_modified_at timestamptz
-  last_modified_by varchar(100)
-  indexes {
-    (import_id, line_no) [unique]
-  }
-}
-
 Table fulfillment.dispatch_load [headercolor: #2C7873] {
-  id                        uuid [pk]
-  code                      varchar(30) [not null, unique]
-  request_id                uuid [not null, unique]
-  warehouse_id              uuid [not null]
-  carrier_id                uuid
-  load_plan_vehicle_id      uuid
-  vehicle_plate             varchar(20)
-  driver_name               varchar(120)
-  driver_phone              varchar(32)
-  status                    fulfillment.dispatch_load_status [not null]
-  booked_at                 timestamptz
-  booked_by                 uuid
-  loading_started_at        timestamptz
-  loading_started_by        uuid
-  dispatched_at             timestamptz
-  dispatched_by             uuid
-  carrier_representative    varchar(120)
-  signature_ref             varchar(255)
-  handover_note             varchar(500)
-  shipment_count            int [not null, default: 0]
-  package_count             int [not null, default: 0]
-  cancelled_at              timestamptz
-  cancelled_by              uuid
-  cancel_reason             varchar(500)
-  version                   bigint [not null, default: 0]
-  created_at                timestamptz [not null, default: `now()`]
-  created_by                varchar(100)
-  last_modified_at          timestamptz
-  last_modified_by          varchar(100)
-  booking_cancelled_at      timestamptz
-  booking_cancelled_by      uuid
-  booking_cancel_reason     varchar(500)
-  cancel_reason_code        varchar(20)
-  waybill_no                varchar(64)
-  booked_price              decimal(19,4)
-  booked_price_vat          decimal(19,4)
-  booked_price_source       varchar(24)
-  booked_price_at           timestamptz
-  freight_budget            decimal(19,4)
-  freight_budget_status     varchar(8)
-  overrun_threshold_percent decimal(5,2)
-  overrun_review_id         uuid
+  id                     uuid [pk]
+  code                   varchar(30) [not null, unique]
+  request_id             uuid [not null, unique]
+  warehouse_id           uuid [not null]
+  carrier_id             uuid
+  load_plan_vehicle_id   uuid
+  vehicle_plate          varchar(20)
+  driver_name            varchar(120)
+  driver_phone           varchar(32)
+  status                 fulfillment.dispatch_load_status [not null]
+  booked_at              timestamptz
+  booked_by              uuid
+  loading_started_at     timestamptz
+  loading_started_by     uuid
+  dispatched_at          timestamptz
+  dispatched_by          uuid
+  carrier_representative varchar(120)
+  signature_ref          varchar(255)
+  handover_note          varchar(500)
+  shipment_count         int [not null, default: 0]
+  package_count          int [not null, default: 0]
+  cancelled_at           timestamptz
+  cancelled_by           uuid
+  cancel_reason          varchar(500)
+  version                bigint [not null, default: 0]
+  created_at             timestamptz [not null, default: `now()`]
+  created_by             varchar(100)
+  last_modified_at       timestamptz
+  last_modified_by       varchar(100)
+  booking_cancelled_at   timestamptz
+  booking_cancelled_by   uuid
+  booking_cancel_reason  varchar(500)
+  cancel_reason_code     varchar(20)
+  waybill_no             varchar(64)
+  booked_price           decimal(19,4)
+  booked_price_at        timestamptz
 }
 
 Table fulfillment.dispatch_load_package [headercolor: #2C7873] {
@@ -4914,54 +4617,25 @@ Table fulfillment.failure_reason_correction [headercolor: #2C7873] {
   last_modified_by varchar(100)
 }
 
-Table fulfillment.freight_overrun_review [headercolor: #2C7873] {
-  id                uuid [pk]
-  request_id        uuid [not null, unique]
-  load_id           uuid [not null]
-  carrier_id        uuid [not null]
-  status            fulfillment.freight_overrun_review_status [not null]
-  price_excl_vat    decimal(19,4) [not null]
-  price_source      fulfillment.freight_overrun_review_price_source [not null]
-  service_code      varchar(64)
-  pickup_at         timestamptz
-  freight_budget    decimal(19,4) [not null]
-  budget_status     fulfillment.freight_overrun_review_budget_status [not null]
-  threshold_percent decimal(5,2) [not null]
-  overrun_percent   decimal(9,2)
-  request_note      varchar(500) [not null]
-  requested_by      uuid [not null]
-  requested_at      timestamptz [not null]
-  decided_by        uuid
-  decided_at        timestamptz
-  decision_note     varchar(500)
-  version           bigint [not null, default: 0]
-  created_at        timestamptz [not null, default: `now()`]
-  created_by        varchar(100)
-  last_modified_at  timestamptz
-  last_modified_by  varchar(100)
-}
-
 Table fulfillment.load_booking_cancellation [headercolor: #2C7873] {
-  id                  uuid [pk]
-  load_id             uuid [not null]
-  carrier_id          uuid [not null]
-  waybill_no          varchar(64)
-  vehicle_plate       varchar(20)
-  driver_name         varchar(120)
-  driver_phone        varchar(32)
-  booked_at           timestamptz
-  booked_by           uuid
-  cancelled_at        timestamptz [not null]
-  cancelled_by        uuid
-  reason              varchar(500) [not null]
-  version             bigint [not null, default: 0]
-  created_at          timestamptz [not null, default: `now()`]
-  created_by          varchar(100)
-  last_modified_at    timestamptz
-  last_modified_by    varchar(100)
-  booked_price        decimal(19,4)
-  booked_price_source varchar(24)
-  freight_budget      decimal(19,4)
+  id               uuid [pk]
+  load_id          uuid [not null]
+  carrier_id       uuid [not null]
+  waybill_no       varchar(64)
+  vehicle_plate    varchar(20)
+  driver_name      varchar(120)
+  driver_phone     varchar(32)
+  booked_at        timestamptz
+  booked_by        uuid
+  cancelled_at     timestamptz [not null]
+  cancelled_by     uuid
+  reason           varchar(500) [not null]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+  booked_price     decimal(19,4)
 }
 
 Table fulfillment.load_estimate [headercolor: #2C7873] {
@@ -5289,10 +4963,8 @@ Table fulfillment.shipment_event [headercolor: #2C7873] {
   status           fulfillment.shipment_event_status [not null]
   occurred_at      timestamptz [not null]
   source           fulfillment.shipment_event_source [not null]
-  carrier_event_id varchar(128)
   location_text    varchar(255)
   note             varchar(1000)
-  raw_payload      jsonb
   version          bigint [not null, default: 0]
   created_at       timestamptz [not null, default: `now()`]
   created_by       varchar(100)
@@ -5315,10 +4987,6 @@ Table fulfillment.shipment_pod_file [headercolor: #2C7873] {
   created_by       varchar(100)
   last_modified_at timestamptz
   last_modified_by varchar(100)
-  carrier_event_id uuid
-  indexes {
-    (carrier_event_id, shipment_id) [unique]
-  }
 }
 
 Table fulfillment.tracking_milestone [headercolor: #2C7873] {
@@ -5326,14 +4994,13 @@ Table fulfillment.tracking_milestone [headercolor: #2C7873] {
   load_id             uuid [not null]
   milestone           fulfillment.tracking_milestone_milestone [not null]
   carrier_reported_at timestamptz [not null]
-  source              fulfillment.tracking_milestone_source [not null]
-  carrier_event_id    uuid
   recorded_at         timestamptz [not null]
   version             bigint [not null, default: 0]
   created_at          timestamptz [not null, default: `now()`]
   created_by          varchar(100)
   last_modified_at    timestamptz
   last_modified_by    varchar(100)
+  recorded_by         uuid
   indexes {
     (load_id, milestone) [unique]
   }
@@ -6250,7 +5917,6 @@ Ref: ordering.delivery_failure_case.closed_by > identity.app_user.id
 Ref: ordering.delivery_failure_case.decided_by > identity.app_user.id
 Ref: ordering.delivery_failure_case.delivery_batch_id > ordering.delivery_batch.id [delete: restrict]
 Ref: ordering.delivery_failure_case.fee_installment_id > payment.installment.id [delete: restrict]
-Ref: ordering.delivery_failure_case.fee_suggestion_id > ordering.delivery_failure_fee_suggestion.id [delete: restrict]
 Ref: ordering.delivery_failure_case.order_id > ordering.customer_order.id [delete: restrict]
 Ref: ordering.delivery_failure_case.receipt_id > procurement.goods_receipts.id [delete: restrict]
 Ref: ordering.delivery_failure_case.redelivery_fee_cancelled_item_id > payment.installment.id [delete: restrict]
@@ -6267,9 +5933,6 @@ Ref: ordering.delivery_failure_fee_refund.case_id > ordering.delivery_failure_ca
 Ref: ordering.delivery_failure_fee_refund.recorded_by > identity.app_user.id
 Ref: ordering.delivery_failure_fee_refund_void.refund_id > ordering.delivery_failure_fee_refund.id [delete: restrict]
 Ref: ordering.delivery_failure_fee_refund_void.voided_by > identity.app_user.id
-Ref: ordering.delivery_failure_fee_suggestion.case_id > ordering.delivery_failure_case.id [delete: restrict]
-Ref: ordering.delivery_failure_fee_suggestion.computed_by > identity.app_user.id
-Ref: ordering.delivery_failure_fee_suggestion.travels_with_batch_id > ordering.delivery_batch.id [delete: restrict]
 Ref: ordering.freight_budget_setting.updated_by > identity.app_user.id
 Ref: ordering.freight_budget_setting_change.changed_by > identity.app_user.id
 Ref: ordering.order_address_change.changed_by > identity.app_user.id
@@ -6555,28 +6218,10 @@ Ref: design.design_snapshot.confirmed_by > identity.app_user.id
 Ref: design.design_snapshot.draft_id > design.design_draft.id
 Ref: design.design_snapshot.(draft_id, artifact_id) > design.design_artifact.(draft_id, id)
 Ref: design.design_snapshot.reviewed_by > identity.app_user.id
-Ref: fulfillment.carrier_api_call.booking_id > fulfillment.carrier_booking.id
-Ref: fulfillment.carrier_api_call.carrier_id > fulfillment.carrier.id
-Ref: fulfillment.carrier_booking.carrier_id > fulfillment.carrier.id
-Ref: fulfillment.carrier_booking.load_id > fulfillment.dispatch_load.id
-Ref: fulfillment.carrier_booking.requested_by > identity.app_user.id
-Ref: fulfillment.carrier_event.carrier_id > fulfillment.carrier.id
-Ref: fulfillment.carrier_event.load_id > fulfillment.dispatch_load.id
-Ref: fulfillment.carrier_event.outcome_import_id > fulfillment.delivery_outcome_import.id
-Ref: fulfillment.carrier_event.resolved_by > identity.app_user.id
-Ref: fulfillment.carrier_event.shipment_id > fulfillment.shipment.id
-Ref: fulfillment.carrier_event.warehouse_id > warehouse.warehouse.id
-Ref: fulfillment.carrier_pickup_point.carrier_id > fulfillment.carrier.id
-Ref: fulfillment.carrier_pickup_point.warehouse_id > warehouse.warehouse.id
-Ref: fulfillment.carrier_service_code.carrier_id > fulfillment.carrier.id
-Ref: fulfillment.carrier_service_code.vehicle_type_id > fulfillment.vehicle_type.id
 Ref: fulfillment.consolidation_setting.updated_by > identity.app_user.id
 Ref: fulfillment.consolidation_setting_change.changed_by > identity.app_user.id
 Ref: fulfillment.delivery_outcome_correction.corrected_by > identity.app_user.id
 Ref: fulfillment.delivery_outcome_correction.shipment_id > fulfillment.shipment.id
-Ref: fulfillment.delivery_outcome_import.uploaded_by > identity.app_user.id
-Ref: fulfillment.delivery_outcome_import_row.import_id > fulfillment.delivery_outcome_import.id
-Ref: fulfillment.delivery_outcome_import_row.load_id > fulfillment.dispatch_load.id
 Ref: fulfillment.dispatch_load.booked_by > identity.app_user.id
 Ref: fulfillment.dispatch_load.booking_cancelled_by > identity.app_user.id
 Ref: fulfillment.dispatch_load.cancelled_by > identity.app_user.id
@@ -6584,7 +6229,6 @@ Ref: fulfillment.dispatch_load.carrier_id > fulfillment.carrier.id
 Ref: fulfillment.dispatch_load.dispatched_by > identity.app_user.id
 Ref: fulfillment.dispatch_load.load_plan_vehicle_id > fulfillment.load_plan_vehicle.id [delete: restrict]
 Ref: fulfillment.dispatch_load.loading_started_by > identity.app_user.id
-Ref: fulfillment.dispatch_load.overrun_review_id > fulfillment.freight_overrun_review.id
 Ref: fulfillment.dispatch_load.warehouse_id > warehouse.warehouse.id
 Ref: fulfillment.dispatch_load_package.load_id > fulfillment.dispatch_load.id [delete: restrict]
 Ref: fulfillment.dispatch_load_package.(load_id, shipment_id) > fulfillment.dispatch_load_shipment.(load_id, shipment_id) [delete: restrict]
@@ -6601,10 +6245,6 @@ Ref: fulfillment.dispatch_load_unload.shipment_id > fulfillment.shipment.id [del
 Ref: fulfillment.dispatch_load_unload.unloaded_by > identity.app_user.id
 Ref: fulfillment.failure_reason_correction.corrected_by > identity.app_user.id
 Ref: fulfillment.failure_reason_correction.shipment_id > fulfillment.shipment.id
-Ref: fulfillment.freight_overrun_review.carrier_id > fulfillment.carrier.id
-Ref: fulfillment.freight_overrun_review.decided_by > identity.app_user.id
-Ref: fulfillment.freight_overrun_review.load_id > fulfillment.dispatch_load.id
-Ref: fulfillment.freight_overrun_review.requested_by > identity.app_user.id
 Ref: fulfillment.load_booking_cancellation.booked_by > identity.app_user.id
 Ref: fulfillment.load_booking_cancellation.cancelled_by > identity.app_user.id
 Ref: fulfillment.load_booking_cancellation.carrier_id > fulfillment.carrier.id
@@ -6671,11 +6311,10 @@ Ref: fulfillment.shipment.ready_by > identity.app_user.id
 Ref: fulfillment.shipment.warehouse_id > warehouse.warehouse.id
 Ref: fulfillment.shipment_event.recorded_by > identity.app_user.id
 Ref: fulfillment.shipment_event.shipment_id > fulfillment.shipment.id [delete: cascade]
-Ref: fulfillment.shipment_pod_file.carrier_event_id > fulfillment.carrier_event.id
 Ref: fulfillment.shipment_pod_file.shipment_id > fulfillment.shipment.id
 Ref: fulfillment.shipment_pod_file.uploaded_by > identity.app_user.id
-Ref: fulfillment.tracking_milestone.carrier_event_id > fulfillment.carrier_event.id
 Ref: fulfillment.tracking_milestone.load_id > fulfillment.dispatch_load.id
+Ref: fulfillment.tracking_milestone.recorded_by > identity.app_user.id
 Ref: fulfillment.waybill_change.changed_by > identity.app_user.id
 Ref: fulfillment.waybill_change.load_id > fulfillment.dispatch_load.id
 Ref: fulfillment.waybill_import.uploaded_by > identity.app_user.id
@@ -6841,7 +6480,6 @@ TableGroup ordering_group [color: #C0392B] {
   ordering.delivery_failure_case_hold
   ordering.delivery_failure_fee_refund
   ordering.delivery_failure_fee_refund_void
-  ordering.delivery_failure_fee_suggestion
   ordering.freight_budget_setting
   ordering.freight_budget_setting_change
   ordering.order_address_change
@@ -6967,22 +6605,14 @@ TableGroup design_group [color: #AA4A9E] {
 
 TableGroup fulfillment_group [color: #2C7873] {
   fulfillment.carrier
-  fulfillment.carrier_api_call
-  fulfillment.carrier_booking
-  fulfillment.carrier_event
-  fulfillment.carrier_pickup_point
-  fulfillment.carrier_service_code
   fulfillment.consolidation_setting
   fulfillment.consolidation_setting_change
   fulfillment.delivery_outcome_correction
-  fulfillment.delivery_outcome_import
-  fulfillment.delivery_outcome_import_row
   fulfillment.dispatch_load
   fulfillment.dispatch_load_package
   fulfillment.dispatch_load_shipment
   fulfillment.dispatch_load_unload
   fulfillment.failure_reason_correction
-  fulfillment.freight_overrun_review
   fulfillment.load_booking_cancellation
   fulfillment.load_estimate
   fulfillment.load_placement

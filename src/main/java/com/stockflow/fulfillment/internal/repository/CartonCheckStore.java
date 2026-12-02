@@ -1,6 +1,8 @@
 package com.stockflow.fulfillment.internal.repository;
 
+import com.stockflow.common.id.Identifiers;
 import com.stockflow.fulfillment.internal.domain.CartonCheck;
+import com.stockflow.fulfillment.internal.entity.PackageLabelPrintJpaEntity;
 import com.stockflow.fulfillment.internal.domain.PickLineStatus;
 import com.stockflow.fulfillment.internal.entity.PackJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PackageJpaEntity;
@@ -28,11 +30,28 @@ public class CartonCheckStore {
     private final PackageJpaRepository packages;
     private final PackJpaRepository packs;
     private final PickLineJpaRepository pickLines;
+    private final PackageLabelPrintJpaRepository prints;
 
-    CartonCheckStore(PackageJpaRepository packages, PackJpaRepository packs, PickLineJpaRepository pickLines) {
+    CartonCheckStore(PackageJpaRepository packages, PackJpaRepository packs, PickLineJpaRepository pickLines,
+                     PackageLabelPrintJpaRepository prints) {
+        this.prints = prints;
         this.packages = packages;
         this.packs = packs;
         this.pickLines = pickLines;
+    }
+
+    /**
+     * The cartons whose current label was printed again because the order's delivery address changed (LC-DOIDC) - keyed by
+     * package id, with the version of that label. The label is to be printed and stuck, then scanned.
+     */
+    public Map<UUID, Integer> addressChangedLabels(java.util.Collection<UUID> packageIds) {
+        if (packageIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Integer> latest = new java.util.HashMap<>();
+        prints.findByPackageIdInAndReason(packageIds, CartonCheck.ReprintReason.SPEC_CHANGED.name())
+                .forEach(row -> latest.merge(row.getPackageId(), row.getLabelVersion(), Math::max));
+        return latest;
     }
 
     /** The session of {@code pack}, for order {@code orderId} numbered {@code orderNumber}. */
@@ -47,7 +66,8 @@ public class CartonCheckStore {
             PickLineJpaEntity line = lines.get(row.getPickLineId());
             cartons.add(new CartonCheck.Carton(row.getId(), row.getPackageNo(), row.getLabelCode(), picked(line),
                     row.getStatus(), row.getCheckedAt(), row.getCheckedBy(), row.getLabeledAt(), row.getLabeledBy(),
-                    row.getLabelVersion(), row.getLengthCm(), row.getWidthCm(), row.getHeightCm(), row.getWeightKg(),
+                    row.getLabelVersion(), row.getLabelVerifiedVersion(), row.getLabelVerifiedAt(),
+                    row.getLabelVerifiedBy(), row.isLegacyLabel(), row.getLengthCm(), row.getWidthCm(), row.getHeightCm(), row.getWeightKg(),
                     row.getDimWeightKg(), row.isRotatable(), row.getShipmentId(), row.getRemovedAt(),
                     row.getRemovedBy(), row.getRemovalReason(), row.getRemovalNote()));
         }
@@ -97,11 +117,16 @@ public class CartonCheckStore {
             row.applyCarton(carton.status(), carton.checkedAt(), carton.checkedBy(), carton.labeledAt(),
                     carton.labeledBy(), carton.labelVersion(), carton.weightKg(), carton.lengthCm(), carton.widthCm(),
                     carton.heightCm(), carton.dimWeightKg(), carton.rotatable(), carton.shipmentId(),
-                    carton.removedAt(), carton.removedBy(), carton.removalReason(), carton.removalNote());
+                    carton.removedAt(), carton.removedBy(), carton.removalReason(), carton.removalNote(),
+                    carton.labelVerifiedVersion(), carton.labelVerifiedAt(), carton.labelVerifiedBy(),
+                    carton.legacyLabel());
             written.add(row);
         }
         // Flushed here so a database rule (tg_package_carton, the unique LPN being checked) refuses inside the call.
         packages.saveAllAndFlush(written);
+        check.printsMade().forEach(print -> prints.save(new PackageLabelPrintJpaEntity(Identifiers.newId(),
+                print.packageId(), print.labelCode(), print.labelVersion(), print.printedAt(), print.printedBy(),
+                print.kind().name(), print.reason() == null ? null : print.reason().name())));
         check.saved();
     }
 

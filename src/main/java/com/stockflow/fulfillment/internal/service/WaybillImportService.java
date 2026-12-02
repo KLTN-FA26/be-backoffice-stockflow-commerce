@@ -19,7 +19,6 @@ import com.stockflow.common.storage.PreparedFiles;
 import com.stockflow.common.storage.StagedUploads;
 import com.stockflow.common.storage.StoredFile;
 import com.stockflow.warehouse.api.WarehouseService;
-import com.stockflow.fulfillment.internal.domain.CarrierConnectionType;
 import com.stockflow.fulfillment.internal.domain.DispatchLoad;
 import com.stockflow.fulfillment.internal.domain.ImportCsv;
 import com.stockflow.fulfillment.internal.domain.WaybillImportCheck;
@@ -359,11 +358,8 @@ class WaybillImportService implements WaybillImports {
                                 .collect(Collectors.toMap(CarrierJpaEntity::getId, Function.identity()))));
         Map<String, WaybillImportCheck.LoadFacts> facts = new HashMap<>();
         for (DispatchLoadJpaEntity l : found) {
-            CarrierJpaEntity carrier = l.getCarrierId() == null ? null : carrierById.get(l.getCarrierId());
             facts.put(l.getCode(), new WaybillImportCheck.LoadFacts(l.getId(), l.getCode(), l.getStatus(),
-                    l.getCarrierId(), carrier != null
-                    && CarrierConnectionType.API_BOOKING.name().equals(carrier.getConnectionType()),
-                    l.getWaybillNo(), inImportScope(restriction, warehouseId, l.getWarehouseId())));
+                    l.getCarrierId(), l.getWaybillNo(), inImportScope(restriction, warehouseId, l.getWarehouseId())));
         }
         Set<String> numbers = rows.stream().map(WaybillImportFile.Row::waybillNo).filter(Objects::nonNull)
                 .collect(Collectors.toSet());

@@ -15,7 +15,12 @@ import java.util.UUID;
  * already depends on {@code order :: api}; a dependency the other way would be a cycle. So the order declares the
  * question here and fulfillment implements it, as it does {@link QuoteShippingEstimator}.
  *
- * <p>The price comes from the carrier's own estimate when the route allows it - intra-province, a vehicle type mapped to
+ * <p><b>Since 2026-12-02 (owner decision CAR-Q13, no carrier integration) no carrier is asked</b>: every batch is priced
+ * by the vehicle type's rental price ({@link PriceSource#RENTAL_PRICE}), and the carrier fields of {@link BatchPrice}
+ * and {@link Answer} are null - they, {@link PriceSource#AHAMOVE_ESTIMATE} and {@link CarrierPriceMissing} stay so that
+ * estimates stored before still read and the contract does not move. The paragraph below describes what they meant.</p>
+ *
+ * <p>The price came from the carrier's own estimate when the route allowed it - intra-province, a vehicle type mapped to
  * a service code, a pickup point at the origin warehouse - and from the vehicle type's rental price otherwise (VC-5);
  * every batch says which, and why not the carrier. A carrier that refuses or does not answer is not an error: the batch
  * falls back to the rental price and records the reason (O-19), so Sales are never blocked by a carrier.</p>

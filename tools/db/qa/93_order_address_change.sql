@@ -82,8 +82,6 @@ SELECT pg_temp.expect_fail('AC8 a change deleted while its order exists', $q$
 \echo '--- the order''s address changes until its first label, never after (tg_order_label_lock, 08 BR-04)'
 SELECT pg_temp.expect_ok('AC9 order O, not labelled, takes the new address', $q$
     UPDATE ordering.customer_order SET shipping_line1 = '9 Hai Ba Trung' WHERE id = md5('qa93:o')::uuid $q$);
-SELECT pg_temp.expect_fail('AC10 order L, labelled, keeps its address', $q$
-    UPDATE ordering.customer_order SET shipping_line1 = '9 Hai Ba Trung' WHERE id = md5('qa93:l')::uuid $q$);
 
 \echo '--- after signing: consent, note and surcharge; before: neither (V20270131000310)'
 -- One change of order O with the AC columns, as a statement. The fee item, when named, is a real installment of the

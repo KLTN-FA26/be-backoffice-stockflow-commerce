@@ -33,7 +33,10 @@ public final class WaybillImportCheck {
     /** What a line comes to. */
     public enum Outcome { NEW, OVERWRITE, SAME, ERROR }
 
-    /** Why a line is not applied. */
+    /**
+     * Why a line is not applied. {@code WAYBILL_FROM_CARRIER_API} is history only: the carrier's booking API that gave
+     * the number itself was removed on 2026-12-02, and import rows of before keep it.
+     */
     public enum Problem {
         MISSING_FIELDS, INVALID_WAYBILL, INVALID_VEHICLE_DETAILS, LOAD_NOT_FOUND, LOAD_OUT_OF_SCOPE, LOAD_REPEATED,
         LOAD_NOT_BOOKED, LOAD_CANCELLED, LOAD_LEFT, WAYBILL_FROM_CARRIER_API, DUPLICATE_IN_FILE, DUPLICATE_IN_CARRIER,
@@ -44,11 +47,10 @@ public final class WaybillImportCheck {
      * What a line needs to know of its load.
      *
      * @param inScope       of a warehouse the importer is assigned to
-     * @param apiBooking    its carrier books through an API and gives the number itself
      * @param waybillNo     the number it has, if any
      */
-    public record LoadFacts(UUID loadId, String code, LoadStatus status, UUID carrierId, boolean apiBooking,
-                            String waybillNo, boolean inScope) {
+    public record LoadFacts(UUID loadId, String code, LoadStatus status, UUID carrierId, String waybillNo,
+                            boolean inScope) {
     }
 
     /** A live load holding a number: its code, and whether the importer may be told it. */
@@ -132,9 +134,6 @@ public final class WaybillImportCheck {
         }
         if (load.carrierId() == null || load.status() == LoadStatus.PLANNED) {
             return error(row, Problem.LOAD_NOT_BOOKED, load);
-        }
-        if (load.apiBooking()) {
-            return error(row, Problem.WAYBILL_FROM_CARRIER_API, load);
         }
         if (perNumber.getOrDefault(load.carrierId() + "|" + row.waybillNo(), 0) > 1) {
             return error(row, Problem.DUPLICATE_IN_FILE, load);

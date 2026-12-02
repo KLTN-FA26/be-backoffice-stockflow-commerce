@@ -119,15 +119,14 @@ SELECT pg_temp.expect_fail('O14 a second carton row for the same pick line', $q$
       FROM fulfillment.pick_line l WHERE l.id = md5('qa:pl:1')::uuid $q$);
 SELECT pg_temp.expect_fail('O15 a parcel that is no carton (no pick line, no LPN) is refused (4C-7)', $q$
     INSERT INTO fulfillment.package (id, pack_id, package_no, label_code) VALUES (gen_random_uuid(), md5('qa:pack:1')::uuid, 3, 'PKG-QA-1-3') $q$);
-SELECT pg_temp.expect_ok('O16 tracking timeline from the carrier', $q$
-    INSERT INTO fulfillment.shipment_event (id, shipment_id, status, occurred_at, source, carrier_event_id)
-    VALUES (gen_random_uuid(), md5('qa:ship:1')::uuid, 'HANDED_OVER', NOW(), 'CARRIER_WEBHOOK', 'evt-1'),
-           (gen_random_uuid(), md5('qa:ship:1')::uuid, 'IN_TRANSIT', NOW(), 'CARRIER_WEBHOOK', 'evt-2') $q$);
-SELECT pg_temp.expect_fail('O17 the same webhook stored twice', $q$
-    INSERT INTO fulfillment.shipment_event (id, shipment_id, status, occurred_at, source, carrier_event_id)
-    VALUES (gen_random_uuid(), md5('qa:ship:1')::uuid, 'IN_TRANSIT', NOW(), 'CARRIER_WEBHOOK', 'evt-2') $q$);
+SELECT pg_temp.expect_ok('O16 tracking timeline typed by hand (V20270206000120: no carrier event behind a step any more)', $q$
+    INSERT INTO fulfillment.shipment_event (id, shipment_id, status, occurred_at, source)
+    VALUES (gen_random_uuid(), md5('qa:ship:1')::uuid, 'HANDED_OVER', NOW(), 'MANUAL'),
+           (gen_random_uuid(), md5('qa:ship:1')::uuid, 'IN_TRANSIT', NOW(), 'MANUAL') $q$);
+-- (O17, the same webhook stored twice, went with the carrier integration: V20270206000120, QA 99_manual_shipping)
 SELECT pg_temp.expect_fail('O18 tracking history rewritten', $q$
-    UPDATE fulfillment.shipment_event SET status = 'DELIVERED' WHERE carrier_event_id = 'evt-2' $q$);
+    UPDATE fulfillment.shipment_event SET status = 'DELIVERED'
+     WHERE shipment_id = md5('qa:ship:1')::uuid AND status = 'IN_TRANSIT' $q$);
 
 -- (carts, O23-O29, went with customer self-ordering: V20261113000100, QA 60)
 
@@ -265,9 +264,17 @@ SELECT pg_temp.expect_ok('O59 released, READY_TO_FULFILL → PACKED (printed goo
            shipping_warehouse_chosen_by = md5('demo:user:editor')::uuid,
            released_at = NOW(), released_by = md5('demo:user:editor')::uuid WHERE id = md5('qa:order:l1')::uuid;
     UPDATE ordering.customer_order SET status = 'PACKED', packed_at = NOW() WHERE id = md5('qa:order:l1')::uuid $q$);
-SELECT pg_temp.expect_fail('O60 PACKED → CANCELLED (a packed order goes through a return, 2026-10-17)', $q$
-    UPDATE ordering.customer_order SET status = 'CANCELLED', cancellation_reason_code = 'CUSTOMER_REQUEST',
-           cancellation_reason = 'x' WHERE id = md5('qa:order:l1')::uuid $q$);
+-- LC-HUY (2026-12-02): a packed order that no truck has loaded is cancelled (PACKED -> CANCELLED is an edge now); the
+-- order stays PACKED here for the checks below, so the edge is read from the transition table.
+SELECT pg_temp.expect_ok('O60 PACKED → CANCELLED is an allowed edge (LC-HUY), and loading_started_at starts empty', $q$
+    DO $chk$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM ordering.order_status_transition WHERE from_status = 'PACKED' AND to_status = 'CANCELLED') THEN
+            RAISE EXCEPTION 'PACKED -> CANCELLED missing';
+        END IF;
+        IF (SELECT loading_started_at FROM ordering.customer_order WHERE id = md5('qa:order:l1')::uuid) IS NOT NULL THEN
+            RAISE EXCEPTION 'loading_started_at is set on a packed order nothing loaded';
+        END IF;
+    END $chk$ $q$);
 SELECT pg_temp.expect_fail('O61 ON_HOLD without a hold reason', $q$
     UPDATE ordering.customer_order SET status = 'ON_HOLD' WHERE id = md5('qa:order:l1')::uuid $q$);
 SELECT pg_temp.expect_fail('O62 an ADDRESS hold that does not say where it goes back', $q$

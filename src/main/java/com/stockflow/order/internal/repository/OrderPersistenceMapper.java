@@ -49,8 +49,6 @@ final class OrderPersistenceMapper {
                                 Currency.getInstance(line.getCurrency())));
                     }
                     mapped.withRequestedDeliveryDate(line.getRequestedDeliveryDate());
-                    // After withCartons: only a carton line carries one (VC-11).
-                    mapped.withFreightBudgetPerCarton(line.getFreightBudgetPerCarton());
                     return mapped;
                 })
                 .toList();
@@ -80,6 +78,7 @@ final class OrderPersistenceMapper {
         order.restorePartialShipment(entity.isAllowPartialShipment());
         order.restoreFulfilmentStarted(entity.getFulfilmentStartedAt());
         order.restoreFirstLabeled(entity.getFirstLabeledAt());
+        order.restoreLoadingStarted(entity.getLoadingStartedAt());
         order.restoreLifecycle(entity.getHoldReason(), entity.getStatusBeforeHold(), entity.getHoldNote(),
                 entity.getShippedAt(), entity.getDeliveredAt(), entity.getDeliveryFailureReason(),
                 entity.getCompletedAt(), entity.getRefundedAt(), entity.getClosedAt());
@@ -139,6 +138,7 @@ final class OrderPersistenceMapper {
         entity.applyClosedAmount(order.closedAmount());
         entity.applyFulfilmentStarted(order.fulfilmentStartedAt());
         entity.applyFirstLabeled(order.firstLabeledAt());
+        entity.applyLoadingStarted(order.loadingStartedAt());
         // Written only when Sales changed it (WF04 G2): the row's own values are what the snapshot was read from, and
         // writing them back normalised would touch an address tg_order_label_lock keeps after the first label.
         if (!java.util.Objects.equals(toDomain(entity.getShippingAddress()), order.shippingAddress())) {
@@ -193,7 +193,8 @@ final class OrderPersistenceMapper {
                 new OrderSummary.Lifecycle(entity.getHoldReason(), entity.getStatusBeforeHold(), entity.getHoldNote(),
                         entity.getPackedAt(), entity.getShippedAt(), entity.getDeliveredAt(),
                         entity.getDeliveryFailureReason(), entity.getCompletedAt(), entity.getClosedAt(), null, null,
-                        List.of(), List.of(), entity.isAllowPartialShipment(), null, entity.getFirstLabeledAt()),
+                        List.of(), List.of(), entity.isAllowPartialShipment(), null, entity.getFirstLabeledAt(),
+                        entity.getLoadingStartedAt()),
                 rowCharges(entity), entity.getVersion());
     }
 
@@ -248,9 +249,6 @@ final class OrderPersistenceMapper {
                     mapped.setRequestedDeliveryDate(line.requestedDeliveryDate());
                     mapped.setCartons(line.uomConversionId(), line.cartons(), line.unitsPerCarton());
                     mapped.setTax(line.taxRate(), line.taxAmount() == null ? null : line.taxAmount().amount());
-                    // Written back on every save: the lines are rebuilt from the aggregate, so a column left out here
-                    // would be nulled by the next change of the order.
-                    mapped.setFreightBudgetPerCarton(line.freightBudgetPerCarton());
                     return mapped;
                 })
                 .toList();

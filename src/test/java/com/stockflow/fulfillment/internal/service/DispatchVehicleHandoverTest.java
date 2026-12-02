@@ -85,8 +85,7 @@ class DispatchVehicleHandoverTest {
             new Waybills(loads, mock(com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository.class),
                     mock(jakarta.persistence.EntityManager.class, org.mockito.Mockito.RETURNS_DEEP_STUBS)),
             mock(com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository.class),
-            mock(com.stockflow.fulfillment.internal.repository.CarrierBookingJpaRepository.class),
-            mock(com.stockflow.fulfillment.internal.repository.CarrierEventJpaRepository.class),
+            mock(com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository.class),
             mock(VehicleRelayout.class), org.springframework.transaction.support.TransactionOperations.withoutTransaction(),
             Clock.fixed(NOW, ZoneOffset.UTC));
 

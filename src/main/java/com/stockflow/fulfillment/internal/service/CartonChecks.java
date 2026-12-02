@@ -42,6 +42,18 @@ public interface CartonChecks {
      */
     Session start(UUID taskId, CurrentUser actor);
 
+    /**
+     * A warehouse manager hands the session that is in progress to another warehouse staff member (08 BR-12): they
+     * become who started it. Needs {@code fulfillment-packing-assignment:UPDATE}; limited to the caller's warehouses.
+     *
+     * @param assignedUserId an active warehouse staff member or manager assigned to the task's warehouse, other than
+     *                       who holds the session
+     * @throws com.stockflow.common.error.BusinessException {@code VALIDATION_FAILED} on {@code assignedUserId} when
+     *         they cannot take it; {@code PACK_STATE_CONFLICT} unless the session is in progress or when they hold it
+     *         already; {@code PACKING_NOT_READY}; {@code OUT_OF_DATA_SCOPE}
+     */
+    Session reassign(UUID taskId, UUID assignedUserId, CurrentUser actor);
+
     /** The session as it stands, with the cartons the task picked that it has not received yet as TO_CHECK. */
     Session session(UUID taskId, CurrentUser actor);
 
@@ -56,29 +68,41 @@ public interface CartonChecks {
     Session check(UUID taskId, String lpn, CurrentUser actor);
 
     /**
-     * Shipping labels for the cartons named, or for every CHECKED carton when none is (08 §4.3 steps 5-6): each takes
-     * its SKU's carton-spec size, full weight and may-rotate flag, and the volumetric weight; it is LABELED. The first
-     * label of the order locks it: no cancellation, no change of delivery address (08 BR-04, 17 BR-12, BR-16). Print the
-     * labels with {@link #labels}. A retry labels nothing more and answers the session as it is
-     * ({@link com.stockflow.fulfillment.internal.domain.CartonCheck#label}).
+     * Issues the shipping labels (08 §4.3; owner decision LC-IN-0212): for the cartons named, or for every carton that
+     * has none - the client asks right after {@link #start}. Each takes its SKU's carton-spec size, full weight and
+     * may-rotate flag, and the volumetric weight, at version 1; the carton's status does not change and nothing is
+     * locked (owner decision LC-Q2). Print them with {@link #labels}. Asking again answers the session as it is.
      *
-     * @throws com.stockflow.common.error.BusinessException {@code CARTON_NOT_CHECKED}; {@code CARTON_SPEC_UNMEASURED}
-     *         naming each SKU whose carton spec has no size or weight (BR-07); {@code CARTON_NOT_IN_TASK};
+     * @throws com.stockflow.common.error.BusinessException {@code CARTON_SPEC_UNMEASURED} naming each SKU whose carton
+     *         spec has no size or weight (BR-07); {@code PACK_ORDER_ON_HOLD}; {@code CARTON_NOT_IN_TASK};
      *         {@code PACK_STATE_CONFLICT}; {@code PACKING_TAKEN}
      */
     Session label(UUID taskId, List<String> lpns, CurrentUser actor);
 
     /**
-     * A label torn or lost is printed again (08 §4.3 step 7, BR-08): the carton's label version goes up, voiding the
-     * old one, and its measures follow the carton spec unless a load plan or a vehicle holds it. Also once the session
-     * is completed, until the carton leaves; only by the worker who started the session or a warehouse manager (BR-06).
+     * The second scan of the check (owner decisions LC-KHOP-0212, LC-Q1): the code on the label of the carton whose LPN
+     * is given, after {@link #check}. It must be the label of that exact carton, at its latest version
+     * ({@link com.stockflow.fulfillment.internal.domain.CartonCheck#verifyLabel} lists what is refused and how); then
+     * the carton is LABELED - checked. The first one of the order locks it against cancellation and a change of delivery
+     * address (08 BR-04). The same label again answers the session as it is.
+     */
+    Session scanLabel(UUID taskId, String lpn, String labelCode, CurrentUser actor);
+
+    /**
+     * A label torn or lost is printed again (08 §4.3 step 7, BR-08), for any carton that has a label: its version goes up,
+     * voiding the old one, and the carton is scanned against the new one again; its measures follow the carton spec
+     * unless a load plan or a vehicle holds it. Also once the session is completed, until the carton leaves; only by the
+     * worker who started the session or a warehouse manager (BR-06).
      *
      * @param fromVersion the version on the label being replaced: a retry, the carton past it already, changes nothing;
      *                    null always reprints
-     * @throws com.stockflow.common.error.BusinessException {@code CARTON_NOT_CHECKED} unless the carton is LABELED;
-     *         {@code CARTON_NOT_IN_TASK}; {@code PACK_STATE_CONFLICT} while PENDING or CANCELLED; {@code PACKING_TAKEN}
+     * @param reason      why, when the worker says; kept in the print history
+     * @throws com.stockflow.common.error.BusinessException {@code LABEL_NOT_PRINTED} for a carton with no label;
+     *         {@code CARTON_NOT_IN_TASK}; {@code PACK_STATE_CONFLICT} while PENDING or CANCELLED or for a removed carton;
+     *         {@code PACKING_TAKEN}
      */
-    Session reprint(UUID taskId, String lpn, Integer fromVersion, CurrentUser actor);
+    Session reprint(UUID taskId, String lpn, Integer fromVersion,
+                    com.stockflow.fulfillment.internal.domain.CartonCheck.ReprintReason reason, CurrentUser actor);
 
     /**
      * A carton damaged outside is removed from the order (08 §4.2 step 4): REMOVED, its label void if it had one. It
@@ -91,13 +115,29 @@ public interface CartonChecks {
     Session remove(UUID taskId, String lpn, String note, CurrentUser actor);
 
     /**
-     * What the shipping labels of the cartons named - or of every labelled carton not shipped yet when none is - print,
-     * at their current version, in carton order. Changes nothing: a reprint is {@link #reprint}.
+     * What the shipping labels of the cartons named - or of every carton that has a label, is not removed and is in no
+     * shipment yet when none is - print, at their current version, in carton order. Changes nothing: a reprint is
+     * {@link #reprint}.
      *
-     * @throws com.stockflow.common.error.BusinessException {@code CARTON_NOT_CHECKED} for a carton not labelled, or
+     * @throws com.stockflow.common.error.BusinessException {@code LABEL_NOT_PRINTED} for a carton with no label, or
      *         nothing to print; {@code CARTON_NOT_IN_TASK}
      */
     List<ShippingLabelSheet.ShippingLabel> labels(UUID taskId, List<String> lpns, CurrentUser actor);
+
+    /**
+     * The print-all sheet of the session (owner decisions LC-SHEET-0212, LC-INALL2): for every carton that has a label, is
+     * not removed and whose shipment is not handed over (a carton in a shipment waiting at dispatch stays), its LPN (left)
+     * and the code of its label at the latest version (right), in carton order.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code LABEL_NOT_PRINTED} when no carton has a label
+     */
+    LabelSheetView labelSheet(UUID taskId, CurrentUser actor);
+
+    /** What the print-all sheet says: the order, its warehouse and the rows. */
+    record LabelSheetView(String orderNumber, String taskNumber, String warehouse, List<LabelSheetRow> rows) { }
+
+    /** One row: the carton's LPN, the code its label carries, the SKU and the units. */
+    record LabelSheetRow(String lpn, String labelBarcode, String sku, int quantity) { }
 
     // ------------------------------------------------------------------ views
 
@@ -135,7 +175,8 @@ public interface CartonChecks {
                   String sku, String lotNumber, int quantity, String status, Instant checkedAt, Instant labeledAt,
                   int labelVersion, BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm, BigDecimal weightKg,
                   BigDecimal dimWeightKg, boolean rotatable, UUID shipmentId, String removalReason,
-                  String removalNote) { }
+                  String removalNote, String labelBarcode, boolean labelVerified, Instant labelVerifiedAt,
+                  boolean needsReprint) { }
 
     record ShipmentSummary(UUID shipmentId, String code, String status, int packageCount, boolean partial,
                            String partialNote, Instant readyAt) { }
@@ -148,13 +189,16 @@ public interface CartonChecks {
     record PaymentDue(BigDecimal amount, String currency) { }
 
     /**
-     * @param orderLocked            a carton of the order is labelled: it is no longer cancelled and its delivery
-     *                               address does not change (08 BR-04)
-     * @param skusWithoutCartonSpec  SKUs of cartons still to label whose carton spec has no size or weight: no label
+     * @param orderLocked            a carton of the order is LABELED (checked): it is no longer cancelled and its
+     *                               delivery address does not change (08 BR-04)
+     * @param skusWithoutCartonSpec  SKUs of cartons with no label yet whose carton spec has no size or weight: no label
      *                               prints for them until a manager completes it (08 BR-07)
+     * @param labelsToPrint          cartons not removed that have no label yet: the client offers "print labels"
+     * @param labelMatch             always {@code EXACT}: a scanned label must be the label of the carton just scanned
+     *                               (owner decision LC-Q1)
      */
     record Session(UUID taskId, UUID orderId, String orderNumber, UUID warehouseId, String status, UUID startedBy,
                    String startedByName, Instant startedAt, Instant completedAt, boolean orderLocked,
                    List<Line> lines, List<Carton> cartons, List<ShipmentSummary> shipments, PaymentDue paymentDue,
-                   List<String> skusWithoutCartonSpec, String holdReason) { }
+                   List<String> skusWithoutCartonSpec, String holdReason, int labelsToPrint, String labelMatch) { }
 }

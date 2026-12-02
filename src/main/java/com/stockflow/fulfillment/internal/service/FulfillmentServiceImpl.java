@@ -43,6 +43,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.persistence.Pages;
+import com.stockflow.common.persistence.Specs;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
@@ -57,7 +58,7 @@ class FulfillmentServiceImpl implements FulfillmentService {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(FulfillmentServiceImpl.class);
 
     /** Who a pick can be given to: the two warehouse roles that work orders. */
-    private static final Set<String> ASSIGNEE_ROLES = Set.of(
+    static final Set<String> ASSIGNEE_ROLES = Set.of(
             Role.WAREHOUSE_STAFF.authority(), Role.WAREHOUSE_MANAGER.authority());
 
     private final PickJpaRepository picks;
@@ -259,6 +260,13 @@ class FulfillmentServiceImpl implements FulfillmentService {
         }
         if (query.assignedUserId() != null) {
             filters.add((root, q, cb) -> cb.equal(root.get("assignedUserId"), query.assignedUserId()));
+        }
+        if (query.orderId() != null) {
+            filters.add((root, q, cb) -> cb.equal(root.get("orderId"), query.orderId()));
+        }
+        if (query.search() != null && !query.search().isBlank()) {
+            filters.add(Specs.<PickJpaEntity>contains("taskNumber", query.search())
+                    .or(Specs.contains("orderNumber", query.search())));
         }
         // Whose tasks (data scope, not access - the endpoint's permission decided that): every task of the caller's
         // warehouses with oversight, otherwise the caller's own.

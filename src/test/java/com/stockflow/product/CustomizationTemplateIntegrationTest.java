@@ -195,7 +195,7 @@ class CustomizationTemplateIntegrationTest {
     void whatTheModelDoesNotHaveIsRefused() throws Exception {
         String bagWithThreeSides = "{\"code\":\"BAG-3\",\"name\":\"x\",\"allowedFileFormats\":[\"image/png\"],"
                 + "\"maxFileSizeMb\":20,\"model\":{\"kind\":\"parametric-bag\",\"widthMm\":260,\"gussetMm\":120,"
-                + "\"heightMm\":320,\"topFoldMm\":40,\"handle\":\"twisted\",\"material\":\"kraft-brown\"},"
+                + "\"heightMm\":320,\"topFoldMm\":40,\"bottomMarginMm\":0,\"material\":\"kraft-brown\"},"
                 + "\"printAreas\":[{\"code\":\"FRONT\",\"name\":\"a\"},"
                 + "{\"code\":\"BACK\",\"name\":\"b\"},"
                 + "{\"code\":\"LEFT\",\"name\":\"c\"}]}";
@@ -214,7 +214,7 @@ class CustomizationTemplateIntegrationTest {
         return "{" + (code == null ? "" : "\"code\":\"" + code + "\",") + "\"name\":\"Túi M\","
                 + "\"allowedFileFormats\":[\"image/png\"],\"maxFileSizeMb\":20,\"model\":{\"kind\":\"parametric-bag\","
                 + "\"widthMm\":260,\"gussetMm\":120,\"heightMm\":320,\"topFoldMm\":40," + extraModel
-                + "\"handle\":\"twisted\",\"material\":\"kraft-brown\"},"
+                + "\"bottomMarginMm\":0,\"material\":\"kraft-brown\"},"
                 + "\"printAreas\":[{\"code\":\"FRONT\",\"name\":\"a\"},"
                 + "{\"code\":\"BACK\",\"name\":\"b\"},"
                 + "{\"code\":\"LEFT\",\"name\":\"c\"},"
@@ -223,18 +223,22 @@ class CustomizationTemplateIntegrationTest {
     }
 
     /**
-     * A bag keeps no glue flap and no bottom fold (owner decision 2026-12-01): the producer lays out the flat sheet. An
-     * older client still sending them is not refused; they are not stored and do not come back.
+     * A bag keeps no glue flap and no bottom fold (owner decision 2026-12-01): the producer lays out the flat sheet; and
+     * no handle (2026-12-03): a handle is only a shape in the file. An older client still sending them is not refused;
+     * they are not stored and do not come back.
      */
     @Test
-    void aBagKeepsNoGlueFlapOrBottomFold() throws Exception {
-        JsonNode created = data(createWithFile(bag("BAG-M", "\"glueFlapMm\":25,\"bottomFoldMm\":60,", null))
+    void aBagKeepsNoGlueFlapBottomFoldOrHandle() throws Exception {
+        JsonNode created = data(createWithFile(bag("BAG-M",
+                "\"glueFlapMm\":25,\"bottomFoldMm\":60,\"handle\":\"twisted\",", null))
                 .andExpect(status().isCreated()));
         String id = created.get("templateId").asText();
         assertThat(created.get("model").has("glueFlapMm")).isFalse();
         assertThat(created.get("model").has("bottomFoldMm")).isFalse();
-        assertThat(jdbc.queryForObject("SELECT jsonb_exists_any(model_params_json, array['glueFlapMm', 'bottomFoldMm'])"
-                + " FROM product.customization_templates WHERE id = ?::uuid", Boolean.class, id)).isFalse();
+        assertThat(created.get("model").has("handle")).isFalse();
+        assertThat(jdbc.queryForObject("SELECT jsonb_exists_any(model_params_json, "
+                + "array['glueFlapMm', 'bottomFoldMm', 'handle']) FROM product.customization_templates WHERE id = ?::uuid",
+                Boolean.class, id)).isFalse();
         // A face is the bag's height under the top fold, a side its gusset wide.
         assertThat(created.get("printAreas").get(0).get("widthMm").asDouble()).isEqualTo(260);
         assertThat(created.get("printAreas").get(0).get("heightMm").asDouble()).isEqualTo(280);

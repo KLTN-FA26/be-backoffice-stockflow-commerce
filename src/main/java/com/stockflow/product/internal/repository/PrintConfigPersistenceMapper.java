@@ -98,7 +98,7 @@ public final class PrintConfigPersistenceMapper {
                 json.put("gussetMm", bag.gussetMm());
                 json.put("heightMm", bag.heightMm());
                 json.put("topFoldMm", bag.topFoldMm());
-                json.put("handle", bag.handle());
+                json.put("bottomMarginMm", bag.bottomMarginMm());
                 json.put("material", bag.material());
             }
         }
@@ -114,10 +114,11 @@ public final class PrintConfigPersistenceMapper {
             case CupModel.KIND -> new CupModel(num(json, "topDiameterMm"), num(json, "bottomDiameterMm"),
                     num(json, "heightMm"), num(json, "rimMm"), num(json, "bandTopOffsetMm"),
                     num(json, "bandBottomOffsetMm"), (String) json.get("material"));
-            // Members a model no longer has (a cup's seamMm, a bag's glueFlapMm and bottomFoldMm, dropped 2026-12-01)
-            // are not read: a snapshot frozen before then still reads.
+            // Members a model no longer has (a cup's seamMm, a bag's glueFlapMm and bottomFoldMm, dropped 2026-12-01; a
+            // bag's handle, dropped 2026-12-03) are not read, and a bottom margin written before 2026-12-03 is 0: a
+            // snapshot frozen before then still reads.
             case BagModel.KIND -> new BagModel(num(json, "widthMm"), num(json, "gussetMm"), num(json, "heightMm"),
-                    num(json, "topFoldMm"), (String) json.get("handle"), (String) json.get("material"));
+                    num(json, "topFoldMm"), numOrZero(json, "bottomMarginMm"), (String) json.get("material"));
             default -> throw new IllegalStateException("Unknown model kind " + json.get("kind"));
         };
     }
@@ -162,6 +163,11 @@ public final class PrintConfigPersistenceMapper {
         }
         return new PrintAreaShape.AnnularSector(num(json, "innerRadiusMm"), num(json, "outerRadiusMm"),
                 num(json, "sweepRad"));
+    }
+
+    /** A member added after rows were written: absent reads as 0. */
+    private static double numOrZero(Map<String, Object> json, String member) {
+        return json.get(member) == null ? 0 : num(json, member);
     }
 
     private static double num(Map<String, Object> json, String member) {

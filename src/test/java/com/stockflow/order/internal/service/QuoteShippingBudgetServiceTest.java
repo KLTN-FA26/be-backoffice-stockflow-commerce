@@ -133,8 +133,7 @@ class QuoteShippingBudgetServiceTest {
             saved.add(call.getArgument(0));
             return call.getArgument(0);
         });
-        when(settings.current()).thenReturn(new FreightBudgetSettings.Current(new BigDecimal("10.00"),
-                new BigDecimal("10.00"), 0));
+        when(settings.current()).thenReturn(new FreightBudgetSettings.Current(new BigDecimal("10.00"), 0));
         when(warehouses.findWarehouse(WAREHOUSE)).thenReturn(Optional.of(new WarehouseView(WAREHOUSE, "HCM", "Kho HCM",
                 "1 Kho", true)));
         when(customers.listAddresses(customerId, null, true)).thenReturn(List.of(new CustomerAddressSummary(addressId,

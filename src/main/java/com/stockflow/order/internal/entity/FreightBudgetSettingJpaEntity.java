@@ -33,8 +33,6 @@ public class FreightBudgetSettingJpaEntity extends AuditableEntity {
     @Column(name = "contingency_percent", nullable = false, precision = 5, scale = 2)
     private BigDecimal contingencyPercent;
 
-    @Column(name = "overrun_threshold_percent", nullable = false, precision = 5, scale = 2)
-    private BigDecimal overrunThresholdPercent;
 
     @Column(name = "updated_by")
     private UUID updatedBy;
@@ -47,15 +45,13 @@ public class FreightBudgetSettingJpaEntity extends AuditableEntity {
     }
 
     /** The new values and who set them; the version moves at flush. */
-    public void apply(BigDecimal contingency, BigDecimal threshold, UUID by) {
+    public void apply(BigDecimal contingency, UUID by) {
         this.contingencyPercent = contingency;
-        this.overrunThresholdPercent = threshold;
         this.updatedBy = by;
     }
 
     public Short getId() { return id; }
     public BigDecimal getContingencyPercent() { return contingencyPercent; }
-    public BigDecimal getOverrunThresholdPercent() { return overrunThresholdPercent; }
     public UUID getUpdatedBy() { return updatedBy; }
     public long getVersion() { return version; }
 }

@@ -34,10 +34,6 @@ public class FreightBudgetSettingChangeJpaEntity implements Persistable<UUID> {
     private BigDecimal contingencyBefore;
     @Column(name = "contingency_after", nullable = false, updatable = false, precision = 5, scale = 2)
     private BigDecimal contingencyAfter;
-    @Column(name = "threshold_before", nullable = false, updatable = false, precision = 5, scale = 2)
-    private BigDecimal thresholdBefore;
-    @Column(name = "threshold_after", nullable = false, updatable = false, precision = 5, scale = 2)
-    private BigDecimal thresholdAfter;
     @Column(name = "note", updatable = false, length = 500) private String note;
     @Column(name = "created_at", nullable = false, updatable = false) private Instant createdAt;
 
@@ -48,15 +44,12 @@ public class FreightBudgetSettingChangeJpaEntity implements Persistable<UUID> {
     }
 
     public FreightBudgetSettingChangeJpaEntity(UUID id, Instant changedAt, UUID changedBy, BigDecimal contingencyBefore,
-                                               BigDecimal contingencyAfter, BigDecimal thresholdBefore,
-                                               BigDecimal thresholdAfter, String note) {
+                                               BigDecimal contingencyAfter, String note) {
         this.id = id;
         this.changedAt = changedAt;
         this.changedBy = changedBy;
         this.contingencyBefore = contingencyBefore;
         this.contingencyAfter = contingencyAfter;
-        this.thresholdBefore = thresholdBefore;
-        this.thresholdAfter = thresholdAfter;
         this.note = note;
         this.createdAt = changedAt;
         this.fresh = true;
@@ -78,7 +71,5 @@ public class FreightBudgetSettingChangeJpaEntity implements Persistable<UUID> {
     public UUID getChangedBy() { return changedBy; }
     public BigDecimal getContingencyBefore() { return contingencyBefore; }
     public BigDecimal getContingencyAfter() { return contingencyAfter; }
-    public BigDecimal getThresholdBefore() { return thresholdBefore; }
-    public BigDecimal getThresholdAfter() { return thresholdAfter; }
     public String getNote() { return note; }
 }

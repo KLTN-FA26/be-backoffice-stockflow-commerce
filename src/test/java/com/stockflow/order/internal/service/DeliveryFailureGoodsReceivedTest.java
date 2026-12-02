@@ -61,7 +61,6 @@ class DeliveryFailureGoodsReceivedTest {
             publisher, mock(SettlementCandidates.class),
             new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
             mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.domain.TaxRates.class),
-            mock(com.stockflow.order.internal.repository.DeliveryFailureFeeSuggestionJpaRepository.class),
             Clock.fixed(CLOCK, ZoneOffset.UTC));
 
     {
@@ -295,7 +294,6 @@ class DeliveryFailureGoodsReceivedTest {
                 mock(org.springframework.context.ApplicationEventPublisher.class), held,
                 new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
                 mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.domain.TaxRates.class),
-                mock(com.stockflow.order.internal.repository.DeliveryFailureFeeSuggestionJpaRepository.class),
                 Clock.fixed(CLOCK, ZoneOffset.UTC));
         Order order = partlyReturned();
         order.closeReturnedShipment(S2, day(3), day(3), STAFF);
@@ -672,7 +670,7 @@ class DeliveryFailureGoodsReceivedTest {
         Order order = partlyReturned(DeliveryFailureReason.REFUSED);
         DeliveryFailureCase failure = receivedWhileWaiting(order);
         failure.redeliver(new DeliveryFailureCase.Redelivery(com.stockflow.order.internal.domain.RedeliveryMode.OWN_TRIP,
-                null, java.math.BigDecimal.ZERO, java.math.BigDecimal.TEN, java.math.BigDecimal.ZERO, null, null),
+                null, java.math.BigDecimal.ZERO, java.math.BigDecimal.TEN, java.math.BigDecimal.ZERO),
                 DeliveryFailureReason.OTHER, "Kho giao nhầm địa chỉ", STAFF, day(5));
 
         service.cancelUndelivered(order.id().value(), failure.id(), new DeliveryFailureService.Cancel("Khách huỷ",

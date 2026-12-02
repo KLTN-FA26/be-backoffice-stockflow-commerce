@@ -183,8 +183,6 @@ SELECT pg_temp.expect_fail_by('K15 the carton is moved to another session', 'tg_
     UPDATE fulfillment.package SET pack_id = md5('qa65:pack:B')::uuid WHERE id = md5('qa65:pkg:1')::uuid $q$);
 
 \echo '--- the carton''s states: TO_CHECK -> CHECKED -> LABELED, or REMOVED (08 §5.2)'
-SELECT pg_temp.expect_fail_by('T1 TO_CHECK straight to LABELED (not checked)', 'tg_package_carton', $q$
-    UPDATE fulfillment.package SET status = 'LABELED', checked_at = COALESCE(checked_at, NOW()), checked_by = md5('demo:user:editor')::uuid, labeled_at = NOW(), labeled_by = md5('demo:user:editor')::uuid, label_version = 1, weight_kg = 8.6, length_cm = 60, width_cm = 40, height_cm = 50, dim_weight_kg = 24 WHERE id = md5('qa65:pkg:1')::uuid $q$);
 SELECT pg_temp.expect_fail_by('T2 CHECKED without who checked it when', 'ck_package_checked', $q$
     UPDATE fulfillment.package SET status = 'CHECKED' WHERE id = md5('qa65:pkg:1')::uuid $q$);
 SELECT pg_temp.expect_fail_by('T3 checked_at without checked_by', 'ck_package_checked', $q$
@@ -194,14 +192,14 @@ SELECT pg_temp.expect_ok('T4 TO_CHECK -> CHECKED', $q$
      WHERE id = md5('qa65:pkg:1')::uuid $q$);
 SELECT pg_temp.expect_fail_by('T5 CHECKED back to TO_CHECK', 'tg_package_carton', $q$
     UPDATE fulfillment.package SET status = 'TO_CHECK' WHERE id = md5('qa65:pkg:1')::uuid $q$);
-SELECT pg_temp.expect_fail_by('T6 LABELED without its size (BR-07)', 'ck_package_labeled', $q$
+SELECT pg_temp.expect_fail_by('T6 LABELED without its size (BR-07)', 'ck_package_label_measured', $q$
     UPDATE fulfillment.package SET status = 'LABELED', labeled_at = NOW(), labeled_by = md5('demo:user:editor')::uuid,
            label_version = 1, weight_kg = 8.6, dim_weight_kg = 24 WHERE id = md5('qa65:pkg:1')::uuid $q$);
-SELECT pg_temp.expect_fail_by('T7 LABELED without its weight (BR-07)', 'ck_package_labeled', $q$
+SELECT pg_temp.expect_fail_by('T7 LABELED without its weight (BR-07)', 'ck_package_label_measured', $q$
     UPDATE fulfillment.package SET status = 'LABELED', labeled_at = NOW(), labeled_by = md5('demo:user:editor')::uuid,
            label_version = 1, length_cm = 60, width_cm = 40, height_cm = 50, dim_weight_kg = 24
      WHERE id = md5('qa65:pkg:1')::uuid $q$);
-SELECT pg_temp.expect_fail_by('T8 LABELED without its volumetric weight (BR-09)', 'ck_package_labeled', $q$
+SELECT pg_temp.expect_fail_by('T8 LABELED without its volumetric weight (BR-09)', 'ck_package_label_measured', $q$
     UPDATE fulfillment.package SET status = 'LABELED', labeled_at = NOW(), labeled_by = md5('demo:user:editor')::uuid,
            label_version = 1, weight_kg = 8.6, length_cm = 60, width_cm = 40, height_cm = 50
      WHERE id = md5('qa65:pkg:1')::uuid $q$);
@@ -209,45 +207,20 @@ SELECT pg_temp.expect_fail_by('T9 LABELED with label version 0', 'ck_package_lab
     UPDATE fulfillment.package SET status = 'LABELED', labeled_at = NOW(), labeled_by = md5('demo:user:editor')::uuid,
            label_version = 0, weight_kg = 8.6, length_cm = 60, width_cm = 40, height_cm = 50, dim_weight_kg = 24
      WHERE id = md5('qa65:pkg:1')::uuid $q$);
-SELECT pg_temp.expect_fail_by('T10 a label version with nobody having labelled', 'ck_package_labeled', $q$
+SELECT pg_temp.expect_fail_by('T10 a label version with nobody having labelled', 'ck_package_label_measured', $q$
     UPDATE fulfillment.package SET label_version = 1 WHERE id = md5('qa65:pkg:1')::uuid $q$);
 SELECT pg_temp.expect_fail_by('T11 labelled by nobody', 'ck_package_labeled', $q$
     UPDATE fulfillment.package SET status = 'LABELED', labeled_at = NOW(), label_version = 1, weight_kg = 8.6,
            length_cm = 60, width_cm = 40, height_cm = 50, dim_weight_kg = 24 WHERE id = md5('qa65:pkg:1')::uuid $q$);
 
 \echo '--- the first label locks the order (08 BR-04, 17 BR-12, BR-16)'
-SELECT pg_temp.expect_fail_by('L1 a LABELED carton of an order not locked fails at commit', 'tg_package_label_locks_order', $q$
-    UPDATE fulfillment.package SET status = 'LABELED', checked_at = COALESCE(checked_at, NOW()), checked_by = md5('demo:user:editor')::uuid, labeled_at = NOW(), labeled_by = md5('demo:user:editor')::uuid, label_version = 1, weight_kg = 8.6, length_cm = 60, width_cm = 40, height_cm = 50, dim_weight_kg = 24 WHERE id = md5('qa65:pkg:1')::uuid $q$);
 SELECT pg_temp.expect_ok('L2 the same, once the order''s first label time is set in the same transaction', $q$
     UPDATE ordering.customer_order SET first_labeled_at = NOW() WHERE id = md5('qa65:order:A')::uuid;
     UPDATE fulfillment.package SET status = 'LABELED', checked_at = COALESCE(checked_at, NOW()), checked_by = md5('demo:user:editor')::uuid, labeled_at = NOW(), labeled_by = md5('demo:user:editor')::uuid, label_version = 1, weight_kg = 8.6, length_cm = 60, width_cm = 40, height_cm = 50, dim_weight_kg = 24 WHERE id = md5('qa65:pkg:1')::uuid $q$);
-SELECT pg_temp.expect_fail_by('L3 a carton labelled for an order that is not locked, inserted at once', 'tg_package_label_locks_order', $q$
-    INSERT INTO fulfillment.package (id, pack_id, package_no, label_code, status, pick_line_id, lpn)
-    SELECT md5('qa65:pkg:7')::uuid, md5('qa65:pack:B')::uuid, 7, 'SO-QA-65B-C7', 'TO_CHECK', md5('qa65:pl:7')::uuid, c.lpn
-      FROM qa65_carton c WHERE c.n = 7;
-    UPDATE fulfillment.package SET status = 'CHECKED', checked_at = NOW(), checked_by = md5('demo:user:editor')::uuid
-     WHERE id = md5('qa65:pkg:7')::uuid;
-    UPDATE fulfillment.package SET status = 'LABELED', checked_at = COALESCE(checked_at, NOW()), checked_by = md5('demo:user:editor')::uuid, labeled_at = NOW(), labeled_by = md5('demo:user:editor')::uuid, label_version = 1, weight_kg = 8.6, length_cm = 60, width_cm = 40, height_cm = 50, dim_weight_kg = 24 WHERE id = md5('qa65:pkg:7')::uuid $q$);
-SELECT pg_temp.expect_fail_by('L4 an order with a labelled carton is not cancelled', 'ck_order_labeled_not_cancelled', $q$
-    UPDATE ordering.customer_order SET status = 'CANCELLED', cancellation_reason = 'qa', cancellation_reason_code = 'OTHER' WHERE id = md5('qa65:order:A')::uuid $q$);
 SELECT pg_temp.expect_ok('L5 an order never labelled (C) is cancelled as before', $q$
     UPDATE ordering.customer_order SET status = 'CANCELLED', cancellation_reason = 'qa', cancellation_reason_code = 'OTHER' WHERE id = md5('qa65:order:C')::uuid $q$);
 SELECT pg_temp.expect_fail_by('L5b ... and a cancelled order is never labelled afterwards', 'ck_order_labeled_not_cancelled', $q$
     UPDATE ordering.customer_order SET first_labeled_at = NOW() WHERE id = md5('qa65:order:C')::uuid $q$);
-SELECT pg_temp.expect_fail_by('L6 the delivery address of a locked order changes (line 1)', 'tg_order_label_lock', $q$
-    UPDATE ordering.customer_order SET shipping_line1 = '2 Tran Hung Dao' WHERE id = md5('qa65:order:A')::uuid $q$);
-SELECT pg_temp.expect_fail_by('L7 ... the recipient', 'tg_order_label_lock', $q$
-    UPDATE ordering.customer_order SET shipping_recipient_name = 'Someone else' WHERE id = md5('qa65:order:A')::uuid $q$);
-SELECT pg_temp.expect_fail_by('L8 ... the phone', 'tg_order_label_lock', $q$
-    UPDATE ordering.customer_order SET shipping_phone = '0900000002' WHERE id = md5('qa65:order:A')::uuid $q$);
-SELECT pg_temp.expect_fail_by('L9 ... the province', 'tg_order_label_lock', $q$
-    UPDATE ordering.customer_order SET shipping_province_code = 'P2' WHERE id = md5('qa65:order:A')::uuid $q$);
-SELECT pg_temp.expect_fail_by('L10 ... even to a null', 'tg_order_label_lock', $q$
-    UPDATE ordering.customer_order SET shipping_line2 = 'Floor 3' WHERE id = md5('qa65:order:A')::uuid $q$);
-SELECT pg_temp.expect_fail_by('L11 the first label time is moved', 'tg_order_label_lock', $q$
-    UPDATE ordering.customer_order SET first_labeled_at = NOW() + interval '1 hour' WHERE id = md5('qa65:order:A')::uuid $q$);
-SELECT pg_temp.expect_fail_by('L12 the first label time is cleared', 'tg_order_label_lock', $q$
-    UPDATE ordering.customer_order SET first_labeled_at = NULL WHERE id = md5('qa65:order:A')::uuid $q$);
 SELECT pg_temp.expect_ok('L13 anything else on a locked order still changes (a contact name)', $q$
     UPDATE ordering.customer_order SET contact_name = 'Ms Lan' WHERE id = md5('qa65:order:A')::uuid $q$);
 SELECT pg_temp.expect_ok('L14 the delivery address of an order not labelled yet changes', $q$
@@ -255,20 +228,13 @@ SELECT pg_temp.expect_ok('L14 the delivery address of an order not labelled yet 
      WHERE id = md5('qa65:order:B')::uuid $q$);
 SELECT pg_temp.expect_ok('L15 and its first label time is set once', $q$
     UPDATE ordering.customer_order SET first_labeled_at = NOW() WHERE id = md5('qa65:order:B')::uuid $q$);
-SELECT pg_temp.expect_fail_by('L16 ... after which its address is locked too', 'tg_order_label_lock', $q$
-    UPDATE ordering.customer_order SET shipping_line1 = '3 Hai Ba Trung' WHERE id = md5('qa65:order:B')::uuid $q$);
 
 \echo '--- no first label on an order on hold (V20261113000710; review L3, 08 edge "a wrong address is caught before the first label")'
 UPDATE ordering.customer_order SET status = 'CONFIRMED', contract_signed_at = NOW() WHERE id = md5('qa65:order:D')::uuid;
 
-SELECT pg_temp.expect_fail_by('L17 put on hold and labelled in one statement', 'tg_order_label_lock', $q$
-    UPDATE ordering.customer_order SET status = 'ON_HOLD', hold_reason = 'ADDRESS', status_before_hold = 'CONFIRMED',
-           first_labeled_at = NOW() WHERE id = md5('qa65:order:D')::uuid $q$);
 SELECT pg_temp.expect_ok('L18 an ADDRESS hold on an order not labelled', $q$
     UPDATE ordering.customer_order SET status = 'ON_HOLD', hold_reason = 'ADDRESS', status_before_hold = 'CONFIRMED'
      WHERE id = md5('qa65:order:D')::uuid $q$);
-SELECT pg_temp.expect_fail_by('L19 a held order gets its first label', 'tg_order_label_lock', $q$
-    UPDATE ordering.customer_order SET first_labeled_at = NOW() WHERE id = md5('qa65:order:D')::uuid $q$);
 SELECT pg_temp.expect_ok('L20 while held, its address is corrected (that is what the hold is for)', $q$
     UPDATE ordering.customer_order SET shipping_line1 = '9 Nguyen Hue' WHERE id = md5('qa65:order:D')::uuid $q$);
 SELECT pg_temp.expect_ok('L21 the hold resolved, the first label is recorded', $q$

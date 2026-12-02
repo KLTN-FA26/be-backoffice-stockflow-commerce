@@ -57,7 +57,7 @@ public record CustomizationTemplateResponse(
     /** The parametric model; only the fields of its {@code kind} are present. */
     public record Model(String kind, Double topDiameterMm, Double bottomDiameterMm, Double heightMm, Double rimMm,
                         Double bandTopOffsetMm, Double bandBottomOffsetMm, Double widthMm, Double gussetMm,
-                        Double topFoldMm, String handle, String material) {
+                        Double topFoldMm, Double bottomMarginMm, String material) {
     }
 
     /** A computed print area; its size is the area's flat bounding box. */

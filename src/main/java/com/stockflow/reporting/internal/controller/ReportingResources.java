@@ -10,13 +10,6 @@ final class ReportingResources {
     /** Stock in, out and on hand per SKU and warehouse (2026-11-14 plan, BE2-C); seeded by V20261126000100. */
     static final String STOCK_SUMMARY = "reporting-stock-summary";
 
-    /**
-     * The freight P&L (VC-15; HOP-DONG-API §3.5): the shipping fee charged against the vehicles booked, per order.
-     * The Sales Manager, the Accountant and the administrator; seeded by V20270204000130, declared by
-     * {@code FreightPnlReportResourceDeclaration}.
-     */
-    static final String FREIGHT_PNL = "reporting-freight-pnl";
-
     /** The warehouse floor dashboard: one person's work in one warehouse; seeded by V20270202000900. */
     static final String WAREHOUSE_FLOOR = "reporting-warehouse-floor";
 

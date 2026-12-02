@@ -315,62 +315,6 @@ class ShipmentService implements Shipments {
         return detail(row);
     }
 
-    /**
-     * An outcome the carrier's webhook reported (3-5; kltn-docs 09 §4.5 step 7), in the caller's transaction: the
-     * shipment locked and moved as {@link #recordOutcome} moves it, the order told in the same transaction - at the time
-     * the carrier gives (E25) and recorded by nobody, its steps naming the carrier event they came from.
-     *
-     * @param target DELIVERED, DELIVERY_FAILED (with {@code reason}; OTHER with {@code note}) or RETURNED
-     * @return whether it changed anything; false when the shipment already had that outcome
-     * @throws BusinessException {@code SHIPMENT_STATE_CONFLICT} when the shipment cannot take it (not handed over, or
-     *         already further along), or reported delivered after a person recorded it failed (09 edge: another outcome
-     *         than the one recorded by hand goes to the error list); {@code SHIPMENT_DELIVERY_TIME_*} for a delivery
-     *         time a person could not have entered either (BE-38) - each the caller's NEEDS_REVIEW
-     */
-    public boolean carrierOutcome(UUID shipmentId, ShipmentStatus target, DeliveryFailureReason reason, String note,
-                                  Instant at, UUID carrierEventId) {
-        ShipmentJpaEntity row = lock(shipmentId);
-        // E17, under the shipment's lock: a correction committed while the report was being matched still wins.
-        if (!corrections.correctedAmong(List.of(shipmentId)).isEmpty()) {
-            throw new BusinessException(ErrorCode.SHIPMENT_STATE_CONFLICT, ("The outcome of %s was corrected by hand: "
-                    + "the carrier's report is not applied (E17)").formatted(row.getCode()));
-        }
-        Shipment shipment = row.toDomain();
-        ShipmentStatus before = shipment.status();
-        if (target == ShipmentStatus.DELIVERED && before == ShipmentStatus.DELIVERY_FAILED && row.getOutcomeBy() != null) {
-            // 09 edge "hãng có webhook nhưng sự kiện không về" (RTM-FAILEDDELIV, 18/11): the warehouse manager recorded
-            // the failure by hand; a later report of another outcome is not applied - the error list has it, for the
-            // manager to confirm with the carrier and record it.
-            throw new BusinessException(ErrorCode.SHIPMENT_STATE_CONFLICT, ("The failed delivery of %s was recorded by "
-                    + "hand: the carrier's report that it was delivered is not applied").formatted(row.getCode()));
-        }
-        // The failure note is 500 characters on the shipment and on the order; a carrier's wording has no limit (E22).
-        String trimmed = note == null || note.isBlank() ? null : note.strip();
-        String kept = trimmed == null || trimmed.length() <= 500 ? trimmed : trimmed.substring(0, 497) + "...";
-        boolean changed = switch (target) {
-            case DELIVERED -> shipment.carrierDelivered(at, clock.instant());
-            case DELIVERY_FAILED -> shipment.carrierFailed(Objects.requireNonNull(reason, "reason"), kept, at);
-            case RETURNED -> shipment.carrierReturned(at);
-            default -> throw new IllegalArgumentException(target.name());
-        };
-        if (!changed) {
-            return false;
-        }
-        // A delivery a carrier's clock dated a moment ahead of ours is dated now (BE-38): the order hears the same time.
-        OrderSummary order = tellOrder(row, target, reason, kept, null,
-                target == ShipmentStatus.DELIVERED ? shipment.snapshot().outcomeAt() : at);
-        row.apply(shipment);
-        shipments.saveAndFlush(row);
-        String carrierName = row.getCarrierId() == null ? null
-                : carriers.findById(row.getCarrierId()).map(CarrierJpaEntity::getName).orElse(null);
-        String loadCode = row.getLoadId() == null ? null
-                : loads.findById(row.getLoadId()).map(DispatchLoadJpaEntity::getCode).orElse(null);
-        timeline.record(shipment, before, order, null, carrierName, loadCode, carrierEventId);
-        log.info("Shipment {}: {} -> {} as its carrier reported (order now {})", row.getCode(), before, target,
-                order == null ? "?" : order.status());
-        return true;
-    }
-
     private static BusinessException deliveryTimeOnlyWithDelivery() {
         return new BusinessException(ErrorCode.VALIDATION_FAILED, "A delivery time goes with a delivery only",
                 List.of(FieldError.of("deliveredAt", "only with DELIVERED")));
@@ -389,8 +333,7 @@ class ShipmentService implements Shipments {
      * all left as the whole order (before loads existed, or packed before parcels recorded their contents): its outcome
      * is the order's own, as long as it is the order's only shipment not cancelled.
      *
-     * @param at when it happened: now for an outcome a person records (a delivery: the time they enter), the
-     *           carrier's time for one its webhook reports
+     * @param at when it happened: now for an outcome a person records (a delivery: the time they enter)
      */
     private OrderSummary tellOrder(ShipmentJpaEntity row, ShipmentStatus target, DeliveryFailureReason reason,
                                    String note, UUID by, Instant at) {
@@ -454,7 +397,7 @@ class ShipmentService implements Shipments {
                 .filter(Objects::nonNull).distinct().toList()));
         return new ShipmentDetail(view, row.getPartialNote(), row.getFailureNote(), row.getCancelledAt(), parcels,
                 steps.stream().map(e -> new Step(e.getStatus(), e.getOccurredAt(), e.getRecordedBy(),
-                        names.get(e.getRecordedBy()), e.getNote(), e.getSource(), e.getCarrierEvent())).toList(),
+                        names.get(e.getRecordedBy()), e.getNote(), e.getSource())).toList(),
                 edits.stream().map(c -> new ReasonCorrection(c.getFromReason(), c.getFromNote(), c.getToReason(),
                         c.getToNote(), c.getReason(), c.getCorrectedBy(), names.get(c.getCorrectedBy()),
                         c.getCorrectedAt())).toList(),
@@ -485,12 +428,15 @@ class ShipmentService implements Shipments {
             loads.findByIdIn(Set.copyOf(loadOf.values())).forEach(l -> loadCodes.put(l.getId(), l.getCode()));
         }
         Map<UUID, UUID> tasks = context.tasks(found);
+        Map<UUID, ShipmentContext.PlanRef> planOf = context.loadPlans(found);
         return found.stream().map(s -> new ShipmentRow(s.getId(), s.getCode(), s.getOrderId(),
                 numbers.get(s.getOrderId()), tasks.get(s.getId()), s.getWarehouseId(), s.getStatus().name(),
                 s.getPackageCount(), s.getCarrierId(), carrierNames.get(s.getCarrierId()),
                 loadOf.get(s.getId()), loadCodes.get(loadOf.get(s.getId())), s.isPartial(), s.getReadyAt(),
                 s.getHandedOverAt(), s.getOutcomeAt(), s.getFailureReason() == null ? null : s.getFailureReason().name(),
-                s.isWholeOrderHandover(), s.getVersion())).toList();
+                s.isWholeOrderHandover(), s.getVersion(),
+                planOf.containsKey(s.getId()) ? planOf.get(s.getId()).planId() : null,
+                planOf.containsKey(s.getId()) ? planOf.get(s.getId()).planCode() : null)).toList();
     }
 
     private static ShipmentStatus status(String raw) {

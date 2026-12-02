@@ -11,7 +11,7 @@ import java.util.List;
 /**
  * The table a file template of the system is (QD-17: CSV, UTF-8 with a byte-order mark so Excel opens the Vietnamese
  * headings as they are, no extra library), read and written the same way for every template: waybill numbers
- * ({@link WaybillImportFile}) and delivery outcomes ({@link DeliveryOutcomeFile}).
+ * ({@link WaybillImportFile}).
  *
  * <p>The first line is the heading and is not read as data. Columns are found by position, not by heading, so the
  * headings may be retyped in either language.</p>

@@ -20,6 +20,8 @@ public class DispatchLoadPackageJpaEntity extends BaseEntity {
     @Column(name = "loaded_at", nullable = false) private Instant loadedAt;
     @Column(name = "loaded_by", nullable = false) private UUID loadedBy;
     @Column(name = "active", nullable = false) private boolean active;
+    /** LC-REPRINT-XE: the version of the carton's label scanned when it was loaded; null before labels had a code. */
+    @Column(name = "scanned_label_version") private Integer scannedLabelVersion;
     @Column(name = "removed_at") private Instant removedAt;
     @Column(name = "removed_by") private UUID removedBy;
 
@@ -42,6 +44,11 @@ public class DispatchLoadPackageJpaEntity extends BaseEntity {
         this.removedBy = removedBy;
     }
 
+    public void scannedLabelVersion(Integer scannedLabelVersion) {
+        this.scannedLabelVersion = scannedLabelVersion;
+    }
+
+    public Integer getScannedLabelVersion() { return scannedLabelVersion; }
     public UUID getLoadId() { return loadId; }
     public UUID getPackageId() { return packageId; }
     public UUID getShipmentId() { return shipmentId; }
