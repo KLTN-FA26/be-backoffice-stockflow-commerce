@@ -153,7 +153,8 @@ public class ProductVariantService {
     /** {@code rotatable}: whether a carton of the variant may be turned (owner decision Q9). */
     public record VariantView(UUID id, UUID productId, String sku, String name, VariantStatus status,
                               boolean defaultVariant, String attributeSignature, int position, Instant obsoletedAt,
-                              long version, List<VariantOption> options, boolean rotatable, String description) {
+                              long version, List<VariantOption> options, boolean rotatable, String description,
+                              String slug, java.time.Instant publishedAt) {
     }
 
     /** The option a variant takes on one axis, with the dictionary's code and label. */
@@ -808,7 +809,7 @@ public class ProductVariantService {
     static VariantView view(VariantJpaEntity v, List<VariantOption> options) {
         return new VariantView(v.getId(), v.getProductId(), v.getSku(), v.getName(), v.getStatus(),
                 v.isDefaultVariant(), v.getAttributeSignature(), v.getPosition(), v.getObsoletedAt(), v.getVersion(),
-                options, v.isRotatable(), v.getDescription());
+                options, v.isRotatable(), v.getDescription(), v.getSlug(), v.getPublishedAt());
     }
 
     private Catalog catalog(Product product) {
