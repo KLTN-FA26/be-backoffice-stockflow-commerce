@@ -428,12 +428,15 @@ class ShipmentService implements Shipments {
             loads.findByIdIn(Set.copyOf(loadOf.values())).forEach(l -> loadCodes.put(l.getId(), l.getCode()));
         }
         Map<UUID, UUID> tasks = context.tasks(found);
+        Map<UUID, ShipmentContext.PlanRef> planOf = context.loadPlans(found);
         return found.stream().map(s -> new ShipmentRow(s.getId(), s.getCode(), s.getOrderId(),
                 numbers.get(s.getOrderId()), tasks.get(s.getId()), s.getWarehouseId(), s.getStatus().name(),
                 s.getPackageCount(), s.getCarrierId(), carrierNames.get(s.getCarrierId()),
                 loadOf.get(s.getId()), loadCodes.get(loadOf.get(s.getId())), s.isPartial(), s.getReadyAt(),
                 s.getHandedOverAt(), s.getOutcomeAt(), s.getFailureReason() == null ? null : s.getFailureReason().name(),
-                s.isWholeOrderHandover(), s.getVersion())).toList();
+                s.isWholeOrderHandover(), s.getVersion(),
+                planOf.containsKey(s.getId()) ? planOf.get(s.getId()).planId() : null,
+                planOf.containsKey(s.getId()) ? planOf.get(s.getId()).planCode() : null)).toList();
     }
 
     private static ShipmentStatus status(String raw) {
