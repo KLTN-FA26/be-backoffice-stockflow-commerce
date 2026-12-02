@@ -217,8 +217,8 @@ class OrderServiceImplLifecycleTest {
     }
 
     @Test
-    @DisplayName("a package completed closes a pending cancellation request: it can no longer be decided")
-    void packedClosesThePendingRequest() {
+    @DisplayName("LC-HUY: a package completed leaves a pending cancellation request open - a packed order no truck has loaded is still cancelled")
+    void packedLeavesThePendingRequestOpen() {
         Order order = loaded(OrderFixtures.released());
         CancellationRequest pending = CancellationRequest.open(order.id().value(), UUID.randomUUID(),
                 CancellationReasonCode.CUSTOMER_REQUEST, null, NOW);
@@ -227,25 +227,39 @@ class OrderServiceImplLifecycleTest {
         service.recordPacked(order.id().value());
 
         assertThat(order.packedAt()).isEqualTo(NOW);
-        verify(requests).save(pending);
-        assertThat(pending.decisionNote()).contains("can no longer be cancelled");
+        verify(requests, never()).save(any());
+        assertThat(pending.decisionNote()).isNull();
     }
 
     @Test
-    @DisplayName("the first label locks the order once and closes a pending cancellation request as EXPIRED (4C-6, 08 BR-04)")
-    void theFirstLabelLocksTheOrderAndClosesThePendingRequest() {
+    @DisplayName("LC-KHOP-0212: the first label no longer locks the order nor closes a pending cancellation request")
+    void theFirstLabelDoesNotLockTheOrder() {
         Order order = loaded(OrderFixtures.released());
         CancellationRequest pending = CancellationRequest.open(order.id().value(), UUID.randomUUID(),
                 CancellationReasonCode.CUSTOMER_REQUEST, null, NOW);
         when(requests.findPending(order.id().value())).thenReturn(Optional.of(pending));
 
         service.recordFirstLabel(order.id().value());
-        service.recordFirstLabel(order.id().value());
 
-        assertThat(order.firstLabeledAt()).isEqualTo(NOW);
-        verify(repository, org.mockito.Mockito.times(1)).save(order);
+        verify(requests, never()).save(any());
+        assertThat(pending.decisionNote()).isNull();
+    }
+
+    @Test
+    @DisplayName("LC-HUY: the first carton on a truck closes a pending cancellation request: it can no longer be decided")
+    void loadingStartedClosesThePendingRequest() {
+        Order order = loaded(OrderFixtures.released());
+        order.markPacked(NOW, OrderFixtures.STAFF);
+        CancellationRequest pending = CancellationRequest.open(order.id().value(), UUID.randomUUID(),
+                CancellationReasonCode.CUSTOMER_REQUEST, null, NOW);
+        when(requests.findPending(order.id().value())).thenReturn(Optional.of(pending));
+
+        service.recordLoadingStarted(order.id().value());
+        service.recordLoadingStarted(order.id().value());
+
+        assertThat(order.loadingStartedAt()).isEqualTo(NOW);
         verify(requests, org.mockito.Mockito.times(1)).save(pending);
-        assertThat(pending.decisionNote()).contains("labelled").contains("can no longer be cancelled");
+        assertThat(pending.decisionNote()).contains("on a truck").contains("can no longer be cancelled");
     }
 
     @Test

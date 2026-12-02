@@ -110,7 +110,8 @@ class SmallServicesTest {
     @DisplayName("a shipment's task is the pick of its pack; a shipment made without a pack has none")
     void tasksOfShipments() {
         PackJpaRepository packs = mock(PackJpaRepository.class);
-        ShipmentContext context = new ShipmentContext(packs);
+        ShipmentContext context = new ShipmentContext(packs, mock(com.stockflow.fulfillment.internal.repository.LoadPlanPackageJpaRepository.class),
+                mock(com.stockflow.fulfillment.internal.repository.LoadPlanJpaRepository.class));
         UUID pickId = UUID.randomUUID();
         PackJpaEntity pack = new PackJpaEntity(UUID.randomUUID(), pickId, PackStatus.COMPLETED, NOW);
         ShipmentJpaEntity withPack = FulfillmentFixtures.row(com.stockflow.fulfillment.internal.domain.Shipment.ready(
@@ -125,6 +126,33 @@ class SmallServicesTest {
         assertThat(tasks).containsOnly(Map.entry(withPack.getId(), pickId));
         assertThat(context.tasks(List.of(noPack))).isEmpty();
         verify(packs, org.mockito.Mockito.times(1)).findAllById(any());
+    }
+
+    @Test
+    @DisplayName("a shipment's load plan is the live plan holding its parcels; a shipment in none has none")
+    void loadPlansOfShipments() {
+        var members = mock(com.stockflow.fulfillment.internal.repository.LoadPlanPackageJpaRepository.class);
+        var plans = mock(com.stockflow.fulfillment.internal.repository.LoadPlanJpaRepository.class);
+        ShipmentContext context = new ShipmentContext(mock(PackJpaRepository.class), members, plans);
+        ShipmentJpaEntity inPlan = FulfillmentFixtures.row(com.stockflow.fulfillment.internal.domain.Shipment.ready(
+                UUID.randomUUID(), "S1", UUID.randomUUID(), null, WAREHOUSE, null, 1, null, UUID.randomUUID(), NOW));
+        ShipmentJpaEntity free = FulfillmentFixtures.row(com.stockflow.fulfillment.internal.domain.Shipment.ready(
+                UUID.randomUUID(), "S2", UUID.randomUUID(), null, WAREHOUSE, null, 1, null, UUID.randomUUID(), NOW));
+        UUID planId = UUID.randomUUID();
+        var member = mock(com.stockflow.fulfillment.internal.entity.LoadPlanPackageJpaEntity.class);
+        when(member.getShipmentId()).thenReturn(inPlan.getId());
+        when(member.getLoadPlanId()).thenReturn(planId);
+        var plan = mock(com.stockflow.fulfillment.internal.entity.LoadPlanJpaEntity.class);
+        when(plan.getId()).thenReturn(planId);
+        when(plan.getCode()).thenReturn("LP-20261202-0001");
+        when(members.findByShipmentIdInAndActiveTrue(any())).thenReturn(List.of(member));
+        when(plans.findAllById(any())).thenReturn(List.of(plan));
+
+        var found = context.loadPlans(List.of(inPlan, free));
+
+        assertThat(found).containsOnlyKeys(inPlan.getId());
+        assertThat(found.get(inPlan.getId())).isEqualTo(new ShipmentContext.PlanRef(planId, "LP-20261202-0001"));
+        assertThat(context.loadPlans(List.of())).isEmpty();
     }
 
     @Test

@@ -350,9 +350,8 @@ class AwaitingStockPrePickIntegrationTest {
                 task)).as("08 §4.4 step 8: the session stays open for the rest").isEqualTo("IN_PROGRESS");
 
         Instant yesterday = Instant.now().minus(Duration.ofDays(1));
-        assertThat(orders.handoverBlocks(List.of(orderId), yesterday)).as("BR-29: not before its window")
-                .singleElement().satisfies(block -> assertThat(block.reasonCodes())
-                        .contains("DELIVERY_BATCH_WINDOW_NOT_OPEN"));
+        assertThat(orders.handoverBlocks(List.of(orderId), yesterday))
+                .as("BR-29 (owner decision 02/12/2026 evening): before its window is no handover condition").isEmpty();
         assertThat(orders.handoverBlocks(List.of(orderId), Instant.now())).as("its window opened today").isEmpty();
 
         theRestArrives(orderId);
@@ -384,9 +383,9 @@ class AwaitingStockPrePickIntegrationTest {
         assertThat(pickOpenLines(task)).isEqualTo("PICKED");
         assertThat(orderStatus(orderId)).isEqualTo(OrderStatus.AWAITING_STOCK);
         CartonStationSupport.startAndScanAll(this::staff, jdbc, task);
-        CartonStationSupport.labelAll(this::staff, task);
+        CartonStationSupport.labelAll(this::staff, jdbc, task);
         assertThat(jdbc.queryForObject("SELECT first_labeled_at FROM ordering.customer_order WHERE id = ?",
-                java.sql.Timestamp.class, orderId)).as("08 BR-04: labelled, the order is locked").isNotNull();
+                java.sql.Timestamp.class, orderId)).as("LC-KHOP-0212: a label no longer locks the order").isNull();
     }
 
     // ---- SCOPE-PARTIAL-1105: the installment before delivery falls due at the first delivery ready -------------

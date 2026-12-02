@@ -33,10 +33,10 @@ public record ShipmentResponse(ShipmentRowResponse shipment, String partialNote,
     }
 
     /**
-     * @param source         MANUAL (a person recorded it) or CARRIER_WEBHOOK (the carrier's webhook reported it)
-     * @param carrierEventId the carrier event a CARRIER_WEBHOOK step came from; null for a MANUAL one
+     * @param source MANUAL (a person recorded it); steps the carrier's webhook wrote before 2026-12-02 keep
+     *               CARRIER_WEBHOOK
      */
     public record Step(String status, Instant occurredAt, UUID recordedBy, String recordedByName, String note,
-                       String source, UUID carrierEventId) {
+                       String source) {
     }
 }

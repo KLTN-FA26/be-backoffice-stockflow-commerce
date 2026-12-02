@@ -674,7 +674,7 @@ class QuoteService implements Quotes {
                 .map(line -> new PlaceOrderCommand.Line(line.sku(), line.acceptedUnits(), line.acceptedUnitPrice(),
                         null, quote.offer().requestedDeliveryDate(), new PlaceOrderCommand.Carton(
                                 line.uomConversionId(), line.acceptedQuantity(), line.unitsPerCarton()),
-                        line.taxRate(), line.freightBudgetPerCarton()))
+                        line.taxRate()))
                 .toList();
         // 4B-3: the fee lines and every rate as the quote fixed them (14 BR-06, BR-21).
         List<PlaceOrderCommand.Fee> fees = quote.offer().fees().stream()

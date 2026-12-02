@@ -492,27 +492,23 @@ class FindOrderToolTest {
     }
 
     @Test
-    @DisplayName("a delivery window not open yet names its batch and first day; another refusal of the handover check "
-            + "is passed on by its code")
-    void windowNotOpenAndOtherRefusals() {
+    @DisplayName("another refusal of the handover check is passed on by its code; the delivery window start is not a "
+            + "handover reason, so no blocker names it")
+    void otherRefusalsOfTheHandoverCheck() {
         OrderSummary order = order(OrderStatus.PARTIALLY_FULFILLED, lifecycle(null, null, List.of(), true),
                 List.of(line(UUID.randomUUID(), "CUP-12OZ", false)));
         when(orders.handoverBlocks(anyCollection(), any())).thenReturn(List.of(
-                new HandoverBlock(order.orderId(), order.orderNumber(), "DELIVERY_BATCH_WINDOW_NOT_OPEN",
-                        List.of("DELIVERY_BATCH_WINDOW_NOT_OPEN"), BigDecimal.ZERO, "VND", 3, LocalDate.parse("2026-11-20")),
                 new HandoverBlock(order.orderId(), order.orderNumber(), "SOMETHING_NEW", List.of("SOMETHING_NEW"),
-                        BigDecimal.ZERO, "VND", null, null),
+                        BigDecimal.ZERO, "VND", 3, null),
                 new HandoverBlock(UUID.randomUUID(), "SO-OTHER", "ORDER_BALANCE_NOT_PAID",
                         List.of("ORDER_BALANCE_NOT_PAID"), BigDecimal.TEN, "VND", 1, null)));
 
         List<OrderBlockers.Blocker> reasons = find(order, List.of()).blockers().reasons();
 
         assertThat(reasons).extracting(OrderBlockers.Blocker::code)
-                .as("another order's block is not this order's").containsExactly("DELIVERY_WINDOW_NOT_OPEN",
-                        "HANDOVER_REFUSED");
+                .as("another order's block is not this order's").containsExactly("HANDOVER_REFUSED");
         assertThat(reasons.getFirst().batchSeq()).isEqualTo(3);
-        assertThat(reasons.getFirst().windowStart()).isEqualTo(LocalDate.parse("2026-11-20"));
-        assertThat(reasons.get(1).refusalCode()).isEqualTo("SOMETHING_NEW");
+        assertThat(reasons.getFirst().refusalCode()).isEqualTo("SOMETHING_NEW");
     }
 
     @Test

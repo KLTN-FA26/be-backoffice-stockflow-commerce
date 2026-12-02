@@ -28,7 +28,7 @@ class ShippingLabelSheetTest {
     private final LabelFonts fonts = new LabelFonts();
 
     private static ShippingLabel label(String lpn, String address, boolean rotatable) {
-        return new ShippingLabel("SO-20261113-0001", lpn, "SO-20261113-0001-C1", 1, "LY-GIAY-DEMO-12OZ-XANH", 1,
+        return new ShippingLabel("SO-20261113-0001", lpn, "SO-20261113-0001-C1", "SO-20261113-0001-C1-V1", 1, "LY-GIAY-DEMO-12OZ-XANH", 1,
                 new BigDecimal("52.500"), new BigDecimal("306.375"), new BigDecimal("215"), new BigDecimal("95"),
                 new BigDecimal("90"), rotatable, "Nguyen Van An", "0900000001", address, "Kho TP.HCM",
                 "1 Đường Số 7, Phường Tân Thuận, TP.HCM");
@@ -84,12 +84,13 @@ class ShippingLabelSheetTest {
     }
 
     @Test
-    @DisplayName("the QR code and the Code 128 barcode both read back as the LPN")
-    void theSymbolsCarryTheLpn() throws IOException {
+    @DisplayName("the QR code and the Code 128 barcode both read back as the label code with its version; the LPN is small text")
+    void theSymbolsCarryTheLabelCode() throws IOException {
         byte[] pdf = ShippingLabelSheet.render(fonts, List.of(label("LPN-20261113-000042")));
         BufferedImage page = render(pdf, 0);
-        assertThat(LabelDecoding.decode(page, BarcodeFormat.QR_CODE)).isEqualTo("LPN-20261113-000042");
-        assertThat(LabelDecoding.decode(page, BarcodeFormat.CODE_128)).isEqualTo("LPN-20261113-000042");
+        assertThat(LabelDecoding.decode(page, BarcodeFormat.QR_CODE)).isEqualTo("SO-20261113-0001-C1-V1");
+        assertThat(LabelDecoding.decode(page, BarcodeFormat.CODE_128)).isEqualTo("SO-20261113-0001-C1-V1");
+        assertThat(text(pdf, 1)).contains("LPN: LPN-20261113-000042").contains("SO-20261113-0001-C1-V1");
     }
 
     @Test
@@ -133,17 +134,17 @@ class ShippingLabelSheetTest {
             assertThat(document.getNumberOfPages()).as("never spills onto a second page").isOne();
         }
         assertThat(text(pdf, 1)).contains("…");
-        assertThat(LabelDecoding.decode(render(pdf, 0), BarcodeFormat.CODE_128)).isEqualTo("LPN-20261113-000007");
+        assertThat(LabelDecoding.decode(render(pdf, 0), BarcodeFormat.CODE_128)).isEqualTo("SO-20261113-0001-C1-V1");
     }
 
     @Test
     @DisplayName("a character neither font has (emoji, CJK) is replaced, never thrown at mid-render; blank and null texts print")
     void undrawableCharacters() throws IOException {
-        ShippingLabel odd = new ShippingLabel("SO-1", "LPN-20261113-000009", "SO-1-C1", 3, null, 1, null, null, null, null,
+        ShippingLabel odd = new ShippingLabel("SO-1", "LPN-20261113-000009", "SO-1-C1", "SO-1-C1-V3", 3, null, 1, null, null, null, null,
                 null, true, "Khách 😀 田中", null, "Địa chỉ \u0007 🚀", null, null);
         byte[] pdf = ShippingLabelSheet.render(fonts, List.of(odd));
         String text = text(pdf, 1);
         assertThat(text).contains("Khách").contains("?").contains("label v3").doesNotContain("😀");
-        assertThat(LabelDecoding.decode(render(pdf, 0), BarcodeFormat.QR_CODE)).isEqualTo("LPN-20261113-000009");
+        assertThat(LabelDecoding.decode(render(pdf, 0), BarcodeFormat.QR_CODE)).isEqualTo("SO-1-C1-V3");
     }
 }

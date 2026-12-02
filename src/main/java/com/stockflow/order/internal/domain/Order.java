@@ -66,7 +66,7 @@ public final class Order extends AggregateRoot {
      */
     private static final java.util.Set<OrderStatus> ADDRESS_CHANGEABLE = java.util.EnumSet.of(OrderStatus.DRAFT,
             OrderStatus.PENDING_PAYMENT, OrderStatus.CONFIRMED, OrderStatus.AWAITING_STOCK, OrderStatus.READY_TO_FULFILL,
-            OrderStatus.PICKING);
+            OrderStatus.PICKING, OrderStatus.PACKED);
 
     private final OrderId id;
     private final OrderNumber orderNumber;
@@ -173,6 +173,12 @@ public final class Order extends AggregateRoot {
      * not change (kltn-docs 08 BR-04, 17 BR-12, BR-16): the label printed on the carton carries it.
      */
     private Instant firstLabeledAt;
+    /**
+     * LC-HUY / LC-SAUXEP (owner decisions, 2026-12-02): when the first carton of the order was scanned onto a truck.
+     * Until then the order is cancelled and its delivery address changes, even once packed; from then on neither
+     * ({@link #recordLoadingStarted}). Not cleared by unloading.
+     */
+    private Instant loadingStartedAt;
     private final List<OrderShipment> shipments = new ArrayList<>();
     /** Status changes not saved yet, with who and why; drained by the repository. */
     private final List<OrderTransition> transitions = new ArrayList<>();
@@ -936,6 +942,38 @@ public final class Order extends AggregateRoot {
     public Instant firstLabeledAt() { return firstLabeledAt; }
 
     /**
+     * The first carton of the order is scanned onto a truck (LC-HUY / LC-SAUXEP): from now the order is not cancelled and
+     * its delivery address does not change. Idempotent; only a live order is loaded.
+     *
+     * @return whether this was the first carton
+     * @throws BusinessException {@code ORDER_CANCELLED}
+     */
+    public boolean recordLoadingStarted(Instant at) {
+        java.util.Objects.requireNonNull(at, "at");
+        requireNotCancelled("its goods are not loaded");
+        if (loadingStartedAt != null) {
+            return false;
+        }
+        loadingStartedAt = at;
+        return true;
+    }
+
+    public Instant loadingStartedAt() { return loadingStartedAt; }
+
+    /** Rehydration of when the first carton was scanned onto a truck. */
+    public void restoreLoadingStarted(Instant at) {
+        this.loadingStartedAt = at;
+    }
+
+    /** @throws BusinessException {@code ORDER_ALREADY_LOADING} once a carton of the order is on a truck */
+    private void requireNotLoading(String what) {
+        if (loadingStartedAt != null) {
+            throw new BusinessException(ErrorCode.ORDER_ALREADY_LOADING, ("Order %s has a carton on a truck since %s; "
+                    + "%s").formatted(orderNumber, loadingStartedAt, what));
+        }
+    }
+
+    /**
      * Sales change the delivery address (kltn-docs 17 §4.7 steps 23-24, BR-16; 08 BR-04), under the order's row lock -
      * the lock the first label takes ({@link #recordFirstLabel}), so no label is printed between this check and the
      * change. The same address again changes nothing.
@@ -950,10 +988,7 @@ public final class Order extends AggregateRoot {
             throw new BusinessException(ErrorCode.ORDER_CANCELLED,
                     "Order %s is cancelled; its delivery address does not change".formatted(orderNumber));
         }
-        if (firstLabeledAt != null) {
-            throw new BusinessException(ErrorCode.ORDER_ADDRESS_LOCKED, ("Order %s has a carton labelled since %s; its "
-                    + "delivery address does not change (kltn-docs 08 BR-04)").formatted(orderNumber, firstLabeledAt));
-        }
+        requireNotLoading("its delivery address does not change");
         OrderStatus standing = status == OrderStatus.ON_HOLD ? statusBeforeHold : status;
         if (!ADDRESS_CHANGEABLE.contains(standing)) {
             throw new BusinessException(ErrorCode.ORDER_ADDRESS_LOCKED, (standing == OrderStatus.PENDING_CONTRACT
@@ -964,6 +999,8 @@ public final class Order extends AggregateRoot {
             return false;
         }
         shippingAddress = to;
+        registerEvent(new OrderEvent.ShippingAddressChanged(new com.stockflow.contracts.OrderShippingAddressChanged(
+                id.value(), orderNumber.value(), Instant.now())));
         return true;
     }
 
@@ -1291,11 +1328,13 @@ public final class Order extends AggregateRoot {
     }
 
     /**
-     * 4B-8: as above, for the delivery batch in flight - its installments (those tied to it, or to no batch) and, from
-     * 09 BR-04 / 17 BR-29, not before the first day of its delivery window in force.
+     * 4B-8: as above, for the delivery batch in flight - its installments (those tied to it, or to no batch). The first
+     * day of the batch's delivery window is not a condition: goods may leave before it, with no refusal and no warning
+     * (owner decision 02/12/2026 evening, 09 BR-04 / 17 BR-29).
      *
-     * @param batch null: the order has no delivery schedule, or none released by batch
-     * @param day   the day the goods would leave, in the business calendar
+     * @param batch null: the order has no delivery schedule, or none released by batch (not read here; kept so the
+     *              signature of the handover calls stays stable)
+     * @param day   the day the goods would leave (not read here; same reason)
      */
     public void requireHandoverAllowed(BigDecimal installmentsDue, BatchInFlight batch, java.time.LocalDate day) {
         requireNotCancelled("its goods are not handed over");
@@ -1305,11 +1344,6 @@ public final class Order extends AggregateRoot {
                             : "only a picking, packed or partly shipped order hands goods over");
         }
         requireHandoverPaid(installmentsDue);
-        if (batch != null && batch.windowStart() != null && day != null && day.isBefore(batch.windowStart())) {
-            throw new BusinessException(ErrorCode.DELIVERY_BATCH_WINDOW_NOT_OPEN, ("Delivery batch %d of order %s is "
-                    + "delivered from %s, not on %s; move its window if the customer takes it early")
-                    .formatted(batch.seq(), orderNumber, batch.windowStart(), day));
-        }
     }
 
     /**
@@ -1333,9 +1367,6 @@ public final class Order extends AggregateRoot {
             requireHandoverPaid(installmentsDue);
         } catch (BusinessException refused) {
             reasons.add(refused.errorCode().name());
-        }
-        if (batch != null && batch.windowStart() != null && day != null && day.isBefore(batch.windowStart())) {
-            reasons.add(ErrorCode.DELIVERY_BATCH_WINDOW_NOT_OPEN.name());
         }
         return reasons;
     }
@@ -2926,15 +2957,13 @@ public final class Order extends AggregateRoot {
     }
 
     /**
-     * Kltn-docs 08 BR-04, 17 BR-12: from its first labelled carton an order is not cancelled - by anyone, on any path; it
-     * goes through a return (RMA). An order the repack station packed before the check station existed is locked from
-     * then (03 §9, decision 2026-10-17); V20261113000700 carried that over as its first label.
+     * LC-HUY (owner decision, 2026-12-02): an order is cancelled until its first carton is scanned onto a truck, even
+     * once packed and labelled; after that it goes through a return (RMA).
+     *
+     * @throws BusinessException {@code ORDER_ALREADY_LOADING}
      */
     public void requireNotPacked() {
-        if (packedForGood()) {
-            throw new BusinessException(ErrorCode.ORDER_NOT_CANCELLABLE, ("Order %s has a labelled carton; it can no "
-                    + "longer be cancelled - raise a return instead").formatted(orderNumber));
-        }
+        requireNotLoading("it can no longer be cancelled - raise a return instead");
     }
 
     /** Rehydration of when goods first left on a load plan's vehicle (SCRUM-392). */
@@ -3071,6 +3100,9 @@ public final class Order extends AggregateRoot {
         java.util.Objects.requireNonNull(at, "at");
         requireHandoverAllowed(installmentsDue, batch, day);
         requirePlanCarriesTheRest(inPlan, batch);
+        if (loadingStartedAt == null) {
+            loadingStartedAt = at; // goods on a vehicle mean a carton was scanned onto it (LC-HUY)
+        }
         if (goodsLeftAt != null) {
             return false;
         }
@@ -3108,7 +3140,7 @@ public final class Order extends AggregateRoot {
      * return instead of a cancellation.
      */
     public boolean packedForGood() {
-        return firstLabeledAt != null || packedAt != null;
+        return loadingStartedAt != null;
     }
 
     /** Rehydration of the agreed amount's terms. */

@@ -11,7 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Stored secrets (kltn-docs 09 §4.1: a carrier's keys are never shown again): sealed values open only with the same key
+ * Stored secrets (a provider account's keys are never shown again): sealed values open only with the same key
  * and context, a changed or moved value does not open, and a deployment without a key starts but cannot seal.
  */
 class SecretCipherTest {
@@ -26,10 +26,10 @@ class SecretCipherTest {
     @Test
     @DisplayName("a sealed secret opens to itself with the same context, and never carries it in clear")
     void roundTrip() {
-        String sealed = cipher.seal("ahamove-key-123456", "carrier:1:api-key");
+        String sealed = cipher.seal("provider-key-123456", "provider:1:api-key");
 
-        assertThat(sealed).startsWith("v1:").doesNotContain("ahamove-key-123456").matches("^v1:[A-Za-z0-9+/]+={0,2}$");
-        assertThat(cipher.open(sealed, "carrier:1:api-key")).isEqualTo("ahamove-key-123456");
+        assertThat(sealed).startsWith("v1:").doesNotContain("provider-key-123456").matches("^v1:[A-Za-z0-9+/]+={0,2}$");
+        assertThat(cipher.open(sealed, "provider:1:api-key")).isEqualTo("provider-key-123456");
     }
 
     @Test
@@ -39,13 +39,13 @@ class SecretCipherTest {
     }
 
     @Test
-    @DisplayName("a value moved to another carrier or column does not open there")
+    @DisplayName("a value moved to another owner or column does not open there")
     void contextIsBound() {
-        String sealed = cipher.seal("secret-value-xyz", "carrier:1:api-key");
+        String sealed = cipher.seal("secret-value-xyz", "provider:1:api-key");
 
-        assertThatThrownBy(() -> cipher.open(sealed, "carrier:2:api-key"))
+        assertThatThrownBy(() -> cipher.open(sealed, "provider:2:api-key"))
                 .isInstanceOf(IllegalStateException.class).hasMessageNotContaining("secret-value-xyz");
-        assertThatThrownBy(() -> cipher.open(sealed, "carrier:1:webhook-secret"))
+        assertThatThrownBy(() -> cipher.open(sealed, "provider:1:webhook-secret"))
                 .isInstanceOf(IllegalStateException.class);
     }
 
