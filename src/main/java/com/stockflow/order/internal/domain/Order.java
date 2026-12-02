@@ -1291,11 +1291,13 @@ public final class Order extends AggregateRoot {
     }
 
     /**
-     * 4B-8: as above, for the delivery batch in flight - its installments (those tied to it, or to no batch) and, from
-     * 09 BR-04 / 17 BR-29, not before the first day of its delivery window in force.
+     * 4B-8: as above, for the delivery batch in flight - its installments (those tied to it, or to no batch). The first
+     * day of the batch's delivery window is not a condition: goods may leave before it, with no refusal and no warning
+     * (owner decision 02/12/2026 evening, 09 BR-04 / 17 BR-29).
      *
-     * @param batch null: the order has no delivery schedule, or none released by batch
-     * @param day   the day the goods would leave, in the business calendar
+     * @param batch null: the order has no delivery schedule, or none released by batch (not read here; kept so the
+     *              signature of the handover calls stays stable)
+     * @param day   the day the goods would leave (not read here; same reason)
      */
     public void requireHandoverAllowed(BigDecimal installmentsDue, BatchInFlight batch, java.time.LocalDate day) {
         requireNotCancelled("its goods are not handed over");
@@ -1305,11 +1307,6 @@ public final class Order extends AggregateRoot {
                             : "only a picking, packed or partly shipped order hands goods over");
         }
         requireHandoverPaid(installmentsDue);
-        if (batch != null && batch.windowStart() != null && day != null && day.isBefore(batch.windowStart())) {
-            throw new BusinessException(ErrorCode.DELIVERY_BATCH_WINDOW_NOT_OPEN, ("Delivery batch %d of order %s is "
-                    + "delivered from %s, not on %s; move its window if the customer takes it early")
-                    .formatted(batch.seq(), orderNumber, batch.windowStart(), day));
-        }
     }
 
     /**
@@ -1333,9 +1330,6 @@ public final class Order extends AggregateRoot {
             requireHandoverPaid(installmentsDue);
         } catch (BusinessException refused) {
             reasons.add(refused.errorCode().name());
-        }
-        if (batch != null && batch.windowStart() != null && day != null && day.isBefore(batch.windowStart())) {
-            reasons.add(ErrorCode.DELIVERY_BATCH_WINDOW_NOT_OPEN.name());
         }
         return reasons;
     }

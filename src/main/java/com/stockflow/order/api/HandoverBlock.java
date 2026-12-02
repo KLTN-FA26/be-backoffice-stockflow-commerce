@@ -10,11 +10,12 @@ import java.util.UUID;
  * refused whole, with every such order listed.
  *
  * @param reasonCode  the first of {@code reasonCodes}, kept for callers that read one reason; the error code the order's own handover would answer (ORDER_BALANCE_NOT_PAID,
- *                    DELIVERY_BATCH_WINDOW_NOT_OPEN, ORDER_ON_HOLD...)
+ *                    ORDER_ON_HOLD...)
  * @param reasonCodes every reason the order's goods may not leave now, in the order they are checked (at least one)
  * @param amountDue   what its installments still want before the goods leave (zero when that is not the reason)
  * @param batchSeq    the delivery batch on its way out; null for an order without one
- * @param windowStart the first day that batch may be handed over; null when it has none
+ * @param windowStart always null: the first day of the batch's delivery window is not a handover condition (owner
+ *                    decision 02/12/2026 evening, 09 BR-04); the component is kept so the shape stays stable
  */
 public record HandoverBlock(UUID orderId, String orderNumber, String reasonCode, List<String> reasonCodes,
                             BigDecimal amountDue, String currency, Integer batchSeq, LocalDate windowStart) {

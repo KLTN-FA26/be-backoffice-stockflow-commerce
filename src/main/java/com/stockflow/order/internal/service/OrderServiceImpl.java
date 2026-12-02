@@ -826,8 +826,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 blocks.add(new com.stockflow.order.api.HandoverBlock(orderId, order.orderNumber().value(),
                         reasons.get(0), reasons, due == null ? java.math.BigDecimal.ZERO : due,
                         order.total().currency().getCurrencyCode(),
-                        batch.map(com.stockflow.order.internal.domain.BatchInFlight::seq).orElse(null),
-                        batch.map(com.stockflow.order.internal.domain.BatchInFlight::windowStart).orElse(null)));
+                        batch.map(com.stockflow.order.internal.domain.BatchInFlight::seq).orElse(null), null));
             }
         }
         return blocks;

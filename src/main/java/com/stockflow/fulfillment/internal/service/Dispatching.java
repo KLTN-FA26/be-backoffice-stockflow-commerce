@@ -124,9 +124,10 @@ public interface Dispatching {
      * 4B-8 (kltn-docs 08 BR-11, 17 §4.4 step 17, 09 BR-18): an order on the vehicle whose goods may not leave yet, found
      * when loading starts - loading goes ahead; the handover will refuse the vehicle until the order may leave.
      *
-     * @param reasonCode  the first of {@code reasonCodes} (ORDER_BALANCE_NOT_PAID, DELIVERY_BATCH_WINDOW_NOT_OPEN, ...)
+     * @param reasonCode  the first of {@code reasonCodes} (ORDER_BALANCE_NOT_PAID, ORDER_ON_HOLD, ...)
      * @param reasonCodes every reason the order's goods may not leave now, the same list the handover's refusal gives
-     *                    (09 section 4.2 step 7: money owed and a window not yet open are both warned)
+     *                    (09 section 4.2 step 7: the money owed before delivery is warned at loading start; the delivery window start is
+     *                    not checked, owner decision 02/12/2026 evening)
      */
     record HandoverWarning(UUID orderId, String orderNumber, String reasonCode, List<String> reasonCodes,
                            java.math.BigDecimal amountDue, String currency, Integer deliveryBatchSeq,

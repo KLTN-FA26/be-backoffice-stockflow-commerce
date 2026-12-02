@@ -87,7 +87,8 @@ class OrderInstallmentsTest {
     }
 
     @Test
-    @DisplayName("09 BR-18: every reason the goods may not leave is listed - money owed and the window not open together")
+    @DisplayName("09 BR-18: the goods are blocked by the money owed; the first day of the delivery window is not a reason "
+            + "(owner decision 02/12/2026 evening)")
     void handoverBlockReasonsListsEveryReason() {
         Order order = signedWaitingOnSigning();
         order.confirmByInstallments(NOW);
@@ -100,12 +101,12 @@ class OrderInstallmentsTest {
         BatchInFlight early = new BatchInFlight(UUID.randomUUID(), 1, today.plusDays(14), 0);
 
         assertThat(order.handoverBlockReasons(new BigDecimal("600000"), early, today))
-                .containsExactly("ORDER_BALANCE_NOT_PAID", "DELIVERY_BATCH_WINDOW_NOT_OPEN");
-        assertThat(order.handoverBlockReasons(BigDecimal.ZERO, early, today))
-                .containsExactly("DELIVERY_BATCH_WINDOW_NOT_OPEN");
+                .containsExactly("ORDER_BALANCE_NOT_PAID");
+        assertThat(order.handoverBlockReasons(BigDecimal.ZERO, early, today)).as("before the window: no reason").isEmpty();
         assertThat(order.handoverBlockReasons(new BigDecimal("600000"), null, today))
                 .containsExactly("ORDER_BALANCE_NOT_PAID");
         assertThat(order.handoverBlockReasons(BigDecimal.ZERO, early, today.plusDays(14))).isEmpty();
+        order.requireHandoverAllowed(BigDecimal.ZERO, early, today);
     }
 
     @Test
