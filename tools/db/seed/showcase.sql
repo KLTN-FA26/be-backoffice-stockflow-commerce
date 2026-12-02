@@ -435,11 +435,11 @@ SELECT pg_temp.sid('media:' || variant_sku), pg_temp.sid('variant:' || variant_s
        pg_temp.staff('truongkd'), 0, pg_temp.at(228, '09:00'), pg_temp.staff('sales1')::text
   FROM s_product;
 
-INSERT INTO product.customization_templates (id, variant_id, code, name, min_dpi, color_mode, allowed_file_formats,
-                                             max_file_size_mb, max_colors, is_active, model_params_json, version,
+INSERT INTO product.customization_templates (id, variant_id, code, name, min_dpi, print_color, allowed_file_formats,
+                                             max_file_size_mb, is_active, model_params_json, version,
                                              created_at, created_by)
 SELECT pg_temp.sid('template:' || variant_sku), pg_temp.sid('variant:' || variant_sku), 'STD',
-       'Mẫu in ' || lower(name), 300, 'CMYK', ARRAY['image/png', 'image/jpeg'], 20, 4, TRUE, model, 0,
+       'Mẫu in ' || lower(name), 300, 'FULL_COLOR', ARRAY['image/png', 'image/jpeg'], 20, TRUE, model, 0,
        pg_temp.at(228, '09:00'), pg_temp.staff('sales1')::text
   FROM s_product;
 

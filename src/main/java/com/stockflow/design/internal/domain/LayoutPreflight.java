@@ -1,6 +1,7 @@
 package com.stockflow.design.internal.domain;
 
 import com.stockflow.product.api.PrintArea;
+import com.stockflow.product.api.PrintColor;
 import com.stockflow.product.api.PrintConfig;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -24,7 +25,11 @@ import java.util.Map;
  *       counted from the pixel size the server measured, not the one the browser sent;</li>
  *   <li>{@code ASSET_INVALID} - an image that is not one of this design's, or no longer of a type or size the
  *       template takes;</li>
- *   <li>{@code FONT_NOT_ALLOWED} - text in a font the template does not allow.</li>
+ *   <li>{@code FONT_NOT_ALLOWED} - text in a font the template does not allow;</li>
+ *   <li>{@code COLOR_NOT_ALLOWED} - on a black-only template, a colour the design sets that is not black: text or its
+ *       outline, a drawing's stroke, a background colour, or any pattern background (two colours). An uploaded image
+ *       is not checked - it is never recoloured, and the coordinator judges it (kltn-docs 01 §4.10, 12 §4.3, BR-05;
+ *       owner decision 2026-12-02).</li>
  * </ul>
  *
  * <p>The geometry is the studio's own ({@code geometry/element.ts}, {@code preflight/rules/area.ts}), ported so that an
@@ -81,6 +86,9 @@ public final class LayoutPreflight {
             }
             if (surface.get("background") instanceof Map<?, ?> background && !"none".equals(background.get("kind"))) {
                 content = true;
+                if (template.blackOnly() && !blackBackground(background)) {
+                    issues.add(colorIssue(area.code(), null));
+                }
             }
             PrintSurface flat = PrintSurface.of(template.model(), area);
             List<?> elements = surface.get("elements") instanceof List<?> list ? list : List.of();
@@ -129,8 +137,13 @@ public final class LayoutPreflight {
                     areaIssue(code, id, surface, placement, box, flip, Boolean.TRUE.equals(element.get("wrap")))
                             .ifPresent(issues::add);
                 }
-                case "drawing" -> areaIssue(code, id, surface, placement, strokeBox(element.get("strokes")),
-                        new Flip(false, false), false).ifPresent(issues::add);
+                case "drawing" -> {
+                    areaIssue(code, id, surface, placement, strokeBox(element.get("strokes")),
+                            new Flip(false, false), false).ifPresent(issues::add);
+                    if (template.blackOnly() && !blackStrokes(element.get("strokes"))) {
+                        issues.add(colorIssue(code, id));
+                    }
+                }
                 case "text" -> {
                     Object font = element.get("fontCode");
                     List<String> allowed = template.allowedFontCodes();
@@ -141,6 +154,11 @@ public final class LayoutPreflight {
                         issues.add(new Issue("FONT_NOT_ALLOWED", code, id, "The template does not allow this font"));
                     }
                     anchorIssue(code, id, surface, placement).ifPresent(issues::add);
+                    boolean outlineBlack = !(element.get("outline") instanceof Map<?, ?> outline)
+                            || isBlack(outline.get("color"));
+                    if (template.blackOnly() && !(isBlack(element.get("color")) && outlineBlack)) {
+                        issues.add(colorIssue(code, id));
+                    }
                 }
                 default -> throw new IllegalArgumentException("type");
             }
@@ -174,6 +192,34 @@ public final class LayoutPreflight {
      * {@code OUTSIDE_PRINT_AREA} when the element covers none of the print area, or reaches past it without covering all
      * of it (a background covering the whole area is cut to it).
      */
+    private static Issue colorIssue(String code, String id) {
+        return new Issue("COLOR_NOT_ALLOWED", code, id, "This template prints black only");
+    }
+
+    /** Black as the studio writes it ({@code #000000}, either case); anything else, a missing colour too, is not. */
+    private static boolean isBlack(Object color) {
+        return color instanceof String hex && PrintColor.BLACK.equalsIgnoreCase(hex);
+    }
+
+    /** A colour background in black; a pattern has two colours and is never black only. */
+    private static boolean blackBackground(Map<?, ?> background) {
+        return "color".equals(background.get("kind")) && isBlack(background.get("color"));
+    }
+
+    /** Every drawn stroke black; an erase stroke prints nothing, whatever colour it carries. */
+    private static boolean blackStrokes(Object strokes) {
+        if (!(strokes instanceof List<?> list)) {
+            return true;
+        }
+        for (Object item : list) {
+            if (item instanceof Map<?, ?> stroke && !"erase".equals(stroke.get("mode"))
+                    && !isBlack(stroke.get("color"))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static java.util.Optional<Issue> areaIssue(String code, String id, PrintSurface surface,
                                                        Placement placement, Box box, Flip flip, boolean wrap) {
         boolean wrapped = wrap && surface.sector();

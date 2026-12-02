@@ -20,8 +20,12 @@ import java.util.UUID;
  */
 public interface InventoryItems {
 
-    /** The item: identity and logistics. */
-    record Detail(UUID id, String sku, long version, ItemLogistics logistics) {}
+    /**
+     * The item: identity and logistics, and what the catalogue calls it and whose SKU it is (#571).
+     *
+     * @param names null when the catalogue knows no such SKU (or is not loaded)
+     */
+    record Detail(UUID id, String sku, long version, ItemLogistics logistics, SkuNames.ItemNames names) {}
 
     /**
      * One row of the item list: what a picker of items needs, without the dimensions of a detail.
