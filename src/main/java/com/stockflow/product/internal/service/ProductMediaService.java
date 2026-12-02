@@ -422,11 +422,13 @@ public class ProductMediaService {
                 : variantRows.findBySku(wanted).filter(v -> v.getProductId().equals(productId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         // A customer's own SKU is not a variant (V20270105000100), so this anonymous gallery never shows one (13 BR-02).
-        if (variant == null || variant.getStatus() != VariantStatus.ACTIVE) {
+        // 13 BR-19: only a variant marked for the storefront is shown, and only a marked default stands in for it.
+        if (variant == null || variant.getStatus() != VariantStatus.ACTIVE || !variant.isPublished()) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
         List<PublicImage> images = publishedImages(variant.getId());
-        if (images.isEmpty() && defaultVariant != null && !defaultVariant.getId().equals(variant.getId())) {
+        if (images.isEmpty() && defaultVariant != null && !defaultVariant.getId().equals(variant.getId())
+                && defaultVariant.getStatus() == VariantStatus.ACTIVE && defaultVariant.isPublished()) {
             images = publishedImages(defaultVariant.getId());
         }
         if (images.isEmpty()) {

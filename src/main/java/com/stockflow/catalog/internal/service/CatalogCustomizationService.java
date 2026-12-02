@@ -82,7 +82,11 @@ public class CatalogCustomizationService {
             throw new BusinessException(ErrorCode.PRODUCT_NOT_CUSTOMIZABLE,
                     "This product cannot be designed on");
         }
-        List<PrintConfig> configs = printConfigs.activeOfProduct(listing.productId());
+        // 13 BR-19: a customer designs only on a variant marked for the storefront (product.skus() are those).
+        var marked = product.skus().stream().map(sku -> sku.sku()).collect(java.util.stream.Collectors.toSet());
+        List<PrintConfig> configs = printConfigs.activeOfProduct(listing.productId()).stream()
+                .filter(config -> marked.contains(config.sku()))
+                .toList();
         Map<String, List<UomConversion>> unitsBySku = configs.isEmpty() ? Map.of()
                 : units.conversionsOf(configs.stream().map(config -> new Sku(config.sku())).distinct().toList());
         return new Customization(listing.productId(), product.kind(), configs.stream()
