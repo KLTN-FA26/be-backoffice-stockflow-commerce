@@ -103,6 +103,39 @@ public class CatalogVariantSearchRepository {
                 + " order by x.sku", CatalogVariantSearchRepository::map, productId);
     }
 
+    /** A page of products that have visible variant pages, with how many there are in all. */
+    public record ProductPage(List<UUID> productIds, long total) {}
+
+    /**
+     * Products with a visible variant page, by product name (the title's head), paged by product - the groups of the
+     * "new design" chooser (kltn-docs 13 §4.5, Q11). {@code text} matches a variant's title or a SKU prefix, ignoring
+     * case and accents; {@code productId} narrows to one product.
+     */
+    public ProductPage designableProducts(String text, UUID productId, int page, int size) {
+        List<Object> args = new ArrayList<>();
+        StringBuilder where = new StringBuilder(" from catalog.catalog_entry x where x.published and x.product_id is not null");
+        if (productId != null) {
+            where.append(" and x.product_id = ?");
+            args.add(productId);
+        }
+        if (text != null && !text.isBlank()) {
+            String folded = "%" + text.strip().toLowerCase(java.util.Locale.ROOT).replace("\\", "\\\\")
+                    .replace("%", "\\%").replace("_", "\\_") + "%";
+            where.append(" and (").append(FOLDED_TITLE).append(" like catalog.immutable_unaccent(?) escape '\\'")
+                    .append(" or lower(x.sku) like ? escape '\\')");
+            args.add(folded);
+            args.add(folded);
+        }
+        long total = jdbc.queryForObject("select count(distinct x.product_id)" + where, Long.class, args.toArray());
+        List<Object> pageArgs = new ArrayList<>(args);
+        pageArgs.add(size);
+        pageArgs.add((long) page * size);
+        List<UUID> ids = jdbc.query("select x.product_id, min(" + FOLDED_TITLE + ") as name" + where
+                + " group by x.product_id order by name, x.product_id limit ? offset ?",
+                (r, n) -> r.getObject(1, UUID.class), pageArgs.toArray());
+        return new ProductPage(ids, total);
+    }
+
     /** All words, the last one as a prefix ("ly nh" finds "ly nhua"), as the product search reads them. */
     private static String tsquery(SearchQuery query, List<Object> args) {
         if (query.terms().size() == 1) {

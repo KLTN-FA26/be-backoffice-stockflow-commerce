@@ -3,6 +3,7 @@ package com.stockflow.catalog.internal.service;
 import com.stockflow.catalog.internal.domain.SearchQuery;
 import com.stockflow.catalog.internal.domain.SearchQueryNormalizer;
 import com.stockflow.catalog.internal.repository.CatalogVariantSearchRepository;
+import com.stockflow.catalog.internal.repository.CatalogVariantSearchRepository.Row;
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
@@ -56,13 +57,16 @@ public class CatalogVariantService {
     private final ProductPublication products;
     private final CategoryNavigation categories;
     private final CatalogCustomizationService customizations;
+    private final com.stockflow.product.api.PrintConfigs printConfigs;
 
     public CatalogVariantService(CatalogVariantSearchRepository entries, ProductPublication products,
-                                 CategoryNavigation categories, CatalogCustomizationService customizations) {
+                                 CategoryNavigation categories, CatalogCustomizationService customizations,
+                                 com.stockflow.product.api.PrintConfigs printConfigs) {
         this.entries = entries;
         this.products = products;
         this.categories = categories;
         this.customizations = customizations;
+        this.printConfigs = printConfigs;
     }
 
     /**
@@ -129,6 +133,53 @@ public class CatalogVariantService {
     public CatalogCustomizationService.Customization customization(String slug) {
         Entry entry = visible(slug);
         return customizations.variantCustomization(entry.productId(), entry.sku(), entry.title());
+    }
+
+    /** A group of the "new design" chooser: a product and its variants a design may start on. */
+    public record DesignableProduct(UUID productId, String productName, String imageUrl,
+                                    List<DesignableVariant> variants) {}
+
+    /** A variant on the storefront with an active template: its page and the template a design starts on. */
+    public record DesignableVariant(UUID variantId, String sku, String slug, String name, String imageUrl,
+                                    String templateCode) {}
+
+    /** Products per page at most: each product of the page is read on its own. */
+    static final int MAX_DESIGNABLE_PAGE = 50;
+
+    /**
+     * The "new design" chooser and the clone dialog (kltn-docs 13 §4.5, 12 §4.7; owner decision Q11): products grouped
+     * with their variants a design may start on - CUSTOMIZABLE, published, the variant marked for the storefront with
+     * an active template (12 BR-02). Paged by product; {@code q} matches a variant's title or SKU prefix;
+     * {@code productId} gives one product's group (the clone dialog's).
+     */
+    public PageResponse<DesignableProduct> designable(String q, UUID productId, int page, int size) {
+        int bounded = Math.min(Math.max(size, 1), MAX_DESIGNABLE_PAGE);
+        var found = entries.designableProducts(q, productId, Math.max(page, 0), bounded);
+        Set<UUID> ids = Set.copyOf(found.productIds());
+        Map<UUID, String> images = ids.isEmpty() ? Map.of() : products.variantImageUrls(ids);
+        Map<UUID, com.stockflow.product.api.PublishedProductCard> cards = ids.isEmpty() ? Map.of()
+                : products.cards(ids);
+        // shortcut: two reads per product of the page (at most MAX_DESIGNABLE_PAGE), batch them if pages grow.
+        List<DesignableProduct> groups = found.productIds().stream()
+                .filter(id -> cards.containsKey(id) && cards.get(id).kind() == ProductKind.CUSTOMIZABLE)
+                .map(id -> {
+                    var product = products.read(id);
+                    Map<String, String> templates = printConfigs.activeOfProduct(id).stream()
+                            .collect(Collectors.toMap(c -> c.sku(), c -> c.code(), (a, b) -> a));
+                    Map<String, Row> pages = entries.ofProduct(id).stream()
+                            .collect(Collectors.toMap(Row::sku, r -> r, (a, b) -> a));
+                    List<DesignableVariant> variants = product.skus().stream()
+                            .filter(sku -> templates.containsKey(sku.sku()) && pages.containsKey(sku.sku()))
+                            .map(sku -> new DesignableVariant(sku.skuId(), sku.sku(), pages.get(sku.sku()).slug(),
+                                    sku.name(), images.get(sku.skuId()), templates.get(sku.sku())))
+                            .toList();
+                    return new DesignableProduct(id, product.name(), cards.get(id).primaryImageUrl(), variants);
+                })
+                .filter(group -> !group.variants().isEmpty())
+                .toList();
+        long totalPages = (found.total() + bounded - 1) / bounded;
+        return new PageResponse<>(groups, Math.max(page, 0), bounded, found.total(), (int) totalPages,
+                Math.max(page, 0) + 1 < totalPages, page > 0);
     }
 
     /** The entry of a variant on the storefront now; anything else is {@code NOT_FOUND} (13 Q8). */
