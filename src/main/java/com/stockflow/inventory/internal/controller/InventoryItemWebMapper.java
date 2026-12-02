@@ -12,8 +12,13 @@ class InventoryItemWebMapper {
 
     InventoryItemResponse toResponse(InventoryItems.Detail d) {
         var l = d.logistics();
+        var n = d.names();
         return new InventoryItemResponse(d.id(), d.sku(), d.version(),
-                new InventoryItemResponse.Logistics(l.unitOfMeasure(), l.barcode()));
+                new InventoryItemResponse.Logistics(l.unitOfMeasure(), l.barcode()),
+                n == null ? null : n.productId(), n == null ? null : n.productName(),
+                n == null ? null : n.variantName(), n == null ? null : n.customerSkuId(),
+                n == null ? null : n.ownerCustomerId(), n == null ? null : n.ownerCustomerName(),
+                n == null ? null : n.ownerCustomerCode());
     }
 
     InventoryItemSummaryResponse toSummary(InventoryItems.Summary s) {
@@ -22,6 +27,8 @@ class InventoryItemWebMapper {
         return new InventoryItemSummaryResponse(s.id(), s.sku(), s.unitOfMeasure(), s.barcode(),
                 n == null ? null : n.productId(), n == null ? null : n.productName(),
                 n == null ? null : n.variantName(), n == null ? null : n.status(),
+                n == null ? null : n.customerSkuId(), n == null ? null : n.ownerCustomerId(),
+                n == null ? null : n.ownerCustomerName(), n == null ? null : n.ownerCustomerCode(),
                 k == null ? null : k.onHand(), k == null ? null : k.available(),
                 k == null ? null : k.reserved(), k == null ? null : k.allocated(), k == null ? null : k.atp(),
                 k == null ? null : k.onHandCartons(), k == null ? null : k.availableCartons(),

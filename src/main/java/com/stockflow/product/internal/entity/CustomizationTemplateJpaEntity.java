@@ -36,8 +36,8 @@ public class CustomizationTemplateJpaEntity extends BaseEntity {
     @Column(name = "min_dpi", nullable = false)
     private int minDpi;
 
-    @Column(name = "color_mode", nullable = false, length = 8)
-    private String colorMode;
+    @Column(name = "print_color", nullable = false, length = 16)
+    private String printColor;
 
     @JdbcTypeCode(SqlTypes.ARRAY)
     @Column(name = "allowed_file_formats", nullable = false, columnDefinition = "text[]")
@@ -45,9 +45,6 @@ public class CustomizationTemplateJpaEntity extends BaseEntity {
 
     @Column(name = "max_file_size_mb", nullable = false)
     private int maxFileSizeMb;
-
-    @Column(name = "max_colors")
-    private Integer maxColors;
 
     @JdbcTypeCode(SqlTypes.ARRAY)
     @Column(name = "allowed_font_codes", columnDefinition = "text[]")
@@ -104,10 +101,9 @@ public class CustomizationTemplateJpaEntity extends BaseEntity {
     public String getCode() { return code; }
     public String getName() { return name; }
     public int getMinDpi() { return minDpi; }
-    public String getColorMode() { return colorMode; }
+    public String getPrintColor() { return printColor; }
     public String[] getAllowedFileFormats() { return allowedFileFormats; }
     public int getMaxFileSizeMb() { return maxFileSizeMb; }
-    public Integer getMaxColors() { return maxColors; }
     public String[] getAllowedFontCodes() { return allowedFontCodes; }
     public boolean isActive() { return active; }
     public Map<String, Object> getModelParams() { return modelParams; }
@@ -124,14 +120,13 @@ public class CustomizationTemplateJpaEntity extends BaseEntity {
     public void movePrintVersion(long next) { printVersion = next; }
 
     /** Everything a Sales Manager edits at once; the model as its stored JSON object. */
-    public void describe(String name, int minDpi, String colorMode, String[] allowedFileFormats, int maxFileSizeMb,
-                         Integer maxColors, String[] allowedFontCodes, Map<String, Object> modelParams) {
+    public void describe(String name, int minDpi, String printColor, String[] allowedFileFormats, int maxFileSizeMb,
+                         String[] allowedFontCodes, Map<String, Object> modelParams) {
         this.name = name;
         this.minDpi = minDpi;
-        this.colorMode = colorMode;
+        this.printColor = printColor;
         this.allowedFileFormats = allowedFileFormats;
         this.maxFileSizeMb = maxFileSizeMb;
-        this.maxColors = maxColors;
         this.allowedFontCodes = allowedFontCodes;
         this.modelParams = modelParams;
     }

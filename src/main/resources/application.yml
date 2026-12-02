@@ -567,8 +567,9 @@ stockflow:
   # and answers 503 ASSISTANT_DISABLED. The key comes from the environment only, never from this file.
   assistant:
     enabled: ${ASSISTANT_ENABLED:false}
-    # anthropic (ADR-0014), gemini, or openai: any server speaking OpenAI's chat-completions API, such as Ollama on
-    # this machine (openai-compatible below). The key is the chosen provider's.
+    # anthropic (ADR-0014), bedrock (Claude on Amazon Bedrock: AWS_BEARER_TOKEN_BEDROCK or the AWS credential chain,
+    # region ASSISTANT_BEDROCK_REGION or AWS_REGION), gemini, or openai: any server speaking OpenAI's chat-completions
+    # API, such as Ollama on this machine (openai-compatible below). The key is the chosen provider's.
     provider: ${ASSISTANT_PROVIDER:anthropic}
     # ASSISTANT_API_KEY, or else the chosen provider's own variable below - never another vendor's: one vendor's key
     # sent to another is a credential disclosed to a third party. A key shaped like another vendor's is not used.

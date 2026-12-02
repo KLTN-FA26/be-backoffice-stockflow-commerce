@@ -78,7 +78,9 @@ failed: show "không kiểm được phần này", never "không có gì chặn"
   `/admin/orders/credit-holds`; FRAUD → SALES_MANAGER; INVENTORY → WAREHOUSE; CUSTOMER → CUSTOMER; the rest → SALES),
   `INSTALLMENT_DUE` (CUSTOMER; `amountDue` the batch's figure from the handover check), `DELIVERY_WINDOW_NOT_OPEN`
   (SALES: only Sales may move a window, with the customer's consent), `HANDOVER_REFUSED` (WAREHOUSE),
-  `NO_SHIPPING_WAREHOUSE` (SALES), `STOCK_NOT_HELD` and `PRODUCTION_NOT_RECEIVED` (PRODUCTION), `AWAITING_RELEASE`
+  `NO_SHIPPING_WAREHOUSE` (SALES: nothing is held until Sales choose the shipping warehouse, which holds what is
+  there at once; while it is not chosen there is no `STOCK_NOT_HELD`, a shortage being only at a chosen warehouse),
+  `STOCK_NOT_HELD` and `PRODUCTION_NOT_RECEIVED` (PRODUCTION), `AWAITING_RELEASE`
   (WAREHOUSE: every carton of the batch the release would take next - the whole order without a schedule - is held,
   and only the warehouse manager's release moves it on; for a CONFIRMED or AWAITING_STOCK order, or a
   PARTIALLY_FULFILLED one whose next batch may go because the batch before it was handed over; `batchSeq` that batch),
@@ -179,9 +181,9 @@ Deterministic.
 
 ```
 { transaction: { id, status, amount, transactionAt, content|null, reviewReason|null },
-  suggestions: [{ installmentId, contractNumber, orderNumber, customerName|null, label, transferReference, amountDue,
-                  dueDate|null, score: 0..100, reasons: ["CONTRACT_NUMBER_IN_CONTENT"|"ORDER_NUMBER_IN_CONTENT"|
-                  "INSTALLMENT_IN_CONTENT"|"TAX_CODE_IN_CONTENT"|"CUSTOMER_NAME_IN_CONTENT"|"AMOUNT_EXACT"|
+  suggestions: [{ installmentId, contractNumber, orderNumber, customerId, customerName|null, label, transferReference,
+                  amountDue, dueDate|null, score: 0..100, reasons: ["CONTRACT_NUMBER_IN_CONTENT"|
+                  "ORDER_NUMBER_IN_CONTENT"|"INSTALLMENT_IN_CONTENT"|"TAX_CODE_IN_CONTENT"|"CUSTOMER_NAME_IN_CONTENT"|"AMOUNT_EXACT"|
                   "AMOUNT_WITHIN_DUE"|"AMOUNT_ABOVE_DUE"|"OVERDUE"|"DUE_SOON"],
                   href }],
   ambiguous }
@@ -204,6 +206,8 @@ to look. 404 `BANK_TRANSACTION_NOT_FOUND`.
 - `ambiguous`: the best two score the same (e.g. several customers' installments owing exactly the amount, nothing else
   in the content). "Best first" is then no preference: show it, e.g. "khớp ngang nhau - kiểm tra khách hàng".
 - `label` is the installment's name in the plan; `transferReference` is what the content should have said.
+- `customerId` is the installment's customer (never null), so the transfer screen can open its assign dialog with the
+  customer and the installment chosen. An id, not for display.
 - `href` `/admin/payment/installments/{installmentId}`.
 
 ### 2.2 Collections - `GET /collections` and `POST /collections/{installmentId}/reminder-draft`
@@ -292,9 +296,22 @@ Deterministic, no model. `/today` stays for the assistant panel. Own rate limit 
   order's live contract counts: a contract cancelled before signing keeps its batches, which nobody owes.
 - `productionOrdersLate` has `href` null: no screen lists that set (the production schedule's delay alerts are a
   different one); each item opens its production order.
-- `href`s are the FE's routes (`/admin/orders?status=...`, `/admin/receipts?status=IN_PUTAWAY`, ...), listed in
-  `WorkLinks`; null where no screen lists the section's set. Amounts in `detail` and `label` are whole VND, grouped
-  ("50.000.000 VND").
+- `href`s are the FE's routes, listed in `WorkLinks`; null where no screen lists the section's set. A list's query
+  carries the keys and values that list reads: the order and receipt lists read `status` as their own labels, not the
+  wire codes, so `heldOrders` is `/admin/orders?status=On%20Hold`, `awaitingPayment`
+  `/admin/orders?status=Pending%20Payment`, `awaitingStock` `/admin/orders?status=Awaiting%20Stock`, and
+  `receiptsToPutAway` `/admin/receipts?status=In%20Putaway` (no warehouse: the receipt list reads none, and is read
+  under the user's own scope). `einvoicesToIssue` is
+  the whole list, `/admin/invoicing/einvoices`, no status: `GET /einvoices` (and the list on it) takes one status
+  only, so no link can ask for DRAFT, SUBMITTING and REJECTED together; the whole list already puts the invoices still
+  to issue first, nearest deadline first; and filtering on DRAFT alone would hide the REJECTED ones, which need fixing.
+- Amounts in `detail` and `label` are whole VND, grouped ("50.000.000 VND").
+- `detail` is for people, in the request's language: a status or a reason is its label from the message bundle
+  (`label.<Type>.<CODE>`: hold reason, order status, adjustment reason and direction, follow-up reason, e-invoice
+  status, transfer review reason), days are `dd/MM/yyyy` (a window "29/11/2026 - 02/12/2026"), days late "trễ 10
+  ngày", an e-invoice past its deadline "Quá hạn phát hành". The documents' own codes (order, contract, production
+  order, e-invoice, adjustment numbers, SKU, bin) stay as they are. A code the bundle has no label for reads as itself,
+  so show `detail` as given.
 
 A morning digest of the same sections is posted to each user's inbox at `stockflow.assistant.digest.cron` (default
 07:30 Mon-Sat), off unless `stockflow.assistant.digest.enabled=true`: one message per user per day (dedupe key
@@ -332,7 +349,8 @@ carton lookup answers; an unknown LPN **404 `STOCK_PACKAGE_NOT_FOUND`**). Determ
   staging area of its pick task (when that task sends cartons to staging and the user may read the task); a quarantine
   area (its return receipt's, or the warehouse's for stock in QUARANTINE/DAMAGED not standing in one); the existing bins
   beside the last bin (next bin on the level, same bin a level up and down, by the map's codes); the receiving areas
-  when it is still being received or nothing moved it since its receipt. `detail` is in the user's language.
+  when it is still being received or nothing moved it since its receipt. `detail` is in the user's language, the
+  carton's and the stock's status included ("trạng thái trong kho", not `IN_STOCK`).
 
 ### 3.3 Production follow-ups - `GET /production-follow-ups` and `POST /production-follow-ups/{id}/message-draft`
 

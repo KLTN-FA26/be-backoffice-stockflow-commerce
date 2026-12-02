@@ -2,6 +2,7 @@ package com.stockflow.assistant.internal.service;
 
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.document.DocumentFormats;
+import com.stockflow.common.i18n.Messages;
 import com.stockflow.common.security.Action;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.RequiresPermission;
@@ -66,10 +67,11 @@ public class WorkQueueReads {
     private final PaymentQueues payments;
     private final EInvoiceListing invoices;
     private final CustomerService customers;
+    private final Messages messages;
 
     WorkQueueReads(OrderService orders, SalesQueues sales, ProductionOrderQueries productionOrders,
                    GoodsReceiptQueries receipts, StockAdjustmentQueries adjustments, PaymentQueues payments,
-                   EInvoiceListing invoices, CustomerService customers) {
+                   EInvoiceListing invoices, CustomerService customers, Messages messages) {
         this.orders = orders;
         this.sales = sales;
         this.productionOrders = productionOrders;
@@ -78,6 +80,7 @@ public class WorkQueueReads {
         this.payments = payments;
         this.invoices = invoices;
         this.customers = customers;
+        this.messages = messages;
     }
 
     // ------------------------------------------------------------------------------------------------------ orders
@@ -88,7 +91,8 @@ public class WorkQueueReads {
         PageResponse<OrderSummary> page = ordersIn(OrderStatus.ON_HOLD, narrowing);
         Map<UUID, String> reasons = orders.holdStates(page.items().stream().map(OrderSummary::orderId).toList())
                 .stream().filter(state -> state.holdReason() != null)
-                .collect(Collectors.toMap(OrderHoldState::orderId, state -> state.holdReason().name(), (a, b) -> a));
+                .collect(Collectors.toMap(OrderHoldState::orderId,
+                        state -> label("HoldReason", state.holdReason().name()), (a, b) -> a));
         Map<UUID, CustomerLabel> names = names(page.items().stream().map(OrderSummary::customerId).toList());
         return new Read(page.totalElements(), page.items().stream().map(order -> new Item(order.orderNumber(),
                 join(reasons.get(order.orderId()), name(names, order.customerId())), order.placedAt(),
@@ -119,7 +123,7 @@ public class WorkQueueReads {
                 ITEMS);
         Map<UUID, CustomerLabel> names = names(page.items().stream().map(SalesQueues.BatchDue::customerId).toList());
         List<Item> items = page.items().stream().map(batch -> new Item(batch.orderNumber() + " #" + batch.batchSeq(),
-                join(batch.windowStart() + ".." + batch.windowEnd(), batch.orderStatus(),
+                join(window(batch.windowStart(), batch.windowEnd()), label("OrderStatus", batch.orderStatus()),
                         name(names, batch.customerId())), null, WorkLinks.order(batch.orderId()))).toList();
         boolean endsToday = !page.items().isEmpty() && narrowing.today().equals(page.items().getFirst().windowEnd());
         return new Read(page.totalElements(), items, endsToday);
@@ -162,7 +166,9 @@ public class WorkQueueReads {
         boolean namesProducers = narrowing.user() != null
                 && narrowing.user().can(ToolPermissions.PRODUCTION_DISPATCH, Action.READ);
         List<Item> items = page.items().stream().map(followUp -> new Item(followUp.order().code(),
-                join(followUp.reason().name(), followUp.daysLate() == null ? null : "+" + followUp.daysLate() + "d",
+                join(label("FollowUpReason", followUp.reason().name()), followUp.daysLate() == null ? null
+                                : messages.get("assistant.workQueue.daysLate", "{0} days late",
+                                String.valueOf(followUp.daysLate())),
                         namesProducers ? followUp.order().producerName() : null), null,
                 WorkLinks.productionOrder(followUp.order().id()))).toList();
         boolean late = !page.items().isEmpty()
@@ -192,8 +198,9 @@ public class WorkQueueReads {
                 null, null, narrowing.warehousePrefix(), 0, ITEMS, "createdAt,asc");
         return new Read(page.totalElements(), page.items().stream().map(adjustment -> new Item(adjustment.number(),
                 join(adjustment.sku(), adjustment.locationCode(),
-                        adjustment.reason() == null ? null : adjustment.reason().name(),
-                        adjustment.direction() == null ? null : adjustment.direction().name()),
+                        adjustment.reason() == null ? null : label("StockAdjustmentReason", adjustment.reason().name()),
+                        adjustment.direction() == null ? null
+                                : label("StockAdjustmentDirection", adjustment.direction().name())),
                 adjustment.requestedAt(), WorkLinks.adjustment(adjustment.adjustmentId()))).toList(), false);
     }
 
@@ -205,7 +212,7 @@ public class WorkQueueReads {
         ScopeGuards.requireBackOffice(narrowing.user());
         PageResponse<PaymentQueues.TransferToReview> page = payments.transfersToReview(ITEMS);
         return new Read(page.totalElements(), page.items().stream().map(transfer -> new Item(
-                money(transfer.amount()), transfer.reviewReason(),
+                money(transfer.amount()), label("BankTransferReviewReason", transfer.reviewReason()),
                 transfer.transactionAt() != null ? transfer.transactionAt() : transfer.receivedAt(),
                 WorkLinks.bankTransaction(transfer.transactionId()))).toList(), false);
     }
@@ -219,7 +226,7 @@ public class WorkQueueReads {
                 .map(PaymentQueues.OverdueInstallment::customerId).toList());
         return new Read(page.totalElements(), page.items().stream().map(installment -> new Item(
                 installment.orderNumber() + " #" + installment.seq(),
-                join(installment.dueDate() == null ? null : installment.dueDate().toString(),
+                join(installment.dueDate() == null ? null : DocumentFormats.date(installment.dueDate()),
                         money(installment.outstanding()),
                         name(names, installment.customerId())), null,
                 WorkLinks.installment(installment.installmentId()))).toList(), false);
@@ -238,7 +245,9 @@ public class WorkQueueReads {
                 EInvoiceListing.TO_ISSUE_STATUSES, null, null, null, null, narrowing.now()), narrowing.now(), 1)
                 .totalElements() > 0;
         return new Read(page.totalElements(), page.items().stream().map(invoice -> new Item(invoice.code(),
-                join(invoice.status(), invoice.orderNumber(), invoice.overdue() ? "OVERDUE" : null),
+                join(label("EInvoiceStatus", invoice.status()), invoice.orderNumber(),
+                        invoice.overdue() ? messages.get("assistant.workQueue.einvoiceOverdue", "past its deadline")
+                                : null),
                 // The e-invoice page is by an id the listing does not give: no link rather than a guessed one.
                 invoice.issueDueAt(), null)).toList(), overdue);
     }
@@ -275,6 +284,25 @@ public class WorkQueueReads {
      */
     static String money(BigDecimal amount) {
         return amount == null ? null : DocumentFormats.money(amount) + " VND";
+    }
+
+    /**
+     * A code as the reader's word for it ({@code label.<type>.<CODE>} in the bundles): a row is read by people, and
+     * "CUSTOMER" or "COUNT_VARIANCE" is a code, not something they can act on. A code with no label reads as itself
+     * rather than as nothing, so a value added later is still seen.
+     */
+    private String label(String type, String code) {
+        return code == null || code.isBlank() ? null : messages.get("label." + type + "." + code, code);
+    }
+
+    /** A delivery window as the screens write days ("29/11/2026 - 02/12/2026"); null when it has no day. */
+    private static String window(LocalDate start, LocalDate end) {
+        if (start == null && end == null) {
+            return null;
+        }
+        String from = start == null ? "" : DocumentFormats.date(start);
+        String to = end == null ? "" : DocumentFormats.date(end);
+        return start != null && start.equals(end) ? from : from + " - " + to;
     }
 
     /** The parts that are there, joined by a middle dot; null when none is. */
@@ -325,7 +353,7 @@ public class WorkQueueReads {
     }
 
     /**
-     * One row: a code and a line of codes, figures and a name, no free text anyone typed.
+     * One row: a code and a line of the reader's labels, figures, days and a name, no free text anyone typed.
      *
      * @param at when it entered the queue, where the list says; null otherwise
      */

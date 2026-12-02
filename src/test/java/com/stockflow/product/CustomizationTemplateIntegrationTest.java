@@ -129,7 +129,7 @@ class CustomizationTemplateIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.active").value(false))
                 .andExpect(jsonPath("$.data.minDpi").value(300))
-                .andExpect(jsonPath("$.data.colorMode").value("CMYK"))
+                .andExpect(jsonPath("$.data.printColor").value("FULL_COLOR"))
                 .andExpect(jsonPath("$.data.allowedFileFormats.length()").value(2))
                 .andExpect(jsonPath("$.data.model.kind").value("parametric-cup"))
                 .andExpect(jsonPath("$.data.printAreas[0].code").value("BODY"))

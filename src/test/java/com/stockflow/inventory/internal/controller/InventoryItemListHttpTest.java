@@ -196,6 +196,30 @@ class InventoryItemListHttpTest {
     }
 
     @Test
+    @DisplayName("#571: the item and its row name the customer owning the SKU, with inventory-inventory-items:READ alone")
+    void ownerNeedsNoMorePermission() throws Exception {
+        identity.updateRolePermissions(new UpdateRolePermissionsCommand(REWRITTEN_ROLE,
+                identity.roleMatrix(REWRITTEN_ROLE).version(), List.of("inventory-inventory-items:READ")));
+        UUID reader = staff(REWRITTEN_ROLE, WAREHOUSE_HCM);
+        var owner = jdbc.queryForMap("""
+                SELECT s.id AS sku_id, s.product_id, c.id AS customer_id, c.full_name
+                  FROM product.customer_skus s JOIN customer.customer c ON c.id = s.customer_id
+                 WHERE s.sku = ?""", sku);
+
+        JsonNode row = data(mvc.asRole(Role.ACCOUNTANT, reader, get(ITEMS).param("sku", sku))).path("items").get(0);
+        JsonNode item = data(mvc.asRole(Role.ACCOUNTANT, reader, get(ITEMS + "/" + row.path("id").asText())));
+
+        for (JsonNode shown : List.of(row, item)) {
+            assertThat(shown.path("customerSkuId").asText()).isEqualTo(owner.get("sku_id").toString());
+            assertThat(shown.path("productId").asText()).isEqualTo(owner.get("product_id").toString());
+            assertThat(shown.path("ownerCustomerId").asText()).isEqualTo(owner.get("customer_id").toString());
+            assertThat(shown.path("ownerCustomerName").asText()).isEqualTo(owner.get("full_name"));
+            assertThat(shown.hasNonNull("ownerCustomerCode")).isTrue();
+            assertThat(shown.hasNonNull("productName")).isTrue();
+        }
+    }
+
+    @Test
     @DisplayName("a page costs a fixed number of statements, however many rows it has")
     void statementsDoNotGrowWithRows() throws Exception {
         UUID clerk = staff("WAREHOUSE_STAFF", WAREHOUSE_HCM);

@@ -93,7 +93,7 @@ class AssistantMoneyController {
                 result.suggestions().stream().map(s -> {
                     PayableInstallment i = s.installment();
                     return new MatchSuggestionsResponse.SuggestionResponse(i.id(), i.contractNumber(), i.orderNumber(),
-                            s.customerName(), i.name(), i.transferReference(), i.outstanding(), i.dueDate(),
+                            i.customerId(), s.customerName(), i.name(), i.transferReference(), i.outstanding(), i.dueDate(),
                             s.score(), s.reasons(), installmentHref(i.id()));
                 }).toList(), result.ambiguous()));
     }

@@ -29,7 +29,7 @@ class LayoutPreflightTest {
 
     private static PrintConfig template(ProductModel model, List<PrintArea> areas, List<String> fonts) {
         return new PrintConfig(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "SKU", "T", "Template", 300,
-                "CMYK", List.of("image/png", "image/jpeg"), 20, null, fonts, true, model, areas, null, null, 0);
+                "FULL_COLOR", List.of("image/png", "image/jpeg"), 20, fonts, true, model, areas, null, null, 0);
     }
 
     /** A bag face: 200 x 300 mm. */
@@ -132,6 +132,63 @@ class LayoutPreflightTest {
                 .isEmpty();
         assertThat(rules(LayoutPreflight.check(layout("FRONT", text.replace("\"u\":100", "\"u\":-500")), anyFont,
                 ASSETS))).containsExactly("OUTSIDE_PRINT_AREA");
+    }
+
+    /** A bag face template that prints black only (kltn-docs 01 §4.10, owner decision 2026-12-02). */
+    private static PrintConfig blackOnlyBag() {
+        PrintConfig bag = bag();
+        return new PrintConfig(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "SKU", "T", "Template", 300,
+                "BLACK_ONLY", List.of("image/png", "image/jpeg"), 20, null, true, bag.model(), bag.printAreas(), null,
+                null, 0);
+    }
+
+    private static Object withBackground(String background, String elements) {
+        return CanonicalJson.parse("{\"surfaces\":{\"FRONT\":{\"background\":" + background + ",\"elements\":["
+                + elements + "]}}}");
+    }
+
+    /** kltn-docs 12 BR-05 (2026-12-02): black only binds every colour the design sets; an image is never checked. */
+    @Test
+    void aBlackOnlyTemplateRefusesEveryColourButBlackAndLeavesImagesAlone() {
+        String text = "{\"id\":\"t\",\"type\":\"text\",\"content\":\"Cà phê\",\"fontCode\":\"ROBOTO\","
+                + "\"color\":\"#000000\",\"placement\":{\"u\":100,\"v\":150,\"rotationDeg\":0,\"scale\":1}}";
+        String stroke = "{\"id\":\"d\",\"type\":\"drawing\",\"strokes\":[{\"mode\":\"draw\",\"color\":\"#000000\","
+                + "\"sizeMm\":2,\"points\":[[-10,0,0.5],[10,0,0.5]]},{\"mode\":\"erase\",\"color\":\"#FF0000\","
+                + "\"sizeMm\":2,\"points\":[[-1,0,0.5],[1,0,0.5]]}],\"placement\":{\"u\":100,\"v\":150,"
+                + "\"rotationDeg\":0,\"scale\":1}}";
+        String none = "{\"kind\":\"none\"}";
+
+        // Black text, a black stroke - an erase stroke prints nothing - a black background and any image pass.
+        assertThat(LayoutPreflight.check(withBackground(none, text + "," + stroke + ","
+                + image("logo", 100, 150, 40, 40, 1)), blackOnlyBag(), ASSETS)).isEmpty();
+        assertThat(LayoutPreflight.check(withBackground("{\"kind\":\"color\",\"color\":\"#000000\"}",
+                text), blackOnlyBag(), ASSETS)).isEmpty();
+
+        // Red text, a white outline, a grey stroke, a red background, a pattern: each is refused where it is.
+        assertThat(LayoutPreflight.check(withBackground(none, text.replace("#000000", "#B22222")), blackOnlyBag(),
+                ASSETS)).singleElement().satisfies(issue -> {
+                    assertThat(issue.rule()).isEqualTo("COLOR_NOT_ALLOWED");
+                    assertThat(issue.surfaceCode()).isEqualTo("FRONT");
+                    assertThat(issue.elementId()).isEqualTo("t");
+                });
+        String outlined = text.replace("\"placement\"", "\"outline\":{\"color\":\"#FFFFFF\",\"widthMm\":0.5},"
+                + "\"placement\"");
+        assertThat(rules(LayoutPreflight.check(withBackground(none, outlined), blackOnlyBag(), ASSETS)))
+                .containsExactly("COLOR_NOT_ALLOWED");
+        assertThat(rules(LayoutPreflight.check(withBackground(none, stroke.replaceFirst("#000000", "#333333")),
+                blackOnlyBag(), ASSETS))).containsExactly("COLOR_NOT_ALLOWED");
+        assertThat(LayoutPreflight.check(withBackground("{\"kind\":\"color\",\"color\":\"#FF0000\"}", ""),
+                blackOnlyBag(), ASSETS)).singleElement().satisfies(issue -> {
+                    assertThat(issue.rule()).isEqualTo("COLOR_NOT_ALLOWED");
+                    assertThat(issue.elementId()).isNull();
+                });
+        assertThat(rules(LayoutPreflight.check(withBackground("{\"kind\":\"pattern\",\"patternId\":\"dots\","
+                + "\"colors\":[\"#000000\",\"#000000\"],\"scale\":1,\"rotationDeg\":0}", ""), blackOnlyBag(),
+                ASSETS))).containsExactly("COLOR_NOT_ALLOWED");
+
+        // A full-colour template takes any colour.
+        assertThat(LayoutPreflight.check(withBackground("{\"kind\":\"color\",\"color\":\"#FF0000\"}",
+                text.replace("#000000", "#B22222")), bag(), ASSETS)).isEmpty();
     }
 
     /** Review of 2F-5: a background - an image or drawing covering the whole area - is cut to the area by design. */
