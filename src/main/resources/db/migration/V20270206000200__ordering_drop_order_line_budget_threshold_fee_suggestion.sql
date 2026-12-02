@@ -2,7 +2,7 @@
 -- 2026-12-02: Q7, Q14; kltn-docs 14, 17; open-questions E28). The quote's shipping estimate, its budget parameters
 -- (ordering.freight_budget_setting and its change log), the budget of one carton on a quote line and the map points of
 -- an address (Goong) are KEPT, as they were (owner decision 2026-12-02, CAR-Q13 and CAR-Q12: the estimate's formula and
--- Goong stay). Shipping is declared by hand in fulfillment (V20270207000200); the quote keeps its surcharge per carton
+-- Goong stay). Shipping is declared by hand in fulfillment (V20270206000100); the quote keeps its surcharge per carton
 -- and the SHIPPING_FEE line they make.
 --
 -- What changes:

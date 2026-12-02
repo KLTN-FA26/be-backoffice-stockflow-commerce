@@ -1,5 +1,5 @@
 -- =============================================================================
--- Adversarial checks of shipping declared by hand (owner decision 2026-12-02; V20270207000200 - V20270207000500; kltn-docs
+-- Adversarial checks of shipping declared by hand (owner decision 2026-12-02; V20270206000100 - V20270206000500; kltn-docs
 -- 09 §4.5): the warehouse books a vehicle outside the system and types the carrier, the agreed price (excluding VAT),
 -- plate, driver and waybill number; the warehouse manager records the journey milestones. Attacked here:
 --   - the load's booked price comes with the time it was recorded and never below zero, and a PLANNED load has none

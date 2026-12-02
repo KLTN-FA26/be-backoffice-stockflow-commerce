@@ -119,11 +119,11 @@ SELECT pg_temp.expect_fail('O14 a second carton row for the same pick line', $q$
       FROM fulfillment.pick_line l WHERE l.id = md5('qa:pl:1')::uuid $q$);
 SELECT pg_temp.expect_fail('O15 a parcel that is no carton (no pick line, no LPN) is refused (4C-7)', $q$
     INSERT INTO fulfillment.package (id, pack_id, package_no, label_code) VALUES (gen_random_uuid(), md5('qa:pack:1')::uuid, 3, 'PKG-QA-1-3') $q$);
-SELECT pg_temp.expect_ok('O16 tracking timeline typed by hand (V20270207000200: no carrier event behind a step any more)', $q$
+SELECT pg_temp.expect_ok('O16 tracking timeline typed by hand (V20270206000100: no carrier event behind a step any more)', $q$
     INSERT INTO fulfillment.shipment_event (id, shipment_id, status, occurred_at, source)
     VALUES (gen_random_uuid(), md5('qa:ship:1')::uuid, 'HANDED_OVER', NOW(), 'MANUAL'),
            (gen_random_uuid(), md5('qa:ship:1')::uuid, 'IN_TRANSIT', NOW(), 'MANUAL') $q$);
--- (O17, the same webhook stored twice, went with the carrier integration: V20270207000200, QA 99_manual_shipping)
+-- (O17, the same webhook stored twice, went with the carrier integration: V20270206000100, QA 99_manual_shipping)
 SELECT pg_temp.expect_fail('O18 tracking history rewritten', $q$
     UPDATE fulfillment.shipment_event SET status = 'DELIVERED'
      WHERE shipment_id = md5('qa:ship:1')::uuid AND status = 'IN_TRANSIT' $q$);

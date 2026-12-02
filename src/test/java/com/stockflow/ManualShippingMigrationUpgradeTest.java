@@ -11,7 +11,7 @@ import java.sql.DriverManager;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * V20270207000200 - V20270207000500 on the real upgrade path (owner decision 2026-12-02: shipping declared by hand, no
+ * V20270206000100 - V20270206000500 on the real upgrade path (owner decision 2026-12-02: shipping declared by hand, no
  * carrier integration). Rows as the integration wrote them: an API_BOOKING Ahamove, a load booked through it whose
  * number is not on the load yet and has no price but whose BOOK answer carries one, a load the API priced at nothing
  * (UNAVAILABLE), one priced by its estimate over budget under an approved review, milestones the webhook wrote, a POD
@@ -23,8 +23,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class ManualShippingMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270207000100";
-    private static final String LAST = "20270207000500";
+    private static final String BEFORE = "20270205000200";
+    private static final String LAST = "20270206000500";
 
     private static final String AHAMOVE = "00000000-0000-4000-8000-0000000a0002";
     /** The demo loads that become the Ahamove trips, read by code in {@link #seed}. */
@@ -48,8 +48,8 @@ class ManualShippingMigrationUpgradeTest {
                         "SELECT version FROM identity.app_role WHERE code = 'WAREHOUSE_MANAGER'");
 
                 var result = flyway(postgres, LAST).migrate();
-                assertThat(result.migrations).extracting(m -> m.version).containsExactly("20270207000200",
-                        "20270207000300", "20270207000400", "20270207000500");
+                assertThat(result.migrations).extracting(m -> m.version).containsExactly("20270206000100",
+                        "20270206000200", "20270206000400", "20270206000500");
 
                 assertThat(RawSql.text(db, "SELECT waybill_no || ' ' || booked_price::bigint || ' ' "
                         + "|| (booked_price_at IS NOT NULL) FROM fulfillment.dispatch_load WHERE id = ?::uuid", noNumber))
