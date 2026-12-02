@@ -195,6 +195,8 @@ class AssistantMoneyIntegrationTest {
         JsonNode first = suggestions.get(0);
         assertThat(first.path("installmentId").asText()).isEqualTo(signed.installmentIds().getFirst().toString());
         assertThat(first.path("contractNumber").asText()).isEqualTo(signed.contractNumber());
+        assertThat(first.path("customerId").asText()).as("the assign dialog opens with the customer chosen")
+                .isEqualTo(customerId.toString());
         assertThat(first.path("customerName").asText()).isEqualTo(CUSTOMER_NAME);
         assertThat(first.path("amountDue").decimalValue()).isEqualByComparingTo("660000");
         assertThat(first.path("score").asInt()).isEqualTo(100);
