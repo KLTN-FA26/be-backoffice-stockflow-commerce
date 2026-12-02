@@ -7,9 +7,10 @@ object is looked up first (by code, or by the marker kept in the quote's terms) 
 
 What it creates (see README.md for the details):
 
-  D13  carriers          one MANUAL carrier (waybill typed by hand) and one WEBHOOK_LOAD carrier (events signed with a
-                         shared secret); the vehicle types they use (PICKUP, TRUCK-1T25, TRUCK-2T5), checked active and
-                         able to supply at least two vehicles (the presets exist after the migrations)
+  D13  carriers          one carrier, booked outside the system and declared by hand (the waybill number, the agreed
+                         price and the driver are typed on the load: owner decision 2026-12-02); the vehicle types it
+                         uses (PICKUP, TRUCK-1T25, TRUCK-2T5), checked active and able to supply at least two vehicles
+                         (the presets exist after the migrations)
        staging area      one ACTIVE STAGING area in the demo warehouse (created, or re-activated, only if none is active)
   D14  one B2B order whose contract has a BEFORE_DELIVERY instalment that is NOT paid, and a delivery batch whose
        window starts tomorrow (the run date + 1 day)
@@ -59,10 +60,7 @@ NAMESPACE = uuid.UUID("5f3c1a52-7a1e-4d1b-9a53-0d7a7c1e3f10")   # fixed: the ide
 # The carriers (D13). Codes are 2-32 upper-case letters, digits, '-' or '_'. XT-NAMBAC is the carrier the standard test
 # seed declares too, so a server that has it keeps its row (found by code, never created twice).
 CARRIERS = [
-    dict(code="XT-NAMBAC", name="Vận tải Nam Bắc", contact="Điều phối Nam Bắc", phone="0909111222",
-         connection="MANUAL"),
-    dict(code="XT-THANGLONG", name="Vận tải Thăng Long (kết nối webhook)", contact="Điều phối Thăng Long",
-         phone="0909333444", connection="WEBHOOK_LOAD"),
+    dict(code="XT-NAMBAC", name="Vận tải Nam Bắc", contact="Điều phối Nam Bắc", phone="0909111222"),
 ]
 
 # The vehicle types the demo uses. They are presets of the migrations; the values below are only used if one is missing.
@@ -273,7 +271,6 @@ class Run:
         self.todo = 0           # things a real run would do (dry run) / did
         self.warnings = []
         self.summary = {"orders": [], "carriers": [], "vehicles": [], "staging": None, "plan": None, "users": {}}
-        self.created_secret_carrier = False
 
     # -- accounts
     def api(self, username):
@@ -350,35 +347,18 @@ class Run:
         for spec in CARRIERS:
             existing = by_code.get(spec["code"])
             if existing:
-                conn = existing["connection"]["connectionType"]
                 note = ""
-                if conn != spec["connection"]:
-                    note = " (connection is %s, expected %s: left as it is)" % (conn, spec["connection"])
                 if existing["status"] != "ACTIVE":
-                    note += " (INACTIVE: it takes no new load)"
+                    note = " (INACTIVE: it takes no new load)"
                     self.warn("carrier %s exists but is INACTIVE; activate it on the carrier screen" % spec["code"])
-                self.say("ok  ", "carrier %s \"%s\" exists, %s%s" % (existing["code"], existing["name"], conn, note))
-                self.summary["carriers"].append((existing["code"], existing["name"], conn, existing["status"]))
+                self.say("ok  ", "carrier %s \"%s\" exists%s" % (existing["code"], existing["name"], note))
+                self.summary["carriers"].append((existing["code"], existing["name"], existing["status"]))
                 continue
-            if self.plan_or_do("create carrier %s \"%s\" (%s)" % (spec["code"], spec["name"], spec["connection"])):
-                connection = {"connectionType": spec["connection"]}
-                if spec["connection"] == "WEBHOOK_LOAD":
-                    secret = os.environ.get("SF_DEMO_WEBHOOK_SECRET") or secrets.token_hex(32)
-                    connection.update({"webhookEnabled": True, "webhookSecret": secret})
+            if self.plan_or_do("create carrier %s \"%s\"" % (spec["code"], spec["name"])):
                 body = {"code": spec["code"], "name": spec["name"], "contactName": spec["contact"],
-                        "contactPhone": spec["phone"], "status": "ACTIVE", "connection": connection}
-                try:
-                    made = api.call("POST", "/fulfillment/carriers", body)["data"]
-                except ApiError as error:
-                    if error.code == "SECRETS_UNAVAILABLE":
-                        self.todo -= 1
-                        self.warn("carrier %s not created: the server has no secrets key (STOCKFLOW_SECRETS_KEY), "
-                                  "so it cannot store a webhook secret (503 SECRETS_UNAVAILABLE)" % spec["code"])
-                        continue
-                    raise
-                self.summary["carriers"].append((made["code"], made["name"], spec["connection"], made["status"]))
-                if spec["connection"] == "WEBHOOK_LOAD" and not os.environ.get("SF_DEMO_WEBHOOK_SECRET"):
-                    self.created_secret_carrier = True
+                        "contactPhone": spec["phone"], "status": "ACTIVE"}
+                made = api.call("POST", "/fulfillment/carriers", body)["data"]
+                self.summary["carriers"].append((made["code"], made["name"], made["status"]))
 
     def vehicle_types(self):
         log("\n== D13 vehicle types")
@@ -1062,8 +1042,8 @@ def report(run):
         run.base, run.args.warehouse, run.today.isoformat(), run.args.set))
     if run.summary["carriers"]:
         log("\nCarriers (D13)")
-        for code, name, conn, status in run.summary["carriers"]:
-            log("  %-14s %-42s %-13s %s" % (code, name, conn, status))
+        for code, name, status in run.summary["carriers"]:
+            log("  %-14s %-42s %s" % (code, name, status))
     if run.summary["vehicles"]:
         log("\nVehicle types: " + ", ".join("%s (%s)" % (c, s) for c, n, s in run.summary["vehicles"]))
     if run.summary["staging"]:
@@ -1096,9 +1076,6 @@ def report(run):
         " picking, carton check, loading),")
     log("             sales1 (Sales: partial-shipment flag, delivery window change), ketoan (Accounting: payment receipts),")
     log("             kh.caphemoc (customer of the D14 order)   [seeded accounts; the backend has no separate Dispatch Staff role]")
-    if run.created_secret_carrier:
-        log("\nNote: the webhook carrier got a random signing secret that nobody saw. Set SF_DEMO_WEBHOOK_SECRET before the "
-            "run (or re-enter the secret on the carrier screen) if you want to sign test events yourself.")
     if run.warnings:
         log("\nWarnings")
         for w in run.warnings:

@@ -21,9 +21,9 @@ would see in production. Nothing here turns a trigger off.
 Everything is deterministic (fixed dates, md5-derived ids), so regenerating gives the same file.
 Ids are md5('seed:' || key)::uuid, the same scheme as db/demo with another namespace.
 
-The Ahamove carrier (API_BOOKING) needs its staging API key sealed with the deployment's own secrets key, so the key is
-never in this file: seal_ahamove_key.py reads it from the environment at load time and hands the sealed values to psql
-(see the header of the generated file).
+Shipping is declared by hand (owner decision 2026-12-02): every carrier, Ahamove included, is a catalogue entry; a
+vehicle is booked outside the system and the load carries the typed waybill number and the agreed price (excluding VAT),
+and the journey milestones and delivery outcomes are typed by the warehouse manager.
 """
 
 import hashlib
@@ -620,60 +620,12 @@ ins("design.design_project_event", at(date(2026, 11, 7), 9), id=uid("pev:kemtuoi
     notes=f"Request {KTH_REQUEST}: {uid('design:d:' + KTH_LY8)} x20; delivery by 2026-12-15")
 
 # ============================================================================ 7. carriers
-section("7. carriers: a truck hirer typed by hand, and Ahamove booked through its API")
+section("7. carriers: a truck hirer and Ahamove, both booked outside the system and declared by hand")
 CARRIER = {"XT-NAMBAC": uid("carrier:XT-NAMBAC"), "AHAMOVE": uid("carrier:AHAMOVE")}
 ins("fulfillment.carrier", at(date(2026, 8, 21), 9), id=CARRIER["XT-NAMBAC"], code="XT-NAMBAC",
-    name="Vận tải Nam Bắc", contact_name="Điều phối Nam Bắc", contact_phone="0909111222", status="ACTIVE",
-    connection_type="MANUAL")
-# Ahamove: API_BOOKING when the loader passes the sealed key (seal_ahamove_key.py), else MANUAL until it is entered on
-# the carrier screen - the database refuses API_BOOKING without a sealed key, and the key is never committed.
-raw(r"""\if :{?ahamove_api_key_sealed}
-\set ahamove_api true
-\else
-\set ahamove_api false
-\set ahamove_api_key_sealed ''
-\set ahamove_webhook_auth_sealed ''
-\set ahamove_api_account ''
-\endif""")
-
-
-def api_or_manual(api, manual=None):
-    """What Ahamove's API and webhook write when the carrier loads API_BOOKING, and what a person records instead when
-    it loads MANUAL (no sealed key; review S-2): a psql \\if on the variable set just above. Both branches leave the
-    generator's own state the same."""
-    raw(r"\if :ahamove_api")
-    api()
-    raw(r"\else")
-    if manual:
-        manual()
-    raw(r"\endif")
-raw(f"""INSERT INTO fulfillment.carrier (id, code, name, contact_name, contact_phone, status, connection_type,
-       webhook_enabled, webhook_auth_header, webhook_auth_value_sealed, api_environment, api_account, api_key_sealed,
-       failure_reason_map, created_at, created_by)
-SELECT {q(CARRIER['AHAMOVE'])}, 'AHAMOVE', 'Ahamove', 'Ahamove Partner Support', '1900545411', 'ACTIVE',
-       CASE WHEN k.sealed THEN 'API_BOOKING' ELSE 'MANUAL' END, k.sealed,
-       CASE WHEN k.sealed THEN 'X-Ahamove-Token' END, NULLIF(:'ahamove_webhook_auth_sealed', ''),
-       CASE WHEN k.sealed THEN 'STAGING' END, NULLIF(:'ahamove_api_account', ''), NULLIF(:'ahamove_api_key_sealed', ''),
-       '{{"CUSTOMER_NOT_AVAILABLE": "CUSTOMER_ABSENT", "CUSTOMER_REFUSED": "REFUSED",
-         "WRONG_ADDRESS": "WRONG_ADDRESS"}}'::jsonb,
-       {q(at(date(2026, 8, 21), 9))}, 'seed'
-  FROM (SELECT :'ahamove_api_key_sealed' <> '' AS sealed) k;""")
-COUNTS["fulfillment.carrier"] += 1
-
-
-def ahamove_settings():
-    for p, (prov, addr) in {"HAN": ("01", WH["HAN"][1]), "BDG": ("79", WH["BDG"][1])}.items():
-        ins("fulfillment.carrier_pickup_point", id=uid(f"pickup:AHAMOVE:{p}"), carrier_id=CARRIER["AHAMOVE"],
-            warehouse_id=WID[p], province_code=prov, address=addr, contact_name=f"Kho {p}",
-            contact_phone="0909000" + prov)
-    for code, svc in (("TRUCK-1T25", "TRUCK-1000"), ("TRUCK-2T5", "TRUCK-2000")):
-        for prov, city in (("01", "HAN"), ("79", "SGN")):
-            ins("fulfillment.carrier_service_code", id=uid(f"svc:{code}:{prov}"), carrier_id=CARRIER["AHAMOVE"],
-                vehicle_type_id=Raw(f"(SELECT id FROM fulfillment.vehicle_type WHERE code = '{code}')"),
-                province_code=prov, carrier_city_code=city, service_code=f"{city}-{svc}")
-
-
-api_or_manual(ahamove_settings)
+    name="Vận tải Nam Bắc", contact_name="Điều phối Nam Bắc", contact_phone="0909111222", status="ACTIVE")
+ins("fulfillment.carrier", at(date(2026, 8, 21), 9), id=CARRIER["AHAMOVE"], code="AHAMOVE", name="Ahamove",
+    contact_name="Ahamove Partner Support", contact_phone="1900545411", status="ACTIVE")
 
 # ============================================================================ 8. the sales cycle
 # Seller block of every contract (kltn-docs 18 BR-05).
@@ -1358,6 +1310,7 @@ class Pick:
 VEHICLE = {  # preset vehicle types: kind, inner length, width, height (mm), payload (kg)
     "TRUCK-1T25": ("TRUCK", 3100, 1600, 1600, 1250), "TRUCK-2T5": ("TRUCK", 4300, 1800, 1800, 2500),
 }
+VEHICLE_PRICE = {"TRUCK-1T25": 1_450_000, "TRUCK-2T5": 2_150_000}  # agreed with the carrier, VND excluding VAT
 TRIPS = []
 
 
@@ -1367,6 +1320,7 @@ class Trip:
 
     def __init__(self, key, p, shipments, when, carrier, vehicle="TRUCK-2T5", plan_status="CONFIRMED"):
         self.key, self.p, self.shipments, self.carrier = key, p, shipments, carrier
+        self.vehicle_code = vehicle
         manager = U[STAFF_OF[p][0]]
         self.manager, self.staff = manager, U[STAFF_OF[p][1]]
         self.plan = uid("plan:" + key)
@@ -1421,51 +1375,22 @@ class Trip:
         commit()
 
     def book(self, when, plate, driver, phone):
+        """The vehicle booked outside the system (09 §4.2 step 6): the plate and driver, and the price agreed with the
+        carrier, whole VND excluding VAT, which every booking records (VC-11)."""
         upd("fulfillment.dispatch_load", self.load, status="VEHICLE_BOOKED", booked_at=when, booked_by=self.manager,
-            vehicle_plate=plate, driver_name=driver, driver_phone=phone)
+            vehicle_plate=plate, driver_name=driver, driver_phone=phone, booked_price=VEHICLE_PRICE[self.vehicle_code],
+            booked_price_at=when)
         self.status = "VEHICLE_BOOKED"
         commit()
 
-    def ahamove_booking(self, when, order_no, failed_first=False):
-        """The vehicle booked through Ahamove's API (09 §4.2 step 6): the booking, and the calls it took. With Ahamove
-        loaded MANUAL the manager booked it in Ahamove's app and typed its order number as the waybill."""
-        api_or_manual(lambda: self._ahamove_api_booking(when, order_no, failed_first),
-                      lambda: ins("fulfillment.waybill_change", when, id=uid(f"waybill:{self.key}"), load_id=self.load,
-                                  old_waybill_no=None, new_waybill_no=order_no, source="MANUAL",
-                                  changed_by=self.manager, changed_at=when + timedelta(seconds=2)))
+    def ahamove_booking(self, when, order_no):
+        """The manager booked the truck in Ahamove's own app and typed its order number as the waybill number."""
+        ins("fulfillment.waybill_change", when, id=uid(f"waybill:{self.key}"), load_id=self.load,
+            old_waybill_no=None, new_waybill_no=order_no, source="MANUAL", changed_by=self.manager,
+            changed_at=when + timedelta(seconds=2))
         self.waybill = order_no
         upd("fulfillment.dispatch_load", self.load, waybill_no=order_no)
         commit()
-
-    def _ahamove_api_booking(self, when, order_no, failed_first):
-        o = self.shipments[0]["order"]
-        stops = [{"address": WH[self.p][1], "name": f"Kho {self.p}", "mobile": "0909000111"},
-                 {"address": o.c["addr"], "name": o.c["contact"], "mobile": o.c["phone"]}]
-        service = ("SGN" if self.p == "BDG" else "HAN") + "-TRUCK-2000"
-        calls = [("TOKEN", "OK", 200, None, None, None, 180, when)]
-        if failed_first:
-            fid = uid(f"booking:{self.key}:failed")
-            ins("fulfillment.carrier_booking", when - timedelta(minutes=20), id=fid, load_id=self.load,
-                carrier_id=CARRIER["AHAMOVE"], service_code=service, stops=stops, order_time=when, status="FAILED",
-                requested_by=self.manager, requested_at=when - timedelta(minutes=20),
-                last_error="Ahamove trả lời 400: NOT_ENOUGH_BALANCE")
-            calls.append(("BOOK", "REFUSED", 400, json.dumps({"service_id": service, "path": stops},
-                                                                ensure_ascii=False),
-                          '{"title":"NOT_ENOUGH_BALANCE","description":"So du khong du"}', fid, 620,
-                          when - timedelta(minutes=20)))
-        bid = uid(f"booking:{self.key}")
-        ins("fulfillment.carrier_booking", when, id=bid, load_id=self.load, carrier_id=CARRIER["AHAMOVE"],
-            service_code=service, stops=stops, order_time=when, status="BOOKED", carrier_order_id=order_no,
-            tracking_link=f"https://cloudstg.ahamove.com/share-order/{order_no}", requested_by=self.manager,
-            requested_at=when, booked_at=when + timedelta(seconds=2))
-        calls.append(("BOOK", "OK", 200, json.dumps({"service_id": service, "path": stops}, ensure_ascii=False),
-                      json.dumps({"order_id": order_no, "status": "ASSIGNING"}), bid, 840, when))
-        for k, (op, outcome, http, req, resp, booking, ms, t) in enumerate(calls):
-            ins("fulfillment.carrier_api_call", t, id=uid(f"api:{self.key}:{k}"), carrier_id=CARRIER["AHAMOVE"],
-                booking_id=booking, operation=op, outcome=outcome, http_status=http, request_body=req,
-                response_body=resp, error=resp if outcome == "REFUSED" else None, duration_ms=ms, called_at=t)
-        ins("fulfillment.waybill_change", when, id=uid(f"waybill:{self.key}"), load_id=self.load, old_waybill_no=None,
-            new_waybill_no=order_no, source="API", changed_by=None, changed_at=when + timedelta(seconds=2))
 
     def load_cartons(self, when, count=None):
         upd("fulfillment.dispatch_load", self.load, status="LOADING", loading_started_at=when,
@@ -1522,58 +1447,24 @@ class Trip:
         upd("fulfillment.load_plan", self.plan, status="DISPATCHED", dispatched_at=when)
         commit()
 
-    def milestone(self, kind, when, event=None):
-        def write(event):
-            ins("fulfillment.tracking_milestone", when, id=uid(f"milestone:{self.key}:{kind}"), load_id=self.load,
-                milestone=kind, carrier_reported_at=when, source="CARRIER_WEBHOOK" if event else "MANUAL",
-                carrier_event_id=event, recorded_at=when + timedelta(seconds=3))
-        if event:
-            api_or_manual(lambda: write(event), lambda: write(None))
-        else:
-            write(None)
+    def milestone(self, kind, when):
+        """What the carrier told the warehouse about the journey, typed by the warehouse manager (09 §4.5)."""
+        ins("fulfillment.tracking_milestone", when, id=uid(f"milestone:{self.key}:{kind}"), load_id=self.load,
+            milestone=kind, carrier_reported_at=when, recorded_at=when + timedelta(minutes=5),
+            recorded_by=self.manager)
         commit()
 
 
-EVENTS = [0]
-
-
-def carrier_event(trip, kind, when, result="APPLIED", shipment=None, note=None, reference=None, signature=True,
-                  resolved=None, dedupe=None):
-    """What Ahamove's webhook sent, kept as it came, and what was decided about it (09 §4.4, BR-27)."""
-    EVENTS[0] += 1
-    eid = uid(f"cevent:{EVENTS[0]}")
-    ref = reference or trip.waybill
-    payload = json.dumps({"_id": ref, "status": {"PICKED_UP": "IN PROCESS", "IN_TRANSIT": "IN PROCESS",
-                                                 "DELIVERED": "COMPLETED", "DELIVERY_FAILED": "FAILED"}.get(kind,
-                                                                                                         "ASSIGNING"),
-                          "sub_status": kind, "accept_time": int(when.timestamp())})
-    matched = trip is not None and result in ("APPLIED", "DUPLICATE", "STALE", "NEEDS_REVIEW")
-    api_or_manual(lambda: ins("fulfillment.carrier_event", when, id=eid, carrier_id=CARRIER["AHAMOVE"], carrier_code="AHAMOVE",
-        received_at=when + timedelta(seconds=4), payload=payload, signature_valid=signature,
-        event_kind=kind if signature else None, carrier_reference=ref, carrier_reported_at=when,
-        dedupe_key=dedupe or f"{ref}:{kind}", warehouse_id=WID[trip.p] if matched else None,
-        load_id=trip.load if matched else None, shipment_id=shipment["id"] if shipment and matched else None,
-        result=result, result_note=note, decided_at=None if result == "RECEIVED" else when + timedelta(seconds=5),
-        resolved_by=U[resolved[0]] if resolved else None, resolved_at=resolved[1] if resolved else None,
-        resolution_note=resolved[2] if resolved else None))
-    commit()
-    return eid
-
-
-def deliver(sh, when, by, failure=None, event=None):
-    """The carrier's outcome for a shipment (09 §4.4): DELIVERED, or DELIVERY_FAILED with its reason."""
+def deliver(sh, when, by, failure=None):
+    """The carrier's outcome for a shipment, typed by the warehouse manager (09 §4.4): DELIVERED, or DELIVERY_FAILED
+    with its reason."""
     o = sh["order"]
     status = "DELIVERY_FAILED" if failure else "DELIVERED"
     upd("fulfillment.shipment", sh["id"], status=status, outcome_at=when, outcome_by=by, failure_reason=failure,
         failure_note="Khách vắng nhà, hẹn giao lại" if failure else None)
-    def write(event):
-        ins("fulfillment.shipment_event", when, id=uid(f"sev:{sh['id']}:{sh['events']}"), shipment_id=sh["id"],
-            status=status, occurred_at=when, source="CARRIER_WEBHOOK" if event else "MANUAL", carrier_event_id=event,
-            recorded_by=None if event else by, note="Khách vắng nhà" if failure else "Đã giao, khách ký nhận")
-    if event:
-        api_or_manual(lambda: write(event), lambda: write(None))
-    else:
-        write(None)
+    ins("fulfillment.shipment_event", when, id=uid(f"sev:{sh['id']}:{sh['events']}"), shipment_id=sh["id"],
+        status=status, occurred_at=when, source="MANUAL", recorded_by=by,
+        note="Khách vắng nhà" if failure else "Đã giao, khách ký nhận")
     sh["events"] += 1
     upd("ordering.order_shipment", sh["order_shipment"], status=status, outcome_at=when, outcome_by=by,
         failure_reason=failure, failure_note="Khách vắng nhà" if failure else None)
@@ -1767,7 +1658,7 @@ return_request(RETURNED, "S16", T(10, 20, 10), "PRINT_DEFECT", "RECEIVED", carto
                note="2 thùng hộp in lệch màu logo")
 return_request(ORDERS[1], "S18", T(10, 1, 10), "PRINT_DEFECT", "REJECTED", note="Khách báo ly in mờ")
 
-# ---- delivery failed, reported by Ahamove's webhook
+# ---- delivery failed, typed by the warehouse manager from what Ahamove told them
 o = Order("S15", "trasuamay", [(TSM_PET22, 4, 1350)], T(10, 1, 10), "HAN")
 o.draw_up(T(10, 1, 15), [(date(2026, 10, 24), date(2026, 10, 28), [4])],
           [("Đặt cọc khi ký", "ON_SIGNING", 30, 7, None), ("Thanh toán sau giao hàng", "AFTER_DELIVERY", 70, 30, 1)])
@@ -1778,14 +1669,11 @@ o.confirm(T(10, 4, 10, 30))
 o.ship_from(T(10, 4, 11))
 trip = full_cycle(o, T(10, 22, 8), T(10, 24, 8), T(10, 24, 9), T(10, 24, 14), "trip:S15", T(10, 25, 8),
                   carrier="AHAMOVE", plate="30H-456.78", driver="Lê Văn Hùng", ahamove="AHM-26102501")
-e = carrier_event(trip, "PICKED_UP", T(10, 25, 8, 20))
-trip.milestone("PICKED_UP", T(10, 25, 8, 20), e)
-e = carrier_event(trip, "IN_TRANSIT", T(10, 25, 9, 0))
-trip.milestone("IN_TRANSIT", T(10, 25, 9, 0), e)
-e = carrier_event(trip, "DELIVERY_FAILED", T(10, 25, 15, 0), shipment=o.shipments[0])
-deliver(o.shipments[0], T(10, 25, 15, 0), U["quanly.hn"], failure="CUSTOMER_ABSENT", event=e)
+trip.milestone("PICKED_UP", T(10, 25, 8, 20))
+trip.milestone("IN_TRANSIT", T(10, 25, 9, 0))
+deliver(o.shipments[0], T(10, 25, 15, 0), U["quanly.hn"], failure="CUSTOMER_ABSENT")
 
-# ---- delivered, reported by Ahamove; one event came twice
+# ---- delivered by Ahamove, the milestones and the outcome typed by the warehouse manager
 o = Order("S13", "trasuamay", [(TSM_TUI, 5, 2900)], T(10, 10, 10), "HAN", sales="sales2")
 o.draw_up(T(10, 10, 15), [(date(2026, 11, 3), date(2026, 11, 6), [5])],
           [("Đặt cọc khi ký", "ON_SIGNING", 30, 7, None), ("Thanh toán sau giao hàng", "AFTER_DELIVERY", 70, 30, 1)])
@@ -1797,18 +1685,14 @@ o.ship_from(T(10, 13, 11), "sales2")
 trip = full_cycle(o, T(11, 1, 8), T(11, 3, 8), T(11, 3, 9), T(11, 3, 14), "trip:S13", T(11, 4, 8),
                   carrier="AHAMOVE", plate="30H-111.22", driver="Phạm Quốc Toản", ahamove="AHM-26110401")
 for kind, t in (("PICKED_UP", T(11, 4, 8, 15)), ("IN_TRANSIT", T(11, 4, 9, 0))):
-    e = carrier_event(trip, kind, t)
-    trip.milestone(kind, t, e)
-e = carrier_event(trip, "DELIVERED", T(11, 4, 14, 0), shipment=o.shipments[0])
-carrier_event(trip, "DELIVERED", T(11, 4, 14, 0), result="DUPLICATE", shipment=o.shipments[0],
-              note="Đã áp dụng sự kiện này trước đó")
-deliver(o.shipments[0], T(11, 4, 14, 0), U["quanly.hn"], event=e)
+    trip.milestone(kind, t)
+deliver(o.shipments[0], T(11, 4, 14, 0), U["quanly.hn"])
 o.pay(2, 2_000_000, T(11, 7, 10), "FT26311TSM0003")
 return_request(o, "S13", T(11, 6, 10), "DAMAGED_IN_TRANSIT", "REQUESTED", channel="BACK_OFFICE",
                note="Khách báo 1 thùng móp khi nhận")
 
 section("10. orders on their way: shipped, packed, picking, released")
-# ---- shipped by Ahamove, in transit; the webhook's failures kept for review
+# ---- shipped by Ahamove, in transit
 o = Order("S12", "caphemoc", [(CPM_LY12, 6, 420)], T(10, 15, 10), "BDG")
 o.draw_up(T(10, 15, 15), [(date(2026, 11, 7), date(2026, 11, 12), [6])],
           [("Đặt cọc khi ký", "ON_SIGNING", 30, 7, None), ("Thanh toán sau giao hàng", "AFTER_DELIVERY", 70, 30, 1)])
@@ -1819,16 +1703,7 @@ o.confirm(T(10, 18, 10, 30))
 o.ship_from(T(10, 18, 11))
 trip = full_cycle(o, T(11, 5, 8), T(11, 7, 8), T(11, 7, 9), T(11, 7, 14), "trip:S12", T(11, 9, 8),
                   carrier="AHAMOVE", plate="51D-789.01", driver="Trần Văn Bình", ahamove="AHM-26110901")
-e = carrier_event(trip, "PICKED_UP", T(11, 9, 8, 30))
-trip.milestone("PICKED_UP", T(11, 9, 8, 30), e)
-carrier_event(trip, "WAYBILL", T(11, 9, 7, 0), result="STALE", note="Sự kiện cũ hơn trạng thái hiện tại")
-carrier_event(None, "IN_TRANSIT", T(11, 9, 10, 0), result="INVALID_SIGNATURE", reference="AHM-26110901",
-              signature=False, note="Chữ ký webhook không khớp")
-carrier_event(None, "DELIVERED", T(11, 9, 11, 0), result="UNMATCHED", reference="AHM-99999999",
-              note="Không có chuyến nào mang mã vận đơn này",
-              resolved=("quanly.bd", T(11, 9, 15, 0), "Đơn thử của Ahamove, không thuộc chuyến nào"))
-carrier_event(trip, "OTHER", T(11, 9, 12, 0), result="NEEDS_REVIEW", note="Ahamove báo đổi tài xế",
-              dedupe="AHM-26110901:OTHER:1")
+trip.milestone("PICKED_UP", T(11, 9, 8, 30))
 
 # ---- shipped with a hired truck, the waybill typed by hand
 o = Order("S11", "banhmiviet", [(BMV_HOP, 8, 2300)], T(10, 14, 10), "BDG", sales="sales2")
@@ -1844,7 +1719,7 @@ trip = full_cycle(o, T(11, 4, 8), T(11, 6, 10), T(11, 6, 11), T(11, 6, 15), "tri
                   plate="51C-246.80", driver="Võ Văn Đức")
 trip.milestone("PICKED_UP", T(11, 8, 8, 30))
 
-# ---- packed, on a confirmed load plan, the truck booked with Ahamove (first attempt refused)
+# ---- packed, on a confirmed load plan, the truck booked with Ahamove
 o = Order("S10", "comtamsg", [(CTS_HOP, 6, 2200)], T(10, 20, 10), "BDG", sales="sales2")
 o.draw_up(T(10, 20, 15), [(date(2026, 11, 10), date(2026, 11, 14), [6])],
           [("Thanh toán khi ký", "ON_SIGNING", 50, 7, None), ("Thanh toán trước giao", "BEFORE_DELIVERY", 50, None, 1)])
@@ -1865,7 +1740,7 @@ pick.done(T(11, 9, 10))
 sh = pick.check(T(11, 9, 14))
 trip = Trip("trip:S10", "BDG", [sh], T(11, 9, 16), "AHAMOVE")
 trip.open_load(T(11, 10, 8))
-trip.ahamove_booking(T(11, 10, 8, 30), "AHM-26111001", failed_first=True)
+trip.ahamove_booking(T(11, 10, 8, 30), "AHM-26111001")
 trip.book(T(11, 10, 8, 40), "51D-135.79", "Nguyễn Hữu Phước", "0933444555")
 
 # ---- picking: the cartons go to the staging area first; four of six there
@@ -2072,17 +1947,6 @@ HEADER = r"""--
 -- * Nothing turns a trigger off. The statements run in the order the application would write them, and every
 --   "SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;" pair marks where the application would commit:
 --   the deferred constraint triggers check the state each step leaves, as they would at the end of its transaction.
--- * Ahamove is booked through its API (connection API_BOOKING) only when its staging key is given at load time,
---   sealed with the deployment's STOCKFLOW_SECRETS_KEY - the key is never in this file, nor on a command line:
---     read -rs STOCKFLOW_SECRETS_KEY; read -rs AHAMOVE_STAGING_API_KEY; read -rs AHAMOVE_WEBHOOK_TOKEN
---     read -r AHAMOVE_API_ACCOUNT
---     {{ STOCKFLOW_SECRETS_KEY=$STOCKFLOW_SECRETS_KEY AHAMOVE_STAGING_API_KEY=$AHAMOVE_STAGING_API_KEY \
---       AHAMOVE_WEBHOOK_TOKEN=$AHAMOVE_WEBHOOK_TOKEN AHAMOVE_API_ACCOUNT=$AHAMOVE_API_ACCOUNT \
---       python tools/db/seed/seal_ahamove_key.py; cat tools/db/seed/seed_test_data.sql; }} \
---       | psql -v ON_ERROR_STOP=1 -h <host> -U stockflow -d stockflow
---   (the script writes \set lines, so the sealed values travel on psql's input, not its argv). Without them Ahamove is
---   a MANUAL carrier until its key is entered on the carrier screen, and its trips carry what a person records - typed
---   waybill numbers, manual milestones and outcomes - instead of API bookings, API calls and webhook events.
 -- * DEMO PASSWORD: every account below signs in with the published password Stockflow@2026. Fine on a laptop; on a
 --   server anyone can reach, give the accounts a hash of your own: -v seed_password_hash='{{bcrypt}}$2a$10$...'.
 -- * The design files, contract scans, sample photos and return photos it names are in tools/db/seed/files/
@@ -2110,7 +1974,8 @@ HEADER = r"""--
 -- delivery batches, installments in every state and the receipts that paid them; production orders in every state
 -- with print-sample rounds; receipts against production orders (the lot is the production order's code) into LPN
 -- cartons, put away and held for their orders; pick tasks (to dispatch and to the staging area), carton check sessions,
--- load plans and trips with waybill numbers, Ahamove bookings and webhook events (failures included), and returned
+-- load plans and trips with typed waybill numbers and agreed prices (Ahamove's included), journey milestones and outcomes
+-- typed by the warehouse manager (failures included), and returned
 -- cartons received back into quarantine.
 -- Not in it: cycle counts, stock adjustments, move tasks, chat, notifications, load estimates, delay alerts and the
 -- report tables (the application rolls reports up from the orders on start). Suppliers, purchase orders, in-house

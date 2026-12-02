@@ -1,17 +1,14 @@
 -- =============================================================================
--- Adversarial checks of the quote side of the shipping fee from the vehicle budget (migrations
--- ordering_quote_delivery_address_and_origin, ordering_quote_line_batches_and_surcharge and
--- ordering_quote_shipping_budget_estimate; HOP-DONG-API §2.2):
---   - the delivery address snapshot of a quote is all or nothing, with a recipient, a phone and a ward, and a point
---     inside Vietnam from Goong (VC-7, O-22); the book entry may be deleted, the snapshot stays (ON DELETE SET NULL);
+-- Adversarial checks of the quote side of the shipping fee (migrations ordering_quote_delivery_address_and_origin and
+-- ordering_quote_line_batches_and_surcharge; HOP-DONG-API §2.2), what is left of it after V20270206000200:
+--   - the delivery address snapshot of a quote is all or nothing, with a recipient, a phone and a ward (VC-7, O-22);
+--     the book entry may be deleted, the snapshot stays (ON DELETE SET NULL);
 --   - a carton line's cartons per batch add up to its cartons, none negative, 1 to 20 of them, one-dimensional, and
 --     a legacy line has none; its surcharge is whole VND 0..10 000 000 (VC-2, VC-10);
 --   - a quote moves to SENT only with its address, its origin warehouse and every carton line's batches and surcharge
---     (tg_quote_send_ready), and then does;
---   - review fix 2026-12-01 (ordering_quote_budget_unknown_route_and_compositions): route kind UNKNOWN and the reason
---     TOO_MANY_COMPOSITIONS are allowed, nothing else new;
---   - a BUDGET estimate row has its warehouse and figures, PRICED has a budget and NOT_PRICED none, only a SENT budget
---     row carries the fee and surcharges, a VEHICLES row none of it, and rows are append-only (VC-4, VC-14).
+--     (tg_quote_send_ready), and then does.
+-- The map point of the address (Goong), the budget per carton of a line and the budget estimate rows went with the
+-- carrier integration (V20270206000200; their absence is checked in 99_manual_shipping).
 -- Each rule is attacked by the statement that breaks only it (expect_fail_by names the rule). Needs the demo seed's
 -- WF-02 customer, one of its SKUs with an active carton unit, the HCM warehouse and a user. Rolled back at the end.
 -- =============================================================================
@@ -90,14 +87,6 @@ SELECT pg_temp.expect_fail_by('A2 a book entry named without its snapshot', 'ck_
 SELECT pg_temp.expect_fail_by('A3 a blank phone', 'ck_quote_delivery_address',
     pg_temp.address($c$delivery_line1 = '1 QA', delivery_recipient_name = 'A', delivery_phone = '  ',
         delivery_ward_code = '26734', delivery_ward_name = 'Ben Nghe', delivery_country_code = 'VN'$c$));
-SELECT pg_temp.expect_fail_by('A4 a point outside Vietnam', 'ck_quote_delivery_geo',
-    pg_temp.address($c$delivery_line1 = '1 QA', delivery_recipient_name = 'A', delivery_phone = '0900',
-        delivery_ward_code = '26734', delivery_ward_name = 'Ben Nghe', delivery_country_code = 'VN',
-        delivery_latitude = 48.85, delivery_longitude = 2.35, delivery_geo_source = 'GOONG'$c$));
-SELECT pg_temp.expect_fail_by('A5 a point not from Goong', 'ck_quote_delivery_geo',
-    pg_temp.address($c$delivery_line1 = '1 QA', delivery_recipient_name = 'A', delivery_phone = '0900',
-        delivery_ward_code = '26734', delivery_ward_name = 'Ben Nghe', delivery_country_code = 'VN',
-        delivery_latitude = 10.77, delivery_longitude = 106.70, delivery_geo_source = 'GUESS'$c$));
 
 \echo '--- the cartons per batch and the surcharge of a line (VC-2, VC-10)'
 SELECT pg_temp.expect_fail_by('L1 batches adding up to another number', 'ck_quote_line_batch_cartons',
@@ -116,8 +105,6 @@ SELECT pg_temp.expect_fail_by('L7 a negative surcharge', 'ck_quote_line_shipping
     pg_temp.line($c$shipping_surcharge_per_carton = -1$c$));
 SELECT pg_temp.expect_fail_by('L8 a surcharge above 10 000 000', 'ck_quote_line_shipping_surcharge',
     pg_temp.line($c$shipping_surcharge_per_carton = 10000001$c$));
-SELECT pg_temp.expect_fail_by('L9 a negative budget per carton', 'ck_quote_line_freight_budget',
-    pg_temp.line($c$freight_budget_per_carton = -0.0001$c$));
 SELECT pg_temp.expect_ok('L10 batches adding up, a surcharge of 10 000 000',
     pg_temp.line($c$batch_cartons = ARRAY[12, 8], shipping_surcharge_per_carton = 10000000$c$));
 SELECT pg_temp.expect_fail_by('L11 batches on a legacy line', 'ck_quote_line_batch_cartons', $q$
@@ -147,61 +134,5 @@ DELETE FROM customer.address WHERE id = md5('qa:qfb:address')::uuid;
 SELECT pg_temp.expect_true('D1 deleting the book entry clears the id and keeps the snapshot',
     (SELECT delivery_address_id IS NULL AND delivery_line1 = '1 QA' FROM ordering.quote
       WHERE id = md5('qa:qfb:quote')::uuid));
-
-\echo '--- the budget estimate rows (VC-4, VC-14)'
-CREATE FUNCTION pg_temp.estimate(kind TEXT DEFAULT 'ON_DEMAND', method TEXT DEFAULT 'BUDGET',
-                                 warehouse TEXT DEFAULT md5('demo:wh:HCM'), status TEXT DEFAULT 'PRICED',
-                                 reason TEXT DEFAULT NULL, cost TEXT DEFAULT '1000000', budget TEXT DEFAULT '1100000',
-                                 fee TEXT DEFAULT NULL, surcharges TEXT DEFAULT NULL, whole TEXT DEFAULT NULL,
-                                 id UUID DEFAULT gen_random_uuid(), route TEXT DEFAULT 'INTRA_PROVINCE')
-    RETURNS TEXT LANGUAGE sql AS $$
-    SELECT format('INSERT INTO ordering.quote_shipping_estimate (id, quote_id, revision, kind, lines_fingerprint, '
-        || 'planned_delivery_batches, cartons, volume_m3, weight_kg, whole_vehicles, computed_by, computed_at, method, '
-        || 'origin_warehouse_id, delivery_province_code, route_kind, contingency_percent, status, not_priced_reason, '
-        || 'estimated_cost, budget, batches, line_budgets, shipping_fee, surcharges) VALUES (%L, %L, 1, %L, %L, 2, '
-        || '20, 1.2, 130, %s, (SELECT id FROM identity.app_user LIMIT 1), NOW(), %L, %s, ''79'', '
-        || CASE WHEN method = 'BUDGET' THEN quote_literal(route) || ', 10, ' ELSE 'NULL, NULL, ' END
-        || '%s, %L, %s, %s, %s, %s, %s, %s)',
-        id, md5('qa:qfb:quote')::uuid, kind, repeat('a', 64), coalesce(quote_literal(whole) || '::jsonb', 'NULL'),
-        method, coalesce(quote_literal(warehouse) || '::uuid', 'NULL'),
-        CASE WHEN method = 'BUDGET' THEN quote_literal(status) ELSE 'NULL' END, reason,
-        coalesce(cost, 'NULL'), coalesce(budget, 'NULL'),
-        CASE WHEN method = 'BUDGET' THEN '''[]''::jsonb' ELSE 'NULL' END,
-        CASE WHEN method = 'BUDGET' THEN '''[]''::jsonb' ELSE 'NULL' END,
-        coalesce(fee, 'NULL'), coalesce(quote_literal(surcharges) || '::jsonb', 'NULL'))
-$$;
-SELECT pg_temp.expect_ok('E1 a priced budget estimate', pg_temp.estimate(id => md5('qa:qfb:est')::uuid));
-SELECT pg_temp.expect_ok('E2 a budget not priced, with its reason',
-    pg_temp.estimate(status => 'NOT_PRICED', reason => 'TOO_MANY_CARTONS', cost => NULL, budget => NULL));
-SELECT pg_temp.expect_fail_by('E3 a budget row without its warehouse', 'ck_quote_shipping_estimate_budget_shape',
-    pg_temp.estimate(warehouse => NULL));
-SELECT pg_temp.expect_fail_by('E4 PRICED without a budget', 'ck_quote_shipping_estimate_priced',
-    pg_temp.estimate(budget => NULL));
-SELECT pg_temp.expect_fail_by('E5 PRICED with a budget of part of a dong', 'ck_quote_shipping_estimate_priced',
-    pg_temp.estimate(budget => '1100000.5'));
-SELECT pg_temp.expect_fail_by('E6 NOT_PRICED with a budget', 'ck_quote_shipping_estimate_priced',
-    pg_temp.estimate(status => 'NOT_PRICED', reason => 'TIMED_OUT'));
-SELECT pg_temp.expect_fail_by('E7 a reason that does not exist', 'ck_quote_shipping_estimate_priced',
-    pg_temp.estimate(status => 'NOT_PRICED', reason => 'BAD_LUCK', cost => NULL, budget => NULL));
-SELECT pg_temp.expect_fail_by('E8 a SENT budget row without its fee', 'ck_quote_shipping_estimate_sent_fee',
-    pg_temp.estimate(kind => 'SENT'));
-SELECT pg_temp.expect_ok('E9 a SENT budget row with its fee and surcharges',
-    pg_temp.estimate(kind => 'SENT', fee => '200000', surcharges => '[]'));
-SELECT pg_temp.expect_fail_by('E10 an on-demand budget row with a fee', 'ck_quote_shipping_estimate_sent_fee',
-    pg_temp.estimate(fee => '200000', surcharges => '[]'));
-SELECT pg_temp.expect_fail_by('E11 a VEHICLES row with a budget', 'ck_quote_shipping_estimate_budget_shape',
-    pg_temp.estimate(method => 'VEHICLES', warehouse => NULL, cost => NULL, whole => '[]'));
-SELECT pg_temp.expect_fail_by('E12 an on-demand VEHICLES row without vehicles', 'ck_quote_shipping_estimate_on_demand',
-    pg_temp.estimate(method => 'VEHICLES', warehouse => NULL, cost => NULL, budget => NULL));
-SELECT pg_temp.expect_ok('E13 an on-demand VEHICLES row as before',
-    pg_temp.estimate(method => 'VEHICLES', warehouse => NULL, cost => NULL, budget => NULL, whole => '[]'));
-SELECT pg_temp.expect_ok('E15 an address with no API pickup point: the route is UNKNOWN (review fix 2026-12-01)',
-    pg_temp.estimate(route => 'UNKNOWN'));
-SELECT pg_temp.expect_fail_by('E16 a route kind that does not exist', 'ck_quote_shipping_estimate_budget_shape',
-    pg_temp.estimate(route => 'OVERSEAS'));
-SELECT pg_temp.expect_ok('E17 too many distinct batch compositions for one call (review fix 2026-12-01)',
-    pg_temp.estimate(status => 'NOT_PRICED', reason => 'TOO_MANY_COMPOSITIONS', cost => NULL, budget => NULL));
-SELECT pg_temp.expect_fail_by('E14 a budget row updated (append-only)', 'append-only', $q$
-    UPDATE ordering.quote_shipping_estimate SET budget = 1 WHERE id = md5('qa:qfb:est')::uuid $q$);
 
 ROLLBACK;
