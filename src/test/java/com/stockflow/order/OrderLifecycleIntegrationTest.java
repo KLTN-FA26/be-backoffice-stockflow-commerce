@@ -246,7 +246,7 @@ class OrderLifecycleIntegrationTest {
         assertThat(history.get(6).actorId()).isEqualTo(staff);
         assertThat(history.get(7).reason()).isEqualTo("HOLD_RESOLVED_ADDRESS: khách đã xác nhận");
         assertThat(history.get(10).reason()).isEqualTo("CUSTOMER_ABSENT");
-        assertThat(history.get(13).actorId()).as("closed by the system").isNull();
+        assertThat(history.get(15).actorId()).as("closed by the system").isNull();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.order_hold WHERE order_id = ? AND reason = 'ADDRESS' "
                 + "AND note = 'sai phường' AND raised_by = ? AND resolved_at IS NOT NULL", Long.class, order.orderId(), staff))
                 .isEqualTo(1);
