@@ -103,6 +103,7 @@ final class ModelCatalog {
             case OPENAI -> properties.openaiCompatible().baseUrl();
             case GEMINI -> GeminiLanguageModel.DEFAULT_BASE_URL;
             case ANTHROPIC -> AssistantProperties.ANTHROPIC_BASE_URL;
+            case BEDROCK -> AssistantProperties.bedrockEndpoint(AssistantProperties.awsRegion());
         };
     }
 

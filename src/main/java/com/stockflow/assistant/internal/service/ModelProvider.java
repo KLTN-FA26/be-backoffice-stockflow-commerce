@@ -33,6 +33,23 @@ enum ModelProvider {
             return GEMINI_QUOTA_DAY;
         }
     },
+    /**
+     * Claude on Amazon Bedrock, through its Messages-API endpoint (Bedrock Mantle): the same adapter as
+     * {@link #ANTHROPIC}, billed to the AWS account. Its credential is the environment's, read by the SDK's Bedrock
+     * backend: a Bedrock API key in {@code AWS_BEARER_TOKEN_BEDROCK}, or else the AWS default credential chain (an IAM
+     * access key, a profile, an instance role) — so no key is required here, only a region ({@code AWS_REGION}).
+     */
+    BEDROCK("bedrock", "AWS_BEARER_TOKEN_BEDROCK") {
+        @Override
+        boolean keyOfAnotherVendor(String key) {
+            return key.startsWith(GOOGLE_KEY) || key.startsWith(ANTHROPIC_KEY);
+        }
+
+        @Override
+        boolean needsKey() {
+            return false;
+        }
+    },
     OPENAI("openai", "OPENAI_COMPATIBLE_API_KEY") {
         @Override
         boolean keyOfAnotherVendor(String key) {

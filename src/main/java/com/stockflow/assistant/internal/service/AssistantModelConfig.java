@@ -1,5 +1,6 @@
 package com.stockflow.assistant.internal.service;
 
+import com.anthropic.bedrock.backends.BedrockMantleBackend;
 import com.anthropic.client.okhttp.AnthropicOkHttpClient;
 import com.stockflow.assistant.internal.domain.LanguageModel;
 import com.stockflow.assistant.internal.domain.Turn;
@@ -12,6 +13,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
+import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
 
 import java.net.http.HttpClient;
 import java.time.Clock;
@@ -71,7 +74,15 @@ class AssistantModelConfig {
                     + "of {}", properties.provider(), properties.keyVariable(), properties.provider());
             return new Unavailable();
         }
+        if (properties.providerKind() == ModelProvider.BEDROCK && properties.baseUrl().isEmpty()
+                && AssistantProperties.awsRegion().isEmpty()) {
+            log.warn("stockflow.assistant.provider=bedrock but no AWS region is set (AWS_REGION): the assistant "
+                    + "answers 503 ASSISTANT_DISABLED until one is configured");
+            return new Unavailable();
+        }
         switch (properties.providerKind()) {
+            case BEDROCK -> log.info("The assistant is on: Amazon Bedrock at {}, model {}, effort {}",
+                    AssistantProperties.loggable(properties.endpoint()), properties.model(), properties.effort());
             case GEMINI -> log.info("The assistant is on: Gemini, model {}", properties.model());
             case OPENAI -> log.info("The assistant is on: model {} at {}", properties.model(),
                     AssistantProperties.loggable(properties.endpoint()));
@@ -170,7 +181,40 @@ class AssistantModelConfig {
             case OPENAI -> new OpenAiCompatibleLanguageModel(patient(http, "openai-compatible", properties),
                     properties);
             case ANTHROPIC -> claude(properties);
+            case BEDROCK -> new ClaudeLanguageModel(claudeClient(properties).backend(bedrock(properties)).build(),
+                    properties);
         };
+    }
+
+    /**
+     * Amazon Bedrock's Messages-API backend (ModelProvider#BEDROCK): {@code base-url} when set, else the region of
+     * {@link AssistantProperties#awsRegion()}; a Bedrock API key when one is configured ({@code ASSISTANT_API_KEY} or
+     * {@code AWS_BEARER_TOKEN_BEDROCK}), else requests signed with the AWS default credential chain (an IAM user's
+     * {@code AWS_ACCESS_KEY_ID}, a profile, an instance role). Never the SDK's own reading of the environment: compose
+     * hands an unset variable over as an empty string, which it would take for a key.
+     */
+    static BedrockMantleBackend bedrock(AssistantProperties properties) {
+        BedrockMantleBackend.Builder backend = BedrockMantleBackend.builder();
+        if (properties.apiKey().isEmpty()) {
+            backend.awsCredentialsProvider(DefaultCredentialsProvider.builder().build());
+        } else {
+            backend.apiKey(properties.apiKey());
+        }
+        if (!properties.baseUrl().isEmpty()) {
+            backend.baseUrl(properties.baseUrl());
+        } else if (!AssistantProperties.awsRegion().isEmpty()) {
+            backend.region(Region.of(AssistantProperties.awsRegion()));
+        }
+        return backend.build();
+    }
+
+    /** The Claude client's shared settings, for the Anthropic API and for Bedrock alike. */
+    private static AnthropicOkHttpClient.Builder claudeClient(AssistantProperties properties) {
+        return AnthropicOkHttpClient.builder()
+                .timeout(properties.requestTimeout())
+                .maxRetries(AssistantProperties.MAX_RETRIES)
+                // The SDK would otherwise sleep any retry-after, however long; a spent quota fails at once instead.
+                .sleeper(new ClaudeLanguageModel.BoundedSleeper());
     }
 
     /** A client of {@code service} at the provider's endpoint that waits {@code request-timeout} for an answer. */
@@ -182,12 +226,7 @@ class AssistantModelConfig {
     }
 
     private static LanguageModel claude(AssistantProperties properties) {
-        AnthropicOkHttpClient.Builder client = AnthropicOkHttpClient.builder()
-                .apiKey(properties.apiKey())
-                .timeout(properties.requestTimeout())
-                .maxRetries(AssistantProperties.MAX_RETRIES)
-                // The SDK would otherwise sleep any retry-after, however long; a spent quota fails at once instead.
-                .sleeper(new ClaudeLanguageModel.BoundedSleeper());
+        AnthropicOkHttpClient.Builder client = claudeClient(properties).apiKey(properties.apiKey());
         if (!properties.baseUrl().isEmpty()) {
             client.baseUrl(properties.baseUrl());
         }

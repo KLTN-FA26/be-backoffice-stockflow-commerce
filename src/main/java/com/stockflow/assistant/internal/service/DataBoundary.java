@@ -118,6 +118,7 @@ record DataBoundary(DataPolicy policy, Set<String> providers, Set<String> hosts,
         return switch (provider) {
             case GEMINI -> host(GeminiLanguageModel.DEFAULT_BASE_URL);
             case ANTHROPIC -> host(AssistantProperties.ANTHROPIC_BASE_URL);
+            case BEDROCK -> host(AssistantProperties.bedrockEndpoint(AssistantProperties.awsRegion()));
             case OPENAI -> null;
         };
     }

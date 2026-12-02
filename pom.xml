@@ -294,6 +294,14 @@
       <version>${anthropic-java.version}</version>
     </dependency>
 
+    <!-- Claude on Amazon Bedrock (provider=bedrock): the SDK's Bedrock Mantle backend, same version as the SDK; its
+         AWS artifacts follow the AWS SDK BOM imported above. -->
+    <dependency>
+      <groupId>com.anthropic</groupId>
+      <artifactId>anthropic-java-bedrock</artifactId>
+      <version>${anthropic-java.version}</version>
+    </dependency>
+
     <!-- ==================== outbound resilience ==================== -->
     <!--
       @Retryable for outbound calls. Managed by the Boot BOM. A circuit breaker (Resilience4j) is
