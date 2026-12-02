@@ -35,10 +35,12 @@ public interface CycleCounts {
      *
      * @param status    PLANNED, IN_PROGRESS, COMPLETED or CANCELLED, in any case; null for any
      * @param warehouse one warehouse; null for every warehouse the caller may see
+     * @param assignee  only the counts assigned to this user; null for any
      * @throws com.stockflow.common.error.BusinessException {@code UNSUPPORTED_PARAMETER} for an unknown status;
      *         {@code OUT_OF_DATA_SCOPE}
      */
-    PageResponse<CycleCountSummary> list(String status, UUID warehouse, boolean showExpected, int page, int size);
+    PageResponse<CycleCountSummary> list(String status, UUID warehouse, UUID assignee, boolean showExpected, int page,
+                                         int size);
 
     /**
      * One count with its lines, blinded as {@link #list} does.
