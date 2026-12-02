@@ -403,7 +403,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         log.info("Cancellation of order {} requested ({})", order.orderNumber(), code);
         // 17 §4.8 step 28: Sales are told, not left to find it on the requests page.
         events.publish(new com.stockflow.contracts.OrderCancellationRequested(request.id(), order.id().value(),
-                order.orderNumber().value(), String.valueOf(code), request.requestedAt()));
+                order.orderNumber().value(), String.valueOf(code), request.requestedAt(), order.customerId()));
         return new CancellationOutcome(CancellationOutcome.Result.REQUESTED, request.id(), toSummary(order));
     }
 
@@ -774,6 +774,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             // when this trip's outcome is known (recordShipmentDelivered; DeliveryFailureService at its return receipt).
             failure.redelivered(handover.shipmentId(), handover.handedOverBy(), handover.handedOverAt());
             deliveryFailures.save(failure);
+            deliveryFailureChanged(failure, order);
             log.info("Order {}: the goods of receipt {} were handed over again on shipment {}", order.orderNumber(),
                     failure.receiptNumber(), handover.shipmentId());
             // Round 3: this case's goods were an earlier trip's - its decision is carried out now, final for that fee.
@@ -1271,11 +1272,22 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
         com.stockflow.order.internal.domain.OrderShipment shipment = order.shipments().stream()
                 .filter(s -> s.id().equals(shipmentId)).findFirst().orElseThrow();
-        deliveryFailures.save(com.stockflow.order.internal.domain.DeliveryFailureCase.openAtReport(Identifiers.newId(),
-                order.id().value(), shipmentId, shipment.deliveryBatchId(), warehouse,
-                shipment.failureReason() == null ? com.stockflow.order.api.DeliveryFailureReason.OTHER
-                        : shipment.failureReason(), shipment.failureNote(), shipment.quantities(),
-                at.truncatedTo(java.time.temporal.ChronoUnit.MICROS)));
+        deliveryFailureChanged(deliveryFailures.save(com.stockflow.order.internal.domain.DeliveryFailureCase
+                .openAtReport(Identifiers.newId(), order.id().value(), shipmentId, shipment.deliveryBatchId(),
+                        warehouse, shipment.failureReason() == null
+                                ? com.stockflow.order.api.DeliveryFailureReason.OTHER : shipment.failureReason(),
+                        shipment.failureNote(), shipment.quantities(),
+                        at.truncatedTo(java.time.temporal.ChronoUnit.MICROS))), order);
+    }
+
+    /**
+     * A delivery-failure case was opened or moved here (CHAT-HOP-DONG D11.3, F14): said inside this transaction, after
+     * the order's lock, as {@code DeliveryFailureService} says its own moves.
+     */
+    private void deliveryFailureChanged(com.stockflow.order.internal.domain.DeliveryFailureCase failure, Order order) {
+        events.publish(new com.stockflow.contracts.DeliveryFailureCaseChanged(Identifiers.newId(), failure.id(),
+                order.id().value(), order.orderNumber().value(), order.customerId(), failure.status().name(),
+                clock.instant()));
     }
 
     /**
@@ -1406,6 +1418,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
         for (com.stockflow.order.internal.domain.DeliveryFailureCase failure : missed) {
             missedRideWithdrawal.withdraw(failure, at);
+            deliveryFailureChanged(failure, order);
             log.warn("Order {}: delivery batch left without the goods of return receipt {} riding with it; the decision "
                     + "to deliver them again is withdrawn for Sales to decide again", order.orderNumber(),
                     failure.receiptNumber());
@@ -1839,9 +1852,25 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         cancellationRequests.findPending(order.id().value()).ifPresent(request -> {
             request.expire(why, clock.instant());
             cancellationRequests.save(request);
+            cancellationDecided(request, order);
             log.info("Order {}: cancellation request {} closed as EXPIRED ({})", order.orderNumber(), request.id(),
                     status);
         });
+    }
+
+    /**
+     * A cancellation request was decided - approved, rejected or expired - (CHAT-HOP-DONG D11.1, F13): said inside this
+     * transaction, so whoever follows the request (the chat's card) learns of it after the commit.
+     */
+    void cancellationDecided(CancellationRequest request, Order order) {
+        events.publish(new com.stockflow.contracts.OrderCancellationRequestDecided(request.id(), order.id().value(),
+                order.orderNumber().value(), order.customerId(), request.status().name(), request.decidedBy(),
+                request.decidedAt()));
+    }
+
+    /** {@link #cancellationDecided(CancellationRequest, Order)} of a request whose order the caller did not load. */
+    void cancellationDecided(CancellationRequest request) {
+        repository.findById(new OrderId(request.orderId())).ifPresent(order -> cancellationDecided(request, order));
     }
 
     /** A fee line's id from the request and what it is for: a retried placement writes the same row. */
