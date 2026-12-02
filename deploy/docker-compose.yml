@@ -206,6 +206,8 @@ services:
       ASSISTANT_PROVIDER: ${ASSISTANT_PROVIDER:-anthropic}
       ASSISTANT_MODEL: ${ASSISTANT_MODEL:-claude-opus-5-5}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # Gemini instead (ASSISTANT_PROVIDER=gemini, ASSISTANT_MODEL a Gemini model): the key from Google AI Studio.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       # Claude on Amazon Bedrock instead (ASSISTANT_PROVIDER=bedrock, .env.example): a Bedrock API key, and the region
       # Claude is called in when it is not AWS_REGION's (the bucket's). Blank key: requests are signed with the AWS
       # credential chain, which on this server holds nothing, so set the key.
