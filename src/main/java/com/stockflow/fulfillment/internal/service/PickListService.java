@@ -210,6 +210,8 @@ class PickListService implements PickLists {
                         line.id()))
                 .toList(), actorId);
         moved.forEach(line -> line.recordConsumed(now));
+        // WF-05 redelivery (2026-12-02): where the cartons now stand, for a return of them to come back to.
+        pick.recordDispatchArea(dispatchAreaOf(pick.getWarehouseId()));
         writeBack(list, stored, moved.stream().map(PickLine::id).collect(Collectors.toSet()));
         log.info("Task {} of order {} moved to dispatch: {} staged carton(s) deducted", pick.getId(),
                 pick.getOrderNumber(), moved.size());
@@ -288,6 +290,12 @@ class PickListService implements PickLists {
                 .toList();
     }
 
+    /** Whether {@code locationCode} is a DISPATCH area (WF-05 redelivery: a returned carton picked where it waits). */
+    private boolean isDispatchArea(String locationCode) {
+        return locationCode != null && warehouses.findLocation(locationCode)
+                .filter(view -> view.areaType() == StorageLocationView.AreaType.DISPATCH).isPresent();
+    }
+
     /** The warehouse's usable dispatch area, the first by code when it has several; null when it has none. */
     private String dispatchAreaOf(UUID warehouseId) {
         return warehouses.areasOf(warehouseId, StorageLocationView.AreaType.DISPATCH).stream()
@@ -361,6 +369,14 @@ class PickListService implements PickLists {
             // The pick is locked; inventory now locks the carton (pick -> stock_package, never the reverse).
             consumption.consumeForPick(requireHold(line, "confirmed"), line.id(), actor.userId());
             line.recordConsumed(now);
+            // WF-05 redelivery (2026-12-02): the carton is brought to the warehouse's dispatch area - the one the pick
+            // route starts from - and a carrier's return of it comes back there.
+            if (pick.getDispatchLocationCode() == null) {
+                // A returned carton picked where it waits in a dispatch area (its redelivery) stays in that one.
+                pick.recordDispatchArea(isDispatchArea(line.locationCode()) ? line.locationCode()
+                        : dispatchAreaOf(pick.getWarehouseId()));
+                picks.save(pick);
+            }
         }
         writeBack(list, stored, Set.of(line.id()));
         log.info("Pick line {} of task {} {}: carton {} ({} x {}) from {}", line.id(), taskId,

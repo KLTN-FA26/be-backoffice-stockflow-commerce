@@ -166,7 +166,12 @@ public final class ReturnReceipt extends AggregateRoot {
         }
         this.shipmentId = shipmentId;
         this.returnRequestId = returnRequestId;
-        this.quarantineLocationId = Objects.requireNonNull(quarantineLocationId, "quarantineLocationId");
+        // WF-05 redelivery (2026-12-02): a carrier's return for a reason Sales decide names no quarantine area - its
+        // cartons go back to the dispatch areas they left from; a return request's goods always go into quarantine.
+        if (quarantineLocationId == null && shipmentId == null) {
+            throw new IllegalArgumentException("A return request's receipt names the quarantine area its goods go into");
+        }
+        this.quarantineLocationId = quarantineLocationId;
         this.receivedAt = Objects.requireNonNull(receivedAt, "receivedAt");
         this.receivedBy = Objects.requireNonNull(receivedBy, "receivedBy");
         this.note = note == null || note.isBlank() ? null : note.strip();

@@ -314,6 +314,9 @@ class OrderReleaseService implements OrderReleases {
                     + "released to be delivered again once every delivery failure of the order is decided")
                     .formatted(order.orderNumber(), order.status()));
         }
+        // WF-05 redelivery (2026-12-02): its own cartons waiting in the dispatch area first - held and allocated here,
+        // in one transaction - then what is still missing from the bins.
+        shippingWarehouses.holdOwnReturnsForRelease(order, failure);
         shippingWarehouses.holdReturnedGoods(order);
         allocation.allocate(order, warehouseCode, shippingWarehouses.heldForRedelivery(order, failure));
         failure.release(releasedBy, now);

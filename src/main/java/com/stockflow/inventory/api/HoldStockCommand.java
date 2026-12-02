@@ -13,9 +13,18 @@ import java.util.UUID;
  * @param cartons       the cartons still to hold for the line
  * @param unitsPerCarton the count of the cartons to hold - the order line's: a carton is held whole or not at all
  *                       (BR-21), and only cartons of exactly this count are held and later allocated (ADR-0011)
+ * @param ownReturns     WF-05 redelivery (2026-12-02): the order's own returned cartons waiting in a dispatch area of
+ *                       the warehouse count as available to this hold too - only at a redelivery's release, which
+ *                       allocates them in the same transaction (so no other order's promise ever counts them)
  */
 public record HoldStockCommand(UUID requestId, UUID orderId, Sku sku, String warehouseCode, int cartons,
-                               int unitsPerCarton) {
+                               int unitsPerCarton, boolean ownReturns) {
+
+    /** A hold of pickable stock only. */
+    public HoldStockCommand(UUID requestId, UUID orderId, Sku sku, String warehouseCode, int cartons,
+                            int unitsPerCarton) {
+        this(requestId, orderId, sku, warehouseCode, cartons, unitsPerCarton, false);
+    }
 
     public HoldStockCommand {
         if (requestId == null) throw new IllegalArgumentException("requestId is required");

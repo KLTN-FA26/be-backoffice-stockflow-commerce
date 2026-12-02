@@ -584,6 +584,9 @@ public class ShippingWarehouseService {
         // Review stock S3 (17 §4.15 step 63): an undecided case is held only its own cartons out of quarantine and put
         // away - one read for every OPEN case of the order.
         Set<String> putAway = putAwayCartons(wanting);
+        // WF-05 redelivery (2026-12-02): a case decided to be delivered again takes its own cartons still waiting in
+        // the dispatch area at its release (holdOwnReturnsForRelease) - no other stock is held in their place.
+        Set<String> atDispatch = atDispatchCartons(order, wanting);
         boolean more = false;
         for (com.stockflow.order.internal.domain.DeliveryFailureCase failure : wanting) {
             String warehouseCode = warehouses.codeOf(failure.warehouseId()).orElse(null);
@@ -603,6 +606,9 @@ public class ShippingWarehouseService {
                 // units are not whole cartons is held what whole cartons it can be - never an exception, which would
                 // stop every other order's top-up and the choice of a shipping warehouse.
                 int wanted = failure.unitsWanted(line.id(), line.sku().code(), putAway);
+                if (failure.status() != com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN) {
+                    wanted = Math.max(0, wanted - unitsAt(failure, line.sku().code(), atDispatch));
+                }
                 int already = held.getOrDefault(line.id(), 0);
                 if (wanted > already && (wanted - already) % perCarton != 0) {
                     log.warn("Order {}: delivery failure case {} wants {} unit(s) of {}, not whole cartons of {}; "
@@ -678,6 +684,75 @@ public class ShippingWarehouseService {
         });
     }
 
+    /**
+     * WF-05 redelivery (team decision 2026-12-02), at a redelivery's release: its own cartons waiting in the dispatch
+     * area they came back to are held for it and - in the same transaction, by the allocation that follows - allocated
+     * to it, so it leaves with the very goods that came back without putting them away first. Only what the case still
+     * lacks, never more than came back; nothing promised to another order counts them (they are on no pickable
+     * location), and the hold never outlives the transaction unallocated. Called on the order its caller locked.
+     *
+     * @return whether anything was held
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public boolean holdOwnReturnsForRelease(Order order,
+                                            com.stockflow.order.internal.domain.DeliveryFailureCase failure) {
+        Set<String> atDispatch = atDispatchCartons(order, List.of(failure));
+        String warehouseCode = warehouses.codeOf(failure.warehouseId()).orElse(null);
+        if (atDispatch.isEmpty() || warehouseCode == null) {
+            return false;
+        }
+        Map<UUID, OrderLine> lines = linesById(order);
+        inventory.prepareReservation(returnedSkus(order, List.of(failure)));
+        List<com.stockflow.order.internal.domain.DeliveryFailureCases.Hold> taken =
+                deliveryFailures.holdsOf(failure.id());
+        Map<UUID, Integer> held = heldUnits(taken);
+        boolean more = false;
+        for (Map.Entry<UUID, Integer> ofLine : failure.units().entrySet()) {
+            OrderLine line = lines.get(ofLine.getKey());
+            if (line == null) {
+                continue;
+            }
+            int perCarton = unitsPerCarton(line);
+            int missing = com.stockflow.order.internal.domain.DeliveryFailureCase.wholeCartonsToHold(ofLine.getValue(),
+                    perCarton, held.getOrDefault(line.id(), 0));
+            long own = failure.cartons().stream().filter(c -> c.sku().equals(line.sku().code())
+                    && c.quantity() == perCarton && atDispatch.contains(c.lpn())).count();
+            int cartons = (int) Math.min(missing, own);
+            if (cartons == 0) {
+                continue;
+            }
+            long attempts = taken.stream().filter(hold -> hold.orderLineId().equals(line.id())).count();
+            String attempt = "redelivery-own:%s:%s:%d:%s".formatted(failure.id(), line.id(), attempts, warehouseCode);
+            HoldStockResult result = inventory.holdAtWarehouse(new HoldStockCommand(UUID.nameUUIDFromBytes(
+                    attempt.getBytes(StandardCharsets.UTF_8)), order.id().value(), line.sku(), warehouseCode, cartons,
+                    perCarton, true));
+            if (!result.reservationIds().isEmpty()) {
+                order.holdMore(line.id(), result.reservationIds());
+                deliveryFailures.recordHolds(failure.id(), line.id(), result.reservationIds());
+                more = true;
+                log.info("Order {}: {} returned carton(s) of {} waiting at the dispatch area held to leave again",
+                        order.orderNumber(), result.cartonsHeld(), line.sku());
+            }
+        }
+        return more;
+    }
+
+    /** The LPNs of the cases' restocked cartons that wait for the order in a dispatch area (none to ask: empty). */
+    private Set<String> atDispatchCartons(Order order,
+                                          List<com.stockflow.order.internal.domain.DeliveryFailureCase> cases) {
+        List<String> lpns = cases.stream().flatMap(failure -> failure.cartons().stream())
+                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase.Carton::restocked)
+                .map(com.stockflow.order.internal.domain.DeliveryFailureCase.Carton::lpn).distinct().toList();
+        return lpns.isEmpty() ? Set.of() : cartonReturns.atDispatchFor(order.id().value(), lpns);
+    }
+
+    /** The units of the case's cartons of {@code sku} among {@code lpns}. */
+    private static int unitsAt(com.stockflow.order.internal.domain.DeliveryFailureCase failure, String sku,
+                               Set<String> lpns) {
+        return failure.cartons().stream().filter(c -> c.sku().equals(sku) && lpns.contains(c.lpn()))
+                .mapToInt(com.stockflow.order.internal.domain.DeliveryFailureCase.Carton::quantity).sum();
+    }
+
     /** The LPNs of the OPEN cases' cartons that left quarantine and were put away (none to ask: an empty set). */
     private Set<String> putAwayCartons(List<com.stockflow.order.internal.domain.DeliveryFailureCase> wanting) {
         List<String> lpns = wanting.stream()
@@ -725,7 +800,7 @@ public class ShippingWarehouseService {
                 .toList();
         if (!short_.isEmpty()) {
             throw new BusinessException(ErrorCode.ORDER_STOCK_NOT_HELD, ("The goods of return receipt %s are not all "
-                    + "held for order %s again: %s. They are held once released from quarantine and put away")
+                    + "held for order %s again: %s. They are held once back in stock - waiting at the dispatch area, or put away")
                     .formatted(failure.receiptNumber(), order.orderNumber(), String.join(", ", short_)));
         }
         Set<UUID> ids = new LinkedHashSet<>();

@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -37,9 +38,13 @@ class CartonReturnServiceTest {
 
     private final StockPackageRepository stockPackages = mock(StockPackageRepository.class);
     private final ReturnedCartonOwnership ownership = mock(ReturnedCartonOwnership.class);
-    private final CartonReturnService returns = new CartonReturnService(stockPackages,
-            mock(StockPackageContents.class), mock(InventoryPolicyRepository.class), mock(LocationDirectory.class),
-            mock(StockMovementLog.class), ownership);
+    private final StockPackageContents contents = mock(StockPackageContents.class);
+    private final LocationDirectory locations = mock(LocationDirectory.class);
+    private final StockMovementLog ledger = mock(StockMovementLog.class);
+    private final com.stockflow.warehouse.api.PutawayTasks putawayTasks =
+            mock(com.stockflow.warehouse.api.PutawayTasks.class);
+    private final CartonReturnService returns = new CartonReturnService(stockPackages, contents,
+            mock(InventoryPolicyRepository.class), locations, ledger, ownership, putawayTasks);
 
     private static StockPackage consumed(String lpn) {
         return new StockPackage(new StockPackageId(UUID.randomUUID()), lpn, new Sku("CUP-12OZ-MOC"),
@@ -90,5 +95,76 @@ class CartonReturnServiceTest {
         ReturnedCarton found = returns.find(LPN).orElseThrow();
 
         assertThat(found.sku()).isEqualTo("CUP-12OZ-MOC");
+    }
+
+    // ------------------------------------------------------------------ WF-05 redelivery (team decision 2026-12-02)
+
+    private static final String DSP = "WH1-DSP01";
+    private static final UUID RECEIPT = UUID.randomUUID();
+    private static final UUID ORDER = UUID.randomUUID();
+
+    private static StockPackage availableAt(StockPackage carton, String code) {
+        return new StockPackage(carton.id(), carton.lpn(), carton.sku(), UUID.randomUUID(), UUID.randomUUID(), 24, NOW,
+                new LocationId(code), StockPackageStatus.IN_STOCK, StockStatus.AVAILABLE, UUID.randomUUID(), "LOT-1",
+                NOW, null, null, List.of(), 0L);
+    }
+
+    @Test
+    @DisplayName("scenario 5: a carrier's return for a reason Sales decide goes back, AVAILABLE, to the dispatch area "
+            + "each carton left from - one RECEIPT line naming the order, a CARRIER_RETURN putaway task waiting")
+    void backToTheDispatchAreaItLeftFrom() {
+        StockPackage carton = consumed(LPN);
+        when(stockPackages.findByLpns(List.of(LPN))).thenReturn(List.of(carton));
+        when(locations.stateOf(new LocationId(DSP))).thenReturn(LocationDirectory.LocationState.USABLE);
+        when(locations.isDispatchArea(new LocationId(DSP))).thenReturn(true);
+        when(ownership.of(carton.id())).thenReturn(java.util.Optional.empty());
+        when(contents.returnIntoDispatch(carton.id(), new LocationId(DSP))).thenReturn(availableAt(carton, DSP));
+        when(putawayTasks.openTaskOf(carton.id().value())).thenReturn(java.util.Optional.empty());
+
+        List<ReturnedCarton> back = returns.receive(com.stockflow.inventory.api.ReceiveReturnedCartonsCommand
+                .toDispatchOrigins(RECEIPT, ORDER, List.of(LPN), UUID.randomUUID(), NOW, java.util.Set.of(),
+                        Map.of(LPN, DSP)));
+
+        assertThat(back).singleElement().satisfies(c -> {
+            assertThat(c.locationCode()).isEqualTo(DSP);
+            assertThat(c.status()).isEqualTo("IN_STOCK");
+        });
+        org.mockito.ArgumentCaptor<com.stockflow.inventory.internal.domain.StockMovement> line =
+                org.mockito.ArgumentCaptor.forClass(com.stockflow.inventory.internal.domain.StockMovement.class);
+        org.mockito.Mockito.verify(ledger).append(line.capture());
+        assertThat(line.getValue().to()).isEqualTo(new LocationId(DSP));
+        assertThat(line.getValue().toStatus()).isEqualTo(StockStatus.AVAILABLE);
+        org.mockito.Mockito.verify(contents, org.mockito.Mockito.never()).returnIntoQuarantine(any(), any());
+        org.mockito.Mockito.verify(putawayTasks).open(com.stockflow.warehouse.api.NewPutawayTask.carrierReturn(
+                "CUP-12OZ-MOC", 24, carton.id().value()));
+    }
+
+    @Test
+    @DisplayName("scenario 6: a carton whose dispatch area nothing recorded is refused - never put into quarantine "
+            + "instead")
+    void unknownOriginRefused() {
+        StockPackage carton = consumed(LPN);
+        StockPackage other = consumed("LPN-20261109-000002");
+        when(stockPackages.findByLpns(List.of(LPN, other.lpn()))).thenReturn(List.of(carton, other));
+        when(locations.stateOf(new LocationId(DSP))).thenReturn(LocationDirectory.LocationState.USABLE);
+        when(locations.isDispatchArea(new LocationId(DSP))).thenReturn(true);
+
+        assertThat(InventoryFixtures.codeOf(() -> returns.receive(com.stockflow.inventory.api
+                .ReceiveReturnedCartonsCommand.toDispatchOrigins(RECEIPT, ORDER, List.of(LPN, other.lpn()),
+                        UUID.randomUUID(), NOW, java.util.Set.of(), Map.of(LPN, DSP)))))
+                .isEqualTo(com.stockflow.common.error.ErrorCode.RETURN_DISPATCH_ORIGIN_UNKNOWN);
+        verifyNoInteractions(contents, ledger, putawayTasks);
+    }
+
+    @Test
+    @DisplayName("an origin that is no longer a dispatch area, or cannot take stock, is refused the same way")
+    void unusableOriginRefused() {
+        when(locations.stateOf(new LocationId(DSP))).thenReturn(LocationDirectory.LocationState.UNUSABLE);
+
+        assertThat(InventoryFixtures.codeOf(() -> returns.receive(com.stockflow.inventory.api
+                .ReceiveReturnedCartonsCommand.toDispatchOrigins(RECEIPT, ORDER, List.of(LPN), UUID.randomUUID(), NOW,
+                        java.util.Set.of(), Map.of(LPN, DSP)))))
+                .isEqualTo(com.stockflow.common.error.ErrorCode.RETURN_DISPATCH_ORIGIN_UNKNOWN);
+        verifyNoInteractions(contents, ledger, putawayTasks);
     }
 }

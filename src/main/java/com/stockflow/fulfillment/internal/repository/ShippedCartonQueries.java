@@ -17,12 +17,12 @@ import java.util.UUID;
 @Component
 public class ShippedCartonQueries {
 
-    /** One carton as the pick recorded it. */
-    public record Row(String lpn, String sku, String lotNumber, int quantity) {
+    /** One carton as the pick recorded it, with the dispatch area its task brought it to (null when none). */
+    public record Row(String lpn, String sku, String lotNumber, int quantity, String dispatchLocationCode) {
     }
 
     /** A shipment's own facts. */
-    public record Shipment(UUID id, String code, UUID orderId, UUID warehouseId, String status) {
+    public record Shipment(UUID id, String code, UUID orderId, UUID warehouseId, String status, String failureReason) {
     }
 
     private final EntityManager entityManager;
@@ -34,11 +34,11 @@ public class ShippedCartonQueries {
     public Optional<Shipment> shipment(UUID shipmentId) {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
-                        SELECT id, code, order_id, warehouse_id, CAST(status AS text)
+                        SELECT id, code, order_id, warehouse_id, CAST(status AS text), failure_reason
                           FROM fulfillment.shipment WHERE id = :id""")
                 .setParameter("id", shipmentId).getResultList();
         return rows.stream().findFirst().map(r -> new Shipment((UUID) r[0], (String) r[1], (UUID) r[2], (UUID) r[3],
-                (String) r[4]));
+                (String) r[4], (String) r[5]));
     }
 
     /** The order's DELIVERED shipments. */
@@ -63,7 +63,7 @@ public class ShippedCartonQueries {
             return List.of();
         }
         List<Object[]> rows = entityManager.createNativeQuery("""
-                        SELECT l.lpn, l.sku, l.lot_number, l.picked_qty
+                        SELECT l.lpn, l.sku, l.lot_number, l.picked_qty, k.dispatch_location_code
                           FROM fulfillment.package p
                           JOIN fulfillment.pick_line l ON l.id = p.pick_line_id
                           JOIN fulfillment.pick k ON k.id = l.pick_id
@@ -74,7 +74,8 @@ public class ShippedCartonQueries {
                          ORDER BY l.lpn, l.id""")
                 .setParameter("order", orderId).setParameter("shipments", shipmentIds).getResultList();
         return rows.stream()
-                .map(r -> new Row((String) r[0], (String) r[1], (String) r[2], ((Number) r[3]).intValue()))
+                .map(r -> new Row((String) r[0], (String) r[1], (String) r[2], ((Number) r[3]).intValue(),
+                        (String) r[4]))
                 .distinct()
                 .toList();
     }
