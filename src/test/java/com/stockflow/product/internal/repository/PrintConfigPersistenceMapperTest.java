@@ -82,7 +82,7 @@ class PrintConfigPersistenceMapperTest {
     private static CustomizationTemplateJpaEntity template(CupModel model) {
         CustomizationTemplateJpaEntity template = new CustomizationTemplateJpaEntity(UUID.randomUUID(),
                 UUID.randomUUID(), "STD");
-        template.describe("Mẫu in ly giấy", 300, "CMYK", new String[]{"image/png"}, 20, 4, null,
+        template.describe("Mẫu in ly giấy", 300, "FULL_COLOR", new String[]{"image/png"}, 20, null,
                 PrintConfigPersistenceMapper.modelParams(model));
         return template;
     }

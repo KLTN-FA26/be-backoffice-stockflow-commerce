@@ -27,8 +27,8 @@ class CatalogCustomizationWebMapper {
                         .map(s -> new CatalogCustomizationResponse.Surface(s.printAreaCode(), s.meshName()))
                         .toList());
         return new CatalogCustomizationResponse.Template(config.templateId(), config.code(), config.name(),
-                config.sku(), config.minDpi(), config.colorMode(), config.allowedFileFormats(), config.maxFileSizeMb(),
-                config.maxColors(), config.allowedFontCodes(), toModel(config.model()),
+                config.sku(), config.minDpi(), config.printColor(), config.allowedFileFormats(), config.maxFileSizeMb(),
+                config.allowedFontCodes(), toModel(config.model()),
                 config.printAreas().stream().map(CatalogCustomizationWebMapper::toArea).toList(),
                 template.hasCartonSpec(), model3d);
     }

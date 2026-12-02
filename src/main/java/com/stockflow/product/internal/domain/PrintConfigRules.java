@@ -7,6 +7,7 @@ import com.stockflow.product.api.BagModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintAreaShape;
+import com.stockflow.product.api.PrintColor;
 import com.stockflow.product.api.PrintFont;
 import com.stockflow.product.api.ProductModel;
 
@@ -39,8 +40,8 @@ public final class PrintConfigRules {
 
     /** The MIME types a design asset can be ({@code FileCategory.DESIGN_ASSET}); a template narrows them. */
     public static final Set<String> ASSET_TYPES = Set.of("image/png", "image/jpeg", "image/webp");
-    public static final Set<String> COLOR_MODES = Set.of("CMYK", "RGB");
-    public static final Set<String> CUP_MATERIALS = Set.of("paper-white", "kraft", "pet-clear");
+    /** kltn-docs 01 §4.10: paper, kraft, PET and PP (PP added 2026-12-02); the code is read from the {@code .glb}. */
+    public static final Set<String> CUP_MATERIALS = Set.of("paper-white", "kraft", "pet-clear", "pp");
     public static final Set<String> BAG_MATERIALS = Set.of("kraft-brown", "kraft-white");
     public static final Set<String> BAG_HANDLES = Set.of("twisted", "flat", "none");
     /** A design asset is at most a design render's size; no template may allow more. */
@@ -66,8 +67,8 @@ public final class PrintConfigRules {
     }
 
     /** The template's own limits. */
-    public record Limits(int minDpi, String colorMode, List<String> allowedFileFormats, int maxFileSizeMb,
-                         Integer maxColors, List<String> allowedFontCodes) {
+    public record Limits(int minDpi, String printColor, List<String> allowedFileFormats, int maxFileSizeMb,
+                         List<String> allowedFontCodes) {
     }
 
     /** {@code limits} checked; the file formats deduplicated in the order given. */
@@ -75,8 +76,9 @@ public final class PrintConfigRules {
         if (limits.minDpi() < 72 || limits.minDpi() > 2400) {
             throw invalid("minDpi", RANGE, "The minimum resolution must be between 72 and 2400 dpi");
         }
-        if (!COLOR_MODES.contains(limits.colorMode())) {
-            throw invalid("colorMode", ONE_OF, "The colour mode must be CMYK or RGB");
+        // kltn-docs 01 §4.10 (owner decision 2026-12-02): print colour replaces the colour mode and colour count.
+        if (!PrintColor.isKnown(limits.printColor())) {
+            throw invalid("printColor", ONE_OF, "The print colour must be FULL_COLOR or BLACK_ONLY");
         }
         if (limits.allowedFileFormats() == null || limits.allowedFileFormats().isEmpty()) {
             throw invalid("allowedFileFormats", "NotEmpty", "A template must allow at least one file type");
@@ -97,9 +99,6 @@ public final class PrintConfigRules {
         if (limits.maxFileSizeMb() < 1 || limits.maxFileSizeMb() > MAX_FILE_SIZE_MB) {
             throw invalid("maxFileSizeMb", RANGE,
                     "The largest upload must be between 1 and " + MAX_FILE_SIZE_MB + " MB");
-        }
-        if (limits.maxColors() != null && (limits.maxColors() < 1 || limits.maxColors() > 12)) {
-            throw invalid("maxColors", RANGE, "The number of ink colours must be between 1 and 12, or unlimited");
         }
         List<String> fonts = limits.allowedFontCodes();
         if (fonts != null) {
@@ -122,8 +121,7 @@ public final class PrintConfigRules {
             }
             fonts = List.copyOf(new java.util.LinkedHashSet<>(fonts));
         }
-        return new Limits(limits.minDpi(), limits.colorMode(), List.copyOf(formats), limits.maxFileSizeMb(),
-                limits.maxColors(), fonts);
+        return new Limits(limits.minDpi(), limits.printColor(), List.copyOf(formats), limits.maxFileSizeMb(), fonts);
     }
 
     /**

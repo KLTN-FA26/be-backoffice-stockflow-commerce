@@ -31,8 +31,8 @@ public record CustomizationTemplateRequest(
                 + "omitted (B34)")
         Integer minDpi,
 
-        @Schema(example = "CMYK", description = "CMYK or RGB; CMYK when omitted")
-        String colorMode,
+        @Schema(example = "FULL_COLOR", description = "FULL_COLOR or BLACK_ONLY; FULL_COLOR when omitted")
+        String printColor,
 
         @Schema(description = "Types a customer may upload into a design: image/png, image/jpeg, image/webp")
         @NotEmpty(message = "allowedFileFormats is required")
@@ -41,9 +41,6 @@ public record CustomizationTemplateRequest(
         @Schema(example = "20", description = "Largest upload in MB, 1-50")
         @NotNull(message = "maxFileSizeMb is required")
         Integer maxFileSizeMb,
-
-        @Schema(example = "4", description = "Most ink colours the producer prints; omit for no limit")
-        Integer maxColors,
 
         @Schema(description = "Fonts a design may use; omit to allow every font the studio offers")
         List<String> allowedFontCodes,

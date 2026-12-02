@@ -83,8 +83,8 @@ class ProductionInstructionSheet {
         product.add(field(t, "design.instruction.product", facts.productName()));
         product.add(field(t, "design.instruction.variant", facts.sourceSku()));
         product.add(field(t, "design.instruction.template", template.code() + " - " + template.name()));
-        product.add(field(t, "design.instruction.colorMode", template.colorMode() + " - " + template.minDpi()
-                + " DPI"));
+        product.add(field(t, "design.instruction.printColor", t.getString("design.instruction.printColor."
+                + template.printColor()) + " - " + template.minDpi() + " DPI"));
         if (facts.carton() != null) {
             UomConversion carton = facts.carton();
             product.add(field(t, "design.instruction.carton", t.getString("design.instruction.cartonValue")

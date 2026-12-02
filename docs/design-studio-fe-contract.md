@@ -60,8 +60,11 @@ All need a signed-in customer. A design is its owner's; anyone else gets 404, so
 
 ### Template (P2)
 `GET /api/v1/catalog/products/{slug}/customization` returns the active templates of the product's `ACTIVE` variants.
-Each template is `{templateId, code, name, sku, minDpi, colorMode, allowedFileFormats, maxFileSizeMb, maxColors?,
-allowedFontCodes?, model, printAreas, hasCartonSpec, model3d?}`. Filter `templates[]` by `sku`.
+Each template is `{templateId, code, name, sku, minDpi, printColor, allowedFileFormats, maxFileSizeMb,
+allowedFontCodes?, model, printAreas, hasCartonSpec, model3d?}`. Filter `templates[]` by `sku`. `printColor` is
+`FULL_COLOR` or `BLACK_ONLY` (kltn-docs 01 §4.10, 2026-12-02; it replaced `colorMode` and `maxColors`): on a black-only
+template the text, its outline, strokes and the background must be `#000000` (preflight `COLOR_NOT_ALLOWED`); an
+uploaded image is never checked. A cup's `material` may also be `pp`.
 - `model` is the cup or bag geometry:
   - `{kind: "parametric-cup", topDiameterMm, bottomDiameterMm, heightMm, rimMm, bandTopOffsetMm, bandBottomOffsetMm,
     material}`;
@@ -288,7 +291,7 @@ would leave the measurements of the file before.
   - the model's `kind`, and the set of `model3d.surfaces`. A request with no `surfaces` keeps the stored rows whose
     print area the new model still has, and drops the others.
 
-  Free to change without a file: `name`, `minDpi`, `colorMode`, `allowedFileFormats`, `maxFileSizeMb`, `maxColors`,
+  Free to change without a file: `name`, `minDpi`, `printColor`, `allowedFileFormats`, `maxFileSizeMb`,
   `allowedFontCodes`, `rimMm`, `topFoldMm` (with the height, as above), `material`, `handle`, and each print area's
   name. A template
   written before files were required, with none, is read as before and takes only these edits until a file is

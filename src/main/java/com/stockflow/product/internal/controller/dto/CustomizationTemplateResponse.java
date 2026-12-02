@@ -21,10 +21,10 @@ public record CustomizationTemplateResponse(
         String code,
         String name,
         int minDpi,
-        String colorMode,
+        @Schema(description = "FULL_COLOR or BLACK_ONLY")
+        String printColor,
         List<String> allowedFileFormats,
         int maxFileSizeMb,
-        Integer maxColors,
         List<String> allowedFontCodes,
         boolean active,
         @Schema(description = "Absent for a template written before templates had a model: enter one to activate it")

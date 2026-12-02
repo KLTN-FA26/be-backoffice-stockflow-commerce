@@ -69,7 +69,7 @@ public class DesignWorkflowService {
             UUID parentSnapshotId, String productSlug, String sku, String templateCode, Instant reviewRequestedAt,
             Instant reviewedAt, Instant updatedAt, UUID projectId, String previewUrl, String variantName,
             String productName, String customerSku, String customerName, Integer unitsPerCarton,
-            String projectName, String projectStatus, String reviewedByName) { }
+            String projectName, String projectStatus, String reviewedByName, String printColor) { }
 
     /**
      * An approved design's snapshot. {@code document}, {@code documentChecksum}, {@code assets} and
