@@ -193,6 +193,18 @@ class CartonCheckTest {
         }
 
         @Test
+        @DisplayName("requireScannable: a station scan on a COMPLETED session is PACKING_SESSION_COMPLETED (loading verifies a "
+                + "reprinted label); the other states answer as requireWorkable")
+        void scannable() {
+            assertCode(() -> session(PackStatus.COMPLETED, 0).requireScannable(WORKER, false),
+                    ErrorCode.PACKING_SESSION_COMPLETED);
+            assertCode(() -> pending().requireScannable(WORKER, false), ErrorCode.PACK_STATE_CONFLICT);
+            assertCode(() -> session(PackStatus.CANCELLED, 0).requireScannable(WORKER, true),
+                    ErrorCode.PACK_STATE_CONFLICT);
+            started().requireScannable(WORKER, false);
+        }
+
+        @Test
         @DisplayName("completed in full: COMPLETED with who and when; a partial completion leaves it IN_PROGRESS")
         void shipInFullAndInPart() {
             CartonCheck full = started();
