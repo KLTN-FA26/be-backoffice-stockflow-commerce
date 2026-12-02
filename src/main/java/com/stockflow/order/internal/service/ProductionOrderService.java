@@ -130,6 +130,9 @@ public class ProductionOrderService {
     private final WarehouseCapacityService capacity;
     private final DamagedWriteOffs damagedWriteOffs;
     private final com.stockflow.order.internal.domain.ProductionScheduleQuery schedule;
+    /** A notice that must outlive the refusal it goes with (L6): its own transaction. */
+    private final TransactionTemplate notices;
+    private final SalesFollowUpService followUps;
 
     ProductionOrderService(ProductionOrderRepository productionOrders, ProductionOrderReceiptRepository receipts,
                            ProductionOrderSearch search, OrderRepository orders, SalesContractRepository contracts,
@@ -138,7 +141,8 @@ public class ProductionOrderService {
                            ProductionOrderDispatch dispatch, Clock clock, PlatformTransactionManager transactions,
                            com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords,
                            WarehouseCapacityService capacity, DamagedWriteOffs damagedWriteOffs,
-                           com.stockflow.order.internal.domain.ProductionScheduleQuery schedule) {
+                           com.stockflow.order.internal.domain.ProductionScheduleQuery schedule,
+                           SalesFollowUpService followUps) {
         this.schedule = schedule;
         this.capacity = capacity;
         this.damagedWriteOffs = damagedWriteOffs;
@@ -156,6 +160,10 @@ public class ProductionOrderService {
         this.dispatch = dispatch;
         this.clock = clock;
         this.tx = new TransactionTemplate(transactions);
+        this.notices = new TransactionTemplate(transactions);
+        this.notices.setPropagationBehavior(org.springframework.transaction.TransactionDefinition
+                .PROPAGATION_REQUIRES_NEW);
+        this.followUps = followUps;
     }
 
     /**
@@ -170,6 +178,15 @@ public class ProductionOrderService {
     public ProductionOrder drawUp(UUID salesOrderId, int batchSeq, UUID producerId, UUID by) {
         Order order = orders.findByIdForUpdate(new OrderId(salesOrderId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order " + salesOrderId));
+        if (order.paidByContract() && PRODUCIBLE.contains(order.status()) && order.shippingWarehouseId() == null) {
+            // Flow audit L6: the coordinator waits for Sales - who are told, in a transaction of its own, since the
+            // refusal rolls this one back. Once per order.
+            UUID customerId = order.customerId();
+            String number = order.orderNumber().value();
+            notices.executeWithoutResult(status -> followUps.productionAwaitsWarehouse(salesOrderId, number,
+                    customerId));
+            throw awaitingShippingWarehouse(order);
+        }
         requireProducible(order);
         SalesContract contract = contracts.findLiveByOrderId(salesOrderId).orElseThrow(() ->
                 new BusinessException(ErrorCode.PRODUCTION_ORDER_NOT_ALLOWED, "Order %s has no signed contract"
@@ -684,10 +701,19 @@ public class ProductionOrderService {
                     order.status()));
         }
         if (order.shippingWarehouseId() == null) {
-            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_NOT_ALLOWED, ("Order %s has no shipping warehouse: "
-                    + "choose it and hold its stock first - production makes only what is missing there")
-                    .formatted(order.orderNumber()));
+            throw awaitingShippingWarehouse(order);
         }
+    }
+
+    /**
+     * Flow audit L6: production delivers to the order's shipping warehouse (17 §4.3 step 6), so a production order waits
+     * for Sales to choose it - a refusal of its own, which says whom the coordinator waits for.
+     */
+    private static BusinessException awaitingShippingWarehouse(Order order) {
+        return new BusinessException(ErrorCode.PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE, ("Order %s has no shipping "
+                + "warehouse: Sales choose it and its stock is held first - production makes only what is missing there")
+                .formatted(order.orderNumber())).localized("refusal.productionOrder.awaitingShippingWarehouse",
+                order.orderNumber().value());
     }
 
     private Producer activeProducer(UUID producerId) {

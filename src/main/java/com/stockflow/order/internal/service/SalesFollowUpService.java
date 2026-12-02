@@ -326,6 +326,40 @@ public class SalesFollowUpService {
         }
     }
 
+    /**
+     * Flow audit L4 (00 §6 FLOW-2): the order has just become CONFIRMED - whoever looks after its customer is told now,
+     * after the commit that confirmed it, to choose the shipping warehouse. The same notice and dedupe key as the hourly
+     * run's ({@code confirmed:<orderId>}), which stays as the safety net for an event that was lost: one notice per
+     * order, whichever comes first. An order that already has its warehouse (chosen while it waited) is told nothing.
+     *
+     * @return how many recipients were newly told
+     */
+    public int orderConfirmed(UUID orderId, String orderNumber, UUID customerId, boolean warehouseChosen) {
+        if (warehouseChosen) {
+            return 0;
+        }
+        ResourceBundle texts = texts();
+        return post(recipients.chooser().of(customerId), texts, InboxSeverity.INFO,
+                texts.getString("inbox.sales.follow-up.confirmed.title").formatted(orderNumber),
+                texts.getString("inbox.sales.follow-up.confirmed.body").formatted(orderNumber),
+                "/admin/orders/" + orderId, "ORDER", orderId, "confirmed:" + orderId);
+    }
+
+    /**
+     * Flow audit L6: the Production Coordinator tried to draw up a production order for the order and could not - its
+     * shipping warehouse is not chosen, and production delivers to it (17 §4.3 step 6). Whoever looks after the customer
+     * is told, once per order. Posted by the caller in a transaction of its own: the refusal rolls its own back.
+     *
+     * @return how many recipients were newly told
+     */
+    public int productionAwaitsWarehouse(UUID orderId, String orderNumber, UUID customerId) {
+        ResourceBundle texts = texts();
+        return post(recipients.chooser().of(customerId), texts, InboxSeverity.WARN,
+                texts.getString("inbox.sales.follow-up.production-awaits-warehouse.title").formatted(orderNumber),
+                texts.getString("inbox.sales.follow-up.production-awaits-warehouse.body").formatted(orderNumber),
+                "/admin/orders/" + orderId, "ORDER", orderId, "production-awaits-warehouse:" + orderId);
+    }
+
     /** FLOW-1a: whoever may decide credit hears of each order held for it, once per hold. */
     private int creditHolds(List<SalesFollowUps.WaitingOrder> held, ResourceBundle texts) {
         if (held.isEmpty()) {

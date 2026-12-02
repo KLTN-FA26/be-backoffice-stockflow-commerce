@@ -516,12 +516,22 @@ class ProductionOrderIntegrationTest {
     }
 
     @Test
-    @DisplayName("17 §4.3 step 6: only for a confirmed order of a contract with a shipping warehouse, from an active producer")
+    @DisplayName("17 §4.3 step 6: only for a confirmed order of a contract with a shipping warehouse, from an active "
+            + "producer; before Sales chose the warehouse, PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE (flow audit L6)")
     void refusedWhereItDoesNotApply() {
         UUID unchosen = confirmedOrder();
         assertThatThrownBy(() -> drawUp(unchosen, 1))
-                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRODUCTION_ORDER_NOT_ALLOWED))
+                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE))
                 .hasMessageContaining("no shipping warehouse");
+        assertThat(ErrorCode.PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE.httpStatus()).isEqualTo(409);
+        assertThatThrownBy(() -> drawUp(unchosen, 1)).as("asked again: refused again, the notice is not repeated")
+                .extracting(ProductionOrderIntegrationTest::code)
+                .isEqualTo(ErrorCode.PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notification.user_notification WHERE dedupe_key = ?",
+                Long.class, "production-awaits-warehouse:" + unchosen))
+                .as("L6: Sales are told once, though the refusal rolled the draw-up back").isPositive()
+                .isEqualTo(jdbc.queryForObject("SELECT count(DISTINCT recipient_id) FROM notification.user_notification "
+                        + "WHERE dedupe_key = ?", Long.class, "production-awaits-warehouse:" + unchosen));
 
         UUID pending = draftOrder();
         sign(pending, contractSent(pending, twoBatches(lineOf(pending)), depositOnSigning()));

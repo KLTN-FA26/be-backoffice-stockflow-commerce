@@ -410,6 +410,11 @@ public enum ErrorCode {
     PRODUCTION_ORDER_NOT_ALLOWED("A production order is drawn up for a confirmed order of a contract", 409),
     /** 4A-2 (17 BR-05): the delivery batch lacks nothing - held, or on its way. */
     PRODUCTION_ORDER_NOTHING_SHORT("The delivery batch lacks nothing to produce", 409),
+    /**
+     * Flow audit L6 (17 §4.3 step 6): production delivers to the order's shipping warehouse, which Sales have not chosen
+     * yet - the coordinator waits for Sales, who are told.
+     */
+    PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE("Waiting for Sales to choose the order's shipping warehouse", 409),
     /** 4A-2: a line makes no more than its delivery batch lacks. */
     PRODUCTION_ORDER_EXCEEDS_SHORTAGE("A line makes more cartons than the delivery batch lacks", 409),
     /** SCRUM-839 (17 §4.13, BR-31): a replacement names posted DAMAGED write-offs of the lot of the one it replaces. */
@@ -1092,6 +1097,12 @@ public enum ErrorCode {
     QUOTE_ORIGIN_WAREHOUSE_INACTIVE("The warehouse chosen is no longer active", 409),
     /** VC-1, VC-2: the fee line is the sum of the lines' surcharges per carton, so it is never typed beside them. */
     QUOTE_SHIPPING_FEE_DERIVED("The shipping fee is the sum of the per-carton surcharges of the lines; it is not typed",
+            400),
+    /**
+     * F3 (owner decision 2026-12-03): a price per carton is stored as the price of one piece, so it divides by the
+     * carton's pieces; the two nearest prices that do are in the details.
+     */
+    QUOTE_CARTON_PRICE_NOT_DIVISIBLE("The price of a carton does not divide by its pieces; choose a price that does",
             400),
     /** VC-2: every carton line carries its surcharge (0 allowed) before the quote is sent. */
     QUOTE_SHIPPING_SURCHARGE_MISSING("Every line needs its shipping surcharge per carton (0 is allowed) before sending",
