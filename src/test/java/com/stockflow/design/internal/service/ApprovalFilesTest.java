@@ -45,7 +45,7 @@ class ApprovalFilesTest {
 
     private static PrintConfig template(ProductModel model, List<PrintArea> areas) {
         return new PrintConfig(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "CUP-12", "CUP12-BODY",
-                "Ly 12oz", 300, "CMYK", List.of("image/png"), 20, null, null, true, model, areas, null, null, 3);
+                "Ly 12oz", 300, "FULL_COLOR", List.of("image/png"), 20, null, true, model, areas, null, null, 3);
     }
 
     /** A bag (W 260, g 120, H 320, T 40): its sides 260 x 280 and 120 x 280 mm. */

@@ -72,8 +72,8 @@ class ShipmentTest {
         assertThat(((BusinessException) catchThrowable(() -> shipment.correctFailureReason(
                 DeliveryFailureReason.REFUSED, null, COORDINATOR))).errorCode())
                 .isEqualTo(ErrorCode.SHIPMENT_STATE_CONFLICT);
-        shipment.carrierFailed(DeliveryFailureReason.OTHER, "hãng báo hoàn hàng", NOW);
-        shipment.carrierReturned(NOW);
+        shipment.recordFailed(DeliveryFailureReason.OTHER, "hãng báo hoàn hàng", COORDINATOR, NOW);
+        shipment.recordReturned(COORDINATOR, NOW);
         shipment.pullRecorded();
 
         assertThat(((BusinessException) catchThrowable(() -> shipment.correctFailureReason(

@@ -201,7 +201,9 @@ class InventoryItemsImpl implements InventoryItems {
 
     /** One read of the row, so the version and the logistics shown are those of the same save. */
     private Detail detail(ItemRow row) {
-        return new Detail(row.id(), row.sku(), row.version(), row.logistics());
+        SkuNames names = skuNames.getIfAvailable();
+        return new Detail(row.id(), row.sku(), row.version(), row.logistics(),
+                names == null ? null : names.itemNamesOf(List.of(row.sku())).get(row.sku()));
     }
 
     private void saveLogistics(UUID id, long expectedVersion, ItemLogistics logistics) {

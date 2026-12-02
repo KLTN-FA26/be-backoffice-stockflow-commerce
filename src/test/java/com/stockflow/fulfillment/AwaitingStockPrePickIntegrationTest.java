@@ -350,9 +350,8 @@ class AwaitingStockPrePickIntegrationTest {
                 task)).as("08 §4.4 step 8: the session stays open for the rest").isEqualTo("IN_PROGRESS");
 
         Instant yesterday = Instant.now().minus(Duration.ofDays(1));
-        assertThat(orders.handoverBlocks(List.of(orderId), yesterday)).as("BR-29: not before its window")
-                .singleElement().satisfies(block -> assertThat(block.reasonCodes())
-                        .contains("DELIVERY_BATCH_WINDOW_NOT_OPEN"));
+        assertThat(orders.handoverBlocks(List.of(orderId), yesterday))
+                .as("BR-29 (owner decision 02/12/2026 evening): before its window is no handover condition").isEmpty();
         assertThat(orders.handoverBlocks(List.of(orderId), Instant.now())).as("its window opened today").isEmpty();
 
         theRestArrives(orderId);

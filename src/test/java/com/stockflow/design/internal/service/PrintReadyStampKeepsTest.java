@@ -58,7 +58,7 @@ class PrintReadyStampKeepsTest {
 
     private static PrintConfig cup() {
         return new PrintConfig(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "CUP-12", "CUP12-BODY",
-                "Ly 12oz", 300, "CMYK", List.of("image/png"), 20, null, null, true,
+                "Ly 12oz", 300, "FULL_COLOR", List.of("image/png"), 20, null, true,
                 new CupModel(90, 60, 110, 3, 6, 8, "pet-clear"),
                 List.of(new PrintArea("BODY", "Thân ly", 0, 0, 280, 104, new PrintAreaShape.Rect(), "body")),
                 null, null, 3);

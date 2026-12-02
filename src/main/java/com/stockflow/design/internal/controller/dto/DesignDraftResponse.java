@@ -22,7 +22,9 @@ import java.util.UUID;
  * ({@code ACTIVE}, {@code ARCHIVED}) name the design project it is in, read for the whole page, so the studio does not
  * read every project to label its designs; null when it is in none. {@code reviewedByName} is who {@code reviewedBy} is
  * (full name, else username), so a returned or approved design says who decided it; null before a decision, or when
- * the account is gone.
+ * the account is gone. {@code printColor} ({@code FULL_COLOR}, {@code BLACK_ONLY}) is what the template it is drawn on
+ * prints in, so the reviewer sees a black-only design as one (kltn-docs 12 §4.4, 2026-12-02); null for a design on no
+ * template.
  */
 public record DesignDraftResponse(UUID id, UUID customerId, UUID productId, UUID ownerUserId, String name,
                                   String spec, String status, UUID currentArtifactId, UUID reviewedBy,
@@ -31,5 +33,5 @@ public record DesignDraftResponse(UUID id, UUID customerId, UUID productId, UUID
                                   Instant updatedAt, UUID previewArtifactId, UUID projectId, String previewUrl,
                                   String variantName, String productName, String customerSku,
                                   String customerName, Integer unitsPerCarton, String projectName,
-                                  String projectStatus, String reviewedByName) {
+                                  String projectStatus, String reviewedByName, String printColor) {
 }

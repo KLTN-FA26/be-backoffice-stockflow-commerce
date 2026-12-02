@@ -12,6 +12,7 @@ final class FulfillmentResources {
     static final String TASK_OVERSIGHT = FulfillmentPermissions.TASK_OVERSIGHT;
     static final String PICKING = FulfillmentPermissions.PICKING;
     static final String PACKING = FulfillmentPermissions.PACKING;
+    static final String PACKING_ASSIGNMENT = FulfillmentPermissions.PACKING_ASSIGNMENT;
     static final String CARRIERS = FulfillmentPermissions.CARRIERS;
     static final String VEHICLE_TYPES = FulfillmentPermissions.VEHICLE_TYPES;
     /** SCRUM-287 PR D (V20261022001300): READ plans and candidates; CREATE a plan; UPDATE everything else. */
@@ -21,8 +22,7 @@ final class FulfillmentResources {
     static final String CONTROLLED_CANCELLATIONS = FulfillmentPermissions.CONTROLLED_CANCELLATIONS;
     static final String WAYBILL_CORRECTIONS = FulfillmentPermissions.WAYBILL_CORRECTIONS;
     static final String WAYBILL_IMPORTS = FulfillmentPermissions.WAYBILL_IMPORTS;
-    static final String CARRIER_EVENTS = FulfillmentPermissions.CARRIER_EVENTS;
-    static final String DELIVERY_OUTCOME_IMPORTS = FulfillmentPermissions.DELIVERY_OUTCOME_IMPORTS;
+    static final String TRACKING_MILESTONES = FulfillmentPermissions.TRACKING_MILESTONES;
     static final String DELIVERY_CORRECTIONS = FulfillmentPermissions.DELIVERY_CORRECTIONS;
     /**
      * The order module's resource, declared there ({@code OrderResources.ORDERS}): a customer reads their own order's
@@ -35,8 +35,6 @@ final class FulfillmentResources {
 
     /** VC-13: the consolidation switch (V20270204000130). */
     static final String CONSOLIDATION_SETTINGS = FulfillmentPermissions.CONSOLIDATION_SETTINGS;
-    /** VC-12: requests to book over the trip's budget, and their approval (V20270204000130). */
-    static final String FREIGHT_OVERRUNS = FulfillmentPermissions.FREIGHT_OVERRUNS;
 
     private FulfillmentResources() { }
 }

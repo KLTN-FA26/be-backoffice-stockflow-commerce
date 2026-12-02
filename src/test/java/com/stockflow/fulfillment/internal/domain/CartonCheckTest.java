@@ -160,6 +160,35 @@ class CartonCheckTest {
         }
 
         @Test
+        @DisplayName("reassign (08 BR-12): the new worker holds the session, the old one is PACKING_TAKEN; cartons, status "
+                + "and start time stay")
+        void reassign() {
+            CartonCheck check = started();
+            check.check("LPN-A1", WORKER, NOW);
+            check.saved();
+
+            assertThat(check.reassign(OTHER)).isEqualTo(WORKER);
+
+            assertThat(check.startedBy()).isEqualTo(OTHER);
+            assertThat(check.status()).isEqualTo(PackStatus.IN_PROGRESS);
+            assertThat(check.startedAt()).isEqualTo(NOW);
+            assertThat(check.sessionChanged()).isTrue();
+            assertThat(check.carton("LPN-A1").orElseThrow().status()).isEqualTo(PackageStatus.CHECKED);
+            check.requireWorkable(OTHER, false);
+            assertCode(() -> check.requireWorkable(WORKER, false), ErrorCode.PACKING_TAKEN);
+            check.requireWorkable(WORKER, true);
+        }
+
+        @Test
+        @DisplayName("reassign needs a session in progress and a different worker: PACK_STATE_CONFLICT otherwise")
+        void reassignRefusals() {
+            assertCode(() -> pending().reassign(OTHER), ErrorCode.PACK_STATE_CONFLICT);
+            assertCode(() -> started().reassign(WORKER), ErrorCode.PACK_STATE_CONFLICT);
+            assertCode(() -> session(PackStatus.COMPLETED, 0).reassign(OTHER), ErrorCode.PACK_STATE_CONFLICT);
+            assertCode(() -> session(PackStatus.CANCELLED, 0).reassign(OTHER), ErrorCode.PACK_STATE_CONFLICT);
+        }
+
+        @Test
         @DisplayName("start again by the owner or a manager is answered as it is; anyone else gets PACKING_TAKEN")
         void startAgain() {
             CartonCheck check = pending();

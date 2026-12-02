@@ -30,6 +30,15 @@ public record InventoryItemSummaryResponse(
         @Schema(description = "The SKU's status in the catalogue (customer's SKU or variant)", nullable = true,
                 example = "ACTIVE")
         String variantStatus,
+        @Schema(description = "The customer's SKU (product.customer_skus); null for a catalogue variant's code",
+                nullable = true)
+        UUID customerSkuId,
+        @Schema(description = "The customer owning the SKU; null when no customer does", nullable = true)
+        UUID ownerCustomerId,
+        @Schema(nullable = true)
+        String ownerCustomerName,
+        @Schema(description = "Tax code, or KH and eight characters of the id", nullable = true)
+        String ownerCustomerCode,
 
         @Schema(description = "Every unit in stock, whatever its status", nullable = true)
         Integer onHand,

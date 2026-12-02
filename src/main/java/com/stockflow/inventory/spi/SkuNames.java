@@ -28,8 +28,16 @@ public interface SkuNames {
 
     /**
      * A SKU's product name and variant name, the product it is of, and the SKU's own status in the catalogue (a
-     * customer's SKU's or a catalogue variant's, by name: ACTIVE, ...) for the item list (#555).
+     * customer's SKU's or a catalogue variant's, by name: ACTIVE, ...) for the item list (#555); and, for a customer's
+     * SKU, whose it is (#571): stock is a customer's SKU's, so its owner is what names the item to a warehouse.
+     *
+     * @param customerSkuId     the row of {@code product.customer_skus}; null for a catalogue variant's code
+     * @param ownerCustomerId   null for a catalogue variant's code
+     * @param ownerCustomerName null also when the customer module is not loaded
+     * @param ownerCustomerCode the owner as a document code spells them ({@code CustomerSummary.code()}); null likewise
      */
-    record ItemNames(String productName, String variantName, java.util.UUID productId, String status) {
+    record ItemNames(String productName, String variantName, java.util.UUID productId, String status,
+                     java.util.UUID customerSkuId, java.util.UUID ownerCustomerId, String ownerCustomerName,
+                     String ownerCustomerCode) {
     }
 }

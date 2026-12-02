@@ -227,6 +227,31 @@ public final class CartonCheck {
     }
 
     /**
+     * A warehouse manager hands the session to another worker (08 BR-12): the new worker becomes who started it, so
+     * from now on only they (and a manager) work it (BR-06). The cartons, the shipments and the status stay as they
+     * are, and so does when the session started.
+     *
+     * @return who held it before
+     * @throws BusinessException {@code PACK_STATE_CONFLICT} unless IN_PROGRESS, or when the worker already holds it
+     */
+    public UUID reassign(UUID to) {
+        Objects.requireNonNull(to, "to");
+        if (status != PackStatus.IN_PROGRESS) {
+            throw new BusinessException(ErrorCode.PACK_STATE_CONFLICT,
+                    "Only a check in progress can be handed over; the check of order %s is %s"
+                            .formatted(orderNumber, status));
+        }
+        if (to.equals(startedBy)) {
+            throw new BusinessException(ErrorCode.PACK_STATE_CONFLICT,
+                    "The check of order %s is already held by that worker".formatted(orderNumber));
+        }
+        UUID before = startedBy;
+        startedBy = to;
+        sessionChanged = true;
+        return before;
+    }
+
+    /**
      * Only while IN_PROGRESS, and only by the worker who started it or a warehouse manager (08 BR-06).
      *
      * @throws BusinessException {@code PACK_STATE_CONFLICT}; {@code PACKING_TAKEN}

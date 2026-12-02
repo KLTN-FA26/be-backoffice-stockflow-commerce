@@ -138,8 +138,7 @@ public interface OrderService {
 
     /**
      * As {@link #recordShipmentDelivered(UUID, UUID, UUID)}, at the time the carrier gives (09 §4.5, E25: the delivery's
-     * own time, which an after-delivery instalment counts from). {@code by} is null when the carrier's webhook reported
-     * it.
+     * own time, which an after-delivery instalment counts from), as the warehouse manager typed it.
      */
     OrderSummary recordShipmentDelivered(UUID orderId, UUID shipmentId, java.time.Instant at, UUID by);
 
@@ -190,7 +189,7 @@ public interface OrderService {
     /** The whole order came back (RTO through the returns receipt): DELIVERY_FAILED → RETURNED; without shipments. */
     OrderSummary recordReturnedToOrigin(UUID orderId, UUID by);
 
-    /** As {@link #recordDelivery(UUID, UUID)}, at the time the carrier gives ({@code by} null: its webhook, E25). */
+    /** As {@link #recordDelivery(UUID, UUID)}, at the time the carrier gave, as the warehouse manager typed it (E25). */
     OrderSummary recordDelivery(UUID orderId, java.time.Instant at, UUID by);
 
     /** As {@link #recordDeliveryFailure(UUID, DeliveryFailureReason, String, UUID)}, at {@code at}. */

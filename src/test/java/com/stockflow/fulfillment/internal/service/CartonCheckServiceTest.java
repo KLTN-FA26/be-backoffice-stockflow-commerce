@@ -114,6 +114,11 @@ class CartonCheckServiceTest {
     private final CurrentUser manager = user(UUID.randomUUID(),
             Set.of(PermissionCode.of(FulfillmentPermissions.PACKING, Action.APPROVE)));
 
+    /** Holds the permission to hand a session over (08 BR-12): the warehouse manager's. */
+    private final CurrentUser assigner = user(UUID.randomUUID(),
+            Set.of(PermissionCode.of(FulfillmentPermissions.PACKING, Action.APPROVE),
+                    PermissionCode.of(FulfillmentPermissions.PACKING_ASSIGNMENT, Action.UPDATE)));
+
     private final UUID orderId = UUID.randomUUID();
     private final UUID lineId = UUID.randomUUID();
     /** The pick line that took LPN-2. */
@@ -622,6 +627,48 @@ class CartonCheckServiceTest {
 
             assertThat(refusal(() -> service.start(pick.getId(), actor)).errorCode())
                     .isEqualTo(ErrorCode.PACKING_NOT_READY);
+        }
+
+        @Test
+        @DisplayName("reassign (08 BR-12): a manager hands the session to an assignable worker, who then holds it")
+        void reassignHandsTheSessionOver() {
+            service.start(pick.getId(), actor);
+            when(identities.assignableUsers(any(), any())).thenReturn(List.of(
+                    new com.stockflow.identity.api.AssignableUser(otherWorker, "Dat", List.of("WAREHOUSE_STAFF"))));
+
+            var session = service.reassign(pick.getId(), otherWorker, assigner);
+
+            assertThat(session.startedBy()).isEqualTo(otherWorker);
+            assertThat(session.status()).isEqualTo("IN_PROGRESS");
+            assertThat(service.check(pick.getId(), "LPN-1", colleague).cartons())
+                    .extracting(CartonChecks.Carton::status).contains("CHECKED");
+            assertThat(refusal(() -> service.check(pick.getId(), "LPN-2", actor)).errorCode())
+                    .isEqualTo(ErrorCode.PACKING_TAKEN);
+        }
+
+        @Test
+        @DisplayName("reassign needs the permission, an assignable target and a session in progress")
+        void reassignRefusals() {
+            when(identities.assignableUsers(any(), any())).thenReturn(List.of(
+                    new com.stockflow.identity.api.AssignableUser(otherWorker, "Dat", List.of("WAREHOUSE_STAFF"))));
+            // Not started yet: nothing to hand over
+            assertThat(refusal(() -> service.reassign(pick.getId(), otherWorker, assigner)).errorCode())
+                    .isEqualTo(ErrorCode.PACK_STATE_CONFLICT);
+            service.start(pick.getId(), actor);
+
+            assertThat(refusal(() -> service.reassign(pick.getId(), otherWorker, manager)).errorCode())
+                    .isEqualTo(ErrorCode.FORBIDDEN);
+            var notAssignable = refusal(() -> service.reassign(pick.getId(), UUID.randomUUID(), assigner));
+            assertThat(notAssignable.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+            assertThat(notAssignable.fieldErrors()).singleElement()
+                    .satisfies(error -> assertThat(error.field()).isEqualTo("assignedUserId"));
+            assertThat(refusal(() -> service.reassign(pick.getId(), null, assigner)).errorCode())
+                    .isEqualTo(ErrorCode.VALIDATION_FAILED);
+            // The one who holds it already
+            when(identities.assignableUsers(any(), any())).thenReturn(List.of(
+                    new com.stockflow.identity.api.AssignableUser(worker, "A", List.of("WAREHOUSE_STAFF"))));
+            assertThat(refusal(() -> service.reassign(pick.getId(), worker, assigner)).errorCode())
+                    .isEqualTo(ErrorCode.PACK_STATE_CONFLICT);
         }
 
         @Test

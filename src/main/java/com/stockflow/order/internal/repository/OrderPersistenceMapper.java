@@ -49,8 +49,6 @@ final class OrderPersistenceMapper {
                                 Currency.getInstance(line.getCurrency())));
                     }
                     mapped.withRequestedDeliveryDate(line.getRequestedDeliveryDate());
-                    // After withCartons: only a carton line carries one (VC-11).
-                    mapped.withFreightBudgetPerCarton(line.getFreightBudgetPerCarton());
                     return mapped;
                 })
                 .toList();
@@ -251,9 +249,6 @@ final class OrderPersistenceMapper {
                     mapped.setRequestedDeliveryDate(line.requestedDeliveryDate());
                     mapped.setCartons(line.uomConversionId(), line.cartons(), line.unitsPerCarton());
                     mapped.setTax(line.taxRate(), line.taxAmount() == null ? null : line.taxAmount().amount());
-                    // Written back on every save: the lines are rebuilt from the aggregate, so a column left out here
-                    // would be nulled by the next change of the order.
-                    mapped.setFreightBudgetPerCarton(line.freightBudgetPerCarton());
                     return mapped;
                 })
                 .toList();

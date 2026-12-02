@@ -10,10 +10,13 @@ import java.util.UUID;
  * @param carrierId      the carrier it was handed to (its vehicle's booking); absent before the handover
  * @param loadId         the open or dispatched load it is on; null when on none
  * @param wholeOrderHandover handed over before loads existed (no manifest names it)
+ * @param loadPlanId     the live load plan holding its parcels; absent when it is in none
+ * @param loadPlanCode   that plan's code
  */
 public record ShipmentRowResponse(UUID shipmentId, String code, UUID orderId, String orderNumber, UUID taskId,
                                   UUID warehouseId, String status, int packageCount, UUID carrierId,
                                   String carrierName, UUID loadId, String loadCode, boolean partial,
                                   Instant readyAt, Instant handedOverAt, Instant outcomeAt, String failureReason,
-                                  boolean wholeOrderHandover, long version) {
+                                  boolean wholeOrderHandover, long version,
+                                  UUID loadPlanId, String loadPlanCode) {
 }

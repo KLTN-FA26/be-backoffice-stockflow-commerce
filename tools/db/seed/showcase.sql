@@ -23,8 +23,9 @@
 --   * sections 10-90 (2026-11-24), on top of that chain: the product dictionary, the catalog projection and the
 --     customers' design studio (10); holds, cancellation requests, address and window changes, print sample rounds,
 --     delay alerts, segments, customer and account history, portal invitations (20); cycle counts, count variances
---     and adjustments, putaway trips (30); Ahamove bookings, carrier callbacks, waybill imports, load estimates, an
---     unloaded truck (40); delivery-outcome imports, corrections, proof-of-delivery files, a returned shipment (50);
+--     and adjustments, putaway trips (30); trucks booked by hand with their agreed price, journey milestones, waybill
+--     imports, load estimates, an unloaded truck (40); delivery outcomes typed by the warehouse manager, corrections,
+--     proof-of-delivery files, a returned shipment (50);
 --     return requests in every status with their return receipts, settlements, refunds and an installment
 --     reduction (60); a VAT e-invoice per delivery through the sandbox provider, with a replacement, an error notice,
 --     a discount and the return adjustments (70); chat, in-app notifications, the mail log, the audit log (80); and
@@ -435,11 +436,11 @@ SELECT pg_temp.sid('media:' || variant_sku), pg_temp.sid('variant:' || variant_s
        pg_temp.staff('truongkd'), 0, pg_temp.at(228, '09:00'), pg_temp.staff('sales1')::text
   FROM s_product;
 
-INSERT INTO product.customization_templates (id, variant_id, code, name, min_dpi, color_mode, allowed_file_formats,
-                                             max_file_size_mb, max_colors, is_active, model_params_json, version,
+INSERT INTO product.customization_templates (id, variant_id, code, name, min_dpi, print_color, allowed_file_formats,
+                                             max_file_size_mb, is_active, model_params_json, version,
                                              created_at, created_by)
 SELECT pg_temp.sid('template:' || variant_sku), pg_temp.sid('variant:' || variant_sku), 'STD',
-       'Mẫu in ' || lower(name), 300, 'CMYK', ARRAY['image/png', 'image/jpeg'], 20, 4, TRUE, model, 0,
+       'Mẫu in ' || lower(name), 300, 'FULL_COLOR', ARRAY['image/png', 'image/jpeg'], 20, TRUE, model, 0,
        pg_temp.at(228, '09:00'), pg_temp.staff('sales1')::text
   FROM s_product;
 
@@ -473,10 +474,9 @@ SELECT pg_temp.sid('producer:' || code), code, name, contact, phone, email, 'EMA
                 'Phục vụ đơn miền Bắc'))
        AS p (code, name, contact, phone, email, lead, note);
 
-INSERT INTO fulfillment.carrier (id, code, name, contact_name, contact_phone, status, version, created_at, created_by,
-                                 connection_type, webhook_enabled, failure_reason_map)
+INSERT INTO fulfillment.carrier (id, code, name, contact_name, contact_phone, status, version, created_at, created_by)
 SELECT pg_temp.sid('carrier:' || code), code, name, contact, phone, 'ACTIVE', 0, pg_temp.at(229, '09:00'),
-       pg_temp.staff('quanly.bd')::text, 'MANUAL', FALSE, '{}'
+       pg_temp.staff('quanly.bd')::text
   FROM (VALUES ('XT-TANPHAT', 'Xe tải Tân Phát', 'Điều phối Tân Phát', '0909000111'),
                ('XT-HOANGLONG', 'Vận tải Hoàng Long', 'Điều phối Hoàng Long', '0909000222'),
                ('XT-BACVIET', 'Xe tải Bắc Việt', 'Điều phối Bắc Việt', '0243900333')) AS c (code, name, contact, phone);
@@ -1834,7 +1834,8 @@ UPDATE fulfillment.dispatch_load l
        driver_name = (ARRAY['Lý Văn Tài', 'Nguyễn Văn Xế', 'Trần Minh Lái', 'Phạm Văn Đường'])[1 + o.seq % 4],
        driver_phone = '0909' || lpad((100000 + o.seq * 313)::text, 6, '0'),
        waybill_no = left(o.carrier, 5) || '-' || pg_temp.ymd(o.d + 1) || '-' || o.seq,
-       booked_at = pg_temp.at(o.d + 1, '15:00'), booked_by = pg_temp.staff(o.mgr), version = 1,
+       booked_at = pg_temp.at(o.d + 1, '15:00'), booked_by = pg_temp.staff(o.mgr),
+       booked_price = 1800000 + o.seq % 8 * 50000, booked_price_at = pg_temp.at(o.d + 1, '15:00'), version = 1,
        last_modified_at = pg_temp.at(o.d + 1, '15:00'), last_modified_by = pg_temp.staff(o.mgr)::text
   FROM h_shipped o WHERE l.id = pg_temp.sid('load:' || o.key);
 
@@ -4208,33 +4209,17 @@ SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
 -- ---------------------------------------------------------------------------------------------
--- 40. Carriers booked through an API (Ahamove), bookings and webhooks, waybill imports and files, a vehicle called
+-- 40. Trucks booked by hand (Ahamove among them), journey milestones, waybill imports and files, a vehicle called
 --     off while loading, load estimates (group ful; 09 §4.2-§4.5, LP2). Orders touched: READY / PICKING / PACKED
 --     (all of them: estimates; O105, O107, O108: load plans and loads) and DELIVERED with i % 12 = 9 (O123, O135,
 --     O159, O219, O231, O291, O147, O207, O267: bookings, waybill files and imports).
 --
---     Ahamove is added as MANUAL with no key (ck_carrier_connection_api_booking refuses API_BOOKING without a sealed
---     key; the key is sealed at load time by seal_ahamove_key.py and never written here): the state seed_test_data.sql
---     leaves it in without a key. Its bookings, calls and callbacks are the history of the weeks it was connected.
+--     Shipping is declared by hand (owner decision 2026-12-02): the warehouse books a vehicle outside the system, also
+--     with Ahamove, and types the carrier, the agreed price excluding VAT, the plate, the driver and the waybill number
+--     (for Ahamove, its order id); the warehouse manager types the milestones the carrier reported.
 --     fulfillment.wave stays empty: nothing writes it (every pick is created with wave_id null,
 --     FulfillmentServiceImpl.createTask).
 -- ---------------------------------------------------------------------------------------------
-CREATE FUNCTION pg_temp.ful_epoch(t TIMESTAMPTZ) RETURNS BIGINT LANGUAGE sql IMMUTABLE AS
-$$ SELECT extract(epoch FROM t)::bigint $$;
-
--- Instant.toString() of a whole second, as the dedupe key and the result notes print it.
-CREATE FUNCTION pg_temp.ful_iso(t TIMESTAMPTZ) RETURNS TEXT LANGUAGE sql IMMUTABLE AS
-$$ SELECT to_char(t AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') $$;
-
--- CarrierEventApplier.dedupeKey: carrier | kind | reference | stop | shipment code | reported time (or the body's digest).
-CREATE FUNCTION pg_temp.ful_key(carrier UUID, kind TEXT, ref TEXT, stop INTEGER, code TEXT, reported TIMESTAMPTZ,
-                                body TEXT) RETURNS TEXT LANGUAGE sql IMMUTABLE AS
-$$ SELECT encode(sha256(convert_to(concat_ws('|', carrier::text, kind, ref, coalesce(stop::text, 'null'),
-                                             coalesce(code, 'null'),
-                                             CASE WHEN reported IS NOT NULL THEN pg_temp.ful_iso(reported)
-                                                  ELSE 'body:' || encode(sha256(convert_to(body, 'UTF8')), 'hex') END),
-                                   'UTF8')), 'hex') $$;
-
 DO $$
 BEGIN
     IF (SELECT count(*) FROM h_order
@@ -4249,101 +4234,55 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------------------------
--- 40.1 Ahamove, its pickup points and service codes (the services listed through its API when they were set up)
+-- 40.1 Ahamove: a carrier like the three truck hirers, booked outside the system and declared by hand
 -- ---------------------------------------------------------------------------------------------
-INSERT INTO fulfillment.carrier (id, code, name, contact_name, contact_phone, status, version, created_at, created_by,
-                                 connection_type, webhook_enabled, failure_reason_map)
+INSERT INTO fulfillment.carrier (id, code, name, contact_name, contact_phone, status, version, created_at, created_by)
 VALUES (pg_temp.sid('ful:carrier:AHAMOVE'), 'AHAMOVE', 'Ahamove', 'Ahamove Partner Support', '1900545411', 'ACTIVE', 0,
-        pg_temp.at(80, '09:00'), pg_temp.staff('quanly.bd')::text, 'MANUAL', FALSE,
-        '{"CUSTOMER_NOT_AVAILABLE": "CUSTOMER_ABSENT", "CUSTOMER_REFUSED": "REFUSED", "WRONG_ADDRESS": "WRONG_ADDRESS"}');
-
-INSERT INTO fulfillment.carrier_pickup_point (id, carrier_id, warehouse_id, province_code, address, contact_name,
-                                              contact_phone, version, created_at, created_by)
-SELECT pg_temp.sid('ful:pickup:' || w.prefix), pg_temp.sid('ful:carrier:AHAMOVE'), pg_temp.sid('wh:' || w.prefix),
-       p.prov, w.address, s.full_name, p.phone, 0, pg_temp.at(79, '10:00'), pg_temp.staff(w.manager)::text
-  FROM s_wh w
-  JOIN (VALUES ('BDG', '79', '02837290088'), ('HNI', '01', '02435250099')) AS p (prefix, prov, phone) ON p.prefix = w.prefix
-  JOIN s_staff s ON s.username = w.manager;
-
-INSERT INTO fulfillment.carrier_service_code (id, carrier_id, vehicle_type_id, province_code, carrier_city_code,
-                                              service_code, version, created_at, created_by)
-SELECT pg_temp.sid('ful:service:' || c.prov || ':' || t.code), pg_temp.sid('ful:carrier:AHAMOVE'), t.id, c.prov, c.city,
-       c.city || '-TRUCK-' || CASE t.code WHEN 'TRUCK-1T25' THEN '1000' ELSE '2000' END, 0,
-       pg_temp.at(79, c.hhmi), pg_temp.staff(c.mgr)::text
-  FROM (VALUES ('79', 'SGN', '10:10', 'quanly.bd'), ('01', 'HAN', '10:25', 'quanly.hn')) AS c (prov, city, hhmi, mgr)
- CROSS JOIN fulfillment.vehicle_type t
- WHERE t.code IN ('TRUCK-1T25', 'TRUCK-2T5');
-
-INSERT INTO fulfillment.carrier_api_call (id, carrier_id, booking_id, operation, outcome, http_status, request_body,
-                                          response_body, error, duration_ms, called_at, version, created_at, created_by)
-SELECT pg_temp.sid('ful:api:services:' || c.city || ':' || x.op), pg_temp.sid('ful:carrier:AHAMOVE'), NULL, x.op, 'OK',
-       200, NULL,
-       CASE WHEN x.op = 'SERVICES' THEN json_build_array(
-           json_build_object('_id', c.city || '-TRUCK-500', 'name_vi_vn', 'Xe tải 500 kg', 'city_id', c.city),
-           json_build_object('_id', c.city || '-TRUCK-1000', 'name_vi_vn', 'Xe tải 1 tấn', 'city_id', c.city),
-           json_build_object('_id', c.city || '-TRUCK-2000', 'name_vi_vn', 'Xe tải 2 tấn', 'city_id', c.city))::text END,
-       NULL, x.ms, pg_temp.at(79, c.hhmi) + x.lag, 0, pg_temp.at(79, c.hhmi) + x.lag, pg_temp.staff(c.mgr)::text
-  FROM (VALUES ('SGN', '10:05', 'quanly.bd'), ('HAN', '10:20', 'quanly.hn')) AS c (city, hhmi, mgr)
- CROSS JOIN (VALUES ('TOKEN', 240, interval '0 s'), ('SERVICES', 610, interval '1 s')) AS x (op, ms, lag);
+        pg_temp.at(80, '09:00'), pg_temp.staff('quanly.bd')::text);
 
 -- (the application commits here: the deferred checks run on what this step leaves)
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
 -- ---------------------------------------------------------------------------------------------
--- 40.2 Delivered loads booked through Ahamove's API (09 BR-29): the truck hired by hand let the warehouse down the
---      afternoon before, its booking was cancelled (09 §4.2 step 6, kept in the booking history) and Ahamove booked in
---      its place; one booking Ahamove refused (no balance), one cancelled again by the dispatcher before a driver took
---      it. Every call to Ahamove is in the call log; every callback is kept as it came and decided once (09 BR-27).
+-- 40.2 Delivered loads whose hired truck let the warehouse down (09 BR-29): the booking was cancelled the afternoon
+--      before (09 §4.2 step 6, kept in the booking history) and the manager booked an Ahamove truck by hand in its
+--      place, typing its order id as the waybill number, the driver who took the order and the price agreed; one
+--      Ahamove booking nobody took in two hours was cancelled again by the dispatcher before the usual truck was hired.
+--      The manager types the milestones the carrier reported (09 §4.5).
 -- ---------------------------------------------------------------------------------------------
 CREATE TEMP TABLE x_ful_dl ON COMMIT DROP AS
 SELECT o.key, o.seq, o.id AS order_id, o.d, o.wh, o.mgr, o.kho, o.carrier AS xt, r.role, r.drv, r.drv_phone,
        pg_temp.sid('load:' || o.key) AS load_id, pg_temp.sid('shipment:' || o.key) AS shipment_id,
-       l.code AS load_code, o.order_number || '-S1' AS shipment_code, c.contact, c.phone,
-       c.line1 || ', ' || c.ward || ', ' || c.province AS addr, upper(substr(md5('ful:aha:' || o.key), 1, 10)) AS aha,
-       pg_temp.sid('ful:booking:' || o.key) AS booking_id, l.vehicle_plate AS plate, l.driver_name AS xt_driver,
-       l.driver_phone AS xt_phone, l.waybill_no AS xt_waybill, k.name AS xt_name, p.address AS pickup_addr,
-       p.contact_name AS pickup_name, p.contact_phone AS pickup_phone, sc.service_code
+       upper(substr(md5('ful:aha:' || o.key), 1, 10)) AS aha, l.vehicle_plate AS plate, l.driver_name AS xt_driver,
+       l.driver_phone AS xt_phone, l.waybill_no AS xt_waybill, k.name AS xt_name
   FROM h_order o
   JOIN (VALUES ('O123', 'AHA', 'Lê Hoàng Nam', '0918778899'), ('O159', 'AHA', 'Trần Minh Phúc', '0907445566'),
-               ('O231', 'AHA', 'Nguyễn Văn Hậu', '0938112233'), ('O135', 'REFUSED', NULL, NULL),
-               ('O219', 'CANCEL', NULL, NULL)) AS r (key, role, drv, drv_phone) ON r.key = o.key
-  JOIN s_customer c ON c.code = o.cust
+               ('O231', 'AHA', 'Nguyễn Văn Hậu', '0938112233'), ('O219', 'CANCEL', NULL, NULL))
+       AS r (key, role, drv, drv_phone) ON r.key = o.key
   JOIN fulfillment.dispatch_load l ON l.id = pg_temp.sid('load:' || o.key)
-  JOIN fulfillment.carrier k ON k.code = o.carrier
-  JOIN fulfillment.carrier_pickup_point p
-    ON p.carrier_id = pg_temp.sid('ful:carrier:AHAMOVE') AND p.warehouse_id = pg_temp.sid('wh:' || o.wh)
-  JOIN fulfillment.carrier_service_code sc
-    ON sc.carrier_id = p.carrier_id AND sc.province_code = p.province_code
-   AND sc.vehicle_type_id = (SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-2T5');
+  JOIN fulfillment.carrier k ON k.code = o.carrier;
 
--- When each booking was claimed (the afternoon before for the re-booked ones, the morning for the other two).
-ALTER TABLE x_ful_dl ADD COLUMN t_claim TIMESTAMPTZ, ADD COLUMN pickup_at TIMESTAMPTZ, ADD COLUMN xt_reason TEXT,
-    ADD COLUMN body TEXT;
+-- When each Ahamove booking was made (the afternoon before for the re-booked ones, the morning for O219), what it
+-- cost, and why the hired truck was let go.
+ALTER TABLE x_ful_dl ADD COLUMN t_claim TIMESTAMPTZ, ADD COLUMN xt_reason TEXT, ADD COLUMN xt_price NUMERIC,
+    ADD COLUMN aha_price NUMERIC;
 UPDATE x_ful_dl
-   SET t_claim = pg_temp.at(d + 1, CASE role WHEN 'AHA' THEN '16:10' WHEN 'REFUSED' THEN '11:00' ELSE '11:30' END),
-       pickup_at = pg_temp.at(d, '07:00'),
+   SET t_claim = pg_temp.at(d + 1, CASE role WHEN 'AHA' THEN '16:10' ELSE '11:30' END),
+       xt_price = 1800000 + seq % 8 * 50000, aha_price = 2100000 + seq % 6 * 50000,
        xt_reason = CASE key
                        WHEN 'O123' THEN 'Nhà xe ' || xt_name || ' báo xe tải đi tỉnh chưa về kịp, không còn xe cho sáng mai'
                        WHEN 'O159' THEN 'Xe của ' || xt_name || ' hỏng hộp số chiều nay; nhà xe không có xe thay thế'
                        ELSE 'Nhà xe ' || xt_name || ' báo tài xế nghỉ đột xuất, không điều được xe khác' END;
-UPDATE x_ful_dl
-   SET body = json_build_object(
-           'order_time', pg_temp.ful_epoch(pickup_at),
-           'path', json_build_array(json_build_object('address', pickup_addr, 'name', pickup_name, 'mobile', pickup_phone),
-                                    json_build_object('address', addr, 'name', contact, 'mobile', phone,
-                                                      'tracking_number', shipment_code)),
-           'service_id', service_code, 'requests', json_build_array(), 'payment_method', 'BALANCE',
-           'remarks', load_code)::text;
 
--- The truck hired by hand is let go first (DispatchService.cancelBooking): its booking into the history, the
--- waybill number off the load.
+-- The truck hired by hand is let go first (DispatchService.cancelBooking): its booking into the history, with the
+-- price agreed, the waybill number off the load.
 INSERT INTO fulfillment.load_booking_cancellation (id, load_id, carrier_id, waybill_no, vehicle_plate, driver_name,
                                                    driver_phone, booked_at, booked_by, cancelled_at, cancelled_by,
-                                                   reason, version, created_at, created_by)
+                                                   reason, version, created_at, created_by, booked_price)
 SELECT pg_temp.sid('ful:booking-cancel:xt:' || x.key), x.load_id, pg_temp.sid('carrier:' || x.xt), x.xt_waybill, x.plate,
        x.xt_driver, x.xt_phone, pg_temp.at(x.d + 1, '15:00'), pg_temp.staff(x.mgr), pg_temp.at(x.d + 1, '16:00'),
-       pg_temp.staff(x.mgr), x.xt_reason, 0, pg_temp.at(x.d + 1, '16:00'), pg_temp.staff(x.mgr)::text
+       pg_temp.staff(x.mgr), x.xt_reason, 0, pg_temp.at(x.d + 1, '16:00'), pg_temp.staff(x.mgr)::text, x.xt_price
   FROM x_ful_dl x WHERE x.role = 'AHA';
 
 INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
@@ -4357,252 +4296,60 @@ SELECT pg_temp.sid('ful:waybill:xt-off:' || x.key), x.load_id, x.xt_waybill, NUL
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
--- Step 1: the claim (CarrierBookingService.prepare), REQUESTED.
-INSERT INTO fulfillment.carrier_booking (id, load_id, carrier_id, service_code, stops, order_time, status,
-                                         requested_by, requested_at, cancel_attempts, version, created_at, created_by)
-SELECT x.booking_id, x.load_id, pg_temp.sid('ful:carrier:AHAMOVE'), x.service_code,
-       jsonb_build_array(jsonb_build_object('seq', 1, 'shipmentId', x.shipment_id::text, 'shipmentCode', x.shipment_code,
-                                            'address', x.addr)),
-       x.pickup_at, 'REQUESTED', pg_temp.staff(x.mgr), x.t_claim, 0, 0, x.t_claim, pg_temp.staff(x.mgr)::text
-  FROM x_ful_dl x;
-
-SET CONSTRAINTS ALL IMMEDIATE;
-SET CONSTRAINTS ALL DEFERRED;
-
--- Step 2: Ahamove called with nothing open - a token first (the application had restarted since), then the order.
-INSERT INTO fulfillment.carrier_api_call (id, carrier_id, booking_id, operation, outcome, http_status, request_body,
-                                          response_body, error, duration_ms, called_at, version, created_at, created_by)
-SELECT pg_temp.sid('ful:api:token:' || x.key), pg_temp.sid('ful:carrier:AHAMOVE'), x.booking_id, 'TOKEN', 'OK', 200,
-       NULL, NULL, NULL, 230 + x.seq % 90, x.t_claim, 0, x.t_claim, pg_temp.staff(x.mgr)::text
-  FROM x_ful_dl x;
-
-INSERT INTO fulfillment.carrier_api_call (id, carrier_id, booking_id, operation, outcome, http_status, request_body,
-                                          response_body, error, duration_ms, called_at, version, created_at, created_by)
-SELECT pg_temp.sid('ful:api:book:' || x.key), pg_temp.sid('ful:carrier:AHAMOVE'), x.booking_id, 'BOOK',
-       CASE WHEN x.role = 'REFUSED' THEN 'REFUSED' ELSE 'OK' END, CASE WHEN x.role = 'REFUSED' THEN 400 ELSE 200 END,
-       x.body,
-       CASE WHEN x.role = 'REFUSED'
-            THEN '{"code":"NOT_ENOUGH_BALANCE","title":"Số dư tài khoản không đủ để tạo đơn hàng"}'
-            ELSE json_build_object('order_id', x.aha, 'status', 'ASSIGNING',
-                                   'shared_link', 'https://cloud.ahamove.com/share-order/' || x.aha)::text END,
-       CASE WHEN x.role = 'REFUSED' THEN '400 NOT_ENOUGH_BALANCE: Số dư tài khoản không đủ để tạo đơn hàng' END,
-       1180 + x.seq * 7 % 600, x.t_claim + interval '2 s', 0, x.t_claim + interval '2 s', pg_temp.staff(x.mgr)::text
-  FROM x_ful_dl x;
-
-SET CONSTRAINTS ALL IMMEDIATE;
-SET CONSTRAINTS ALL DEFERRED;
-
--- Step 3: refused - the claim FAILED, the load untouched; booked - the load takes the order (applyCarrierBooking),
--- its waybill number the carrier's order id.
-UPDATE fulfillment.carrier_booking b
-   SET status = 'FAILED', last_error = '400 NOT_ENOUGH_BALANCE: Số dư tài khoản không đủ để tạo đơn hàng', version = 1,
-       last_modified_at = x.t_claim + interval '2 s', last_modified_by = pg_temp.staff(x.mgr)::text
-  FROM x_ful_dl x WHERE b.id = x.booking_id AND x.role = 'REFUSED';
-
-UPDATE fulfillment.carrier_booking b
-   SET status = 'BOOKED', carrier_order_id = x.aha, tracking_link = 'https://cloud.ahamove.com/share-order/' || x.aha,
-       booked_at = x.t_claim + interval '3 s', version = 1, last_modified_at = x.t_claim + interval '3 s',
-       last_modified_by = pg_temp.staff(x.mgr)::text
-  FROM x_ful_dl x WHERE b.id = x.booking_id AND x.role IN ('AHA', 'CANCEL');
-
+-- The Ahamove truck booked by hand in Ahamove's own app: its order id typed as the waybill number.
 INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
                                         reason, version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:api-on:' || x.key), x.load_id, NULL, x.aha, 'API', pg_temp.staff(x.mgr),
-       x.t_claim + interval '3 s', NULL, 0, x.t_claim + interval '3 s', pg_temp.staff(x.mgr)::text
-  FROM x_ful_dl x WHERE x.role IN ('AHA', 'CANCEL');
+SELECT pg_temp.sid('ful:waybill:aha-on:' || x.key), x.load_id, NULL, x.aha, 'MANUAL', pg_temp.staff(x.mgr),
+       x.t_claim, NULL, 0, x.t_claim, pg_temp.staff(x.mgr)::text
+  FROM x_ful_dl x;
 
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
 -- O219: no driver took the truck order in two hours; the dispatcher cancelled it at Ahamove and here
--- (cancelCarrierBooking), and hired the usual truck at 15:00. Ahamove echoes the cancel back, which changes nothing.
-INSERT INTO fulfillment.carrier_api_call (id, carrier_id, booking_id, operation, outcome, http_status, request_body,
-                                          response_body, error, duration_ms, called_at, version, created_at, created_by)
-SELECT pg_temp.sid('ful:api:cancel:' || x.key), pg_temp.sid('ful:carrier:AHAMOVE'), x.booking_id, 'CANCEL', 'OK', 200,
-       '{"comment":"Khách hàng muốn hủy đơn"}', json_build_object('order_id', x.aha, 'status', 'CANCELLED')::text, NULL,
-       540, pg_temp.at(x.d + 1, '13:30') + interval '1 s', 0, pg_temp.at(x.d + 1, '13:30') + interval '1 s',
-       pg_temp.staff(x.mgr)::text
-  FROM x_ful_dl x WHERE x.role = 'CANCEL';
-
-UPDATE fulfillment.carrier_booking b
-   SET status = 'CANCELLED', cancelled_at = pg_temp.at(x.d + 1, '13:30') + interval '2 s',
-       cancel_reason = 'Sau 2 giờ chưa có tài xế xe tải nhận đơn; chuyển sang xe của ' || x.xt_name, version = 2,
-       last_modified_at = pg_temp.at(x.d + 1, '13:30') + interval '2 s', last_modified_by = pg_temp.staff(x.mgr)::text
-  FROM x_ful_dl x WHERE b.id = x.booking_id AND x.role = 'CANCEL';
-
+-- (DispatchService.cancelBooking), and hired the usual truck at 15:00.
 INSERT INTO fulfillment.load_booking_cancellation (id, load_id, carrier_id, waybill_no, vehicle_plate, driver_name,
                                                    driver_phone, booked_at, booked_by, cancelled_at, cancelled_by,
-                                                   reason, version, created_at, created_by)
-SELECT pg_temp.sid('ful:booking-cancel:api:' || x.key), x.load_id, pg_temp.sid('ful:carrier:AHAMOVE'), x.aha, NULL, NULL,
-       NULL, x.t_claim + interval '3 s', pg_temp.staff(x.mgr), pg_temp.at(x.d + 1, '13:30') + interval '2 s',
+                                                   reason, version, created_at, created_by, booked_price)
+SELECT pg_temp.sid('ful:booking-cancel:aha:' || x.key), x.load_id, pg_temp.sid('ful:carrier:AHAMOVE'), x.aha, NULL, NULL,
+       NULL, x.t_claim, pg_temp.staff(x.mgr), pg_temp.at(x.d + 1, '13:30'),
        pg_temp.staff(x.mgr), 'Sau 2 giờ chưa có tài xế xe tải nhận đơn; chuyển sang xe của ' || x.xt_name, 0,
-       pg_temp.at(x.d + 1, '13:30') + interval '2 s', pg_temp.staff(x.mgr)::text
+       pg_temp.at(x.d + 1, '13:30'), pg_temp.staff(x.mgr)::text, x.aha_price
   FROM x_ful_dl x WHERE x.role = 'CANCEL';
 
 INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
                                         reason, version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:api-off:' || x.key), x.load_id, x.aha, NULL, 'API', pg_temp.staff(x.mgr),
-       pg_temp.at(x.d + 1, '13:30') + interval '2 s',
-       'Booking cancelled at the carrier: Sau 2 giờ chưa có tài xế xe tải nhận đơn; chuyển sang xe của ' || x.xt_name, 0,
-       pg_temp.at(x.d + 1, '13:30') + interval '2 s', pg_temp.staff(x.mgr)::text
+SELECT pg_temp.sid('ful:waybill:aha-off:' || x.key), x.load_id, x.aha, NULL, 'MANUAL', pg_temp.staff(x.mgr),
+       pg_temp.at(x.d + 1, '13:30'),
+       'Booking cancelled: Sau 2 giờ chưa có tài xế xe tải nhận đơn; chuyển sang xe của ' || x.xt_name, 0,
+       pg_temp.at(x.d + 1, '13:30'), pg_temp.staff(x.mgr)::text
   FROM x_ful_dl x WHERE x.role = 'CANCEL';
 
 -- The booking cancelled stays on the load as its last cancellation (DispatchLoad.book does not clear it).
 UPDATE fulfillment.dispatch_load l
-   SET booking_cancelled_at = pg_temp.at(x.d + 1, '13:30') + interval '2 s', booking_cancelled_by = pg_temp.staff(x.mgr),
+   SET booking_cancelled_at = pg_temp.at(x.d + 1, '13:30'), booking_cancelled_by = pg_temp.staff(x.mgr),
        booking_cancel_reason = 'Sau 2 giờ chưa có tài xế xe tải nhận đơn; chuyển sang xe của ' || x.xt_name, version = 5
   FROM x_ful_dl x WHERE l.id = x.load_id AND x.role = 'CANCEL';
 
--- The callbacks. A kept call is matched in one transaction and decided in the next (CarrierEventService.handle).
-CREATE TEMP TABLE x_ful_ev (id UUID, key TEXT, kind TEXT, ref TEXT, stop INTEGER, code TEXT, reported TIMESTAMPTZ,
-                            received TIMESTAMPTZ, payload TEXT, result TEXT, note TEXT, shipment BOOLEAN,
-                            milestone TEXT, verify BOOLEAN) ON COMMIT DROP;
-
--- O219's cancel echoed back: decided while matched (IGNORED, never applied).
-INSERT INTO x_ful_ev
-SELECT pg_temp.sid('ful:event:' || x.key || ':cancel-echo'), x.key, 'CANCELLED_ON_REQUEST', x.aha, NULL, NULL,
-       pg_temp.at(x.d + 1, '13:30') + interval '1 s', pg_temp.at(x.d + 1, '13:30') + interval '4 s',
-       json_build_object('_id', x.aha, 'status', 'CANCELLED', 'cancel_by_user', TRUE,
-                         'cancel_comment', 'Khách hàng muốn hủy đơn',
-                         'cancel_time', pg_temp.ful_epoch(pg_temp.at(x.d + 1, '13:30') + interval '1 s'),
-                         'service_id', x.service_code)::text,
-       'IGNORED', 'Order ' || x.aha || ' cancelled at the system''s request', FALSE, NULL, FALSE
-  FROM x_ful_dl x WHERE x.role = 'CANCEL';
-
--- A driver takes the order (ACCEPTED: DRIVER_ASSIGNED). On O159 a first driver took it and gave it back; his
--- release reached the system after the second driver's acceptance, so it is outdated (STALE). O231's acceptance came
--- twice (DUPLICATE).
-INSERT INTO x_ful_ev
-SELECT pg_temp.sid('ful:event:' || x.key || ':accepted'), x.key, 'DRIVER_ASSIGNED', x.aha, NULL, NULL, a.accepted,
-       a.accepted + interval '2 s',
-       json_build_object('_id', x.aha, 'status', 'ACCEPTED', 'service_id', x.service_code, 'supplier_id', x.drv_phone,
-                         'supplier_name', x.drv, 'accept_time', pg_temp.ful_epoch(a.accepted),
-                         'order_time', pg_temp.ful_epoch(x.pickup_at))::text,
-       'APPLIED', 'The driver on the load', FALSE, NULL, FALSE
+-- Picked up after the handover at 08:00 (a milestone of a vehicle that left); O123's "on its way" too. The manager
+-- types what the carrier reported (09 §4.5).
+INSERT INTO fulfillment.tracking_milestone (id, load_id, milestone, carrier_reported_at, recorded_at, version,
+                                            created_at, created_by, recorded_by)
+SELECT pg_temp.sid('ful:milestone:' || x.key || ':' || m.kind), x.load_id, m.kind, pg_temp.at(x.d, m.hhmi),
+       pg_temp.at(x.d, m.hhmi) + interval '10 minutes', 0, pg_temp.at(x.d, m.hhmi) + interval '10 minutes',
+       pg_temp.staff(x.mgr)::text, pg_temp.staff(x.mgr)
   FROM x_ful_dl x
-  JOIN (VALUES ('O123', '16:35'), ('O159', '16:31'), ('O231', '16:28')) AS t (key, hhmi) ON t.key = x.key
- CROSS JOIN LATERAL (SELECT pg_temp.at(x.d + 1, t.hhmi) AS accepted) a;
-
-INSERT INTO x_ful_ev
-SELECT pg_temp.sid('ful:event:O159:accepted-first'), x.key, 'DRIVER_ASSIGNED', x.aha, NULL, NULL,
-       pg_temp.at(x.d + 1, '16:20'), pg_temp.at(x.d + 1, '16:20') + interval '2 s',
-       json_build_object('_id', x.aha, 'status', 'ACCEPTED', 'service_id', x.service_code, 'supplier_id', '0933221100',
-                         'supplier_name', 'Phạm Quốc Toàn', 'accept_time', pg_temp.ful_epoch(pg_temp.at(x.d + 1, '16:20')),
-                         'order_time', pg_temp.ful_epoch(x.pickup_at))::text,
-       'APPLIED', 'The driver on the load', FALSE, NULL, FALSE
-  FROM x_ful_dl x WHERE x.key = 'O159';
-
-INSERT INTO x_ful_ev
-SELECT pg_temp.sid('ful:event:O159:released'), x.key, 'DRIVER_RELEASED', x.aha, NULL, NULL,
-       pg_temp.at(x.d + 1, '16:20'), pg_temp.at(x.d + 1, '16:33') + interval '5 s',
-       json_build_object('_id', x.aha, 'status', 'ASSIGNING', 'service_id', x.service_code,
-                         'accept_time', pg_temp.ful_epoch(pg_temp.at(x.d + 1, '16:20')),
-                         'order_time', pg_temp.ful_epoch(x.pickup_at))::text,
-       'STALE', 'Older than the last report applied (' || pg_temp.ful_iso(pg_temp.at(x.d + 1, '16:31')) || ')', FALSE,
-       NULL, FALSE
-  FROM x_ful_dl x WHERE x.key = 'O159';
-
-INSERT INTO x_ful_ev
-SELECT pg_temp.sid('ful:event:O231:accepted-again'), e.key, e.kind, e.ref, NULL, NULL, e.reported,
-       e.received + interval '61 s', e.payload, 'DUPLICATE', 'The same report was handled already', FALSE, NULL, FALSE
-  FROM x_ful_ev e WHERE e.id = pg_temp.sid('ful:event:O231:accepted');
-
--- Picked up after the handover at 08:00 (a milestone of a vehicle that left); O123's "on its way" too.
-INSERT INTO x_ful_ev
-SELECT pg_temp.sid('ful:event:' || x.key || ':picked-up'), x.key, 'PICKED_UP', x.aha, NULL, NULL,
-       pg_temp.at(x.d, '08:06'), pg_temp.at(x.d, '08:06') + interval '3 s',
-       json_build_object('_id', x.aha, 'status', 'IN PROCESS', 'service_id', x.service_code, 'supplier_id', x.drv_phone,
-                         'supplier_name', x.drv, 'pickup_time', pg_temp.ful_epoch(pg_temp.at(x.d, '08:06')))::text,
-       'APPLIED', 'Milestone PICKED_UP', FALSE, 'PICKED_UP', FALSE
-  FROM x_ful_dl x WHERE x.role = 'AHA';
-
-INSERT INTO x_ful_ev
-SELECT pg_temp.sid('ful:event:' || x.key || ':in-transit'), x.key, 'IN_TRANSIT', x.aha, NULL, NULL, NULL,
-       pg_temp.at(x.d, '09:20') + interval '5 s',
-       json_build_object('_id', x.aha, 'status', 'IN PROCESS', 'sub_status', 'COMPLETING', 'service_id', x.service_code,
-                         'supplier_id', x.drv_phone, 'supplier_name', x.drv,
-                         'pickup_time', pg_temp.ful_epoch(pg_temp.at(x.d, '08:06')))::text,
-       'APPLIED', 'Milestone IN_TRANSIT', FALSE, 'IN_TRANSIT', FALSE
-  FROM x_ful_dl x WHERE x.key = 'O123';
-
--- The drop-off completed at 14:52, but its callback came after the manager had recorded the delivery by hand at
--- 15:00: asked back of Ahamove's API (borne out), then changed nothing; so did the order's completion.
-INSERT INTO x_ful_ev
-SELECT pg_temp.sid('ful:event:' || x.key || ':dropoff'), x.key, 'DELIVERED', x.aha, 1, x.shipment_code,
-       pg_temp.at(x.d, '14:52'), pg_temp.at(x.d, '15:12') + interval '4 s',
-       json_build_object('_id', x.aha || '-1', 'status', 'IN PROCESS', 'service_id', x.service_code,
-                         'path', json_build_array(
-                             json_build_object('address', x.pickup_addr, 'status', 'COMPLETED'),
-                             json_build_object('address', x.addr, 'tracking_number', x.shipment_code,
-                                               'status', 'COMPLETED',
-                                               'complete_time', pg_temp.ful_epoch(pg_temp.at(x.d, '14:52')))))::text,
-       'IGNORED', 'The shipments were DELIVERED already', TRUE, NULL, TRUE
-  FROM x_ful_dl x WHERE x.role = 'AHA';
-
-INSERT INTO x_ful_ev
-SELECT pg_temp.sid('ful:event:' || x.key || ':completed'), x.key, 'ORDER_COMPLETED', x.aha, NULL, NULL,
-       pg_temp.at(x.d, '14:55'), pg_temp.at(x.d, '15:13') + interval '10 s',
-       json_build_object('_id', x.aha, 'status', 'COMPLETED', 'service_id', x.service_code,
-                         'complete_time', pg_temp.ful_epoch(pg_temp.at(x.d, '14:55')),
-                         'path', json_build_array(
-                             json_build_object('address', x.pickup_addr, 'status', 'COMPLETED'),
-                             json_build_object('address', x.addr, 'tracking_number', x.shipment_code,
-                                               'status', 'COMPLETED',
-                                               'complete_time', pg_temp.ful_epoch(pg_temp.at(x.d, '14:52')))))::text,
-       'IGNORED', 'The drop-offs'' outcomes were applied already', FALSE, NULL, TRUE
-  FROM x_ful_dl x WHERE x.role = 'AHA';
-
-INSERT INTO fulfillment.carrier_event (id, carrier_id, carrier_code, received_at, payload, signature_valid, event_kind,
-                                       carrier_reference, carrier_reported_at, dedupe_key, warehouse_id, load_id,
-                                       shipment_id, result, result_note, decided_at, version, created_at, created_by,
-                                       last_modified_at, last_modified_by, source)
-SELECT e.id, pg_temp.sid('ful:carrier:AHAMOVE'), 'AHAMOVE', e.received, e.payload, TRUE, e.kind,
-       e.ref || coalesce('-' || e.stop, ''), e.reported,
-       CASE WHEN e.kind <> 'CANCELLED_ON_REQUEST'
-            THEN pg_temp.ful_key(pg_temp.sid('ful:carrier:AHAMOVE'), e.kind, e.ref, e.stop, e.code, e.reported, e.payload) END,
-       pg_temp.sid('wh:' || x.wh), x.load_id, CASE WHEN e.shipment THEN x.shipment_id END, 'RECEIVED', NULL, NULL, 0,
-       e.received, 'system', NULL, NULL, 'WEBHOOK'
-  FROM x_ful_ev e JOIN x_ful_dl x ON x.key = e.key;
-
-SET CONSTRAINTS ALL IMMEDIATE;
-SET CONSTRAINTS ALL DEFERRED;
-
--- A final outcome of an API carrier is asked back of its API before it is applied (AhamoveOutcomeVerifier).
-INSERT INTO fulfillment.carrier_api_call (id, carrier_id, booking_id, operation, outcome, http_status, request_body,
-                                          response_body, error, duration_ms, called_at, version, created_at, created_by)
-SELECT pg_temp.sid('ful:api:status:' || e.id), pg_temp.sid('ful:carrier:AHAMOVE'), x.booking_id, 'STATUS', 'OK', 200,
-       NULL,
-       json_build_object('_id', x.aha, 'status', CASE WHEN e.kind = 'DELIVERED' THEN 'COMPLETED' ELSE 'COMPLETED' END,
-                         'service_id', x.service_code,
-                         'path', json_build_array(
-                             json_build_object('address', x.pickup_addr, 'status', 'COMPLETED'),
-                             json_build_object('address', x.addr, 'tracking_number', x.shipment_code,
-                                               'status', 'COMPLETED',
-                                               'complete_time', pg_temp.ful_epoch(pg_temp.at(x.d, '14:52')))))::text,
-       NULL, 420, e.received + interval '1 s', 0, e.received + interval '1 s', 'system'
-  FROM x_ful_ev e JOIN x_ful_dl x ON x.key = e.key WHERE e.verify;
-
--- Decided: the echo while matched (version 1), the others under the load's lock in the next transaction (version 2).
-UPDATE fulfillment.carrier_event c
-   SET result = e.result, result_note = e.note,
-       decided_at = e.received + CASE WHEN e.verify THEN interval '2 s' ELSE interval '1 s' END,
-       version = CASE WHEN e.kind = 'CANCELLED_ON_REQUEST' THEN 1 ELSE 2 END,
-       last_modified_at = e.received + CASE WHEN e.verify THEN interval '2 s' ELSE interval '1 s' END,
-       last_modified_by = 'system'
-  FROM x_ful_ev e WHERE c.id = e.id;
-
-INSERT INTO fulfillment.tracking_milestone (id, load_id, milestone, carrier_reported_at, source, carrier_event_id,
-                                            recorded_at, version, created_at)
-SELECT pg_temp.sid('ful:milestone:' || e.id), x.load_id, e.milestone, coalesce(e.reported, e.received),
-       'CARRIER_WEBHOOK', e.id, e.received + interval '1 s', 0, e.received + interval '1 s'
-  FROM x_ful_ev e JOIN x_ful_dl x ON x.key = e.key WHERE e.milestone IS NOT NULL;
+ CROSS JOIN (VALUES ('PICKED_UP', '08:06'), ('IN_TRANSIT', '09:20')) AS m (kind, hhmi)
+ WHERE x.role = 'AHA' AND (m.kind = 'PICKED_UP' OR x.key = 'O123');
 
 -- What the re-booked loads now say: Ahamove, its order id as the waybill number, the driver who took the order
--- (who also signed the manifest at the handover); the plate is the one written on the signed manifest.
+-- (who also signed the manifest at the handover) and the price agreed; the plate is the one written on the signed
+-- manifest.
 UPDATE fulfillment.dispatch_load l
    SET carrier_id = pg_temp.sid('ful:carrier:AHAMOVE'), waybill_no = x.aha, driver_name = x.drv,
-       driver_phone = x.drv_phone, carrier_representative = x.drv, booked_at = x.t_claim + interval '3 s',
-       booked_by = pg_temp.staff(x.mgr), booking_cancelled_at = pg_temp.at(x.d + 1, '16:00'),
+       driver_phone = x.drv_phone, carrier_representative = x.drv, booked_at = x.t_claim,
+       booked_by = pg_temp.staff(x.mgr), booked_price = x.aha_price, booked_price_at = x.t_claim,
+       booking_cancelled_at = pg_temp.at(x.d + 1, '16:00'),
        booking_cancelled_by = pg_temp.staff(x.mgr), booking_cancel_reason = x.xt_reason,
        version = CASE WHEN x.key = 'O159' THEN 7 ELSE 6 END
   FROM x_ful_dl x WHERE l.id = x.load_id AND x.role = 'AHA';
@@ -4615,66 +4362,6 @@ UPDATE ordering.order_shipment s
    SET carrier_name = 'Ahamove'
   FROM x_ful_dl x WHERE s.id = x.shipment_id AND x.role = 'AHA';
 
--- Callbacks the system could not use: one whose token did not hold (kept as a summary), one for an order no load
--- holds (Ahamove's own test order, resolved by the manager), one naming a drop-off its order does not have.
-INSERT INTO fulfillment.carrier_event (id, carrier_id, carrier_code, received_at, payload, signature_valid, event_kind,
-                                       carrier_reference, carrier_reported_at, dedupe_key, warehouse_id, load_id,
-                                       shipment_id, result, result_note, decided_at, version, created_at, created_by,
-                                       source)
-SELECT pg_temp.sid('ful:event:invalid-token'), pg_temp.sid('ful:carrier:AHAMOVE'), 'AHAMOVE',
-       pg_temp.at(18, '21:40'), '[refused: ' || octet_length(b.body) || ' bytes, sha256 '
-           || encode(sha256(convert_to(b.body, 'UTF8')), 'hex') || '] ' || b.body,
-       FALSE, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'INVALID_SIGNATURE',
-       'The X-Ahamove-Token header does not carry the credential configured', pg_temp.at(18, '21:40'), 0,
-       pg_temp.at(18, '21:40'), 'system', 'WEBHOOK'
-  FROM (SELECT '{"_id":"7Q2K9X0ZLM","status":"COMPLETED","complete_time":'
-                   || pg_temp.ful_epoch(pg_temp.at(18, '21:39')) || '}' AS body) b;
-
-INSERT INTO fulfillment.carrier_event (id, carrier_id, carrier_code, received_at, payload, signature_valid, event_kind,
-                                       carrier_reference, carrier_reported_at, dedupe_key, warehouse_id, load_id,
-                                       shipment_id, result, result_note, decided_at, version, created_at, created_by,
-                                       source)
-SELECT pg_temp.sid('ful:event:' || v.tag), pg_temp.sid('ful:carrier:AHAMOVE'), 'AHAMOVE', v.received, v.payload, TRUE,
-       NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'RECEIVED', NULL, NULL, 0, v.received, 'system', 'WEBHOOK'
-  FROM (VALUES ('unmatched', pg_temp.at(44, '10:15'),
-                '{"_id":"TEST0001AH","status":"ACCEPTED","service_id":"SGN-TRUCK-1000","supplier_id":"0900000000","supplier_name":"Tai xe thu nghiem","accept_time":'
-                    || pg_temp.ful_epoch(pg_temp.at(44, '10:14')) || '}'),
-               ('no-dropoff', pg_temp.at(9, '14:41'),
-                '{"_id":"' || (SELECT aha FROM x_ful_dl WHERE key = 'O231') || '-2","status":"IN PROCESS","path":[{"address":"'
-                    || (SELECT pickup_addr FROM x_ful_dl WHERE key = 'O231') || '","status":"COMPLETED"},{"address":"'
-                    || (SELECT addr FROM x_ful_dl WHERE key = 'O231') || '","status":"COMPLETED"}]}'))
-       AS v (tag, received, payload);
-
-UPDATE fulfillment.carrier_event
-   SET event_kind = 'DRIVER_ASSIGNED', carrier_reference = 'TEST0001AH', carrier_reported_at = pg_temp.at(44, '10:14'),
-       result = 'UNMATCHED', result_note = 'No load holds order TEST0001AH of carrier AHAMOVE',
-       decided_at = pg_temp.at(44, '10:15') + interval '1 s', version = 1,
-       last_modified_at = pg_temp.at(44, '10:15') + interval '1 s', last_modified_by = 'system'
- WHERE id = pg_temp.sid('ful:event:unmatched');
-
-UPDATE fulfillment.carrier_event
-   SET result = 'NEEDS_REVIEW',
-       result_note = 'Ahamove callback for drop-off 2 of order ' || (SELECT aha FROM x_ful_dl WHERE key = 'O231')
-           || ' has no such drop-off in its path',
-       decided_at = pg_temp.at(9, '14:41') + interval '1 s', version = 1,
-       last_modified_at = pg_temp.at(9, '14:41') + interval '1 s', last_modified_by = 'system'
- WHERE id = pg_temp.sid('ful:event:no-dropoff');
-
-SET CONSTRAINTS ALL IMMEDIATE;
-SET CONSTRAINTS ALL DEFERRED;
-
-UPDATE fulfillment.carrier_event
-   SET resolved_by = pg_temp.staff('quanly.bd'), resolved_at = pg_temp.at(44, '14:00'),
-       resolution_note = 'Đơn thử Ahamove tạo khi kiểm tra kết nối webhook, không thuộc chuyến nào của kho', version = 2,
-       last_modified_at = pg_temp.at(44, '14:00'), last_modified_by = pg_temp.staff('quanly.bd')::text
- WHERE id = pg_temp.sid('ful:event:unmatched');
-
-UPDATE fulfillment.carrier_event
-   SET resolved_by = pg_temp.staff('quanly.bd'), resolved_at = pg_temp.at(9, '16:30'),
-       resolution_note = 'Đơn chỉ có một điểm giao; đã gọi Ahamove xác nhận gửi nhầm, chuyến đã giao đủ', version = 2,
-       last_modified_at = pg_temp.at(9, '16:30'), last_modified_by = pg_temp.staff('quanly.bd')::text
- WHERE id = pg_temp.sid('ful:event:no-dropoff');
-
 -- (the application commits here: the deferred checks run on what this step leaves)
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
@@ -4682,10 +4369,10 @@ SET CONSTRAINTS ALL DEFERRED;
 -- ---------------------------------------------------------------------------------------------
 -- 40.3 Three packed orders put on a truck plan yesterday (09 §4.1-§4.2), as section 19 plans the shipped ones:
 --      O108: the hired truck broke down while loading - cancelled under control (XE_HONG), its cartons scanned off
---            (one confirmed off without a scan, its label torn), a new load opened for the vehicle, and Ahamove's
---            booking of it never answered: UNCONFIRMED, waiting for the dispatcher to check Ahamove's portal;
+--            (one confirmed off without a scan, its label torn), a new load opened for the vehicle, still PLANNED,
+--            waiting for another truck;
 --      O107: a truck hired by hand without its number, the number imported from the carrier's file;
---      O105: booked through Ahamove, a driver has taken the order.
+--      O105: an Ahamove truck booked by hand, its order id typed as the waybill number, a driver has taken the order.
 -- ---------------------------------------------------------------------------------------------
 CREATE TEMP TABLE x_ful_pk ON COMMIT DROP AS
 SELECT o.key, o.seq, o.id AS order_id, o.wh, o.mgr, o.kho, o.cartons, o.order_number, o.carrier AS xt, r.role,
@@ -4755,7 +4442,8 @@ SELECT pg_temp.sid('ful:load-shipment:' || o.key), o.load_id, o.shipment_id, TRU
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
--- Trucks hired by hand: O108's with its waybill number, plate and driver; O107's with nothing yet but the carrier.
+-- Trucks hired by hand: O108's with its waybill number, plate and driver; O107's with nothing yet but the carrier;
+-- both with the price agreed (every booking records it).
 UPDATE fulfillment.dispatch_load l
    SET status = 'VEHICLE_BOOKED', carrier_id = pg_temp.sid('carrier:' || o.xt),
        vehicle_plate = CASE WHEN o.role = 'UNLOAD' THEN '61C-' || (10000 + o.seq * 97 % 89999) END,
@@ -4763,7 +4451,8 @@ UPDATE fulfillment.dispatch_load l
        driver_phone = CASE WHEN o.role = 'UNLOAD' THEN '0909' || lpad((100000 + o.seq * 313)::text, 6, '0') END,
        waybill_no = CASE WHEN o.role = 'UNLOAD' THEN left(o.xt, 5) || '-' || pg_temp.ymd(1) || '-' || o.seq END,
        booked_at = o.t0 + CASE WHEN o.role = 'UNLOAD' THEN interval '90 min' ELSE interval '40 min' END,
-       booked_by = pg_temp.staff(o.mgr), version = 1,
+       booked_by = pg_temp.staff(o.mgr), booked_price = 1800000 + o.seq % 8 * 50000,
+       booked_price_at = o.t0 + CASE WHEN o.role = 'UNLOAD' THEN interval '90 min' ELSE interval '40 min' END, version = 1,
        last_modified_at = o.t0 + CASE WHEN o.role = 'UNLOAD' THEN interval '90 min' ELSE interval '40 min' END,
        last_modified_by = pg_temp.staff(o.mgr)::text
   FROM x_ful_pk o WHERE l.id = o.load_id AND o.role IN ('UNLOAD', 'IMPORT');
@@ -4857,128 +4546,23 @@ UPDATE fulfillment.dispatch_load_unload u
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
--- Ahamove bookings of O108's new load (19:00, never answered) and of O105's load (16:30, booked). O107's customer is in
--- Huế, outside the province Ahamove picks up in (E24, CARRIER_STOP_OUT_OF_AREA), so its truck is hired by hand.
-CREATE TEMP TABLE x_ful_bk ON COMMIT DROP AS
-SELECT o.key, o.seq, o.role, o.mgr, o.shipment_id, o.shipment_code, o.addr, o.contact, o.phone,
-       CASE WHEN o.role = 'UNLOAD' THEN pg_temp.sid('ful:load-replacement:' || o.key) ELSE o.load_id END AS load_id,
-       CASE WHEN o.role = 'UNLOAD' THEN 'LD-' || pg_temp.ymd(1) || '-' || (7500 + o.seq) ELSE o.load_code END AS load_code,
-       CASE WHEN o.role = 'UNLOAD' THEN pg_temp.at(1, '19:00') ELSE pg_temp.at(1, '16:30') END AS t_claim,
-       CASE WHEN o.role = 'UNLOAD' THEN pg_temp.at(0, '07:00') ELSE pg_temp.at(0, '07:30') END AS pickup_at,
-       pg_temp.sid('ful:booking:' || o.key) AS booking_id, upper(substr(md5('ful:aha:' || o.key), 1, 10)) AS aha,
-       p.address AS pickup_addr, p.contact_name AS pickup_name, p.contact_phone AS pickup_phone, sc.service_code,
-       NULL::text AS body
-  FROM x_ful_pk o
-  JOIN fulfillment.carrier_pickup_point p
-    ON p.carrier_id = pg_temp.sid('ful:carrier:AHAMOVE') AND p.warehouse_id = pg_temp.sid('wh:' || o.wh)
-  JOIN fulfillment.carrier_service_code sc
-    ON sc.carrier_id = p.carrier_id AND sc.province_code = p.province_code
-   AND sc.vehicle_type_id = (SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-2T5')
- WHERE o.role IN ('UNLOAD', 'LIVE');
-
-UPDATE x_ful_bk
-   SET body = json_build_object(
-           'order_time', pg_temp.ful_epoch(pickup_at),
-           'path', json_build_array(json_build_object('address', pickup_addr, 'name', pickup_name, 'mobile', pickup_phone),
-                                    json_build_object('address', addr, 'name', contact, 'mobile', phone,
-                                                      'tracking_number', shipment_code)),
-           'service_id', service_code, 'requests', json_build_array(), 'payment_method', 'BALANCE',
-           'remarks', load_code)::text;
-
-INSERT INTO fulfillment.carrier_booking (id, load_id, carrier_id, service_code, stops, order_time, status,
-                                         requested_by, requested_at, cancel_attempts, version, created_at, created_by)
-SELECT b.booking_id, b.load_id, pg_temp.sid('ful:carrier:AHAMOVE'), b.service_code,
-       jsonb_build_array(jsonb_build_object('seq', 1, 'shipmentId', b.shipment_id::text, 'shipmentCode', b.shipment_code,
-                                            'address', b.addr)),
-       b.pickup_at, 'REQUESTED', pg_temp.staff(b.mgr), b.t_claim, 0, 0, b.t_claim, pg_temp.staff(b.mgr)::text
-  FROM x_ful_bk b;
-
-SET CONSTRAINTS ALL IMMEDIATE;
-SET CONSTRAINTS ALL DEFERRED;
-
-INSERT INTO fulfillment.carrier_api_call (id, carrier_id, booking_id, operation, outcome, http_status, request_body,
-                                          response_body, error, duration_ms, called_at, version, created_at, created_by)
-SELECT pg_temp.sid('ful:api:token:' || b.key), pg_temp.sid('ful:carrier:AHAMOVE'), b.booking_id, 'TOKEN', 'OK', 200,
-       NULL, NULL, NULL, 260, b.t_claim, 0, b.t_claim, pg_temp.staff(b.mgr)::text
-  FROM x_ful_bk b;
-
-INSERT INTO fulfillment.carrier_api_call (id, carrier_id, booking_id, operation, outcome, http_status, request_body,
-                                          response_body, error, duration_ms, called_at, version, created_at, created_by)
-SELECT pg_temp.sid('ful:api:book:' || b.key), pg_temp.sid('ful:carrier:AHAMOVE'), b.booking_id, 'BOOK',
-       CASE WHEN b.role = 'UNLOAD' THEN 'NO_ANSWER' ELSE 'OK' END, CASE WHEN b.role = 'UNLOAD' THEN NULL ELSE 200 END,
-       b.body,
-       CASE WHEN b.role = 'LIVE' THEN json_build_object('order_id', b.aha, 'status', 'ASSIGNING',
-                                                       'shared_link', 'https://cloud.ahamove.com/share-order/' || b.aha)::text END,
-       CASE WHEN b.role = 'UNLOAD' THEN 'ResourceAccessException' END,
-       CASE WHEN b.role = 'UNLOAD' THEN 30004 ELSE 1310 END,
-       b.t_claim + CASE WHEN b.role = 'UNLOAD' THEN interval '30 s' ELSE interval '2 s' END, 0,
-       b.t_claim + CASE WHEN b.role = 'UNLOAD' THEN interval '30 s' ELSE interval '2 s' END, pg_temp.staff(b.mgr)::text
-  FROM x_ful_bk b;
-
-SET CONSTRAINTS ALL IMMEDIATE;
-SET CONSTRAINTS ALL DEFERRED;
-
--- No answer is not a refusal: the claim keeps the load (CarrierBookingService.unconfirmed).
-UPDATE fulfillment.carrier_booking k
-   SET status = 'UNCONFIRMED',
-       last_error = 'The carrier did not answer (Ahamove did not answer) and may have created the order: look on its '
-           || 'portal for an order with remark ' || b.load_code || ', cancel it there if it exists, then cancel this '
-           || 'booking to book again',
-       version = 1, last_modified_at = b.t_claim + interval '30 s', last_modified_by = pg_temp.staff(b.mgr)::text
-  FROM x_ful_bk b WHERE k.id = b.booking_id AND b.role = 'UNLOAD';
-
+-- O105: the manager booked an Ahamove truck by hand at 16:30 and typed its order id as the waybill number, the plate
+-- and the driver who took the order at 16:48, and the price agreed. (O107's customer is in Huế, so its truck is hired
+-- by hand from a truck hirer, above; O108's new load waits for a vehicle.)
 UPDATE fulfillment.dispatch_load l
-   SET status = 'VEHICLE_BOOKED', carrier_id = pg_temp.sid('ful:carrier:AHAMOVE'), waybill_no = b.aha,
-       booked_at = b.t_claim + interval '3 s', booked_by = pg_temp.staff(b.mgr), version = 1,
-       last_modified_at = b.t_claim + interval '3 s', last_modified_by = pg_temp.staff(b.mgr)::text
-  FROM x_ful_bk b WHERE l.id = b.load_id AND b.role = 'LIVE';
+   SET status = 'VEHICLE_BOOKED', carrier_id = pg_temp.sid('ful:carrier:AHAMOVE'),
+       waybill_no = upper(substr(md5('ful:aha:' || o.key), 1, 10)),
+       vehicle_plate = '61C-' || (10000 + o.seq * 97 % 89999), driver_name = 'Đoàn Văn Lực', driver_phone = '0976554433',
+       booked_at = pg_temp.at(1, '16:30'), booked_by = pg_temp.staff(o.mgr),
+       booked_price = 2100000 + o.seq % 6 * 50000, booked_price_at = pg_temp.at(1, '16:30'), version = 1,
+       last_modified_at = pg_temp.at(1, '16:30'), last_modified_by = pg_temp.staff(o.mgr)::text
+  FROM x_ful_pk o WHERE l.id = o.load_id AND o.role = 'LIVE';
 
 INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
                                         version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:api-on:' || b.key), b.load_id, NULL, b.aha, 'API', pg_temp.staff(b.mgr),
-       b.t_claim + interval '3 s', 0, b.t_claim + interval '3 s', pg_temp.staff(b.mgr)::text
-  FROM x_ful_bk b WHERE b.role = 'LIVE';
-
-UPDATE fulfillment.carrier_booking k
-   SET status = 'BOOKED', carrier_order_id = b.aha, tracking_link = 'https://cloud.ahamove.com/share-order/' || b.aha,
-       booked_at = b.t_claim + interval '3 s', version = 1, last_modified_at = b.t_claim + interval '3 s',
-       last_modified_by = pg_temp.staff(b.mgr)::text
-  FROM x_ful_bk b WHERE k.id = b.booking_id AND b.role = 'LIVE';
-
-SET CONSTRAINTS ALL IMMEDIATE;
-SET CONSTRAINTS ALL DEFERRED;
-
--- O105: a driver took the order at 16:48; the load now names him.
-INSERT INTO fulfillment.carrier_event (id, carrier_id, carrier_code, received_at, payload, signature_valid, event_kind,
-                                       carrier_reference, carrier_reported_at, dedupe_key, warehouse_id, load_id,
-                                       shipment_id, result, result_note, decided_at, version, created_at, created_by,
-                                       source)
-SELECT pg_temp.sid('ful:event:' || b.key || ':accepted'), pg_temp.sid('ful:carrier:AHAMOVE'), 'AHAMOVE',
-       pg_temp.at(1, '16:48') + interval '2 s',
-       json_build_object('_id', b.aha, 'status', 'ACCEPTED', 'service_id', b.service_code, 'supplier_id', '0976554433',
-                         'supplier_name', 'Đoàn Văn Lực', 'accept_time', pg_temp.ful_epoch(pg_temp.at(1, '16:48')),
-                         'order_time', pg_temp.ful_epoch(b.pickup_at))::text,
-       TRUE, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'RECEIVED', NULL, NULL, 0, pg_temp.at(1, '16:48') + interval '2 s',
-       'system', 'WEBHOOK'
-  FROM x_ful_bk b WHERE b.role = 'LIVE';
-
-UPDATE fulfillment.carrier_event e
-   SET event_kind = 'DRIVER_ASSIGNED', carrier_reference = b.aha, carrier_reported_at = pg_temp.at(1, '16:48'),
-       warehouse_id = pg_temp.sid('wh:BDG'), load_id = b.load_id,
-       dedupe_key = pg_temp.ful_key(pg_temp.sid('ful:carrier:AHAMOVE'), 'DRIVER_ASSIGNED', b.aha, NULL, NULL,
-                                    pg_temp.at(1, '16:48'), NULL),
-       version = 1, last_modified_at = pg_temp.at(1, '16:48') + interval '2 s', last_modified_by = 'system'
-  FROM x_ful_bk b WHERE e.id = pg_temp.sid('ful:event:' || b.key || ':accepted') AND b.role = 'LIVE';
-
-UPDATE fulfillment.dispatch_load l
-   SET driver_name = 'Đoàn Văn Lực', driver_phone = '0976554433', version = 2,
-       last_modified_at = pg_temp.at(1, '16:48') + interval '3 s', last_modified_by = 'system'
-  FROM x_ful_bk b WHERE l.id = b.load_id AND b.role = 'LIVE';
-
-UPDATE fulfillment.carrier_event e
-   SET result = 'APPLIED', result_note = 'The driver on the load', decided_at = pg_temp.at(1, '16:48') + interval '3 s',
-       version = 2, last_modified_at = pg_temp.at(1, '16:48') + interval '3 s', last_modified_by = 'system'
-  FROM x_ful_bk b WHERE e.id = pg_temp.sid('ful:event:' || b.key || ':accepted') AND b.role = 'LIVE';
+SELECT pg_temp.sid('ful:waybill:aha-on:' || o.key), o.load_id, NULL, upper(substr(md5('ful:aha:' || o.key), 1, 10)),
+       'MANUAL', pg_temp.staff(o.mgr), pg_temp.at(1, '16:30'), 0, pg_temp.at(1, '16:30'), pg_temp.staff(o.mgr)::text
+  FROM x_ful_pk o WHERE o.role = 'LIVE';
 
 -- (the application commits here: the deferred checks run on what this step leaves)
 SET CONSTRAINTS ALL IMMEDIATE;
@@ -5196,14 +4780,6 @@ SELECT pg_temp.sid('ful:estimate:' || r.key || ':' || r.tag), 'ORDER', r.order_i
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
-DROP FUNCTION pg_temp.ful_key(UUID, TEXT, TEXT, INTEGER, TEXT, TIMESTAMPTZ, TEXT);
-DROP FUNCTION pg_temp.ful_iso(TIMESTAMPTZ);
-DROP FUNCTION pg_temp.ful_epoch(TIMESTAMPTZ);
-
--- (the application commits here: the deferred checks run on what this step leaves)
-SET CONSTRAINTS ALL IMMEDIATE;
-SET CONSTRAINTS ALL DEFERRED;
-
 -- ---------------------------------------------------------------------------------------------
 -- 50. Delivery outcomes and delivery failures (group dlf; 09 §4.3, §4.5; 03 §4.2; 17 §5.1 RTM-RETURNED)
 --
@@ -5213,17 +4789,16 @@ SET CONSTRAINTS ALL DEFERRED;
 --   case and cancels it at once (DeliveryFailureService.goodsReceived) - there is no redelivery decision any more, so
 --   no case stays OPEN or goes REDELIVERY and ordering.delivery_failure_case_hold stays empty.
 --
---   The six SHIPPED orders (handed over yesterday at 08:00), by their place in the stage (h_order.i):
---     1 - the carrier's outcome file says DELIVERED: applied, the order DELIVERED, a POD photo uploaded;
---     2 - the file says not delivered in the carrier's own words (OTHER); the warehouse manager corrects the reason;
---     3 - the file says DAMAGED; the manager corrects the outcome to DELIVERED (the carrier was wrong), POD uploaded;
---     4 - the file says REFUSED; the reason's note corrected, the truck brings the goods back (RETURNED), the order
+--   The six SHIPPED orders (handed over yesterday at 08:00), by their place in the stage (h_order.i); the carrier's
+--   driver reports each outcome by phone and the warehouse manager types it (shipping is declared by hand, owner
+--   decision 2026-12-02):
+--     1 - DELIVERED: typed, the order DELIVERED, a POD photo uploaded;
+--     2 - not delivered, in the carrier's own words (OTHER); the warehouse manager corrects the reason;
+--     3 - DAMAGED; the manager corrects the outcome to DELIVERED (the carrier was wrong), POD uploaded;
+--     4 - REFUSED; the reason's note corrected, the truck brings the goods back (RETURNED), the order
 --         RETURNED and settled, a return receipt takes the cartons into quarantine, the case opened and closed;
 --     5, 6 - still on the road (SHIPPED).
---   Delivered orders with i % 12 = 5 are read only: the carrier's daily file of each repeats a delivery recorded by
---   hand already (IGNORED), some files with a refused line; each gets proof-of-delivery files.
---   Tracking milestones are not written: only a carrier webhook records one (TrackingMilestoneJpaRepository
---   .recordFromCarrier), and the three truck carriers are MANUAL with webhooks off.
+--   Delivered orders with i % 12 = 5 are read only; each gets proof-of-delivery files.
 -- ---------------------------------------------------------------------------------------------
 CREATE TEMP TABLE x_dlf_o ON COMMIT DROP AS
 SELECT o.key, o.seq, o.i, o.id AS order_id, o.order_number, o.wh, o.mgr, o.kho, o.credit, o.term_days, o.customer_id,
@@ -5239,210 +4814,63 @@ SELECT o.key, o.seq, o.i, o.id AS order_id, o.order_number, o.wh, o.mgr, o.kho, 
  WHERE o.stage = 'SHIPPED' AND o.i <= 4;
 
 -- ---------------------------------------------------------------------------------------------
--- 50.1 The carriers' outcome files (WF-05 fix plan item 5): the manager downloads the carrier's daily list and imports
---      it; each line is checked against the vehicle its waybill names and, accepted, becomes a carrier event (source
---      FILE) applied as the carrier's own report.
+-- 50.1 The outcomes the carriers' drivers phoned in, typed by the warehouse manager (09 §4.3, §4.5): the shipment, its
+--      step (source MANUAL, recorded by the manager) and the order follow.
 -- ---------------------------------------------------------------------------------------------
-CREATE TEMP TABLE x_dlf_imp (imp TEXT PRIMARY KEY, file_name TEXT, uploaded_by TEXT, uploaded_at TIMESTAMPTZ)
-    ON COMMIT DROP;
-CREATE TEMP TABLE x_dlf_line (imp TEXT, line_no INTEGER, waybill_no TEXT, outcome TEXT, failure_cell TEXT,
-                              reported_text TEXT, recipient TEXT, note TEXT, shipment_code TEXT, carrier_code TEXT,
-                              load_id UUID, problem TEXT, okey TEXT, reported_at TIMESTAMPTZ, reason TEXT,
-                              result TEXT, result_note TEXT) ON COMMIT DROP;
-
--- The returned order's carrier sent its morning list early: one line for the refused truck, one waybill mistyped.
-INSERT INTO x_dlf_imp
-SELECT 'r4:' || key, initcap(replace(lower(substring(carrier_code FROM 4)), '-', '')) || '_ket-qua-giao_'
-       || to_char(pg_temp.day(1), 'DD-MM') || '_dot1.csv', mgr, pg_temp.at(1, '12:30')
-  FROM x_dlf_o WHERE role = 'RETURNED';
-
-INSERT INTO x_dlf_line (imp, line_no, waybill_no, outcome, failure_cell, reported_text, recipient, note, shipment_code,
-                        carrier_code, load_id, problem, okey, reported_at, reason, result, result_note)
-SELECT 'r4:' || key, 2, waybill_no, 'DELIVERY_FAILED', 'REFUSED', to_char(pg_temp.day(1), 'YYYY-MM-DD') || ' 11:15',
-       NULL, 'Khách không nhận hàng', NULL, NULL, load_id, NULL, key, pg_temp.at(1, '11:15'), 'REFUSED', 'APPLIED',
-       'DELIVERY_FAILED: 1 shipment(s) (REFUSED)'
-  FROM x_dlf_o WHERE role = 'RETURNED'
-UNION ALL
-SELECT 'r4:' || key, 3, waybill_no || '0', 'DELIVERY_FAILED', 'CUSTOMER_ABSENT',
-       to_char(pg_temp.day(1), 'YYYY-MM-DD') || ' 10:40', NULL, 'Gọi khách không nghe máy', NULL, NULL, NULL,
-       'WAYBILL_NOT_FOUND', NULL, NULL, NULL, NULL, NULL
-  FROM x_dlf_o WHERE role = 'RETURNED';
-
--- Each carrier's evening list of the other three: one file per carrier, in the order the trucks left.
-INSERT INTO x_dlf_imp
-SELECT 'ev:' || carrier_code,
-       initcap(replace(lower(substring(carrier_code FROM 4)), '-', '')) || '_ket-qua-giao_'
-       || to_char(pg_temp.day(1), 'DD-MM') || '.csv', min(mgr),
-       pg_temp.at(1, '18:00') + ((dense_rank() OVER (ORDER BY carrier_code) - 1) * 10 || ' minutes')::interval
-  FROM x_dlf_o WHERE role <> 'RETURNED' GROUP BY carrier_code;
-
-INSERT INTO x_dlf_line (imp, line_no, waybill_no, outcome, failure_cell, reported_text, recipient, note, shipment_code,
-                        carrier_code, load_id, problem, okey, reported_at, reason, result, result_note)
-SELECT 'ev:' || carrier_code, 1 + row_number() OVER (PARTITION BY carrier_code ORDER BY seq)::int, waybill_no,
-       CASE role WHEN 'DELIVERED' THEN 'DELIVERED' ELSE 'DELIVERY_FAILED' END,
-       CASE role WHEN 'REASON' THEN 'Khách hẹn giao lại ngày khác' WHEN 'CORRECTED' THEN 'DAMAGED' END,
-       to_char(pg_temp.day(1), 'YYYY-MM-DD') || CASE role WHEN 'DELIVERED' THEN ' 14:20' WHEN 'REASON' THEN ' 16:30'
-                                                          ELSE ' 15:10' END,
-       CASE role WHEN 'DELIVERED' THEN recipient END,
-       CASE role WHEN 'DELIVERED' THEN 'Giao đủ ' || cartons || ' thùng, khách ký biên bản'
-                 WHEN 'CORRECTED' THEN 'Thùng bị ướt mưa, khách không nhận' END,
-       CASE role WHEN 'DELIVERED' THEN shipment_code END, NULL, load_id, NULL, key,
-       pg_temp.at(1, CASE role WHEN 'DELIVERED' THEN '14:20' WHEN 'REASON' THEN '16:30' ELSE '15:10' END),
-       CASE role WHEN 'REASON' THEN 'OTHER' WHEN 'CORRECTED' THEN 'DAMAGED' END, 'APPLIED',
-       CASE role WHEN 'DELIVERED' THEN 'DELIVERED: 1 shipment(s)' WHEN 'REASON' THEN 'DELIVERY_FAILED: 1 shipment(s) (OTHER)'
-                 ELSE 'DELIVERY_FAILED: 1 shipment(s) (DAMAGED)' END
-  FROM x_dlf_o WHERE role <> 'RETURNED';
-
--- The daily lists of past deliveries (delivered orders with i % 12 = 5): the manager recorded the delivery by hand at
--- 15:00 and imports the carrier's list that evening; its line changes nothing (IGNORED). Some files hold a line the
--- check refuses.
+-- The delivered orders whose proof of delivery is photographed in 50.5.
 CREATE TEMP TABLE x_dlf_hist ON COMMIT DROP AS
-SELECT o.key, o.seq, o.i, o.d, o.mgr, o.cartons, l.id AS load_id, l.waybill_no, k.code AS carrier_code, c.contact
+SELECT o.key, o.seq, o.i, o.d, o.mgr
   FROM h_delivered o
-  JOIN fulfillment.dispatch_load l ON l.id = pg_temp.sid('load:' || o.key)
-  JOIN fulfillment.carrier k ON k.id = l.carrier_id
-  JOIN s_customer c ON c.code = o.cust
  WHERE o.i % 12 = 5;
 
-INSERT INTO x_dlf_imp
-SELECT 'h:' || key, initcap(replace(lower(substring(carrier_code FROM 4)), '-', '')) || '_ket-qua-giao_'
-       || to_char(pg_temp.day(d), 'DD-MM') || '.csv', mgr, pg_temp.at(d, '17:30')
-  FROM x_dlf_hist;
-
-INSERT INTO x_dlf_line (imp, line_no, waybill_no, outcome, failure_cell, reported_text, recipient, note, shipment_code,
-                        carrier_code, load_id, problem, okey, reported_at, reason, result, result_note)
-SELECT 'h:' || key, 2, waybill_no, 'DELIVERED', NULL,
-       to_char((pg_temp.at(d, '14:00') + (pg_temp.pick('dlf:pod-time:' || key, 0, 55) || ' minutes')::interval)
-               AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI'),
-       contact, 'Giao đủ ' || cartons || ' thùng', NULL, NULL, load_id, NULL, key,
-       date_trunc('minute', pg_temp.at(d, '14:00') + (pg_temp.pick('dlf:pod-time:' || key, 0, 55) || ' minutes')::interval),
-       NULL, 'IGNORED', 'The shipments were DELIVERED already'
-  FROM x_dlf_hist
-UNION ALL
--- A waybill typed with a digit too many: no vehicle has it.
-SELECT 'h:' || key, 3, waybill_no || '7', 'DELIVERED', NULL, to_char(pg_temp.day(d), 'YYYY-MM-DD') || ' 16:05',
-       'Thủ kho khách', NULL, NULL, NULL, NULL, 'WAYBILL_NOT_FOUND', NULL, NULL, NULL, NULL, NULL
-  FROM x_dlf_hist WHERE i % 72 = 5
-UNION ALL
--- A failure without its reason.
-SELECT 'h:' || key, 3, waybill_no, 'DELIVERY_FAILED', NULL, to_char(pg_temp.day(d), 'YYYY-MM-DD') || ' 11:30', NULL,
-       NULL, NULL, NULL, NULL, 'REASON_REQUIRED', NULL, NULL, NULL, NULL, NULL
-  FROM x_dlf_hist WHERE i % 72 = 29
-UNION ALL
--- The pickup time typed as the delivery time: before the vehicle left.
-SELECT 'h:' || key, 3, waybill_no, 'DELIVERED', NULL, to_char(pg_temp.day(d), 'YYYY-MM-DD') || ' 07:15', contact,
-       NULL, NULL, NULL, load_id, 'TIME_BEFORE_DISPATCH', NULL, NULL, NULL, NULL, NULL
-  FROM x_dlf_hist WHERE i % 72 = 53
-UNION ALL
--- No time at all.
-SELECT 'h:' || key, 3, waybill_no, 'DELIVERED', NULL, NULL, contact, 'Đã giao', NULL, NULL, NULL, 'MISSING_FIELDS',
-       NULL, NULL, NULL, NULL, NULL
-  FROM x_dlf_hist WHERE i % 72 = 17;
-
-INSERT INTO fulfillment.delivery_outcome_import (id, file_name, file_sha256, uploaded_by, uploaded_at, rows_total,
-                                                 rows_accepted, rows_rejected, version, created_at, created_by)
-SELECT pg_temp.sid('dlf:import:' || m.imp), m.file_name,
-       encode(sha256(convert_to('dlf:file:' || m.imp, 'UTF8')), 'hex'), pg_temp.staff(m.uploaded_by), m.uploaded_at,
-       x.total, x.accepted, x.total - x.accepted, 0, m.uploaded_at, pg_temp.staff(m.uploaded_by)::text
-  FROM x_dlf_imp m
-  JOIN (SELECT imp, count(*)::int AS total, count(*) FILTER (WHERE problem IS NULL)::int AS accepted
-          FROM x_dlf_line GROUP BY imp) x ON x.imp = m.imp;
-
-INSERT INTO fulfillment.delivery_outcome_import_row (id, import_id, line_no, waybill_no, outcome, failure_reason,
-                                                     reported_at, recipient, note, shipment_code, carrier_code, load_id,
-                                                     verdict, problem, version, created_at, created_by)
-SELECT pg_temp.sid('dlf:import-row:' || l.imp || ':' || l.line_no), pg_temp.sid('dlf:import:' || l.imp), l.line_no,
-       l.waybill_no, l.outcome, l.failure_cell, l.reported_text, l.recipient, l.note, l.shipment_code, l.carrier_code,
-       l.load_id, CASE WHEN l.problem IS NULL THEN 'ACCEPTED' ELSE 'ERROR' END, l.problem, 0, m.uploaded_at,
-       pg_temp.staff(m.uploaded_by)::text
-  FROM x_dlf_line l JOIN x_dlf_imp m ON m.imp = l.imp;
-
--- Each accepted line kept as a carrier event, matched to its vehicle (and its shipment, when the line names one),
--- before it is applied (CarrierEventApplier.matchFile).
-CREATE TEMP TABLE x_dlf_event ON COMMIT DROP AS
-SELECT l.*, m.uploaded_by, m.uploaded_at + (l.line_no || ' seconds')::interval AS received_at,
-       pg_temp.sid('dlf:event:' || l.imp || ':' || l.line_no) AS event_id, d.code AS load_code, d.carrier_id,
-       k.code AS carrier, d.warehouse_id,
-       CASE WHEN l.shipment_code IS NOT NULL THEN (SELECT s.id FROM fulfillment.shipment s
-                                                    WHERE s.load_id = d.id AND s.code = l.shipment_code) END AS shipment_id
-  FROM x_dlf_line l
-  JOIN x_dlf_imp m ON m.imp = l.imp
-  JOIN fulfillment.dispatch_load d ON d.id = l.load_id
-  JOIN fulfillment.carrier k ON k.id = d.carrier_id
- WHERE l.problem IS NULL;
-
-INSERT INTO fulfillment.carrier_event (id, carrier_id, carrier_code, received_at, payload, signature_valid, event_kind,
-                                       carrier_reference, carrier_reported_at, dedupe_key, warehouse_id, load_id,
-                                       shipment_id, result, version, created_at, created_by, source, outcome_import_id,
-                                       outcome_import_line)
-SELECT e.event_id, e.carrier_id, e.carrier, e.received_at,
-       '{"source":"FILE","importId":' || to_json(pg_temp.sid('dlf:import:' || e.imp)::text) || ',"line":' || e.line_no
-       || ',"waybillNo":' || to_json(e.waybill_no) || ',"outcome":' || to_json(e.outcome) || ',"reportedAt":'
-       || to_json(to_char(e.reported_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
-       || coalesce(',"shipmentCode":' || to_json(e.shipment_code), '')
-       || coalesce(',"failureReason":' || to_json(e.failure_cell), '')
-       || coalesce(',"recipient":' || to_json(e.recipient), '') || coalesce(',"note":' || to_json(e.note), '') || '}',
-       TRUE, e.outcome, e.waybill_no, e.reported_at,
-       encode(sha256(convert_to(concat_ws('|', e.carrier_id::text, e.outcome, e.load_code, 'null',
-                                          coalesce(e.shipment_code, 'null'),
-                                          to_char(e.reported_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')),
-                                'UTF8')), 'hex'),
-       e.warehouse_id, e.load_id, e.shipment_id, 'RECEIVED', 0, e.received_at, pg_temp.staff(e.uploaded_by)::text,
-       'FILE', pg_temp.sid('dlf:import:' || e.imp), e.line_no
-  FROM x_dlf_event e;
-
--- (the application commits here: the deferred checks run on what this step leaves)
-SET CONSTRAINTS ALL IMMEDIATE;
-SET CONSTRAINTS ALL DEFERRED;
-
--- Applied, line after line (CarrierEventApplier.apply). The past lists change nothing: those shipments were delivered.
-UPDATE fulfillment.carrier_event c
-   SET result = e.result, result_note = e.result_note, decided_at = e.received_at + interval '1 second', version = 1,
-       last_modified_at = e.received_at + interval '1 second', last_modified_by = pg_temp.staff(e.uploaded_by)::text
-  FROM x_dlf_event e WHERE c.id = e.event_id;
-
--- What the applied lines did to the four shipments (ShipmentService.carrierOutcome): recorded by nobody, at the
--- carrier's time, the step kept with its event; the order follows its shipment (OrderServiceImpl.recordShipment*).
+-- What each of the four shipments' outcome was, and when it was reported and typed.
 CREATE TEMP TABLE x_dlf_applied ON COMMIT DROP AS
-SELECT o.*, e.event_id, e.reported_at, e.reason AS file_reason, e.uploaded_by, e.received_at AS applied_at,
-       CASE o.role WHEN 'REASON' THEN e.failure_cell ELSE e.note END AS file_note
-  FROM x_dlf_o o JOIN x_dlf_event e ON e.okey = o.key;
+SELECT o.*,
+       pg_temp.at(1, CASE o.role WHEN 'DELIVERED' THEN '14:20' WHEN 'REASON' THEN '16:30' WHEN 'CORRECTED' THEN '15:10'
+                                 ELSE '11:15' END) AS reported_at,
+       pg_temp.at(1, CASE o.role WHEN 'DELIVERED' THEN '14:35' WHEN 'REASON' THEN '16:45' WHEN 'CORRECTED' THEN '15:25'
+                                 ELSE '11:30' END) AS applied_at,
+       CASE o.role WHEN 'REASON' THEN 'OTHER' WHEN 'CORRECTED' THEN 'DAMAGED' WHEN 'RETURNED' THEN 'REFUSED' END
+           AS file_reason,
+       CASE o.role WHEN 'REASON' THEN 'Khách hẹn giao lại ngày khác' WHEN 'CORRECTED' THEN 'Thùng bị ướt mưa, khách không nhận'
+                   WHEN 'RETURNED' THEN 'Khách không nhận hàng' END AS file_note
+  FROM x_dlf_o o;
 
 UPDATE fulfillment.shipment s
    SET status = CASE a.role WHEN 'DELIVERED' THEN 'DELIVERED' ELSE 'DELIVERY_FAILED' END, outcome_at = a.reported_at,
-       outcome_by = NULL, failure_reason = a.file_reason,
+       outcome_by = pg_temp.staff(a.mgr), failure_reason = a.file_reason,
        failure_note = CASE WHEN a.role <> 'DELIVERED' THEN a.file_note END, version = 2,
-       last_modified_at = a.applied_at, last_modified_by = pg_temp.staff(a.uploaded_by)::text
+       last_modified_at = a.applied_at, last_modified_by = pg_temp.staff(a.mgr)::text
   FROM x_dlf_applied a WHERE s.id = a.shipment_id;
 
-INSERT INTO fulfillment.shipment_event (id, shipment_id, status, occurred_at, source, carrier_event_id, note, version,
-                                        created_at, created_by, recorded_by)
-SELECT pg_temp.sid('dlf:shipment-event:' || a.key || ':file'), a.shipment_id,
-       CASE a.role WHEN 'DELIVERED' THEN 'DELIVERED' ELSE 'DELIVERY_FAILED' END, a.reported_at, 'CARRIER_WEBHOOK',
-       a.event_id || CASE a.role WHEN 'DELIVERED' THEN ':DELIVERED' ELSE ':DELIVERY_FAILED' END,
-       CASE WHEN a.role <> 'DELIVERED' THEN a.file_note END, 0, a.applied_at, pg_temp.staff(a.uploaded_by)::text, NULL
+INSERT INTO fulfillment.shipment_event (id, shipment_id, status, occurred_at, source, note, version, created_at,
+                                        created_by, recorded_by)
+SELECT pg_temp.sid('dlf:shipment-event:' || a.key || ':typed'), a.shipment_id,
+       CASE a.role WHEN 'DELIVERED' THEN 'DELIVERED' ELSE 'DELIVERY_FAILED' END, a.reported_at, 'MANUAL',
+       CASE WHEN a.role <> 'DELIVERED' THEN a.file_note END, 0, a.applied_at, pg_temp.staff(a.mgr)::text,
+       pg_temp.staff(a.mgr)
   FROM x_dlf_applied a;
 
 UPDATE ordering.order_shipment s
    SET status = CASE a.role WHEN 'DELIVERED' THEN 'DELIVERED' ELSE 'DELIVERY_FAILED' END, outcome_at = a.reported_at,
-       outcome_by = NULL, failure_reason = a.file_reason,
+       outcome_by = pg_temp.staff(a.mgr), failure_reason = a.file_reason,
        failure_note = CASE WHEN a.role <> 'DELIVERED' THEN a.file_note END, version = 1,
-       last_modified_at = a.applied_at, last_modified_by = pg_temp.staff(a.uploaded_by)::text
+       last_modified_at = a.applied_at, last_modified_by = pg_temp.staff(a.mgr)::text
   FROM x_dlf_applied a WHERE s.id = a.shipment_id;
 
 UPDATE ordering.customer_order co
    SET status = CASE a.role WHEN 'DELIVERED' THEN 'DELIVERED' ELSE 'DELIVERY_FAILED' END,
        delivered_at = CASE a.role WHEN 'DELIVERED' THEN a.reported_at END,
        delivery_failure_reason = CASE WHEN a.role <> 'DELIVERED' THEN a.file_reason END, version = 12,
-       last_modified_at = a.applied_at, last_modified_by = pg_temp.staff(a.uploaded_by)::text
+       last_modified_at = a.applied_at, last_modified_by = pg_temp.staff(a.mgr)::text
   FROM x_dlf_applied a WHERE co.id = a.order_id;
 
 INSERT INTO ordering.order_status_history (id, order_id, from_status, to_status, reason, actor_id, occurred_at,
                                            created_at, created_by)
-SELECT pg_temp.sid('dlf:order-history:' || a.key || ':file'), a.order_id, 'SHIPPED',
+SELECT pg_temp.sid('dlf:order-history:' || a.key || ':typed'), a.order_id, 'SHIPPED',
        CASE a.role WHEN 'DELIVERED' THEN 'DELIVERED' ELSE 'DELIVERY_FAILED' END,
-       CASE WHEN a.role <> 'DELIVERED' THEN a.file_reason END, NULL, a.reported_at, a.applied_at,
-       pg_temp.staff(a.uploaded_by)::text
+       CASE WHEN a.role <> 'DELIVERED' THEN a.file_reason END, pg_temp.staff(a.mgr), a.reported_at, a.applied_at,
+       pg_temp.staff(a.mgr)::text
   FROM x_dlf_applied a;
 
 -- Delivered: what the order pays after delivery is due from that day (as section 19).
@@ -6574,7 +6002,7 @@ SET CONSTRAINTS ALL DEFERRED;
 -- 70. E-invoices (kltn-docs 21, WF-05): one VAT invoice per delivered shipment, drawn up as a draft by the system when
 --     the delivery is recorded (OrderDeliveredListener) and issued by the accountant through the sandbox provider -
 --     the one active in invoicing.einvoice_provider_config, with automatic issuing off. Every DELIVERED order of the
---     base gets its original (those with i % 12 = 1 and 5 were delivered before their returns / carrier files), and so
+--     base gets its original (those with i % 12 = 1 and 5 were delivered before their returns), and so
 --     does a shipment section 50 records delivered yesterday; nothing outside invoicing is written. What the provider is asked, and its own books (sandbox_issuance / sandbox_number), are written as the
 --     application leaves them: EInvoiceIssuance.issue -> submit, then QUERY / SUBMIT / QUERY at once and QUERY /
 --     DOWNLOAD when the sandbox has signed (5 s later), every call logged.
@@ -6704,7 +6132,7 @@ SELECT o.key, o.seq, o.i, o.id AS order_id, o.order_number, o.contract_number, o
   FROM h_delivered o
  WHERE o.stage = 'DELIVERED';
 
--- Shipments section 50 records delivered yesterday (by the carrier's file, or the manager's correction): drawn up when
+-- Shipments section 50 records delivered yesterday (typed by the manager, or by his correction): drawn up when
 -- the delivery was recorded and dated the day of the delivery; nothing is issued yet. None without section 50.
 INSERT INTO x_inv_o (key, seq, i, order_id, order_number, contract_number, customer_id, cust, batch_id, d, dday,
                      shipment_id, recorded_at, recent, role)

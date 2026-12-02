@@ -36,7 +36,7 @@ class DeliveryFailureCaseRedeliveryTest {
 
     private static DeliveryFailureCase.Redelivery ownTrip(long net, long tax) {
         return new DeliveryFailureCase.Redelivery(RedeliveryMode.OWN_TRIP, null, BigDecimal.valueOf(net),
-                new BigDecimal("8.00"), BigDecimal.valueOf(tax), null, null);
+                new BigDecimal("8.00"), BigDecimal.valueOf(tax));
     }
 
     @Test
@@ -93,16 +93,16 @@ class DeliveryFailureCaseRedeliveryTest {
     @DisplayName("R2b: with the next batch names a later batch, on a case that carried a batch")
     void withTheNextBatchNamesALaterBatch() {
         var terms = new DeliveryFailureCase.Redelivery(RedeliveryMode.WITH_NEXT_BATCH, nextBatch, BigDecimal.ZERO,
-                new BigDecimal("8.00"), BigDecimal.ZERO, null, null);
+                new BigDecimal("8.00"), BigDecimal.ZERO);
 
         assertThatThrownBy(() -> open(null).redeliver(terms, DeliveryFailureReason.REFUSED, "note", SALES, DECIDED))
                 .isInstanceOfSatisfying(BusinessException.class, e ->
                         assertThat(e.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED));
         assertThatThrownBy(() -> new DeliveryFailureCase.Redelivery(RedeliveryMode.WITH_NEXT_BATCH, null,
-                BigDecimal.ZERO, BigDecimal.TEN, BigDecimal.ZERO, null, null))
+                BigDecimal.ZERO, BigDecimal.TEN, BigDecimal.ZERO))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new DeliveryFailureCase.Redelivery(RedeliveryMode.OWN_TRIP, nextBatch,
-                BigDecimal.ZERO, BigDecimal.TEN, BigDecimal.ZERO, null, null))
+                BigDecimal.ZERO, BigDecimal.TEN, BigDecimal.ZERO))
                 .isInstanceOf(IllegalArgumentException.class);
 
         var failure = open(batch);
@@ -111,15 +111,13 @@ class DeliveryFailureCaseRedeliveryTest {
     }
 
     @Test
-    @DisplayName("Fee shapes: whole, not negative; a fee of 0 carries no VAT; a suggested amount needs its suggestion")
+    @DisplayName("Fee shapes: whole, not negative; a fee of 0 carries no VAT")
     void feeShapes() {
         assertThatThrownBy(() -> ownTrip(-1, 0)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new DeliveryFailureCase.Redelivery(RedeliveryMode.OWN_TRIP, null,
-                new BigDecimal("10.5"), BigDecimal.TEN, BigDecimal.ONE, null, null))
+                new BigDecimal("10.5"), BigDecimal.TEN, BigDecimal.ONE))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> ownTrip(0, 1)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new DeliveryFailureCase.Redelivery(RedeliveryMode.OWN_TRIP, null, BigDecimal.ZERO,
-                BigDecimal.TEN, BigDecimal.ZERO, null, BigDecimal.ONE)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -187,7 +185,7 @@ class DeliveryFailureCaseRedeliveryTest {
     void aMissedRideIsWithdrawn() {
         var failure = open(batch);
         failure.redeliver(new DeliveryFailureCase.Redelivery(RedeliveryMode.WITH_NEXT_BATCH, nextBatch,
-                BigDecimal.ZERO, BigDecimal.TEN, BigDecimal.ZERO, null, null), DeliveryFailureReason.REFUSED, "ride",
+                BigDecimal.ZERO, BigDecimal.TEN, BigDecimal.ZERO), DeliveryFailureReason.REFUSED, "ride",
                 SALES, DECIDED);
         assertThatThrownBy(() -> failure.missedTheRide(DECIDED)).as("not released")
                 .isInstanceOf(IllegalStateException.class);

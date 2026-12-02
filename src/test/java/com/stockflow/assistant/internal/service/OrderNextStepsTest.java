@@ -79,29 +79,25 @@ class OrderNextStepsTest {
     }
 
     @Test
-    @DisplayName("a packed batch both unpaid and before its window gets both reasons: paying alone would not let it go")
+    @DisplayName("a packed batch whose before-delivery installment is unpaid is blocked by it, and by it alone")
     void everyReasonOfTheHandoverCheck() {
         OrderSummary order = found(order(OrderStatus.PACKED, null));
         when(orders.handoverBlocks(anyCollection(), any())).thenReturn(List.of(new HandoverBlock(order.orderId(),
                 order.orderNumber(), "ORDER_BALANCE_NOT_PAID",
-                List.of("ORDER_BALANCE_NOT_PAID", "DELIVERY_BATCH_WINDOW_NOT_OPEN"), BigDecimal.valueOf(437_580),
-                "VND", 2, LocalDate.parse("2026-11-20"))));
+                List.of("ORDER_BALANCE_NOT_PAID"), BigDecimal.valueOf(437_580), "VND", 2, null)));
 
         OrderNextSteps.NextSteps steps = nextSteps.of(order.orderNumber(),
                 staff(Role.SALES_MANAGER, "sales-orders:READ", "payment-installments:READ", "production-orders:READ",
                         "sales-order-shipping-warehouses:READ"));
 
         assertThat(steps.blockers()).extracting(OrderNextSteps.Step::code)
-                .containsExactly("INSTALLMENT_DUE", "DELIVERY_WINDOW_NOT_OPEN");
+                .containsExactly("INSTALLMENT_DUE");
         OrderNextSteps.Step due = steps.blockers().getFirst();
         assertThat(due.waitingOn()).isEqualTo("CUSTOMER");
         assertThat(due.amountDue()).isEqualByComparingTo("437580");
         assertThat(due.batchSeq()).isEqualTo(2);
         assertThat(due.detail()).contains("đợt giao 2", "437.580 VND");
         assertThat(due.href()).isEqualTo("/admin/orders/" + order.orderId());
-        OrderNextSteps.Step window = steps.blockers().get(1);
-        assertThat(window.waitingOn()).isEqualTo("SALES");
-        assertThat(window.detail()).contains("20/11/2026");
         assertThat(steps.statusLabel()).isEqualTo("Đã kiểm thùng");
         assertThat(steps.notChecked()).isEmpty();
         assertThat(steps.movingNormally()).isFalse();

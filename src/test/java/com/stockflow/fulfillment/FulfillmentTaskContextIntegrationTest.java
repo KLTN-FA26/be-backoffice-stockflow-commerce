@@ -388,6 +388,61 @@ class FulfillmentTaskContextIntegrationTest {
     }
 
     @Test
+    @DisplayName("the list narrows to one order by orderId and finds a task by task number or order number")
+    void listFiltersByOrderAndSearch() throws Exception {
+        UUID first = taskRow(HCM, pickerHcm, "PENDING");
+        UUID second = taskRow(HCM, otherPickerHcm, "PICKING");
+        var row = jdbc.queryForMap("SELECT order_id, order_number, task_number FROM fulfillment.pick WHERE id = ?", first);
+        String orderId = row.get("order_id").toString();
+        String orderNumber = row.get("order_number").toString();
+        String taskNumber = row.get("task_number").toString();
+        String manager = token(managerHcm, "WAREHOUSE_MANAGER");
+
+        call(get("/api/v1/fulfillment/tasks").param("orderId", orderId).header("Authorization", manager))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].taskId").value(first.toString()));
+        call(get("/api/v1/fulfillment/tasks").param("orderId", UUID.randomUUID().toString())
+                .header("Authorization", manager))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(0));
+        // Case-insensitive, partial, on either number.
+        call(get("/api/v1/fulfillment/tasks").param("search", orderNumber.toLowerCase(Locale.ROOT))
+                .header("Authorization", manager))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].taskId").value(first.toString()));
+        call(get("/api/v1/fulfillment/tasks").param("search", taskNumber).header("Authorization", manager))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].taskId").value(first.toString()));
+        // LIKE wildcards are literal text, not patterns.
+        call(get("/api/v1/fulfillment/tasks").param("search", "%").header("Authorization", manager))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(0));
+        // The caller's own scope still applies: a picker searching for someone else's task finds nothing.
+        call(get("/api/v1/fulfillment/tasks").param("orderId", orderId)
+                .header("Authorization", token(otherPickerHcm, "WAREHOUSE_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(0));
+        assertThat(second).isNotEqualTo(first);
+    }
+
+    @Test
+    @DisplayName("handing a carton-check session over (08 BR-12) is the warehouse manager's: a picker is refused, a manager "
+            + "reaches the task (404 for one that does not exist), a body without an assignee is a validation error")
+    void packingAssignmentPermission() throws Exception {
+        String url = "/api/v1/fulfillment/tasks/" + UUID.randomUUID() + "/packing-assignment";
+        String body = "{\"assignedUserId\":\"" + pickerHcm + "\"}";
+        call(put(url).header("Authorization", token(pickerHcm, "WAREHOUSE_STAFF")).contentType("application/json")
+                .content(body)).andExpect(status().isForbidden());
+        call(put(url).header("Authorization", token(managerHcm, "WAREHOUSE_MANAGER")).contentType("application/json")
+                .content(body)).andExpect(status().isNotFound());
+        call(put(url).header("Authorization", token(managerHcm, "WAREHOUSE_MANAGER")).contentType("application/json")
+                .content("{}")).andExpect(status().isBadRequest());
+    }
+
+    @Test
     @DisplayName("the list is limited to the caller's warehouses and filters by status, warehouse and assignee")
     void listScopeAndFilters() throws Exception {
         UUID inHcm = taskRow(HCM, pickerHcm, "PENDING");

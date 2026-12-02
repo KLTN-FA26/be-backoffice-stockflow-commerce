@@ -42,6 +42,18 @@ public interface CartonChecks {
      */
     Session start(UUID taskId, CurrentUser actor);
 
+    /**
+     * A warehouse manager hands the session that is in progress to another warehouse staff member (08 BR-12): they
+     * become who started it. Needs {@code fulfillment-packing-assignment:UPDATE}; limited to the caller's warehouses.
+     *
+     * @param assignedUserId an active warehouse staff member or manager assigned to the task's warehouse, other than
+     *                       who holds the session
+     * @throws com.stockflow.common.error.BusinessException {@code VALIDATION_FAILED} on {@code assignedUserId} when
+     *         they cannot take it; {@code PACK_STATE_CONFLICT} unless the session is in progress or when they hold it
+     *         already; {@code PACKING_NOT_READY}; {@code OUT_OF_DATA_SCOPE}
+     */
+    Session reassign(UUID taskId, UUID assignedUserId, CurrentUser actor);
+
     /** The session as it stands, with the cartons the task picked that it has not received yet as TO_CHECK. */
     Session session(UUID taskId, CurrentUser actor);
 

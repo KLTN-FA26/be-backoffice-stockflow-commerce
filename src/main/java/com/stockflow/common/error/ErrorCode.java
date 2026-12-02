@@ -465,8 +465,6 @@ public enum ErrorCode {
     DELIVERY_BATCH_NOT_NEXT("This is not the order's next delivery batch to release", 409),
     /** 4B-8 (17 BR-29): every delivery batch of the order is released already - there is nothing left to release. */
     DELIVERY_BATCH_ALL_RELEASED("Every delivery batch of this order is released already", 409),
-    /** 4B-8 (09 BR-04, 17 BR-29): a batch's goods leave from the first day of its delivery window. */
-    DELIVERY_BATCH_WINDOW_NOT_OPEN("This delivery batch's window has not opened yet", 409),
     /** 4B-8 (17 BR-28): a window moves only while no carton of the batch was handed over. */
     DELIVERY_BATCH_WINDOW_LOCKED("Goods of this delivery batch were handed over; its window no longer moves", 409),
     /**
@@ -1041,8 +1039,6 @@ public enum ErrorCode {
     HANDOVER_NOT_SIGNED("Both sides must sign the manifest", 400),
     CARRIER_CODE_EXISTS("Carrier code already exists", 409),
     CARRIER_INACTIVE("This carrier is no longer in use", 409),
-    /** 3-1: service codes are kept only for a carrier the system books with through its API (kltn-docs 09 §4.1). */
-    CARRIER_NOT_API_BOOKING("This carrier is not booked through an API", 409),
     /** SCRUM-287 load planning: the vehicle-type catalogue (kltn-docs 09 §3). */
     VEHICLE_TYPE_NOT_FOUND("Vehicle type not found", 404),
     VEHICLE_TYPE_CODE_EXISTS("Vehicle type code already exists", 409),
@@ -1093,17 +1089,6 @@ public enum ErrorCode {
     /** VC-8: a quote sent before it had an address names the order's shipping address by hand; no default is taken. */
     QUOTE_CONVERSION_ADDRESS_REQUIRED("This quote has no delivery address: choose the customer's shipping address for "
             + "the order", 422),
-    /** VC-11, O-7: an API carrier's price for the planned vehicle is what the trip budget is checked against. */
-    FREIGHT_PRICE_UNAVAILABLE("The carrier gave no price for the planned vehicle just now; try again in a moment", 409),
-    /** VC-12: a price at or above the trip budget plus the threshold waits for the Sales Manager. */
-    FREIGHT_OVERRUN_APPROVAL_REQUIRED("The price is over the trip's budget by the threshold or more: the Sales Manager "
-            + "must approve it", 409),
-    FREIGHT_OVERRUN_NOT_NEEDED("This price is under the approval threshold: book the vehicle directly", 409),
-    FREIGHT_OVERRUN_REVIEW_PENDING("A request for this trip is already waiting for approval", 409),
-    FREIGHT_OVERRUN_REVIEW_NOT_PENDING("The request is no longer waiting for a decision", 409),
-    /** VC-12: four eyes - whoever asked does not decide. */
-    FREIGHT_OVERRUN_REVIEW_SELF("Someone other than whoever asked approves or rejects the request", 403),
-    FREIGHT_OVERRUN_REVIEW_NOT_FOUND("Freight overrun request not found", 404),
     /** VC-13: with the switch off a load plan carries one customer's goods to one address. */
     LOAD_PLAN_CONSOLIDATION_OFF("Orders are not combined on a vehicle now: a plan carries the goods of one customer to "
             + "one address", 409),
@@ -1151,30 +1136,14 @@ public enum ErrorCode {
     LOAD_EMPTY("Nothing is on this load's manifest", 409),
     /** 3-2 (kltn-docs 09 BR-23): the driver signs only once the load carries the carrier's waybill number. */
     LOAD_WAYBILL_MISSING("Record the carrier's waybill number before the handover", 409),
+    /** 09 §4.5 (decision 2026-12-02): a milestone of the journey is typed once the vehicle has left. */
+    TRACKING_MILESTONE_LOAD_NOT_DISPATCHED("A milestone of the journey is recorded once the vehicle has left", 409),
+    /** 09 §4.5: each milestone is recorded once per load, append-only. */
+    TRACKING_MILESTONE_ALREADY_RECORDED("This milestone is already recorded for this vehicle", 409),
     /** WF4-DRIVER (owner decision 12/11; 09 §4.2 step 8): the driver signs only once the load carries the driver's name. */
     LOAD_DRIVER_MISSING("Record the driver's name before the handover", 409),
     /** 3-2 (09 BR-23, E19): a waybill number is unique within its carrier among loads not cancelled. */
     WAYBILL_DUPLICATE("Another load of this carrier has this waybill number", 409),
-    /** 3-2 (09 §4.4 (4)): an API_BOOKING carrier's number comes from its booking API, never typed or imported. */
-    WAYBILL_FROM_CARRIER_API("This carrier's waybill number comes from its booking", 409),
-    /** 3-2 (09 BR-29): an API_BOOKING carrier is booked through its API, never by hand. */
-    CARRIER_BOOKS_THROUGH_API("This carrier is booked through its API", 409),
-    /** 3-4 (09 BR-29): the carrier's API refused the order; the message carries the carrier's reason. */
-    CARRIER_BOOKING_FAILED("The carrier refused the booking", 422),
-    /** 3-4: the carrier has no pickup point at the load's warehouse. */
-    CARRIER_PICKUP_NOT_CONFIGURED("The carrier has no pickup point at this warehouse", 422),
-    /** 3-4: no service code for the load's vehicle type in the pickup's province. */
-    CARRIER_SERVICE_NOT_CONFIGURED("The carrier has no service for this vehicle type here", 422),
-    /** 3-4 (09 E24): a drop-off lies outside the province the carrier picks up in. */
-    CARRIER_STOP_OUT_OF_AREA("A drop-off lies outside the carrier's service area", 422),
-    /** 3-4: the load is being booked, or is booked, with a carrier's API already. */
-    CARRIER_BOOKING_IN_PROGRESS("This load is already being booked with the carrier", 409),
-    /** 3-4 (09 BR-29): the carrier would not cancel the order (the driver picked up): settle it with the carrier. */
-    CARRIER_CANCEL_REFUSED("The carrier did not cancel the order", 409),
-    /** 3-5 (09 §4.5): no such call to a carrier's webhook. */
-    CARRIER_EVENT_NOT_FOUND("Carrier event not found", 404),
-    /** 3-5 (09 §4.5 step 8): only an open error-list event is resolved, once, and not while it is being handled. */
-    CARRIER_EVENT_NOT_RESOLVABLE("This carrier event cannot be resolved", 409),
     /**
      * 3-6 (09 §4.3 step 5, E17): a delivery is corrected while its order is not completed, and only one that billed
      * nothing (a billed delivery's receivable is taken back by the instalments, not here).
@@ -1194,11 +1163,6 @@ public enum ErrorCode {
     /** 3-3 (09 §4.4): the file is not the system's template table; the message says why. */
     WAYBILL_IMPORT_INVALID_FILE("This file cannot be read as the waybill import template", 400),
     WAYBILL_IMPORT_NOT_FOUND("Waybill import not found", 404),
-    /** WF-05 fix plan item 5: the file is not the delivery-outcome template's table; the message says why. */
-    DELIVERY_OUTCOME_IMPORT_INVALID_FILE("This file cannot be read as the delivery outcome template", 400),
-    DELIVERY_OUTCOME_IMPORT_NOT_FOUND("Delivery outcome import not found", 404),
-    /** WF-05 fix plan item 6: promoting or dropping a second webhook credential a carrier does not have. */
-    CARRIER_CREDENTIAL_ROTATION_NOT_STARTED("This carrier has no second webhook credential", 409),
     LOAD_SCAN_ID_CONFLICT("This scan id was already used for another package or load", 409),
     /** SCRUM-392: parcels of a cancelled order are still on the vehicle; unload them before it is handed over. */
     LOAD_UNLOAD_PENDING("Parcels of a cancelled order are still on this vehicle; unload them first", 409),

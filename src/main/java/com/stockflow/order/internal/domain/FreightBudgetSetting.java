@@ -10,16 +10,16 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * The two figures of the vehicle budget (HOP-DONG-API §1.4, §1.10, §3.2): the contingency a quote's budget adds to the
- * price of its vehicles (VC-4), and the threshold above a trip's budget at which a booking waits for the Sales Manager
- * (VC-12). Both are percentages from 0 to 100 with at most two decimals (O-21); a threshold of 0 means every price at or
- * above the budget needs approval.
+ * The figure of the vehicle budget (HOP-DONG-API §1.4, §3.2): the contingency a quote's budget adds to the price of
+ * its vehicles (VC-4), a percentage from 0 to 100 with at most two decimals (O-21). The overrun threshold of VC-12 is
+ * not part of it any more (owner decision 2026-12-02, Q7: no trip budget approval); adding a second figure back is a
+ * new component here and the same two lines in {@link #change}.
  *
  * <p>The Sales Manager changes them and every change is logged (VC-14), so {@link #change} answers the fact to log - or
  * nothing when the values did not move, because a log of saves that changed nothing would bury the real changes. The
- * same bounds are {@code ck_freight_budget_setting_contingency} / {@code _threshold} in the table.</p>
+ * same bounds are {@code ck_freight_budget_setting_contingency} in the table.</p>
  */
-public record FreightBudgetSetting(BigDecimal contingencyPercent, BigDecimal overrunThresholdPercent) {
+public record FreightBudgetSetting(BigDecimal contingencyPercent) {
 
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
 
@@ -28,7 +28,6 @@ public record FreightBudgetSetting(BigDecimal contingencyPercent, BigDecimal ove
 
     public FreightBudgetSetting {
         contingencyPercent = percent("contingencyPercent", contingencyPercent);
-        overrunThresholdPercent = percent("overrunThresholdPercent", overrunThresholdPercent);
     }
 
     /**
@@ -47,15 +46,14 @@ public record FreightBudgetSetting(BigDecimal contingencyPercent, BigDecimal ove
      * @throws BusinessException {@code VALIDATION_FAILED} with the field at fault: a value missing, outside 0..100 or
      *         with more than two decimals, or a note above {@value #NOTE_MAX} characters
      */
-    public Optional<Change> change(BigDecimal contingency, BigDecimal threshold, String note) {
-        FreightBudgetSetting after = new FreightBudgetSetting(contingency, threshold);
+    public Optional<Change> change(BigDecimal contingency, String note) {
+        FreightBudgetSetting after = new FreightBudgetSetting(contingency);
         String why = note == null || note.isBlank() ? null : note.strip();
         if (why != null && why.length() > NOTE_MAX) {
             throw invalid("note", "A note is at most " + NOTE_MAX + " characters", "Size",
                     "refusal.setting.noteTooLong", NOTE_MAX);
         }
-        if (after.contingencyPercent.compareTo(contingencyPercent) == 0
-                && after.overrunThresholdPercent.compareTo(overrunThresholdPercent) == 0) {
+        if (after.contingencyPercent.compareTo(contingencyPercent) == 0) {
             return Optional.empty();
         }
         return Optional.of(new Change(this, after, why));
