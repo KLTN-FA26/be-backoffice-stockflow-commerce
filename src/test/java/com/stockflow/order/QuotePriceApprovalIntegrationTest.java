@@ -54,6 +54,7 @@ class QuotePriceApprovalIntegrationTest {
     private static final int PER_CARTON = 10;
 
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired StandardPriceService standardPrices;
     @Autowired CustomerPriceService customerPrices;
@@ -247,6 +248,6 @@ class QuotePriceApprovalIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightCustomers);
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
     }
 }

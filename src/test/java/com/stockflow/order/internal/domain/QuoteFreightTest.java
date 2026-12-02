@@ -12,6 +12,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,7 +31,7 @@ class QuoteFreightTest {
 
     private static QuoteLine line(int lineNo, String sku, int cartons, List<Integer> batches, String surcharge) {
         return QuoteLine.carton(UUID.randomUUID(), lineNo, new Sku(sku), UUID.randomUUID(), 50, cartons, TIERS, null,
-                null, "STANDARD", BigDecimal.TEN, batches, surcharge == null ? null : new BigDecimal(surcharge));
+                null, "STANDARD", BigDecimal.TEN, batches, surcharge == null ? null : new BigDecimal(surcharge), null);
     }
 
     private static QuoteFee shipping(long amount) {
@@ -147,7 +148,22 @@ class QuoteFreightTest {
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.fieldErrors().getFirst().field())
                         .isEqualTo("deliveryProvinceCode"));
         assertThatThrownBy(() -> new QuoteDeliveryAddress(null, "A", " ", "12 Le Loi", null, "1", "W", "79", "P",
-                "VN", null)).extracting(QuoteFreightTest::code)
+                "VN", null, null)).extracting(QuoteFreightTest::code)
                 .isEqualTo(ErrorCode.QUOTE_DELIVERY_ADDRESS_INCOMPLETE);
+        assertThat(address.addressLine()).isEqualTo("12 Le Loi, Phuong Ben Nghe, Thanh pho Ho Chi Minh");
+    }
+
+    @Test
+    @DisplayName("VC-11: the budget per carton is written on the lines as the quote is sent, never on a draft")
+    void budgetsAreRecordedAtTheSend() {
+        Quote quote = draft(DeliverableOffers.of(new Quote.Offer(VALID_UNTIL, null,
+                List.of(line(1, "LY12-ACME-01", 20, null, null), line(2, "LY16-ACME-01", 10, null, null)))));
+        UUID first = quote.offer().lines().get(0).id();
+        assertThatThrownBy(() -> quote.recordFreightBudgets(Map.of(first, BigDecimal.ONE)))
+                .isInstanceOf(IllegalStateException.class);
+        quote.send(sales, NOW);
+        quote.recordFreightBudgets(Map.of(first, new BigDecimal("7333.33333")));
+        assertThat(quote.offer().lines().get(0).freightBudgetPerCarton()).isEqualTo(new BigDecimal("7333.3333"));
+        assertThat(quote.offer().lines().get(1).freightBudgetPerCarton()).as("not measured: none").isNull();
     }
 }

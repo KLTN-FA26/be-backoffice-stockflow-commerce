@@ -80,6 +80,7 @@ class OrderWorkQueueFilterIntegrationTest {
     @Autowired ApplicationContext context;
     @Autowired ObjectMapper json;
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired SalesContracts contracts;
     @Autowired Clock clock;
@@ -556,7 +557,8 @@ class OrderWorkQueueFilterIntegrationTest {
                 List.of(new Quotes.Tier(1, new BigDecimal("9000"))))));
         // Made sendable (address, warehouse, batches, surcharges: VC-2, VC-7, VC-9, VC-10), because sent() moves it to
         // SENT in SQL and tg_quote_send_ready refuses a quote without them.
-        return WithCurrentUser.call(sales, DataScope.ALL, () -> new com.stockflow.support.SendableQuotes(quotes, freightCustomers).ready(sales, quotes.create(sales,
+        return WithCurrentUser.call(sales, DataScope.ALL, () -> new com.stockflow.support.SendableQuotes(quotes,
+                freightBudgets, freightCustomers).ready(sales, quotes.create(sales,
                 new Quotes.Create(UUID.randomUUID(), customerId, draft)))).id();
     }
 

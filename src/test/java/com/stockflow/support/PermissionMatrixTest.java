@@ -80,6 +80,10 @@ class PermissionMatrixTest {
      * checks that the answer contains none of another customer's ids.
      */
     private static final Map<String, String> OWN_DATA_ONLY = Map.ofEntries(
+            Map.entry("GET /api/v1/geo/address-suggestions", "kltn-docs 18 BR-13: Goong's suggestions for the text the "
+                    + "caller typed - no customer data, no id taken from the request"),
+            Map.entry("GET /api/v1/geo/address-suggestions/place", "18 BR-13: the address and point of a Goong place "
+                    + "the caller picked - no customer data, no id of ours taken from the request"),
             Map.entry("GET /api/v1/customers/me", "the caller's own profile (resolved from the token, no id taken from the request)"),
             Map.entry("PUT /api/v1/customers/me", "edits the caller's own profile (resolved from the token)"),
             Map.entry("GET /api/v1/customers/me/addresses", "the caller's own addresses (customer resolved from the "
@@ -608,6 +612,12 @@ class PermissionMatrixTest {
             Map.entry("einvoices:READ", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
                     Role.SYSTEM_ADMIN)),
             Map.entry("einvoices:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
+                    Role.SYSTEM_ADMIN)),
+            // V20270131000100 (HOP-DONG-API-2 SE): the shipping estimate of a quote is staff's who quote - never the
+            // customer's, never the warehouse's (whose estimate is fulfillment-load-estimates).
+            Map.entry("sales-quote-shipping-estimates:CREATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("sales-quote-shipping-estimates:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.SYSTEM_ADMIN)));
 
     /** A valid body for the customer-reachable write handlers, so validation (400) cannot hide a missing owner check. */

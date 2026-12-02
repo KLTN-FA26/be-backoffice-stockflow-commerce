@@ -119,6 +119,14 @@ class QuoteSecurityIntegrationTest {
                 .addressId());
     }
 
+    /** VC-14: the budget of the draft as created - what its send is matched against. */
+    private void budget(String sales, UUID customer, String sku, JsonNode draft) throws Exception {
+        send(post("/api/v1/quote-shipping-estimates/budget"), sales, Map.of("quoteId", draft.path("id").asText(),
+                "originWarehouseId", com.stockflow.support.DemoData.WAREHOUSE_HCM, "deliveryAddressId",
+                addressOf(customer), "plannedDeliveryBatches", 1, "lines", List.of(Map.of("sku", sku, "cartons", 3))))
+                .andExpect(status().isOk());
+    }
+
     @Test
     @DisplayName("anonymous 401; roles without the grant 403; Sales drafts and sends; only the customer answers, only their own")
     void whoMayDoWhat() throws Exception {
@@ -159,6 +167,7 @@ class QuoteSecurityIntegrationTest {
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.data.lines[0].tiers.length()").value(1));
 
         send(get(QUOTES + "/" + id), a, null).andExpect(status().isNotFound());   // a draft is not shown
+        budget(sales, customerA, sku, draft);
         JsonNode sent = data(send(post(QUOTES + "/" + id + "/sending"), sales,
                 Map.of("version", draft.path("version").asLong())).andExpect(status().isOk()));
         long version = sent.path("version").asLong();
@@ -217,6 +226,7 @@ class QuoteSecurityIntegrationTest {
         assertThat(pdfText(draftPdf).replace(" ", "")).contains("BẢNNHÁP");
         send(get(document), a, null).andExpect(status().isNotFound());   // Sales' draft is not shown
 
+        budget(sales, customerA, sku, draft);
         send(post(QUOTES + "/" + draft.path("id").asText() + "/sending"), sales,
                 Map.of("version", draft.path("version").asLong())).andExpect(status().isOk());
         byte[] sentPdf = send(get(document), a, null).andExpect(status().isOk())

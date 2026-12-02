@@ -82,10 +82,11 @@ class QuoteServiceTest {
             mock(com.stockflow.order.internal.domain.QuotePriceReviews.class);
     /** 14 BR-25, BR-26: who may work on the customer's quotes, and its owner when one is drawn up. */
     private final CustomerOwnership ownership = mock(CustomerOwnership.class);
+    private final QuoteShippingSnapshots shippingSnapshots = mock(QuoteShippingSnapshots.class);
     private final QuoteService service = new QuoteService(quotes, search, customers, units, quotedOrders,
             orders, new ObjectMapper(), Clock.fixed(NOW, ZoneOffset.UTC), catalog, events, products, customerSkus,
             taxRates, production, mock(com.stockflow.design.api.SkuDesigns.class), identities,
-            new LineNames(products, customerSkus), priceReviews, BigDecimal.TEN, ownership,
+            new LineNames(products, customerSkus), priceReviews, BigDecimal.TEN, ownership, shippingSnapshots,
             QuoteFreightFixtures.activeWarehouses());
 
     private final UUID customer = UUID.randomUUID();
@@ -774,9 +775,12 @@ class QuoteServiceTest {
     }
 
     @Test
-    void sendingKeepsThePlanAndTheAddressInTheOfferAsSent() throws Exception {
+    void sendingKeepsThePlanAndTheAddressInTheOfferAsSentAndRecordsTheShippingBudget() throws Exception {
         Quote draft = stored(QuoteStatus.DRAFT, planned(3, "79", "Thành phố Hồ Chí Minh"));
         ArgumentCaptor<String> offer = ArgumentCaptor.forClass(String.class);
+        when(shippingSnapshots.recordAtSend(any(), org.mockito.ArgumentMatchers.anyInt(), any(), any(), any(), any(),
+                any())).thenReturn(Map.of(SKU, new BigDecimal("7333.3333")));
+
         service.send(sales, draft.id(), 7);
 
         verify(quotes).recordTransition(org.mockito.ArgumentMatchers.eq(draft.id()), org.mockito.ArgumentMatchers.eq(1),
@@ -790,6 +794,34 @@ class QuoteServiceTest {
         assertThat(sent.path("deliveryAddress").path("line1").asText()).isEqualTo("12 Le Loi");
         assertThat(sent.path("deliveryAddress").has("addressId")).isFalse();
         assertThat(offer.getValue()).doesNotContain("urcharge").doesNotContain("batchCartons");
+        // VC-14: in the send's own transaction, as the Sales account that sent it, with the offer's shipping.
+        QuoteShippingSnapshots.SentLine line = new QuoteShippingSnapshots.SentLine(SKU, 20, List.of(7, 7, 6),
+                BigDecimal.ZERO);
+        verify(shippingSnapshots).requireBudgetMatches(draft.id(), "QT-1", 3, new QuoteShippingSnapshots.SentFreight(
+                QuoteFreightFixtures.WAREHOUSE_ID, "addr:79|26734|12 le loi|||", List.of(line),
+                BigDecimal.ZERO));
+        verify(shippingSnapshots).recordAtSend(draft.id(), 1, 3, List.of(line), sales.userId(), NOW,
+                new QuoteShippingSnapshots.SentFreight(QuoteFreightFixtures.WAREHOUSE_ID,
+                        "addr:79|26734|12 le loi|||", List.of(line), BigDecimal.ZERO));
+        // VC-11: each line keeps the budget of one carton it was sent with.
+        assertThat(draft.offer().lines().getFirst().freightBudgetPerCarton()).isEqualByComparingTo("7333.3333");
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("VC-14: a send with no budget estimated for exactly its offer is refused and "
+            + "nothing is written (the snapshot is no longer optional)")
+    void aSendWithoutAMatchingBudgetIsRefused() {
+        Quote draft = stored(QuoteStatus.DRAFT, planned(null, null, null));
+        org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE))
+                .when(shippingSnapshots).requireBudgetMatches(any(), any(), any(), any());
+
+        assertThatThrownBy(() -> service.send(sales, draft.id(), 7)).extracting(QuoteServiceTest::code)
+                .isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE);
+
+        assertThat(draft.status()).isEqualTo(QuoteStatus.DRAFT);
+        verify(quotes, never()).save(any());
+        verify(shippingSnapshots, never()).recordAtSend(any(), org.mockito.ArgumentMatchers.anyInt(), any(), any(),
+                any(), any(), any());
     }
 
     @Test
@@ -798,7 +830,7 @@ class QuoteServiceTest {
         Quote.Offer hcm = QuoteFreightFixtures.deliverable(planned(2, null, null));
         com.stockflow.order.internal.domain.QuoteDeliveryAddress hanoi =
                 new com.stockflow.order.internal.domain.QuoteDeliveryAddress(UUID.randomUUID(), "Tran B", "0912000000",
-                        "1 Trang Tien", null, "00070", "Phuong Hoan Kiem", "01", "Thành phố Hà Nội", "VN", null);
+                        "1 Trang Tien", null, "00070", "Phuong Hoan Kiem", "01", "Thành phố Hà Nội", "VN", null, null);
         Quote first = storedAsGiven(QuoteStatus.DRAFT, new Quote.Offer(hcm.validUntil(), null, null, hcm.lines(),
                 List.of(), 2, "01", "Thành phố Hà Nội", hanoi, QuoteFreightFixtures.WAREHOUSE_ID));
         ArgumentCaptor<String> offer = ArgumentCaptor.forClass(String.class);
@@ -821,9 +853,11 @@ class QuoteServiceTest {
         assertThat(mine.originWarehouseId()).isNull();
         assertThat(mine.originWarehouseName()).isNull();
         assertThat(mine.shippingFeeDerived()).isFalse();
+        assertThat(mine.freight()).isNull();
         assertThat(mine.lines()).allSatisfy(line -> {
             assertThat(line.batchCartons()).isNull();
             assertThat(line.shippingSurchargePerCarton()).isNull();
+            assertThat(line.freightBudgetPerCarton()).isNull();
         });
         Quotes.QuoteView staff = service.get(sales, revising.id());
         assertThat(staff.plannedDeliveryBatches()).as("Sales reads the draft").isEqualTo(5);

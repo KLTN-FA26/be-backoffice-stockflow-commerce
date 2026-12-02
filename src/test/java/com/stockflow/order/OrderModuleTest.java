@@ -43,6 +43,11 @@ class OrderModuleTest {
     // not booted here; and notification's (booted) port for the e-invoice mail, implemented by invoicing too.
     @MockitoBean com.stockflow.order.api.DeliveryInvoices deliveryInvoicesMock;
     @MockitoBean com.stockflow.notification.api.EInvoiceDirectory einvoiceDirectoryMock;
+    // Role screens wave 2 (SE2): order's own SPI for a quote's vehicles, implemented by fulfillment, which depends on
+    // order and is not booted here.
+    @MockitoBean com.stockflow.order.spi.QuoteShippingEstimator quoteShippingEstimatorMock;
+    // Shipping fee plan (HOP-DONG-API §4.1): order's SPI for the price of a quote's vehicles, implemented by fulfillment.
+    @MockitoBean com.stockflow.order.spi.QuoteFreightPricing quoteFreightPricingMock;
 
     @Test
     @DisplayName("order starts and answers through its api with the other modules absent")

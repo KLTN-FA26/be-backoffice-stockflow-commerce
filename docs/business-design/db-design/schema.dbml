@@ -488,6 +488,16 @@ Enum ordering.quote_price_review_outcome {
   WITHDRAWN
 }
 
+Enum ordering.quote_shipping_estimate_kind {
+  ON_DEMAND
+  SENT
+}
+
+Enum ordering.quote_shipping_estimate_method {
+  VEHICLES
+  BUDGET
+}
+
 Enum ordering.return_custody_outcome_choice {
   SEND_BACK
   DESTROY_ON_BEHALF
@@ -2297,6 +2307,12 @@ Table ordering.customer_order [headercolor: #C0392B] {
   status_before_return         varchar(32)
   remainder_closed_at          timestamptz
   cancellation_fee_bearer      varchar(8)
+  shipping_latitude            decimal(9,6)
+  shipping_longitude           decimal(9,6)
+  shipping_geo_source          varchar(16)
+  billing_latitude             decimal(9,6)
+  billing_longitude            decimal(9,6)
+  billing_geo_source           varchar(16)
 }
 
 Table ordering.delay_alert [headercolor: #C0392B] {
@@ -2450,6 +2466,27 @@ Table ordering.delivery_failure_fee_refund_void [headercolor: #C0392B] {
   created_at timestamptz [not null, default: `now()`]
 }
 
+Table ordering.freight_budget_setting [headercolor: #C0392B] {
+  id                  smallint [pk, default: 1]
+  contingency_percent decimal(5,2) [not null]
+  updated_by          uuid
+  version             bigint [not null, default: 0]
+  created_at          timestamptz [not null, default: `now()`]
+  created_by          varchar(100)
+  last_modified_at    timestamptz
+  last_modified_by    varchar(100)
+}
+
+Table ordering.freight_budget_setting_change [headercolor: #C0392B] {
+  id                 uuid [pk]
+  changed_at         timestamptz [not null]
+  changed_by         uuid [not null]
+  contingency_before decimal(5,2) [not null]
+  contingency_after  decimal(5,2) [not null]
+  note               varchar(500)
+  created_at         timestamptz [not null, default: `now()`]
+}
+
 Table ordering.order_address_change [headercolor: #C0392B] {
   id                      uuid [pk]
   order_id                uuid [not null]
@@ -2490,6 +2527,12 @@ Table ordering.order_address_change [headercolor: #C0392B] {
   surcharge_tax_rate      decimal(5,2)
   surcharge_tax_amount    decimal(19,4)
   fee_installment_id      uuid
+  previous_latitude       decimal(9,6)
+  previous_longitude      decimal(9,6)
+  previous_geo_source     varchar(16)
+  new_latitude            decimal(9,6)
+  new_longitude           decimal(9,6)
+  new_geo_source          varchar(16)
 }
 
 Table ordering.order_cancellation_request [headercolor: #C0392B] {
@@ -2934,6 +2977,9 @@ Table ordering.quote [headercolor: #C0392B] {
   delivery_ward_name       varchar(120)
   delivery_country_code    varchar(2)
   delivery_postal_code     varchar(20)
+  delivery_latitude        decimal(9,6)
+  delivery_longitude       decimal(9,6)
+  delivery_geo_source      varchar(16)
   origin_warehouse_id      uuid
 }
 
@@ -2966,6 +3012,7 @@ Table ordering.quote_line [headercolor: #C0392B] {
   tax_rate                      decimal(5,2)
   batch_cartons                 int[]
   shipping_surcharge_per_carton decimal(19,4)
+  freight_budget_per_carton     decimal(19,4)
   indexes {
     (quote_id, line_no) [unique]
   }
@@ -2997,6 +3044,37 @@ Table ordering.quote_price_tier [headercolor: #C0392B] {
   indexes {
     (quote_line_id, min_quantity) [pk]
   }
+}
+
+Table ordering.quote_shipping_estimate [headercolor: #C0392B] {
+  id                       uuid [pk]
+  quote_id                 uuid [not null]
+  revision                 int [not null]
+  kind                     ordering.quote_shipping_estimate_kind [not null]
+  lines_fingerprint        character(64) [not null]
+  planned_delivery_batches smallint [not null]
+  cartons                  int [not null]
+  volume_m3                decimal(12,3) [not null]
+  weight_kg                decimal(12,1) [not null]
+  missing                  jsonb [not null, default: `'[]'::jsonb`]
+  whole_vehicles           jsonb
+  per_batch_vehicles       jsonb
+  computed_by              uuid [not null]
+  computed_at              timestamptz [not null]
+  created_at               timestamptz [not null, default: `now()`]
+  method                   ordering.quote_shipping_estimate_method [not null, default: 'VEHICLES']
+  origin_warehouse_id      uuid
+  delivery_province_code   varchar(20)
+  route_kind               varchar(16)
+  contingency_percent      decimal(5,2)
+  status                   varchar(16)
+  not_priced_reason        varchar(32)
+  estimated_cost           decimal(19,4)
+  budget                   decimal(19,4)
+  batches                  jsonb
+  line_budgets             jsonb
+  shipping_fee             decimal(19,4)
+  surcharges               jsonb
 }
 
 Table ordering.quote_status_history [headercolor: #C0392B] {
@@ -3332,6 +3410,9 @@ Table customer.address [headercolor: #D68910] {
   last_modified_by varchar(100)
   ward_code        varchar(20)
   province_code    varchar(20)
+  latitude         decimal(9,6)
+  longitude        decimal(9,6)
+  geo_source       varchar(16)
 }
 
 Table customer.credit_profile [headercolor: #D68910] {
@@ -5218,9 +5299,9 @@ Table chat.message [headercolor: #4C93A8] {
   deleted_at        timestamptz
   deleted_by        uuid
   indexes {
-    (conversation_id, seq) [unique]
-    (id, kind) [unique]
     (id, conversation_id) [unique]
+    (id, kind) [unique]
+    (conversation_id, seq) [unique]
   }
 }
 
@@ -5808,6 +5889,8 @@ Ref: ordering.delivery_failure_fee_refund.case_id > ordering.delivery_failure_ca
 Ref: ordering.delivery_failure_fee_refund.recorded_by > identity.app_user.id
 Ref: ordering.delivery_failure_fee_refund_void.refund_id > ordering.delivery_failure_fee_refund.id [delete: restrict]
 Ref: ordering.delivery_failure_fee_refund_void.voided_by > identity.app_user.id
+Ref: ordering.freight_budget_setting.updated_by > identity.app_user.id
+Ref: ordering.freight_budget_setting_change.changed_by > identity.app_user.id
 Ref: ordering.order_address_change.changed_by > identity.app_user.id
 Ref: ordering.order_address_change.evidence_message_id > chat.message.id [delete: restrict]
 Ref: ordering.order_address_change.fee_installment_id > payment.installment.id
@@ -5900,6 +5983,9 @@ Ref: ordering.quote_price_review.decided_by > identity.app_user.id
 Ref: ordering.quote_price_review.quote_id > ordering.quote.id [delete: cascade]
 Ref: ordering.quote_price_review.submitted_by > identity.app_user.id
 Ref: ordering.quote_price_tier.quote_line_id > ordering.quote_line.id [delete: cascade]
+Ref: ordering.quote_shipping_estimate.computed_by > identity.app_user.id
+Ref: ordering.quote_shipping_estimate.origin_warehouse_id > warehouse.warehouse.id
+Ref: ordering.quote_shipping_estimate.quote_id > ordering.quote.id [delete: cascade]
 Ref: ordering.quote_status_history.changed_by > identity.app_user.id
 Ref: ordering.quote_status_history.quote_id > ordering.quote.id [delete: cascade]
 Ref: ordering.return_custody_outcome.chosen_by > identity.app_user.id
@@ -6340,6 +6426,8 @@ TableGroup ordering_group [color: #C0392B] {
   ordering.delivery_failure_case_hold
   ordering.delivery_failure_fee_refund
   ordering.delivery_failure_fee_refund_void
+  ordering.freight_budget_setting
+  ordering.freight_budget_setting_change
   ordering.order_address_change
   ordering.order_cancellation_request
   ordering.order_carton_removal
@@ -6374,6 +6462,7 @@ TableGroup ordering_group [color: #C0392B] {
   ordering.quote_line
   ordering.quote_price_review
   ordering.quote_price_tier
+  ordering.quote_shipping_estimate
   ordering.quote_status_history
   ordering.return_custody_outcome
   ordering.return_number_sequence
