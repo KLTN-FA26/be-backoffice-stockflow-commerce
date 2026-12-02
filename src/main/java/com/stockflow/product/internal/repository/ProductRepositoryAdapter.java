@@ -229,6 +229,14 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
         return jpa.findAll(spec).stream().map(ProductPersistenceMapper::toSummary).toList();
     }
 
+    @Override
+    public List<ProductSummary> summaries(java.util.Collection<UUID> productIds) {
+        if (productIds.isEmpty()) {
+            return List.of();
+        }
+        return jpa.findAllById(productIds).stream().map(ProductPersistenceMapper::toSummary).toList();
+    }
+
     /** The one primary category ({@code uk_product_categories_primary}); secondary ones are kept. */
     private void writePrimaryCategory(UUID productId, UUID categoryId) {
         jdbc.update("""
