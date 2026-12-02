@@ -516,36 +516,6 @@ class CartonCheckServiceTest {
         }
 
         @Test
-        @DisplayName("LC-DOIDC: the address changed - every labelled carton gets the next version (reason SPEC_CHANGED), "
-                + "and the carton asks for its new label until it is scanned")
-        void addressChangeReprintsTheLabels() {
-            labelled();
-
-            var reissued = service.reissueLabelsForAddressChange(pick, pack);
-
-            assertThat(reissued).extracting(CartonCheck.Carton::lpn).containsExactlyInAnyOrder("LPN-1", "LPN-2");
-            assertThat(check.carton("LPN-1").orElseThrow().labelVersion()).isEqualTo(2);
-            assertThat(check.carton("LPN-1").orElseThrow().labelVerified()).as("the new label is to be scanned").isFalse();
-            assertThat(check.printsMade()).anyMatch(print -> print.labelVersion() == 2
-                    && print.reason() == CartonCheck.ReprintReason.SPEC_CHANGED);
-        }
-
-        @Test
-        @DisplayName("LC-INALL2: the packing sheet lists the latest label of every carton not removed, and a cancelled "
-                + "session reprints nothing")
-        void packingSheetListsLatestLabels() {
-            labelled();
-            service.reprint(pick.getId(), "LPN-1", null, null, actor);
-
-            var sheet = service.labelSheet(pick.getId(), actor);
-
-            assertThat(sheet.rows()).hasSize(2);
-            assertThat(sheet.rows().get(0).labelBarcode()).endsWith("-V2");
-            pack.cancel();
-            assertThat(service.reissueLabelsForAddressChange(pick, pack)).isEmpty();
-        }
-
-        @Test
         @DisplayName("a retry with the version the caller saw changes nothing (review L1)")
         void retryWithFromVersion() {
             labelled();
@@ -603,9 +573,8 @@ class CartonCheckServiceTest {
             assertThat(refusal(() -> service.reprint(pick.getId(), "LPN-1", null, null, actor)).errorCode())
                     .isEqualTo(ErrorCode.PACK_STATE_CONFLICT);
             check.cancel(NOW, java.util.Set.of());
-            // the cartons went with the order: a removed carton is named first (LABEL_CARTON_REMOVED), before the state
             assertThat(refusal(() -> service.reprint(pick.getId(), "LPN-1", null, null, actor)).errorCode())
-                    .isEqualTo(ErrorCode.LABEL_CARTON_REMOVED);
+                    .isEqualTo(ErrorCode.PACK_STATE_CONFLICT);
         }
     }
 

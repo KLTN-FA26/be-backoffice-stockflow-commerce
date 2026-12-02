@@ -182,69 +182,8 @@ public record OrderResponse(
                 + "the rest - the accountant's \"Phí do công ty chịu\" badge on the list row; the amount is "
                 + "feeBorneByCompany of GET /api/v1/installments/orders/{orderId}. Set on the back-office list only; "
                 + "null elsewhere", nullable = true)
-        Boolean feeBorneByCompany,
-
-        @Schema(description = "LC-HUY / LC-SAUXEP: true once the first carton of the order was scanned onto a truck. "
-                + "From then the order cannot be cancelled and its delivery address cannot change (409 "
-                + "ORDER_ALREADY_LOADING), so a client hides Cancel and the address change; until then both are open, "
-                + "even once the order is packed")
-        boolean loadingStarted
+        Boolean feeBorneByCompany
 ) {
-    /** Without loadingStarted (callers written before LC-HUY): no carton of the order is on a truck. */
-    public OrderResponse(UUID orderId,
-                         String orderNumber,
-                         UUID customerId,
-                         String customerName,
-                         String customerCode,
-                         String status,
-                         BigDecimal totalAmount,
-                         String currency,
-                         List<Line> lines,
-                         Instant placedAt,
-                         String createdBy,
-                         Instant lastModifiedAt,
-                         String lastModifiedBy,
-                         String contactName,
-                         String contactEmail,
-                         String contactPhone,
-                         Address shippingAddress,
-                         Address billingAddress,
-                         UUID warehouseId,
-                         Instant releasedAt,
-                         Cancellation cancellation,
-                         String holdReason,
-                         String statusBeforeHold,
-                         String holdReasonPublic,
-                         String holdNote,
-                         Instant packedAt,
-                         Instant firstLabeledAt,
-                         Instant shippedAt,
-                         Instant deliveredAt,
-                         String deliveryFailureReason,
-                         Instant completedAt,
-                         Instant closedAt,
-                         BigDecimal effectiveTotal,
-                         BigDecimal amountDueBeforeHandover,
-                         List<Shipment> shipments,
-                         Boolean allowPartialShipment,
-                         Boolean printLinesReady,
-                         BigDecimal netAmount,
-                         BigDecimal taxAmount,
-                         List<Fee> fees,
-                         UUID sourceQuoteId,
-                         String sourceQuoteNumber,
-                         Instant refundedAt,
-                         SettlementReadiness settlementReadiness,
-                         Long version,
-                         String warehouseCode,
-                         String warehouseName,
-                         BigDecimal paidAmount,
-                         BigDecimal outstandingAmount,
-                         BigDecimal overdueAmount,
-                         Boolean feeBorneByCompany) {
-        this(orderId, orderNumber, customerId, customerName, customerCode, status, totalAmount, currency, lines, placedAt, createdBy, lastModifiedAt, lastModifiedBy, contactName, contactEmail, contactPhone, shippingAddress, billingAddress, warehouseId, releasedAt, cancellation, holdReason, statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt, deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments, allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber, refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount, overdueAmount, feeBorneByCompany, false);
-    }
-
 
     /** When the three payment figures are set, and why they are null otherwise. */
     static final String PAYMENT_FIGURES = "Set on the back-office order list only, for a caller who also reads "
@@ -287,7 +226,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paid, outstanding, overdue,
-                feeBorneByCompany, loadingStarted);
+                feeBorneByCompany);
     }
 
     /**
@@ -313,7 +252,7 @@ public record OrderResponse(
                 statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
                 deliveryFailureReason, completedAt, closedAt, null, null, unvalued,
                 allowPartialShipment, printLinesReady, null, null, null, sourceQuoteId, sourceQuoteNumber,
-                refundedAt, null, version, warehouseCode, warehouseName, null, null, null, feeBorneByCompany, loadingStarted);
+                refundedAt, null, version, warehouseCode, warehouseName, null, null, null, feeBorneByCompany);
     }
 
     /** This response with the fee-bearer badge of the back-office list (D50). */
@@ -325,7 +264,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount, borneByCompany, loadingStarted);
+                overdueAmount, borneByCompany);
     }
 
     /** Without the version: what was answered before WF-05 Q-12. */
@@ -350,18 +289,6 @@ public record OrderResponse(
                 settlementReadiness, null, null, null);
     }
 
-    /** This response with whether a carton of the order is on a truck (LC-HUY / LC-SAUXEP). */
-    public OrderResponse withLoadingStarted(boolean started) {
-        return new OrderResponse(orderId, orderNumber, customerId, customerName, customerCode, status, totalAmount,
-                currency, lines, placedAt, createdBy, lastModifiedAt, lastModifiedBy, contactName, contactEmail,
-                contactPhone, shippingAddress, billingAddress, warehouseId, releasedAt, cancellation, holdReason,
-                statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
-                deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
-                allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
-                refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount, feeBorneByCompany, started);
-    }
-
     /** This response with the order's version. */
     public OrderResponse withVersion(Long version) {
         return new OrderResponse(orderId, orderNumber, customerId, customerName, customerCode, status, totalAmount,
@@ -371,7 +298,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount, feeBorneByCompany, loadingStarted);
+                overdueAmount, feeBorneByCompany);
     }
 
     /** This response naming its warehouse: {@code code} and {@code name} of {@code warehouseId}, or nulls. */
@@ -382,7 +309,7 @@ public record OrderResponse(
                 statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
-                refundedAt, settlementReadiness, version, code, name, paidAmount, outstandingAmount, overdueAmount, feeBorneByCompany, loadingStarted);
+                refundedAt, settlementReadiness, version, code, name, paidAmount, outstandingAmount, overdueAmount, feeBorneByCompany);
     }
 
     /**
@@ -421,7 +348,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refunded, readiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount, feeBorneByCompany, loadingStarted);
+                overdueAmount, feeBorneByCompany);
     }
 
     /** With the quote it came from, without F-1's facts. */

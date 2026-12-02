@@ -114,33 +114,18 @@ public record OrderSummary(
      *                               2026-10-21): packing may complete part of it and part of it may be handed over
      * @param goodsLeftAt            SCRUM-392: when goods of the order first left on a load plan's vehicle, before a
      *                               shipment of it is handed over - from then it is not cancelled (review of #162)
-     * @param firstLabeledAt         4C-6: when the order's first shipping carton was labelled; no longer a lock
-     *                               (owner decision LC-KHOA2-0212): kept for history
-     * @param loadingStartedAt       LC-HUY / LC-SAUXEP: when the first carton of the order was scanned onto a truck -
-     *                               from then it is not cancelled and its delivery address does not change
+     * @param firstLabeledAt         4C-6: when the order's first shipping carton was labelled - from then it is not
+     *                               cancelled and its delivery address does not change (kltn-docs 08 BR-04)
      */
     public record Lifecycle(HoldReason holdReason, OrderStatus statusBeforeHold, String holdNote, Instant packedAt,
                             Instant shippedAt, Instant deliveredAt, DeliveryFailureReason deliveryFailureReason, Instant completedAt,
                             Instant closedAt, BigDecimal effectiveTotal, BigDecimal amountDueBeforeHandover,
                             List<LineProgress> lines, List<Shipment> shipments,
-                            boolean allowPartialShipment, Instant goodsLeftAt, Instant firstLabeledAt,
-                            Instant loadingStartedAt) {
+                            boolean allowPartialShipment, Instant goodsLeftAt, Instant firstLabeledAt) {
 
         public Lifecycle {
             lines = lines == null ? List.of() : List.copyOf(lines);
             shipments = shipments == null ? List.of() : List.copyOf(shipments);
-        }
-
-        /** Without loadingStartedAt (callers written before LC-HUY): no carton on a truck yet. */
-        public Lifecycle(HoldReason holdReason, OrderStatus statusBeforeHold, String holdNote, Instant packedAt,
-                         Instant shippedAt, Instant deliveredAt, DeliveryFailureReason deliveryFailureReason,
-                         Instant completedAt, Instant closedAt, BigDecimal effectiveTotal,
-                         BigDecimal amountDueBeforeHandover, List<LineProgress> lines,
-                         List<Shipment> shipments, boolean allowPartialShipment, Instant goodsLeftAt,
-                         Instant firstLabeledAt) {
-            this(holdReason, statusBeforeHold, holdNote, packedAt, shippedAt, deliveredAt, deliveryFailureReason,
-                    completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, lines, shipments,
-                    allowPartialShipment, goodsLeftAt, firstLabeledAt, null);
         }
 
         /** Without the first label (callers written before 4C-6): no carton labelled. */
@@ -155,11 +140,11 @@ public record OrderSummary(
         }
 
         /**
-         * The order is locked against cancellation and a change of delivery address: a carton of it is on a truck
-         * (LC-HUY / LC-SAUXEP).
+         * The order is locked against cancellation and a change of delivery address: a carton labelled (08 BR-04), or a
+         * package the repack station completed before 4C-6.
          */
         public boolean packedForGood() {
-            return loadingStartedAt != null;
+            return firstLabeledAt != null || packedAt != null;
         }
 
         /** Without goodsLeftAt (callers written before SCRUM-392): no goods left on a vehicle yet. */

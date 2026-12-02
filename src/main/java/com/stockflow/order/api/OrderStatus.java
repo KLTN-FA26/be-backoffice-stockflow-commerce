@@ -268,9 +268,9 @@ public enum OrderStatus {
             case PARTIALLY_FULFILLED -> target == PACKED || target == SHIPPED || target == DELIVERY_FAILED
                     || target == DELIVERED || target == RETURNED || target == ON_HOLD || target == PARTIALLY_REFUNDED
                     || target == CLOSED;
-            // CANCELLED: until the first carton is scanned onto a truck (LC-HUY, 2026-12-02; Order.requireNotPacked).
-            // PARTIALLY_FULFILLED: only part of it was handed over.
-            case PACKED -> target == SHIPPED || target == PARTIALLY_FULFILLED || target == ON_HOLD || target == CANCELLED;
+            // Not CANCELLED: a completed package goes through a return (decision 2026-10-17). PARTIALLY_FULFILLED: only
+            // part of it was handed over.
+            case PACKED -> target == SHIPPED || target == PARTIALLY_FULFILLED || target == ON_HOLD;
             // Back to where it was held from; CONFIRMED / PENDING_PAYMENT also as a credit decision (15 §4.3).
             case ON_HOLD -> target == CONFIRMED || target == PENDING_PAYMENT || target == AWAITING_STOCK
                     || target == IN_PRODUCTION || target == READY_TO_FULFILL || target == PICKING

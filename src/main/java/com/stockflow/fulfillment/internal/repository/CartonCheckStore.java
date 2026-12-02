@@ -40,20 +40,6 @@ public class CartonCheckStore {
         this.pickLines = pickLines;
     }
 
-    /**
-     * The cartons whose current label was printed again because the order's delivery address changed (LC-DOIDC) - keyed by
-     * package id, with the version of that label. The label is to be printed and stuck, then scanned.
-     */
-    public Map<UUID, Integer> addressChangedLabels(java.util.Collection<UUID> packageIds) {
-        if (packageIds.isEmpty()) {
-            return Map.of();
-        }
-        Map<UUID, Integer> latest = new java.util.HashMap<>();
-        prints.findByPackageIdInAndReason(packageIds, CartonCheck.ReprintReason.SPEC_CHANGED.name())
-                .forEach(row -> latest.merge(row.getPackageId(), row.getLabelVersion(), Math::max));
-        return latest;
-    }
-
     /** The session of {@code pack}, for order {@code orderId} numbered {@code orderNumber}. */
     public CartonCheck load(PackJpaEntity pack, UUID orderId, String orderNumber) {
         List<PackageJpaEntity> rows = packages.findByPackIdOrderByPackageNoAsc(pack.getId()).stream()

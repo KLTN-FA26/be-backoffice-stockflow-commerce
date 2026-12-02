@@ -1017,15 +1017,12 @@ class CartonCheckTest {
         }
 
         @Test
-        @DisplayName("LC-LPN-FIRST: a carton whose LPN was not scanned is refused LPN_NOT_SCANNED_FIRST, and stays TO_CHECK")
-        void refusesATooCheckCarton() {
+        @DisplayName("a carton whose LPN was not scanned is checked by its label scan")
+        void checksATooCheckCarton() {
             CartonCheck check = issued();
-            assertCode(() -> check.verifyLabel("LPN-A2", code(check, "LPN-A2"), WORKER, NOW),
-                    ErrorCode.LPN_NOT_SCANNED_FIRST);
-            assertThat(check.carton("LPN-A2").orElseThrow().status()).isEqualTo(PackageStatus.TO_CHECK);
-            check.check("LPN-A2", WORKER, NOW);
             check.verifyLabel("LPN-A2", code(check, "LPN-A2"), WORKER, NOW);
             assertThat(check.carton("LPN-A2").orElseThrow().status()).isEqualTo(PackageStatus.LABELED);
+            assertThat(check.carton("LPN-A2").orElseThrow().checkedAt()).isEqualTo(NOW);
         }
 
         @Test

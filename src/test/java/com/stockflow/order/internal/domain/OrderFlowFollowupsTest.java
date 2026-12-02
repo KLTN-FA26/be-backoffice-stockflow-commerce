@@ -239,9 +239,9 @@ class OrderFlowFollowupsTest {
             assertThat(order.recordGoodsLeft(NOW.plusSeconds(60), Map.of(stock(order), 10), null)).isFalse();
             assertThat(order.goodsLeftAt()).isEqualTo(NOW);
             assertThat(order.packedForGood()).isTrue();
-            assertThat(code(catchThrowable(order::requireNotPacked))).isEqualTo(ErrorCode.ORDER_ALREADY_LOADING);
+            assertThat(code(catchThrowable(order::requireNotPacked))).isEqualTo(ErrorCode.ORDER_NOT_CANCELLABLE);
             assertThat(code(catchThrowable(() -> order.cancel(CancellationReasonCode.CUSTOMER_REQUEST, null, null,
-                    fee(2_000_000), STAFF, NOW)))).isEqualTo(ErrorCode.ORDER_ALREADY_LOADING);
+                    fee(2_000_000), STAFF, NOW)))).isEqualTo(ErrorCode.ORDER_NOT_CANCELLABLE);
             assertThat(code(catchThrowable(() -> order.decidePartialShipment(false))))
                     .as("the vehicles still to leave carry the rest").isEqualTo(ErrorCode.ORDER_PARTIAL_SHIPMENT_LOCKED);
             assertThat(order.allowPartialShipment()).isTrue();

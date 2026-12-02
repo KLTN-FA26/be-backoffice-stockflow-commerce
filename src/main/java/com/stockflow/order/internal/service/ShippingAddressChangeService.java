@@ -83,15 +83,12 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
     /** Payment's side of the surcharge: the fee item that collects it with its VAT. */
     private final AddressChangeFees fees;
     private final Clock clock;
-    /** Tells fulfillment the address changed, so it prints the labels of the order's cartons again (LC-DOIDC). */
-    private final OrderEventPublisher events;
 
     ShippingAddressChangeService(OrderRepository repository, OrderAddressChangeJpaRepository changes,
                                  CustomerService customers, OrderService orders, SalesContractRepository contracts,
                                  ConsentMessages consentMessages, FileTransfers files, StagedUploads staged,
                                  TransactionTemplate tx, TaxRates taxRates, AddressChangeFees fees,
-                                 Clock clock, OrderEventPublisher events) {
-        this.events = events;
+                                 Clock clock) {
         this.repository = repository;
         this.changes = changes;
         this.customers = customers;
@@ -163,7 +160,6 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
         OrderAddressSnapshot previous = order.shippingAddress();
         order.changeShippingAddress(checked.to());
         repository.save(order);
-        events.publishEventsOf(order);
         Instant now = clock.instant();
         UUID changeId = Identifiers.newId();
         BigDecimal surcharge = checked.signed() ? change.surcharge() : null;

@@ -179,15 +179,9 @@ class OrderLifecycleTest {
             picking.cancel(CancellationReasonCode.OUT_OF_STOCK, null, null, STAFF, NOW);
             assertThat(picking.status()).isEqualTo(OrderStatus.CANCELLED);
 
-            // LC-HUY: a packed order is cancelled until its first carton is on a truck
             Order packed = packed();
-            packed.cancel(CancellationReasonCode.OUT_OF_STOCK, null, null, STAFF, NOW);
-            assertThat(packed.status()).isEqualTo(OrderStatus.CANCELLED);
-
-            Order loading = packed();
-            loading.recordLoadingStarted(NOW);
-            assertThat(code(catchThrowable(() -> loading.cancel(CancellationReasonCode.OUT_OF_STOCK, null, null, STAFF,
-                    NOW)))).isEqualTo(ErrorCode.ORDER_ALREADY_LOADING);
+            assertThat(code(catchThrowable(() -> packed.cancel(CancellationReasonCode.OUT_OF_STOCK, null, null, STAFF,
+                    NOW)))).isEqualTo(ErrorCode.ORDER_NOT_CANCELLABLE);
         }
 
         @Test
@@ -405,7 +399,7 @@ class OrderLifecycleTest {
             assertThat(order.status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
             assertThat(order.shipments()).as("nothing handed over yet").isEmpty();
             assertThat(order.packedAt()).isEqualTo(NOW);
-            assertThat(order.packedForGood()).as("no carton on a truck yet (LC-HUY)").isFalse();
+            assertThat(order.packedForGood()).isTrue();
             assertThat(order.pullTransitions()).extracting(OrderTransition::from, OrderTransition::to,
                     OrderTransition::actorId).containsExactly(org.assertj.core.groups.Tuple.tuple(OrderStatus.PICKING,
                     OrderStatus.PARTIALLY_FULFILLED, STAFF));

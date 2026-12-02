@@ -42,7 +42,7 @@ class OrderStatusTest {
             // CLOSED: the same with nothing made refundable (WF-05 BE-45, audit r2 contract M-6).
             Map.entry(PARTIALLY_FULFILLED, EnumSet.of(PACKED, SHIPPED, DELIVERY_FAILED, DELIVERED, RETURNED, ON_HOLD,
                     PARTIALLY_REFUNDED, CLOSED)),
-            Map.entry(PACKED, EnumSet.of(SHIPPED, PARTIALLY_FULFILLED, ON_HOLD, CANCELLED)),
+            Map.entry(PACKED, EnumSet.of(SHIPPED, PARTIALLY_FULFILLED, ON_HOLD)),
             Map.entry(ON_HOLD, EnumSet.of(CONFIRMED, PENDING_PAYMENT, AWAITING_STOCK, IN_PRODUCTION, READY_TO_FULFILL,
                     PICKING, PARTIALLY_FULFILLED, PACKED, CANCELLED)),
             // ON_HOLD: a shipment came back - held for the failed delivery (WF-05 fix plan, sections 2-3).
@@ -92,11 +92,11 @@ class OrderStatusTest {
     }
 
     @Test
-    @DisplayName("cancellation stops at the first carton on a truck: PACKED may still be cancelled (LC-HUY), nothing after PARTIALLY_FULFILLED or SHIPPED (BR-031)")
+    @DisplayName("nothing is cancelled from PACKED on (decision 2026-10-17) nor after SHIPPED (BR-031)")
     void cancellationStopsAtTheFirstPackage() {
         assertThat(EnumSet.allOf(OrderStatus.class).stream().filter(s -> s.canTransitionTo(CANCELLED)))
                 .containsExactlyInAnyOrder(DRAFT, PENDING_CONTRACT, PENDING_PAYMENT, CONFIRMED, AWAITING_STOCK,
-                        IN_PRODUCTION, READY_TO_FULFILL, PICKING, PACKED, ON_HOLD);
+                        IN_PRODUCTION, READY_TO_FULFILL, PICKING, ON_HOLD);
     }
 
     @Test

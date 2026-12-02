@@ -1015,10 +1015,6 @@ public enum ErrorCode {
     LABEL_NOT_FOR_CARTON("This label belongs to another carton", 409),
     LABEL_CARTON_REMOVED("The carton of this label was removed from the order", 409),
     LABEL_NOT_PRINTED("This carton has no shipping label yet; print it first", 409),
-    /** The second field was scanned for a carton whose LPN the first field did not take in this session (LC-LPN-FIRST). */
-    LPN_NOT_SCANNED_FIRST("Scan the carton's LPN first", 409),
-    /** LC-HUY / LC-SAUXEP: from the first carton of the order scanned onto a truck it is not cancelled and its address does not change. */
-    ORDER_ALREADY_LOADING("The order is on a truck; it can no longer be cancelled and its address cannot change", 409),
     LOAD_SCAN_NEEDS_SHIPPING_LABEL("This is a carton's LPN; scan the code on its shipping label to load it", 409),
     LABEL_REPRINT_NEEDED("This carton needs its shipping label printed again", 409),
     /** {@code details.labelCodes}: the label codes (with version) still to scan on the vehicle. */

@@ -280,16 +280,6 @@ class DispatchServiceTest {
             assertThat(detail.loadedPackageCount()).isEqualTo(1);
             assertThat(load.activeParcels()).extracting(DispatchLoad.Loaded::packageId).containsExactly(parcel.getId());
             verify(store).save(load, header);
-            // LC-HUY / LC-SAUXEP: the order of the parcel is told its first carton is on a truck
-            verify(orders).recordLoadingStarted(row.getOrderId());
-        }
-
-        @Test
-        @DisplayName("a refused scan does not lock the order: it is told nothing")
-        void refusedScanLocksNothing() {
-            when(packages.findByLabelCode(any())).thenReturn(Optional.empty());
-            refusal(() -> service.scan(load.id(), UUID.randomUUID(), "PKG-9", actor));
-            verify(orders, never()).recordLoadingStarted(any());
         }
 
         @Test
