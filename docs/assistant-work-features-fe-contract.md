@@ -68,7 +68,9 @@ failed: show "không kiểm được phần này", never "không có gì chặn"
   `/admin/orders/credit-holds`; FRAUD → SALES_MANAGER; INVENTORY → WAREHOUSE; CUSTOMER → CUSTOMER; the rest → SALES),
   `INSTALLMENT_DUE` (CUSTOMER; `amountDue` the batch's figure from the handover check), `DELIVERY_WINDOW_NOT_OPEN`
   (SALES: only Sales may move a window, with the customer's consent), `HANDOVER_REFUSED` (WAREHOUSE),
-  `NO_SHIPPING_WAREHOUSE` (SALES), `STOCK_NOT_HELD` and `PRODUCTION_NOT_RECEIVED` (PRODUCTION), `AWAITING_RELEASE`
+  `NO_SHIPPING_WAREHOUSE` (SALES: nothing is held until Sales choose the shipping warehouse, which holds what is
+  there at once; while it is not chosen there is no `STOCK_NOT_HELD`, a shortage being only at a chosen warehouse),
+  `STOCK_NOT_HELD` and `PRODUCTION_NOT_RECEIVED` (PRODUCTION), `AWAITING_RELEASE`
   (WAREHOUSE: every carton of the batch the release would take next - the whole order without a schedule - is held,
   and only the warehouse manager's release moves it on; for a CONFIRMED or AWAITING_STOCK order, or a
   PARTIALLY_FULFILLED one whose next batch may go because the batch before it was handed over; `batchSeq` that batch),
@@ -294,6 +296,12 @@ Deterministic, no model. `/today` stays for the assistant panel. Own rate limit 
   only, so no link can ask for DRAFT, SUBMITTING and REJECTED together; the whole list already puts the invoices still
   to issue first, nearest deadline first; and filtering on DRAFT alone would hide the REJECTED ones, which need fixing.
 - Amounts in `detail` and `label` are whole VND, grouped ("50.000.000 VND").
+- `detail` is for people, in the request's language: a status or a reason is its label from the message bundle
+  (`label.<Type>.<CODE>`: hold reason, order status, adjustment reason and direction, follow-up reason, e-invoice
+  status, transfer review reason), days are `dd/MM/yyyy` (a window "29/11/2026 - 02/12/2026"), days late "trễ 10
+  ngày", an e-invoice past its deadline "Quá hạn phát hành". The documents' own codes (order, contract, production
+  order, e-invoice, adjustment numbers, SKU, bin) stay as they are. A code the bundle has no label for reads as itself,
+  so show `detail` as given.
 
 A morning digest of the same sections is posted to each user's inbox at `stockflow.assistant.digest.cron` (default
 07:30 Mon-Sat), off unless `stockflow.assistant.digest.enabled=true`: one message per user per day (dedupe key
@@ -331,7 +339,8 @@ carton lookup answers; an unknown LPN **404 `STOCK_PACKAGE_NOT_FOUND`**). Determ
   staging area of its pick task (when that task sends cartons to staging and the user may read the task); a quarantine
   area (its return receipt's, or the warehouse's for stock in QUARANTINE/DAMAGED not standing in one); the existing bins
   beside the last bin (next bin on the level, same bin a level up and down, by the map's codes); the receiving areas
-  when it is still being received or nothing moved it since its receipt. `detail` is in the user's language.
+  when it is still being received or nothing moved it since its receipt. `detail` is in the user's language, the
+  carton's and the stock's status included ("trạng thái trong kho", not `IN_STOCK`).
 
 ### 3.3 Production follow-ups - `GET /production-follow-ups` and `POST /production-follow-ups/{id}/message-draft`
 

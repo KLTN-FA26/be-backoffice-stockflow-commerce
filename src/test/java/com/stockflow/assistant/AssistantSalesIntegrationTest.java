@@ -131,6 +131,39 @@ class AssistantSalesIntegrationTest {
     }
 
     @Test
+    @DisplayName("next steps: a confirmed order with no shipping warehouse waits on Sales to choose one - not on stock "
+            + "or production, which only count once a warehouse holds the order's cartons")
+    void nextStepsNoShippingWarehouse() throws Exception {
+        ConfirmedOrders orders = new ConfirmedOrders(context);
+        CustomerSkuRows.Issued cups = CustomerSkuRows.issue(jdbc, tx, entityManager, DemoData.CUSTOMER_ID, 10);
+        ConfirmedOrders.Confirmed confirmed = orders.confirmed(DemoData.CUSTOMER_ID,
+                ConfirmedOrders.Line.cartons(cups, 20, 10_000));
+
+        String body = http.asRole(Role.SALES_MANAGER, staff("SALES_MANAGER"), get(BASE + "/orders/"
+                        + confirmed.orderNumber() + "/next-steps").header("Accept-Language", "vi"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CONFIRMED"))
+                .andExpect(jsonPath("$.data.blockers[0].code").value("NO_SHIPPING_WAREHOUSE"))
+                .andExpect(jsonPath("$.data.blockers[0].waitingOn").value("SALES"))
+                .andExpect(jsonPath("$.data.blockers[0].href").value("/admin/orders/" + confirmed.orderId()))
+                .andExpect(jsonPath("$.data.movingNormally").value(false))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(JsonPath.<String>read(body, "$.data.blockers[0].title")).isEqualTo("Chưa chọn kho xuất");
+        assertThat(JsonPath.<String>read(body, "$.data.blockers[0].nextStep")).contains("chọn kho xuất", "giữ hàng");
+        assertThat(JsonPath.<List<String>>read(body, "$.data.blockers[*].code"))
+                .as("no shortage at a warehouse that is not chosen").doesNotContain("STOCK_NOT_HELD");
+
+        orders.ship(confirmed.orderId(), DemoData.WAREHOUSE_HCM);
+
+        http.asRole(Role.SALES_MANAGER, staff("SALES_MANAGER"), get(BASE + "/orders/" + confirmed.orderNumber()
+                        + "/next-steps").header("Accept-Language", "vi"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.blockers[0].code").value("STOCK_NOT_HELD"))
+                .andExpect(jsonPath("$.data.blockers[0].waitingOn").value("PRODUCTION"));
+        verify(model, never()).next(any());
+    }
+
+    @Test
     @DisplayName("next steps: a role without the order screen is 403, a portal customer is 403, and a warehouse "
             + "manager finds no order outside their warehouses (404)")
     void nextStepsRefusals() throws Exception {

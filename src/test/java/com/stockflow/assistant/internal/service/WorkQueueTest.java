@@ -157,7 +157,8 @@ class WorkQueueTest {
     void amountsInWholeVnd() {
         com.stockflow.payment.api.PaymentQueues payments = mock(com.stockflow.payment.api.PaymentQueues.class);
         com.stockflow.customer.api.CustomerService customers = mock(com.stockflow.customer.api.CustomerService.class);
-        WorkQueueReads real = new WorkQueueReads(null, null, null, null, null, payments, null, customers);
+        WorkQueueReads real = new WorkQueueReads(null, null, null, null, null, payments, null, customers,
+                new Messages(new StaticMessageSource()));
         UUID customer = UUID.randomUUID();
         when(payments.transfersToReview(WorkQueueReads.ITEMS)).thenReturn(com.stockflow.common.api.PageResponse.of(
                 List.of(new com.stockflow.payment.api.PaymentQueues.TransferToReview(UUID.randomUUID(),
@@ -172,7 +173,7 @@ class WorkQueueTest {
 
         assertThat(real.bankTransactionsToReview(narrowing).items().getFirst().label()).isEqualTo("50.000.000 VND");
         assertThat(real.overdueInstallments(narrowing).items().getFirst().detail())
-                .isEqualTo("2026-11-20 · 12.500.001 VND");
+                .isEqualTo("20/11/2026 · 12.500.001 VND");
     }
 
     @Test
