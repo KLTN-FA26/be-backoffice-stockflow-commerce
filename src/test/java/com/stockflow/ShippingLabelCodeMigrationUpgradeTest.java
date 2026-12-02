@@ -43,7 +43,9 @@ class ShippingLabelCodeMigrationUpgradeTest {
                 seed(db);
 
                 var result = flyway(postgres, MIGRATION).migrate();
-                assertThat(result.migrations).extracting(m -> m.version).containsExactly("20270207000100",
+                // Only this change's own range: other branches' migrations merged below it may also run between the two targets.
+                assertThat(result.migrations).extracting(m -> m.version.toString()).filteredOn(v -> v.startsWith("20270207"))
+                        .containsExactly("20270207000100",
                         "20270207000200", "20270207000300", "20270207000400", "20270207000500", "20270207000600");
 
                 assertThat(RawSql.texts(db, "SELECT lpn || ':' || legacy_label FROM fulfillment.package "

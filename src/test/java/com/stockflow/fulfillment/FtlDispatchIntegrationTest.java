@@ -2904,7 +2904,7 @@ class FtlDispatchIntegrationTest {
                 Boolean.class, order.orderId())).isTrue();
         sales(body(post(ORDERS + "/" + order.orderId() + "/admin-cancellation"),
                 "{\"reasonCode\":\"CUSTOMER_REQUEST\",\"note\":\"customer changed its mind\"}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("ORDER_NOT_CANCELLABLE"));
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("ORDER_ALREADY_LOADING"));
 
         loadAll(truck2, ghtk);
         handOver(truck2).andExpect(status().isOk());
