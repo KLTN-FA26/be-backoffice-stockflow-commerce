@@ -217,6 +217,8 @@ class PermissionMatrixTest {
             Map.entry("GET /api/v1/fulfillment/packing-queue", "fulfillment-packages:READ"),
             Map.entry("GET /api/v1/fulfillment/tasks/{taskId}/packing-session", "fulfillment-packages:READ"),
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/packing-start", "fulfillment-packing:UPDATE"),
+            // 08 BR-12: the warehouse manager hands an in-progress check to another worker
+            Map.entry("PUT /api/v1/fulfillment/tasks/{taskId}/packing-assignment", "fulfillment-packing-assignment:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/packing-completion", "fulfillment-packing:UPDATE"),
             // 4C-6: the carton check and labelling station - the packing station's resources, five new endpoints; 4C-7
             // removed the repack station's (open / kit / scan / seal / reopen / void a parcel, the label of a parcel)
