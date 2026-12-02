@@ -37,8 +37,8 @@ import java.util.UUID;
  * "why is this order not moving" panel), so the two can never tell a user different reasons for the same order.
  *
  * <p>The checks: where the contract stands before signing (below), the on-signing instalment awaited (PENDING_PAYMENT), the hold, the
- * handover check ({@link OrderService#handoverBlocks}: the batch's instalment, its delivery window - both warnings
- * only since the owner decision of 02/12/2026, 09 BR-04, the handover goes ahead) for an order at the dispatch stage, the production orders not received yet ({@link ProductionOrderQueries}, under the production
+ * handover check ({@link OrderService#handoverBlocks}: the batch's instalment, its delivery window) for an order at the
+ * dispatch stage, the production orders not received yet ({@link ProductionOrderQueries}, under the production
  * screen's permission and warehouse rule), and the cartons not held at the shipping warehouse for the earliest delivery
  * batch still short ({@link OrderStockCoverage}, under the coverage screen's permission). A check the caller may not
  * see, or that fails, is named in {@code notChecked} instead of being left silent: an empty list of reasons must never
@@ -54,8 +54,9 @@ import java.util.UUID;
  * Without these, such an order read as "moving normally" while it stood still.</p>
  *
  * <p><b>Every reason of the handover check.</b> {@link HandoverBlock#reasonCodes} carries each reason the goods may not
- * leave now or warns about, in the order they are checked; a batch whose instalment is unpaid <i>and</i> whose window
- * has not opened gets both. Reading only {@link HandoverBlock#reasonCode} hid the second one.</p>
+ * leave now, in the order they are checked; a batch whose instalment is unpaid <i>and</i> whose window has not opened
+ * gets both, because paying alone would not let it leave. Reading only {@link HandoverBlock#reasonCode} told Sales to
+ * chase a payment that would not have released the goods.</p>
  *
  * <p><b>Whose move the contract is.</b> An order not signed yet used to get one reason, from its status: DRAFT read
  * "Sales must send the contract", PENDING_CONTRACT "the customer must sign". Neither status says whose move it is any
@@ -78,9 +79,8 @@ class OrderBlockers {
     static final String STOCK_HELD = "STOCK_HELD";
     static final String CONTRACT = "CONTRACT";
 
-    /** The warning codes of the handover check ({@code Order.handoverBlockReasons}) that a blocker names itself. */
+    /** The error codes of the handover check ({@code Order.requireHandoverAllowed}) that a blocker names itself. */
     static final String BALANCE_NOT_PAID = "ORDER_BALANCE_NOT_PAID";
-    static final String WINDOW_NOT_OPEN = "DELIVERY_BATCH_WINDOW_NOT_OPEN";
 
     /** Not handed over whole yet: an order that can still be held up on its way to the customer. */
     static final Set<OrderStatus> LIVE = EnumSet.of(OrderStatus.DRAFT, OrderStatus.PENDING_CONTRACT,
@@ -244,8 +244,8 @@ class OrderBlockers {
     }
 
     /**
-     * The order module's own handover check, for the delivery batch on its way out: what a vehicle would be refused or
-     * warned about, one reason per code the check gives ({@link HandoverBlock#reasonCodes}).
+     * The order module's own handover check, for the delivery batch on its way out: what a vehicle would be refused,
+     * one reason per code the check gives ({@link HandoverBlock#reasonCodes}).
      */
     private void handoverBlockers(OrderSummary order, boolean seesInstallments, List<Blocker> reasons,
                                   List<String> notChecked) {
@@ -261,7 +261,6 @@ class OrderBlockers {
                         case BALANCE_NOT_PAID -> Blocker.of("INSTALLMENT_DUE")
                                 .amountDue(seesInstallments ? block.amountDue() : null,
                                         seesInstallments ? block.currency() : null);
-                        case WINDOW_NOT_OPEN -> Blocker.of("DELIVERY_WINDOW_NOT_OPEN").windowStart(block.windowStart());
                         default -> Blocker.of("HANDOVER_REFUSED").refusalCode(code);
                     };
                     reasons.add(blocker.batchSeq(block.batchSeq()));
@@ -411,12 +410,6 @@ class OrderBlockers {
 
         Blocker batchSeq(Integer seq) {
             return new Blocker(code, holdReason, amountDue, currency, seq, windowStart, refusalCode, sku, cartons,
-                    heldCartons, shortCartons, productionOrderCode, productionOrderStatus, needByDate,
-                    expectedCompletionDate, receivedCartons, pickTaskStatus, signBy);
-        }
-
-        Blocker windowStart(LocalDate start) {
-            return new Blocker(code, holdReason, amountDue, currency, batchSeq, start, refusalCode, sku, cartons,
                     heldCartons, shortCartons, productionOrderCode, productionOrderStatus, needByDate,
                     expectedCompletionDate, receivedCartons, pickTaskStatus, signBy);
         }

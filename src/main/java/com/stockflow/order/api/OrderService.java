@@ -81,8 +81,8 @@ public interface OrderService {
     /**
      * Everything handed to the carrier at once, no shipment recorded on the order: PACKED → SHIPPED (09 BR-03).
      *
-     * @throws com.stockflow.common.error.BusinessException {@code ORDER_DELIVERY_VIA_SHIPMENT} for an order with
-     *         shipments (money due before the goods leave is a warning only, owner decision 02/12/2026)
+     * @throws com.stockflow.common.error.BusinessException {@code ORDER_BALANCE_NOT_PAID} when money due before the
+     *         goods leave has not all arrived (G3-Q4); {@code ORDER_DELIVERY_VIA_SHIPMENT} for an order with shipments
      */
     OrderSummary markShipped(UUID orderId, java.time.Instant handedOverAt, UUID by);
 
@@ -90,20 +90,23 @@ public interface OrderService {
      * A shipment of the order was handed to the carrier (09 §4.1 step 3; split shipments, G4-Q3): PICKING / PACKED /
      * PARTIALLY_FULFILLED → PARTIALLY_FULFILLED while units are left, → SHIPPED once every unit is shipped or closed.
      *
-     * @throws com.stockflow.common.error.BusinessException {@code ORDER_SHIPMENT_QUANTITY_EXCEEDED}; {@code ORDER_SHIPMENT_CONFLICT} when the same shipment id comes
+     * @throws com.stockflow.common.error.BusinessException {@code ORDER_BALANCE_NOT_PAID};
+     *         {@code ORDER_SHIPMENT_QUANTITY_EXCEEDED}; {@code ORDER_SHIPMENT_CONFLICT} when the same shipment id comes
      *         with other units; {@code ORDER_INVALID_TRANSITION}, also while ON_HOLD; {@code ORDER_CANCELLED}
      */
     OrderSummary recordHandover(UUID orderId, ShipmentHandover handover);
 
     /**
      * Goods of the order leave on a load plan's vehicle (SCRUM-392 LP-3: part of a shipment that is handed over only
-     * with its last vehicle). The gate of {@link #recordHandover} runs - cancelled, on hold, not picking - and an order that does not allow partial shipments must have in the plan
+     * with its last vehicle). The gate of {@link #recordHandover} runs - cancelled, on hold, not picking, money due
+     * before the goods leave - and an order that does not allow partial shipments must have in the plan
      * ({@code inPlan}) every unit it must ship together ({@link #unitsDueTogether}). The first time, the order records it ({@code goodsLeftAt}): from then it is no
      * longer cancelled, only its remainder closed or returned. Takes the order's row lock.
      *
      * @param inPlan the units of the order's parcels in the plan not handed over yet; empty when they record no contents
      *               (not checked)
-     * @throws com.stockflow.common.error.BusinessException {@code ORDER_INVALID_TRANSITION}, also while ON_HOLD; {@code ORDER_CANCELLED};
+     * @throws com.stockflow.common.error.BusinessException {@code ORDER_BALANCE_NOT_PAID};
+     *         {@code ORDER_INVALID_TRANSITION}, also while ON_HOLD; {@code ORDER_CANCELLED};
      *         {@code ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED}; {@code NOT_FOUND}
      */
     void recordGoodsLeft(UUID orderId, java.time.Instant at, java.util.List<ShipmentHandover.Line> inPlan);
@@ -301,11 +304,9 @@ public interface OrderService {
     java.util.List<RemainderClosure> remainderClosures(UUID orderId);
 
     /**
-     * 4B-8 (kltn-docs 09 BR-18, 15 BR-08, 17 BR-29): the orders among {@code orderIds} with something to say before
-     * their goods leave at {@code at} - a hold or a status that does not hand over (refusing), an installment still owed
-     * before delivery or a delivery window not open yet (warnings only, owner decision 02/12/2026) - each with why and
-     * what it owes. Fulfillment warns with all of them and refuses the vehicle whole only for those that
-     * {@link HandoverBlock#refusesHandover()}.
+     * 4B-8 (kltn-docs 09 BR-18, 15 BR-08, 17 BR-29): the orders among {@code orderIds} whose goods may not leave at
+     * {@code at} - an installment still owed before delivery, a delivery window not open yet, a hold - each with why
+     * and what it owes. Empty: the vehicle may go. Fulfillment asks before handing a vehicle over, and refuses it whole.
      */
     java.util.List<HandoverBlock> handoverBlocks(java.util.Collection<UUID> orderIds, java.time.Instant at);
 

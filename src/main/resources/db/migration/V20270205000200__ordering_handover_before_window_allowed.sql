@@ -1,8 +1,8 @@
 -- =============================================================================
--- Owner decision 02/12/2026 (kltn-docs 09 BR-04, 17 BR-29): a shipment of a delivery batch may be handed over before the
--- first day of the batch's delivery window in force. The application warns (handoverWarnings) and no longer refuses;
--- this drops the same check from ordering.check_delivery_batch_of_order, which refused the shipment row. Nothing else
--- in the function changes (body of V20261207010400).
+-- Owner decision 02/12/2026 evening (kltn-docs 09 BR-04, 17 BR-29): the first day of a delivery batch's window in force
+-- is not a handover condition any more - no refusal and no warning. The application no longer checks it; this drops
+-- the same check from ordering.check_delivery_batch_of_order, which refused the shipment row. Nothing else in the
+-- function changes (body of V20261207010400). An unpaid before-delivery installment still refuses, in the application.
 -- =============================================================================
 
 CREATE OR REPLACE FUNCTION ordering.check_delivery_batch_of_order() RETURNS trigger

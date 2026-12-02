@@ -1685,9 +1685,10 @@ class FtlDispatchIntegrationTest {
     }
 
     @Test
-    @DisplayName("review of #162, 4B-8 (09 BR-18, 08 BR-11), owner decision 02/12/2026 (09 BR-04): an order owing its "
-            + "BEFORE_DELIVERY installment is named when loading starts (handoverWarnings: ORDER_BALANCE_NOT_PAID, what it "
-            + "owes, its batch; loading goes ahead) and the vehicle is still handed over - the installment stays owed")
+    @DisplayName("review of #162, 4B-8 (09 BR-18, 08 BR-11): an order owing its BEFORE_DELIVERY installment is named when "
+            + "loading starts (handoverWarnings, loading goes ahead) and refuses the vehicle whole - even one that completes "
+            + "no shipment (409 LOAD_HANDOVER_BLOCKED, the order, ORDER_BALANCE_NOT_PAID, what it owes, its batch); paid, "
+            + "it leaves")
     void unpaidAtANonLastTruck() throws Exception {
         // 30% on signing (paid, so the order is confirmed), the rest before delivery (15 BR-07, BR-08).
         OrderSummary order = ftlOrder(2, DemoData.CUSTOMER_ID, List.of(
@@ -1720,21 +1721,34 @@ class FtlDispatchIntegrationTest {
         for (String label : labels(load(truck1))) {
             scanOnto(truck1, label).andExpect(status().isOk());
         }
-        handOver(truck1).andExpect(status().isOk());
+        handOver(truck1).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_HANDOVER_BLOCKED"))
+                .andExpect(jsonPath("$.details.orders.length()").value(1))
+                .andExpect(jsonPath("$.details.orders[0].orderId").value(order.orderId().toString()))
+                .andExpect(jsonPath("$.details.orders[0].orderNumber").value(order.orderNumber()))
+                .andExpect(jsonPath("$.details.orders[0].reasonCode").value("ORDER_BALANCE_NOT_PAID"))
+                .andExpect(jsonPath("$.details.orders[0].reasonCodes.length()").value(1))
+                .andExpect(jsonPath("$.details.orders[0].reasonCodes[0]").value("ORDER_BALANCE_NOT_PAID"))
+                .andExpect(jsonPath("$.details.orders[0].amountDue").value(owed.stripTrailingZeros().toPlainString()))
+                .andExpect(jsonPath("$.details.orders[0].currency").value("VND"))
+                .andExpect(jsonPath("$.details.orders[0].deliveryBatchSeq").value(1));
+        assertThat(load(truck1).path("status").asText()).isEqualTo("LOADING");
         assertThat(jdbc.queryForObject("SELECT goods_left_at FROM ordering.customer_order WHERE id = ?",
-                java.sql.Timestamp.class, order.orderId())).isNotNull();
-        assertThat(shipmentStatus(shipment)).as("its other vehicle still to go").isEqualTo("READY_TO_DISPATCH");
-        assertThat(jdbc.queryForObject("SELECT amount FROM payment.installment WHERE order_id = ? AND milestone = "
-                + "'BEFORE_DELIVERY' AND status <> 'PAID'", BigDecimal.class, order.orderId())).as("still owed")
-                .isEqualByComparingTo(owed);
+                java.sql.Timestamp.class, order.orderId())).isNull();
+        Map<String, Object> balance = jdbc.queryForMap("SELECT id, amount FROM payment.installment WHERE order_id = ? "
+                + "AND milestone = 'BEFORE_DELIVERY'", order.orderId());
+        confirmedOrders().pay(DemoData.CUSTOMER_ID, (UUID) balance.get("id"), (BigDecimal) balance.get("amount"));
+        assertThat(load(truck1).has("handoverWarnings")).as("paid: the warning no longer holds, so it is gone").isFalse();
+        handOver(truck1).andExpect(status().isOk());
+        assertThat(shipmentStatus(shipment)).isEqualTo("READY_TO_DISPATCH");
     }
 
     @Test
-    @DisplayName("09 §4.2 step 7, BR-18: an order owing its BEFORE_DELIVERY installment whose delivery window also opens "
-            + "tomorrow is warned for BOTH reasons - when loading starts and on every read of the loading vehicle "
-            + "(reasonCodes, reasonCode the first); paying leaves the window; neither refuses the handover (owner "
-            + "decision 02/12/2026)")
-    void bothReasonsWarnedAtLoadingStart() throws Exception {
+    @DisplayName("09 §4.2 step 7, BR-04, BR-18: an order owing its BEFORE_DELIVERY installment whose delivery window "
+            + "also opens tomorrow is warned for the installment ONLY - when loading starts and on every read of the "
+            + "loading vehicle; the window start is no reason at all (owner decision 02/12/2026 evening); the handover "
+            + "is refused for the installment alone and goes through once it is paid")
+    void windowStartIsNoReasonNextToAnUnpaidInstallment() throws Exception {
         OrderSummary order = ftlOrder(2, DemoData.CUSTOMER_ID, List.of(
                 new SalesContracts.Installment("Deposit", "ON_SIGNING", null, new BigDecimal("30"), 0, null),
                 new SalesContracts.Installment("Before delivery", "BEFORE_DELIVERY", null, new BigDecimal("70"), null,
@@ -1751,38 +1765,38 @@ class FtlDispatchIntegrationTest {
                     order.orderId());
         });
         book(truck1, ghn, "51C-" + truck1.substring(0, 6));
-        List<String> both = List.of("ORDER_BALANCE_NOT_PAID", "DELIVERY_BATCH_WINDOW_NOT_OPEN");
+        List<String> only = List.of("ORDER_BALANCE_NOT_PAID");
 
         JsonNode started = data(dispatch(post(LOADS + "/" + truck1 + "/loading-start")).andExpect(status().isOk()));
         assertThat(started.path("handoverWarnings")).singleElement().satisfies(w -> {
             assertThat(w.path("orderId").asText()).isEqualTo(order.orderId().toString());
             assertThat(w.path("reasonCode").asText()).isEqualTo("ORDER_BALANCE_NOT_PAID");
-            assertThat(w.path("reasonCodes")).extracting(JsonNode::asText).containsExactlyElementsOf(both);
-            assertThat(w.path("windowStart").asText()).isEqualTo(tomorrow.toString());
+            assertThat(w.path("reasonCodes")).extracting(JsonNode::asText).containsExactlyElementsOf(only);
+            assertThat(w.has("windowStart")).as("the window start is not reported").isFalse();
         });
         assertThat(load(truck1).path("handoverWarnings")).singleElement().satisfies(w ->
-                assertThat(w.path("reasonCodes")).extracting(JsonNode::asText).containsExactlyElementsOf(both));
+                assertThat(w.path("reasonCodes")).extracting(JsonNode::asText).containsExactlyElementsOf(only));
         for (String label : labels(load(truck1))) {
             scanOnto(truck1, label).andExpect(status().isOk());
         }
+        handOver(truck1).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_HANDOVER_BLOCKED"))
+                .andExpect(jsonPath("$.details.orders[0].reasonCodes.length()").value(1))
+                .andExpect(jsonPath("$.details.orders[0].reasonCodes[0]").value(only.get(0)));
+
         Map<String, Object> balance = jdbc.queryForMap("SELECT id, amount FROM payment.installment WHERE order_id = ? "
                 + "AND milestone = 'BEFORE_DELIVERY'", order.orderId());
         confirmedOrders().pay(DemoData.CUSTOMER_ID, (UUID) balance.get("id"), (BigDecimal) balance.get("amount"));
-        assertThat(load(truck1).path("handoverWarnings")).as("paid: only the window is left to warn about")
-                .singleElement().satisfies(w -> {
-                    assertThat(w.path("reasonCode").asText()).isEqualTo("DELIVERY_BATCH_WINDOW_NOT_OPEN");
-                    assertThat(w.path("reasonCodes")).extracting(JsonNode::asText)
-                            .containsExactly("DELIVERY_BATCH_WINDOW_NOT_OPEN");
-                });
+        assertThat(load(truck1).has("handoverWarnings")).as("paid: nothing left to warn about, window or not")
+                .isFalse();
         handOver(truck1).andExpect(status().isOk());
     }
 
     @Test
     @DisplayName("4B-8 (17 §4.5, BR-28, BR-29; 09 BR-04, BR-18): an order of two delivery batches leaves batch by batch - "
             + "batch 1 released, picked on a task of its own, checked and handed over: PARTIALLY_FULFILLED; batch 2 "
-            + "released only then, on a second task; before batch 2's window opens its vehicle is warned "
-            + "(DELIVERY_BATCH_WINDOW_NOT_OPEN) but handed over all the same (owner decision 02/12/2026): SHIPPED, each "
-            + "shipment recording its batch")
+            + "released only then, on a second task; before batch 2's window opens its vehicle is neither warned nor "
+            + "refused and is handed over (owner decision 02/12/2026 evening): SHIPPED, each shipment recording its batch")
     void twoDeliveryBatches() throws Exception {
         CustomerSkuRows.Issued cup = cupOf(DemoData.CUSTOMER_ID);
         CustomerSkuRows.stock(jdbc, tx, cup.sku(), 2 * 4);
@@ -1821,14 +1835,8 @@ class FtlDispatchIntegrationTest {
                 next[1])).isEqualTo(batchIds.get(1));
         String load2 = loadOf(confirmed(List.of(next[0]), truck5t), 1);
         loadAll(load2, ghtk);
-        LocalDate today = LocalDate.now(ConfirmedOrders.VIETNAM);
-        assertThat(load(load2).path("handoverWarnings")).singleElement().satisfies(w -> {
-            assertThat(w.path("orderId").asText()).isEqualTo(orderId.toString());
-            assertThat(w.path("reasonCodes")).extracting(JsonNode::asText)
-                    .containsExactly("DELIVERY_BATCH_WINDOW_NOT_OPEN");
-            assertThat(w.path("deliveryBatchSeq").asInt()).isEqualTo(2);
-            assertThat(w.path("windowStart").asText()).isEqualTo(today.plusDays(14).toString());
-        });
+        assertThat(load(load2).has("handoverWarnings")).as("batch 2's window starts in 14 days: nothing to warn")
+                .isFalse();
         handOver(load2).andExpect(status().isOk());
         assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.SHIPPED);
         assertThat(jdbc.queryForObject("SELECT delivery_batch_id FROM ordering.order_shipment WHERE id = ?", UUID.class,

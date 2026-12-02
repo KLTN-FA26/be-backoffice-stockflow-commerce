@@ -363,16 +363,19 @@ class OrderLifecycleTest {
         }
 
         @Test
-        @DisplayName("owner decision 02/12/2026 (09 BR-04): what its installments owe before delivery no longer blocks "
-                + "the handover, shipment or whole")
-        void unpaidInstallmentsDoNotBlockTheHandover() {
+        @DisplayName("what its installments owe before delivery blocks the handover (15 BR-08, G3-Q4), shipment or whole")
+        void unpaidInstallmentsBlockTheHandover() {
             Order whole = packed();
-            assertThat(whole.markShipped(NOW, STAFF, new BigDecimal("1000"))).isTrue();
-            assertThat(whole.status()).isEqualTo(OrderStatus.SHIPPED);
+            assertThat(code(catchThrowable(() -> whole.markShipped(NOW, STAFF, new BigDecimal("1000")))))
+                    .isEqualTo(ErrorCode.ORDER_BALANCE_NOT_PAID);
+            assertThat(whole.status()).isEqualTo(OrderStatus.PACKED);
+            assertThat(whole.markShipped(NOW, STAFF, BigDecimal.ZERO)).isTrue();
 
             Order split = packed();
-            assertThat(split.recordHandover(handover(S1, cups(split), 6), new BigDecimal("1000"))).isTrue();
-            assertThat(split.shipments()).hasSize(1);
+            assertThat(code(catchThrowable(() -> split.recordHandover(handover(S1, cups(split), 6),
+                    new BigDecimal("1000"))))).isEqualTo(ErrorCode.ORDER_BALANCE_NOT_PAID);
+            assertThat(split.shipments()).isEmpty();
+            assertThat(split.recordHandover(handover(S1, cups(split), 6), BigDecimal.ZERO)).isTrue();
         }
     }
 
