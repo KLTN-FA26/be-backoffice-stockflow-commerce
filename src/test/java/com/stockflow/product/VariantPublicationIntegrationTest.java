@@ -243,6 +243,17 @@ class VariantPublicationIntegrationTest {
         refused(() -> storefront.detail(slug), ErrorCode.NOT_FOUND);
         assertThat(storefront.search("ly giay " + suffix.toLowerCase(), null, null, 0, 20).items())
                 .extracting(c -> c.sku()).containsExactly("LG-" + suffix);
+
+        // 13 Q8: the slug taken off still finds its product's variants on the storefront, itself excluded.
+        assertThat(storefront.alternatives(slug)).extracting(c -> c.sku()).containsExactly("LG-" + suffix);
+        String firstSlug = storefront.alternatives(slug).getFirst().slug();
+        assertThat(storefront.alternatives(firstSlug)).as("the one on the storefront is not its own alternative")
+                .isEmpty();
+        assertThat(storefront.alternatives("khong-co-slug-nay")).as("an unknown slug: no suggestion, no error")
+                .isEmpty();
+        catalog.unpublish(cup.productId());
+        projection.project(cup.productId());
+        assertThat(storefront.alternatives(slug)).as("the product off the storefront: nothing to suggest").isEmpty();
     }
 
     @Test

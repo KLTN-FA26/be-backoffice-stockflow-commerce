@@ -573,6 +573,12 @@ public class ProductVariantService {
         return variants.findById(variantId);
     }
 
+    /** The variant whose storefront slug this is, on the storefront or not: a slug outlives unmarking. */
+    @Transactional(readOnly = true)
+    public java.util.Optional<UUID> productOfSlug(String slug) {
+        return variants.findBySlug(slug).map(VariantJpaEntity::getProductId);
+    }
+
     @Transactional(readOnly = true)
     public VariantJpaEntity commerceOf(UUID productId, UUID variantId) {
         requireProduct(productId);

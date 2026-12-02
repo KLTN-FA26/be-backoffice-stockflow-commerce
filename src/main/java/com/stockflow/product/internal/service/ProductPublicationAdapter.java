@@ -215,6 +215,11 @@ class ProductPublicationAdapter implements ProductPublication {
     }
 
     @Override
+    public java.util.Optional<UUID> productOfVariantSlug(String slug) {
+        return variants.productOfSlug(slug);
+    }
+
+    @Override
     public com.stockflow.product.api.VariantCommerce variantCommerce(UUID productId, UUID variantId) {
         return commerce(read(productId).status(), variants.commerceOf(productId, variantId));
     }

@@ -122,6 +122,23 @@ public class CatalogVariantService {
         return new VariantView(entry, product.name(), product.kind(), page, variant, siblings);
     }
 
+    /**
+     * What to offer on the "no longer available" page of a slug (kltn-docs 13 Q8): the other variants of its product on
+     * the storefront now. None for a slug no variant has, or a product that is not published; never an error, so the
+     * page shows without suggestions.
+     */
+    public List<Card> alternatives(String slug) {
+        String key = slug == null ? "" : slug.strip();
+        UUID productId = products.productOfVariantSlug(key).orElse(null);
+        if (productId == null || products.published(Set.of(productId)).isEmpty()) return List.of();
+        Map<UUID, String> images = products.variantImageUrls(Set.of(productId));
+        return entries.ofProduct(productId).stream()
+                .filter(r -> !r.slug().equals(key))
+                .map(r -> new Card(r.variantId(), r.productId(), r.sku(), r.slug(), r.title(), r.seoTitle(),
+                        images.get(r.variantId())))
+                .toList();
+    }
+
     /** The variant's own published images; with none, its product's lead images stand in. */
     public List<PublishedProductImage> gallery(String slug) {
         Entry entry = visible(slug);

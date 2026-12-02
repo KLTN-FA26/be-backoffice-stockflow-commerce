@@ -182,6 +182,8 @@ class PermissionMatrixTest {
                     "any signed-in user: products with the variants a design may start on (13 §4.5)"),
             Map.entry("GET /api/v1/catalog/variants/{slug}", "any signed-in user: one variant page on the storefront"),
             Map.entry("GET /api/v1/catalog/variants/{slug}/gallery", "any signed-in user: published images of one variant"),
+            Map.entry("GET /api/v1/catalog/variants/{slug}/alternatives",
+                    "any signed-in user: the other variants on the storefront of a slug no longer there (13 Q8)"),
             Map.entry("GET /api/v1/catalog/variants/{slug}/customization",
                     "any signed-in user: the templates a customer may design on, of one variant"),
             Map.entry("GET /api/v1/catalog/products/{slug}/customization",

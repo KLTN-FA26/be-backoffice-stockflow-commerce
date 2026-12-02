@@ -49,6 +49,12 @@ public interface ProductPublication {
     /** A catalogue variant's storefront content and publication by its id alone; empty for an unknown id. */
     java.util.Optional<VariantCommerce> variantCommerceOf(UUID variantId);
 
+    /**
+     * The product of the variant with this storefront slug, whether the variant is on the storefront or not (a slug is
+     * kept when it comes off); empty for a slug no variant has. For the "no longer available" page (13 Q8).
+     */
+    java.util.Optional<UUID> productOfVariantSlug(String slug);
+
     /** A variant's storefront content and publication (kltn-docs 13 BR-19); {@code NOT_FOUND} if not of the product. */
     VariantCommerce variantCommerce(UUID productId, UUID variantId);
 
