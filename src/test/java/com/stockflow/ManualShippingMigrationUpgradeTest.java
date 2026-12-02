@@ -135,9 +135,11 @@ class ManualShippingMigrationUpgradeTest {
 
     private static void seed(Connection db) throws Exception {
         // The demo seed's loads (db/demo) carry real plans, shipments and users; they become the Ahamove trips.
-        noNumber = RawSql.text(db, "SELECT id::text FROM fulfillment.dispatch_load WHERE code = 'LD-20261201-9501'");
-        unavailable = RawSql.text(db, "SELECT id::text FROM fulfillment.dispatch_load WHERE code = 'LD-20261129-9509'");
-        estimated = RawSql.text(db, "SELECT id::text FROM fulfillment.dispatch_load WHERE code = 'LD-20261129-9510'");
+        // Found by the seed's fixed ids (V20261222000500: md5('demo:wf05:load:' || batch)), not by code: the code
+        // carries the build day ('LD-' || today - days_ago || '-' || seq), so a hard-coded date breaks at midnight.
+        noNumber = demoLoad(db, "WF5-A-1");
+        unavailable = demoLoad(db, "WF5-GH2-1");
+        estimated = demoLoad(db, "WF5-TH5-1");
         RawSql.update(db, """
                 INSERT INTO fulfillment.carrier (id, code, name, status, connection_type, webhook_enabled,
                     webhook_auth_header, webhook_auth_value_sealed, api_environment, api_account, api_key_sealed,
@@ -148,7 +150,7 @@ class ManualShippingMigrationUpgradeTest {
         // A load booked through the API, loading, its number not on it yet and no price recorded.
         RawSql.update(db, """
                 UPDATE fulfillment.dispatch_load SET carrier_id = ?::uuid, waybill_no = NULL
-                 WHERE code = 'LD-20261201-9501'""", AHAMOVE);
+                 WHERE id = ?::uuid""", AHAMOVE, noNumber);
         RawSql.update(db, """
                 INSERT INTO fulfillment.carrier_booking (id, load_id, carrier_id, service_code, stops, status,
                     carrier_order_id, requested_by, requested_at, booked_at, version, created_at)
@@ -167,7 +169,7 @@ class ManualShippingMigrationUpgradeTest {
                 UPDATE fulfillment.dispatch_load SET carrier_id = ?::uuid,
                        booked_price_source = 'UNAVAILABLE', booked_price_at = booked_at, freight_budget_status = 'NONE',
                        overrun_threshold_percent = 10
-                 WHERE code = 'LD-20261129-9509'""", AHAMOVE);
+                 WHERE id = ?::uuid""", AHAMOVE, unavailable);
         RawSql.update(db, """
                 INSERT INTO fulfillment.freight_overrun_review (id, request_id, load_id, carrier_id, status,
                     price_excl_vat, price_source, service_code, freight_budget, budget_status, threshold_percent,
@@ -175,13 +177,13 @@ class ManualShippingMigrationUpgradeTest {
                 SELECT ?::uuid, gen_random_uuid(), l.id, ?::uuid, 'APPROVED', 1650000, 'CARRIER_ESTIMATE',
                     'SGN-TRUCK-1000', 1400000, 'FULL', 10, 'urgent', l.booked_by, now(),
                     (SELECT id FROM identity.app_user WHERE id <> l.booked_by ORDER BY id LIMIT 1), now()
-                  FROM fulfillment.dispatch_load l WHERE l.code = 'LD-20261129-9510'""", REVIEW, AHAMOVE);
+                  FROM fulfillment.dispatch_load l WHERE l.id = ?::uuid""", REVIEW, AHAMOVE, estimated);
         RawSql.update(db, """
                 UPDATE fulfillment.dispatch_load SET carrier_id = ?::uuid, booked_price = 1650000,
                        booked_price_vat = 132000, booked_price_source = 'CARRIER_ESTIMATE', booked_price_at = booked_at,
                        freight_budget = 1400000, freight_budget_status = 'FULL', overrun_threshold_percent = 10,
                        overrun_review_id = ?::uuid
-                 WHERE code = 'LD-20261129-9510'""", AHAMOVE, REVIEW);
+                 WHERE id = ?::uuid""", AHAMOVE, REVIEW, estimated);
         // What the webhook wrote: two milestones, an event, a proof of delivery.
         RawSql.update(db, """
                 INSERT INTO fulfillment.carrier_event (id, carrier_id, carrier_code, received_at, payload,
@@ -211,6 +213,11 @@ class ManualShippingMigrationUpgradeTest {
                 SELECT gen_random_uuid(), ?::uuid, p.id, 0, now() FROM identity.permission p
                  WHERE p.code IN ('fulfillment-carrier-events:READ', 'fulfillment-freight-overruns:READ',
                                   'fulfillment-shipments:READ')""", ROLE);
+    }
+
+    private static String demoLoad(Connection db, String batch) throws Exception {
+        return RawSql.text(db,
+                "SELECT id::text FROM fulfillment.dispatch_load WHERE id = md5('demo:wf05:load:' || ?)::uuid", batch);
     }
 
     private static Flyway flyway(PostgreSQLContainer<?> postgres, String target) {
