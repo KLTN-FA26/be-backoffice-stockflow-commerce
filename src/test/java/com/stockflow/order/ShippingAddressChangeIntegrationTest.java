@@ -1,6 +1,5 @@
 package com.stockflow.order;
 
-import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
@@ -189,46 +188,6 @@ class ShippingAddressChangeIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT contract_signed FROM ordering.order_address_change WHERE order_id = ?",
                 Boolean.class, orderId)).isFalse();
         assertThat(changes.signedChanges(orderId)).isEmpty();
-    }
-
-    @Test
-    @DisplayName("14 BR-24, 17 BR-32: a change copies the new address's point from the address book, or none for an "
-            + "address typed by hand; the change row keeps both sides; booking reads the point from the order")
-    void theDeliveryAddressCarriesItsPoint() {
-        ConfirmedOrders orders = new ConfirmedOrders(context);
-        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
-        CustomerSkuRows.Issued sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 2);
-        UUID orderId = orders.draft(customer, List.of(ConfirmedOrders.Line.cartons(sku, 2, 6_000)));
-        CurrentUser sales = orders.sales();
-        GeoPoint quangMinh = new GeoPoint(new BigDecimal("21.180561"), new BigDecimal("105.76239"),
-                GeoPoint.Source.GOONG);
-        UUID placed = customers.addAddress(customer, sales.userId(), true, new SaveAddressCommand("SHIPPING",
-                "Kho Me Linh", "0907654321", "Lo CN3 KCN Quang Minh", null, "10507", "Quang Minh", "01", "Ha Noi",
-                "VN", null, false, null, quangMinh)).addressId();
-        assertThat(customers.listAddresses(customer, sales.userId(), true)).filteredOn(a -> a.addressId().equals(placed))
-                .singleElement().extracting(a -> a.geo()).as("the address book keeps it").isEqualTo(quangMinh);
-        UUID typed = customers.addAddress(customer, sales.userId(), true, new SaveAddressCommand("SHIPPING", "Kho B",
-                "0907654321", "9 Hai Ba Trung", null, "26737", "Da Kao", "79", "Ho Chi Minh", "VN", null, false,
-                null)).addressId();
-
-        as(sales, () -> operations.changeShippingAddress(sales, orderId,
-                new ShippingAddressChanges.AddressChange(placed)));
-        assertThat(orderService.findById(orderId).orElseThrow().shippingAddress().geo())
-                .as("what booking reads (09 BR-29)").isEqualTo(quangMinh);
-        assertThat(jdbc.queryForObject("SELECT shipping_geo_source FROM ordering.customer_order WHERE id = ?",
-                String.class, orderId)).isEqualTo("GOONG");
-
-        as(sales, () -> operations.changeShippingAddress(sales, orderId,
-                new ShippingAddressChanges.AddressChange(typed)));
-        assertThat(orderService.findById(orderId).orElseThrow().shippingAddress().geo())
-                .as("a hand-typed address replaces the point with none").isNull();
-        Map<String, Object> last = jdbc.queryForMap("SELECT previous_latitude, previous_geo_source, new_latitude, "
-                + "new_geo_source FROM ordering.order_address_change WHERE order_id = ? "
-                + "ORDER BY changed_at DESC, id DESC LIMIT 1", orderId);
-        assertThat((BigDecimal) last.get("previous_latitude")).isEqualByComparingTo("21.180561");
-        assertThat(last.get("previous_geo_source")).isEqualTo("GOONG");
-        assertThat(last.get("new_latitude")).isNull();
-        assertThat(last.get("new_geo_source")).isNull();
     }
 
     private long count(UUID orderId) {

@@ -49,8 +49,6 @@ final class OrderPersistenceMapper {
                                 Currency.getInstance(line.getCurrency())));
                     }
                     mapped.withRequestedDeliveryDate(line.getRequestedDeliveryDate());
-                    // After withCartons: only a carton line carries one (VC-11).
-                    mapped.withFreightBudgetPerCarton(line.getFreightBudgetPerCarton());
                     return mapped;
                 })
                 .toList();
@@ -213,7 +211,7 @@ final class OrderPersistenceMapper {
         }
         return new OrderSummary.AddressSummary(a.getRecipientName(), a.getPhone(), a.getLine1(), a.getLine2(),
                 a.getWardCode(), a.getWardName(), a.getProvinceCode(), a.getProvinceName(),
-                a.getCountryCode(), a.getPostalCode(), a.getGeo());
+                a.getCountryCode(), a.getPostalCode());
     }
 
     static void applyToEntity(Order order, OrderJpaEntity entity) {
@@ -248,9 +246,6 @@ final class OrderPersistenceMapper {
                     mapped.setRequestedDeliveryDate(line.requestedDeliveryDate());
                     mapped.setCartons(line.uomConversionId(), line.cartons(), line.unitsPerCarton());
                     mapped.setTax(line.taxRate(), line.taxAmount() == null ? null : line.taxAmount().amount());
-                    // Written back on every save: the lines are rebuilt from the aggregate, so a column left out here
-                    // would be nulled by the next change of the order.
-                    mapped.setFreightBudgetPerCarton(line.freightBudgetPerCarton());
                     return mapped;
                 })
                 .toList();
@@ -261,7 +256,7 @@ final class OrderPersistenceMapper {
         return new OrderAddressSnapshot(address.getRecipientName(), address.getPhone(),
                 address.getLine1(), address.getLine2(), address.getWardCode(), address.getWardName(),
                 address.getProvinceCode(), address.getProvinceName(), address.getCountryCode(),
-                address.getPostalCode(), address.getGeo());
+                address.getPostalCode());
     }
 
     private static OrderAddressJpaEmbeddable toEntity(OrderAddressSnapshot address) {
@@ -269,6 +264,6 @@ final class OrderPersistenceMapper {
         return new OrderAddressJpaEmbeddable(address.recipientName(), address.phone(),
                 address.line1(), address.line2(), address.wardCode(), address.wardName(),
                 address.provinceCode(), address.provinceName(), address.countryCode(),
-                address.postalCode(), address.geo());
+                address.postalCode());
     }
 }

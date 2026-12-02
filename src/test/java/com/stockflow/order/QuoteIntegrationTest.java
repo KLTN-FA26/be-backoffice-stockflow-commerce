@@ -80,7 +80,6 @@ class QuoteIntegrationTest {
     private static final Duration ASYNC = Duration.ofSeconds(15);
 
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired OrderService orders;
     @Autowired CustomerService customers;
@@ -963,6 +962,6 @@ class QuoteIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
+        return new com.stockflow.support.SendableQuotes(quotes, freightCustomers);
     }
 }

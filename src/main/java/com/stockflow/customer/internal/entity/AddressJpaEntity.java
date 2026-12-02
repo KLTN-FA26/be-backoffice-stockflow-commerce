@@ -1,7 +1,5 @@
 package com.stockflow.customer.internal.entity;
 
-import java.math.BigDecimal;
-import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.common.persistence.BaseEntity;
 import com.stockflow.customer.internal.domain.AddressType;
 import jakarta.persistence.Column;
@@ -57,16 +55,6 @@ public class AddressJpaEntity extends BaseEntity {
     @Column(name = "is_default", nullable = false)
     private boolean defaultAddress;
 
-    /** V20270201000100 (18 BR-13): the picked suggestion's point; all three set or all NULL (ck_address_geo). */
-    @Column(name = "latitude", precision = 9, scale = 6)
-    private BigDecimal latitude;
-
-    @Column(name = "longitude", precision = 9, scale = 6)
-    private BigDecimal longitude;
-
-    @Column(name = "geo_source", length = 16)
-    private String geoSource;
-
     protected AddressJpaEntity() {
     }
 
@@ -98,12 +86,6 @@ public class AddressJpaEntity extends BaseEntity {
         this.defaultAddress = defaultAddress;
     }
 
-    public void applyGeo(GeoPoint geo) {
-        this.latitude = GeoPoint.latitudeOf(geo);
-        this.longitude = GeoPoint.longitudeOf(geo);
-        this.geoSource = GeoPoint.sourceOf(geo);
-    }
-
     public UUID getCustomerId() { return customerId; }
     public AddressType getType() { return type; }
     public String getRecipientName() { return recipientName; }
@@ -117,5 +99,4 @@ public class AddressJpaEntity extends BaseEntity {
     public String getCountryCode() { return countryCode; }
     public String getPostalCode() { return postalCode; }
     public boolean isDefaultAddress() { return defaultAddress; }
-    public GeoPoint getGeo() { return GeoPoint.ofNullable(latitude, longitude, geoSource); }
 }

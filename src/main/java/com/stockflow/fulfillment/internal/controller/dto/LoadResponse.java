@@ -33,19 +33,11 @@ import java.util.UUID;
  * @param loadingStartedByName the display name of {@code loadingStartedBy}; null before loading started or if unknown
  * @param bookedByName         the display name of {@code bookedBy}; null while not booked or if unknown
  * @param warehouseCode        the code (prefix) of {@code warehouseId}; null only if the warehouse can no longer be read
- * @param driverReleasedAt     last applied carrier report that the driver gave the trip back; null otherwise
- * @param bookedPrice          VC-11 (HOP-DONG-API F4): the price the vehicle was booked at, excluding VAT - an API
- *                             carrier's estimate less its VAT ({@code bookedPriceVat}), or the price the dispatcher
- *                             agreed ({@code bookedPriceSource} CARRIER_ESTIMATE or DISPATCHER); null while not booked,
- *                             or booked before the price was recorded
- * @param freightBudget        the trip's budget the price was checked against; null with {@code freightBudgetStatus}
- *                             NONE (no budget: not checked)
- * @param overrunReviewId      the approved freight overrun review that let a price at or above the threshold through
- * @param freightCheck         whether the price was checked against the trip's budget (review fix 2026-12-01): CHECKED
- *                             (every carton budgeted, FULL), SKIPPED_NO_BUDGET (NONE) or SKIPPED_INCOMPLETE_BUDGET
- *                             (PARTIAL: some cartons have no budget, so the check is skipped rather than run against a
- *                             budget that leaves them out); null while not booked or booked before the change.
- *                             {@code bookedPriceSource} UNAVAILABLE: an API carrier gave no price for an unchecked trip
+ * @param bookedPrice          VC-11: the price agreed with the carrier for the booking, whole VND excluding VAT, with
+ *                             {@code bookedPriceAt}, when it was recorded; null while not booked, or booked before the
+ *                             price was recorded
+ * @param trackingMilestones   09 §4.5 (decision 2026-12-02): the milestones of the journey the warehouse manager
+ *                             recorded, oldest first; empty when none
  */
 public record LoadResponse(UUID loadId, String code, UUID warehouseId, String warehouseName, String status,
                            UUID carrierId,
@@ -61,14 +53,10 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
                            String cancelReasonCode,
                            @JsonInclude(JsonInclude.Include.NON_NULL) UUID replacementLoadId,
                            @JsonInclude(JsonInclude.Include.NON_NULL) String replacementLoadCode,
-                           String waybillNo, String carrierConnectionType,
-                           @JsonInclude(JsonInclude.Include.NON_NULL) CarrierBooking carrierBooking,
+                           String waybillNo,
                            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<HandoverWarning> handoverWarnings,
                            String loadingStartedByName, String bookedByName, String warehouseCode,
-                           @JsonInclude(JsonInclude.Include.NON_NULL) Instant driverReleasedAt,
-                           BigDecimal bookedPrice, BigDecimal bookedPriceVat, String bookedPriceSource,
-                           Instant bookedPriceAt, BigDecimal freightBudget, String freightBudgetStatus,
-                           BigDecimal overrunThresholdPercent, UUID overrunReviewId, String freightCheck) {
+                           BigDecimal bookedPrice, Instant bookedPriceAt, List<TrackingMilestone> trackingMilestones) {
 
     /**
      * 4B-8 (kltn-docs 08 BR-11, 09 BR-18): an order on the vehicle with something to warn about, answered when loading
@@ -83,11 +71,12 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
     }
 
     /**
-     * The load's latest order at an API_BOOKING carrier (3-4): REQUESTED, BOOKED, FAILED, CANCELLED or CANCEL_FAILED
-     * (the carrier would not cancel it after the load was called off - settle it with the carrier).
+     * A milestone of the journey (09 §4.5): PICKED_UP or IN_TRANSIT, when the carrier said it happened
+     * ({@code reportedAt}), when and by whom it was typed ({@code recordedBy} null on the rows the carrier's webhook
+     * wrote before 2026-12-02).
      */
-    public record CarrierBooking(String status, String carrierOrderId, String trackingLink,
-                                 java.time.Instant requestedAt, java.time.Instant bookedAt, String lastError) {
+    public record TrackingMilestone(String milestone, Instant reportedAt, Instant recordedAt, UUID recordedBy,
+                                    String recordedByName) {
     }
 
     /**

@@ -106,7 +106,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 address == null ? null : address.line1(), address == null ? null : address.line2(),
                 address == null ? null : address.wardCode(), address == null ? null : address.wardName(),
                 address == null ? null : address.countryCode(), address == null ? null : address.postalCode(),
-                address == null ? null : address.geo(), offer.originWarehouseId());
+                offer.originWarehouseId());
         entity.priceReview(quote.priceReviewPending());
         Map<UUID, QuoteLineJpaEntity> existing = entity.getLines().stream()
                 .collect(Collectors.toMap(QuoteLineJpaEntity::getId, Function.identity()));
@@ -133,8 +133,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
             } else {
                 row.applyCartons(line.lineNo(), line.sku().code(), line.uomConversionId(), line.unitsPerCarton(),
                         line.quantity(), tiers, line.acceptedQuantity(), price, line.taxClass(), line.taxRate());
-                row.applyShipping(line.batchCartons(), line.shippingSurchargePerCarton(),
-                        line.freightBudgetPerCarton());
+                row.applyShipping(line.batchCartons(), line.shippingSurchargePerCarton());
             }
         }
         // 4B-3: the fee lines, written in place; a fee no longer on the draft goes (orphan removal).
@@ -430,7 +429,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
         return e.getDeliveryLine1() == null ? null : new com.stockflow.order.internal.domain.QuoteDeliveryAddress(
                 e.getDeliveryAddressId(), e.getDeliveryRecipientName(), e.getDeliveryPhone(), e.getDeliveryLine1(),
                 e.getDeliveryLine2(), e.getDeliveryWardCode(), e.getDeliveryWardName(), e.getDeliveryProvinceCode(),
-                e.getDeliveryProvinceName(), e.getDeliveryCountryCode(), e.getDeliveryPostalCode(), e.getDeliveryGeo());
+                e.getDeliveryProvinceName(), e.getDeliveryCountryCode(), e.getDeliveryPostalCode());
     }
 
     private static QuoteLine toDomain(QuoteLineJpaEntity l) {
@@ -442,8 +441,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                         l.getPrintSpec(), l.getQuantity(), tiers, l.getAcceptedQuantity(), price)
                 : QuoteLine.carton(l.getId(), l.getLineNo(), new Sku(l.getSku()), l.getUomConversionId(),
                         l.getUnitsPerCarton(), l.getCartons(), tiers, l.getAcceptedCartons(), price, l.getTaxClass(),
-                        l.getTaxRate(), l.getBatchCartons(), l.getShippingSurchargePerCarton(),
-                        l.getFreightBudgetPerCarton());
+                        l.getTaxRate(), l.getBatchCartons(), l.getShippingSurchargePerCarton());
     }
 
     /** Whole dong, as stored with four decimal places: compare and display without trailing zeros. */

@@ -100,11 +100,10 @@ import java.util.function.Consumer;
  *
  * <p><b>The shipping fee from the vehicle budget</b> (shipping fee plan 2026-12-01, VC-1 - VC-16): a quote names where
  * its goods go - one of the customer's SHIPPING addresses, snapshotted (VC-7) - the warehouse they are expected to leave
- * from (VC-9), and each line's cartons per delivery batch (VC-10). Sales estimate the budget of those batches
- * ({@link QuoteShippingBudgetService}) and set a surcharge per carton on each line (VC-2); the one SHIPPING_FEE line
- * (STANDARD rate, D31) is the sum of surcharge x cartons, computed here on every save and never typed beside them
- * (VC-1). A quote is sent only with its address, warehouse, surcharges and a budget estimated for exactly its offer;
- * the send keeps that budget (VC-14) and each line's budget per carton, which the order copies at conversion (VC-11).
+ * from (VC-9), and each line's cartons per delivery batch (VC-10). Sales set a surcharge per carton on each line
+ * (VC-2); the one SHIPPING_FEE line (STANDARD rate, D31) is the sum of surcharge x cartons, computed here on every save
+ * and never typed beside them (VC-1). A quote is sent only with its address, warehouse and surcharges. The vehicle
+ * budget estimate the surcharges were once set against was removed (decision 2026-12-02, Q13).
  * The customer accepts the address with the offer (VC-8) and exactly the cartons offered (VC-16); the order is delivered
  * to that address, never to a default one.</p>
  */
@@ -141,12 +140,6 @@ class QuoteService implements Quotes {
     private final BigDecimal priceApprovalPercent;
     /** 14 BR-25, BR-26: who may work on a customer's quotes, and whose customer it is when one is drawn up. */
     private final CustomerOwnership ownership;
-    /**
-     * VC-14, HOP-DONG-API §1.8: the shipping budget kept for each revision sent. Required since the budget: the estimate
-     * used to be advice that never stopped an offer, but each carton's budget now travels to the order and its trucks
-     * (VC-11), so a send that cannot record its snapshot fails.
-     */
-    private final QuoteShippingSnapshots shippingSnapshots;
     /** VC-9: the origin warehouse must be one in use, and is named on the quote. */
     private final com.stockflow.warehouse.api.WarehouseService warehouses;
 
@@ -161,7 +154,7 @@ class QuoteService implements Quotes {
                  QuotePriceReviews priceReviews,
                  @org.springframework.beans.factory.annotation.Value(
                          "${stockflow.order.quote.price-approval-percent:10}") BigDecimal priceApprovalPercent,
-                 CustomerOwnership ownership, QuoteShippingSnapshots shippingSnapshots,
+                 CustomerOwnership ownership,
                  com.stockflow.warehouse.api.WarehouseService warehouses) {
         if (priceApprovalPercent == null || priceApprovalPercent.signum() < 0
                 || priceApprovalPercent.compareTo(BigDecimal.valueOf(100)) >= 0) {
@@ -170,7 +163,6 @@ class QuoteService implements Quotes {
         this.priceReviews = priceReviews;
         this.priceApprovalPercent = priceApprovalPercent;
         this.ownership = ownership;
-        this.shippingSnapshots = shippingSnapshots;
         this.warehouses = warehouses;
         this.lineNames = lineNames;
         this.skuDesigns = skuDesigns;
@@ -407,7 +399,7 @@ class QuoteService implements Quotes {
         requireNewWorkFor(quote.customerId());
         requireActiveSkus(quote.quoteNumber(), quote.offer());
         requirePlateFees(quote);
-        // VC-2, VC-7, VC-9, VC-14: a quote that could not be sent does not reach the Sales Manager either.
+        // VC-2, VC-7, VC-9: a quote that could not be sent does not reach the Sales Manager either.
         requireFreightReady(quote, clock.instant());
         // 14 BR-10: priced too far below its reference, or with none, the quote waits for the Sales Manager instead.
         QuotePriceCheck.Result check = priceCheck(quote.customerId(), quote.offer());
@@ -425,7 +417,6 @@ class QuoteService implements Quotes {
         }
         QuoteStatus from = quote.status();
         quote.send(user.userId(), clock.instant());
-        recordShippingSnapshot(quote);
         quotes.save(quote);
         transition(quote,quote.revision(), from, QuoteStatus.SENT, null, offerJson(quote),
                 quote.sentAt(), user.userId());
@@ -458,7 +449,6 @@ class QuoteService implements Quotes {
         Instant now = clock.instant();
         requireFreightReady(quote, now);
         quote.approvePrice(review.submittedBy(), now);
-        recordShippingSnapshot(quote);
         quotes.save(quote);
         priceReviews.close(review.id(), QuotePriceReviews.Outcome.APPROVED, user.userId(), now, text);
         // The history row names the approver; the move is told as the Sales account's, who sent it for approval and
@@ -658,7 +648,7 @@ class QuoteService implements Quotes {
             }
             agreedAddress = new PlaceOrderCommand.AgreedAddress(agreed.recipientName(), agreed.phone(), agreed.line1(),
                     agreed.line2(), agreed.wardCode(), agreed.wardName(), agreed.provinceCode(), agreed.provinceName(),
-                    agreed.countryCode(), agreed.postalCode(), agreed.geo());
+                    agreed.countryCode(), agreed.postalCode());
             shippingAddressId = null;
         } else if (shippingAddressId == null) {
             throw new BusinessException(ErrorCode.QUOTE_CONVERSION_ADDRESS_REQUIRED, ("Quote %s has no delivery "
@@ -668,13 +658,12 @@ class QuoteService implements Quotes {
                     .localized("refusal.quote.conversionAddressRequired", quote.quoteNumber());
         }
         // The order lines are what was accepted: the pieces, the price of one, and the cartons they were ordered in
-        // (14 §4.2 step 7, BR-08), with the budget of one carton as the revision was sent (VC-11). The SKU is the
-        // design (12 §4.5), so no design snapshot travels with the line.
+        // (14 §4.2 step 7, BR-08). The SKU is the design (12 §4.5), so no design snapshot travels with the line.
         List<PlaceOrderCommand.Line> lines = quote.offer().lines().stream()
                 .map(line -> new PlaceOrderCommand.Line(line.sku(), line.acceptedUnits(), line.acceptedUnitPrice(),
                         null, quote.offer().requestedDeliveryDate(), new PlaceOrderCommand.Carton(
                                 line.uomConversionId(), line.acceptedQuantity(), line.unitsPerCarton()),
-                        line.taxRate(), line.freightBudgetPerCarton()))
+                        line.taxRate()))
                 .toList();
         // 4B-3: the fee lines and every rate as the quote fixed them (14 BR-06, BR-21).
         List<PlaceOrderCommand.Fee> fees = quote.offer().fees().stream()
@@ -972,15 +961,15 @@ class QuoteService implements Quotes {
                     : com.stockflow.order.internal.domain.DeliveryBatchSplit.even(line.cartons(), batches);
             lines.add(QuoteLine.carton(Identifiers.newId(), lineNo++, sku, carton.id(), carton.factor(), line.cartons(),
                     tiers, null, null, taxClass, taxClass == null ? null : rates.get(taxClass), split,
-                    line.shippingSurchargePerCarton(), null));
+                    line.shippingSurchargePerCarton()));
         }
-        BigDecimal derived = surcharged ? com.stockflow.order.internal.domain.FreightBudgetMath.fee(lines.stream()
-                .map(l -> new com.stockflow.order.internal.domain.FreightBudgetMath.Surcharge(l.quantity(),
+        BigDecimal derived = surcharged ? com.stockflow.order.internal.domain.ShippingFeeMath.fee(lines.stream()
+                .map(l -> new com.stockflow.order.internal.domain.ShippingFeeMath.Surcharge(l.quantity(),
                         l.shippingSurchargePerCarton())).toList()) : null;
         List<com.stockflow.order.internal.domain.QuoteFee> fees = fees(draft.fees(), lines, classes, rates, derived);
         // VC-7: the address, snapshotted now from the customer's book; the province is the address's.
         com.stockflow.order.internal.domain.QuoteDeliveryAddress address = draft.deliveryAddressId() == null ? null
-                : QuoteShippingBudgetService.deliveryAddress(customers, customerId, draft.deliveryAddressId());
+                : deliveryAddress(customerId, draft.deliveryAddressId());
         String provinceCode = draft.deliveryProvinceCode();
         String provinceName = draft.deliveryProvinceName();
         if (address != null) {
@@ -1026,35 +1015,34 @@ class QuoteService implements Quotes {
     /**
      * What a quote's shipping must be to go to the customer (HOP-DONG-API §3.3 Q5), in this order after the offer's own
      * checks: the delivery address (VC-7) and the origin warehouse (VC-9), the warehouse still in use, every line's
-     * surcharge (VC-2), and a budget estimated for exactly this offer (VC-14, §1.8). Read-only: a refusal changes
-     * nothing. The aggregate and {@code tg_quote_send_ready} state the first part again at the transition.
+     * surcharge (VC-2). Read-only: a refusal changes nothing. The aggregate and {@code tg_quote_send_ready} state it
+     * again at the transition.
      */
     private void requireFreightReady(Quote quote, Instant now) {
         quote.requireOfferReady(now);
         quote.requireDeliveryPlan();
         requireActiveWarehouse(quote.offer().originWarehouseId());
         quote.requireSurcharges();
-        shippingSnapshots.requireBudgetMatches(quote.id(), quote.quoteNumber(), quote.offer().plannedDeliveryBatches(),
-                sentFreight(quote.offer()));
     }
 
-    /** The offer's shipping as the v3 fingerprint and the SENT snapshot read it. */
-    private static QuoteShippingSnapshots.SentFreight sentFreight(Quote.Offer offer) {
-        com.stockflow.order.internal.domain.QuoteDeliveryAddress address = offer.deliveryAddress();
-        BigDecimal fee = offer.fees().stream().filter(f -> f.kind() == com.stockflow.order.api.FeeKind.SHIPPING_FEE
-                && f.amount() != null).map(f -> f.amount().amount()).findFirst().orElse(BigDecimal.ZERO);
-        return new QuoteShippingSnapshots.SentFreight(offer.originWarehouseId(), QuoteShippingEstimateService
-                .addressKey(address, offer.deliveryProvinceCode()),
-                offer.lines().stream().filter(line -> !line.legacy())
-                        .map(line -> new QuoteShippingSnapshots.SentLine(line.sku().code(), line.quantity(),
-                                line.batchCartons(), line.shippingSurchargePerCarton())).toList(), fee);
-    }
-
-    /** The v3 fingerprint of the offer: what a budget estimate must have been made for to be sent with it. */
-    private static String offerFingerprint(Quote.Offer offer) {
-        QuoteShippingSnapshots.SentFreight freight = sentFreight(offer);
-        return QuoteShippingEstimateService.budgetFingerprint(freight.originWarehouseId(), freight.deliveryAddressKey(),
-                offer.plannedDeliveryBatches() == null ? 0 : offer.plannedDeliveryBatches(), freight.lines());
+    /**
+     * VC-7: the delivery address of a quote, snapshotted from the customer's book - one of their SHIPPING addresses.
+     *
+     * @throws BusinessException {@code ADDRESS_NOT_FOUND}; {@code VALIDATION_FAILED} for an address of another type
+     */
+    private com.stockflow.order.internal.domain.QuoteDeliveryAddress deliveryAddress(UUID customerId, UUID addressId) {
+        com.stockflow.customer.api.CustomerAddressSummary found = customers.listAddresses(customerId, null, true)
+                .stream().filter(a -> a.addressId().equals(addressId)).findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.ADDRESS_NOT_FOUND));
+        if (!"SHIPPING".equals(found.type())) {
+            String english = "The delivery address is a SHIPPING address";
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, english, List.of(FieldError.localized(
+                    "deliveryAddressId", english, null, "refusal.quote.deliveryAddressNotShipping")))
+                    .localized("refusal.quote.deliveryAddressNotShipping");
+        }
+        return new com.stockflow.order.internal.domain.QuoteDeliveryAddress(found.addressId(), found.recipientName(),
+                found.phone(), found.line1(), found.line2(), found.wardCode(), found.wardName(), found.provinceCode(),
+                found.provinceName(), found.countryCode(), found.postalCode());
     }
 
     /**
@@ -1303,26 +1291,6 @@ class QuoteService implements Quotes {
         return UUID.nameUUIDFromBytes(("quote-conversion:" + quoteId).getBytes(StandardCharsets.UTF_8));
     }
 
-    /**
-     * VC-14, HOP-DONG-API §1.8: the budget of the revision just sent, kept in the transaction that sent it - as
-     * {@code sentBy} sent it, who follows it with the customer - and each line's budget per carton written on the line,
-     * which the order copies at conversion (VC-11). Refuses the send ({@code QUOTE_SHIPPING_ESTIMATE_STALE}) when no
-     * budget was estimated for exactly this offer: the lines, batches, address and warehouse.
-     */
-    private void recordShippingSnapshot(Quote quote) {
-        QuoteShippingSnapshots.SentFreight freight = sentFreight(quote.offer());
-        Map<String, BigDecimal> perCarton = shippingSnapshots.recordAtSend(quote.id(), quote.revision(),
-                quote.offer().plannedDeliveryBatches(), freight.lines(), quote.sentBy(), quote.sentAt(), freight);
-        Map<UUID, BigDecimal> byLine = new java.util.HashMap<>();
-        quote.offer().lines().forEach(line -> {
-            BigDecimal budget = perCarton.get(line.sku().code());
-            if (budget != null) {
-                byLine.put(line.id(), budget);
-            }
-        });
-        quote.recordFreightBudgets(byLine);
-    }
-
     /** The offer as sent, kept on the SENT history row: what the customer saw at that revision. */
     private String offerJson(Quote quote) {
         Quote.Offer offer = quote.offer();
@@ -1350,9 +1318,6 @@ class QuoteService implements Quotes {
             shown.put("provinceName", view.provinceName());
             shown.put("countryCode", view.countryCode());
             shown.put("postalCode", view.postalCode());
-            shown.put("latitude", view.latitude());
-            shown.put("longitude", view.longitude());
-            shown.put("geoSource", view.geoSource());
             document.put("deliveryAddress", shown);
         }
         document.put("lines", offer.lines().stream().map(line -> {
@@ -1413,15 +1378,11 @@ class QuoteService implements Quotes {
         // customer's copy names no account. One read for every name the view shows.
         // 14 BR-10: the latest submission of the prices to the Sales Manager - staff only.
         Optional<QuotePriceReviews.Review> review = forCustomer ? Optional.empty() : priceReviews.latest(quote.id());
-        // VC-2, VC-4: the newest budget estimate beside the fee - staff only.
-        Optional<QuoteShippingSnapshots.LatestBudget> budget = forCustomer ? Optional.empty()
-                : shippingSnapshots.latestBudget(quote.id());
         List<UUID> actors = forCustomer ? List.of() : java.util.stream.Stream.concat(
                         rows.stream().map(QuoteSearch.Transition::changedBy),
                         java.util.stream.Stream.of(quote.sentBy(), quote.respondedBy(),
                                 review.map(QuotePriceReviews.Review::submittedBy).orElse(null),
-                                review.map(QuotePriceReviews.Review::decidedBy).orElse(null),
-                                budget.map(QuoteShippingSnapshots.LatestBudget::computedBy).orElse(null)))
+                                review.map(QuotePriceReviews.Review::decidedBy).orElse(null)))
                 .filter(Objects::nonNull).distinct().toList();
         Map<UUID, String> names = actors.isEmpty() ? Map.of() : identities.displayNames(actors);
         List<Transition> history = rows.stream()
@@ -1477,9 +1438,8 @@ class QuoteService implements Quotes {
                     line.legacy() ? null : verdicts.get(line.sku().code().strip().toUpperCase(java.util.Locale.ROOT)),
                     design == null ? null : design.name(), design == null ? null : design.previewUrl(),
                     named.productName(), named.variantName(),
-                    // VC-2, VC-10, VC-11: how Sales ship the line is internal - the customer sees one fee line.
-                    forCustomer ? null : line.batchCartons(), forCustomer ? null : line.shippingSurchargePerCarton(),
-                    forCustomer ? null : line.freightBudgetPerCarton()));
+                    // VC-2, VC-10: how Sales ship the line is internal - the customer sees one fee line.
+                    forCustomer ? null : line.batchCartons(), forCustomer ? null : line.shippingSurchargePerCarton()));
         }
         List<FeeView> fees = new ArrayList<>();
         for (com.stockflow.order.internal.domain.QuoteFee fee : offer.fees()) {
@@ -1509,7 +1469,6 @@ class QuoteService implements Quotes {
         UUID originWarehouseId = forCustomer ? null : offer.originWarehouseId();
         String originWarehouseName = originWarehouseId == null ? null : warehouses.findWarehouse(originWarehouseId)
                 .map(com.stockflow.warehouse.api.WarehouseView::name).orElse(null);
-        FreightView freight = budget.map(b -> freightView(b, offer, names)).orElse(null);
         return new QuoteView(quote.id(), quote.quoteNumber(), quote.customerId(), shownStatus, revision,
                 offer.validUntil(), offer.terms(),
                 offer.requestedDeliveryDate(), offer.legacy(), lines, fees, priced, proposedView, acceptedView,
@@ -1524,19 +1483,7 @@ class QuoteService implements Quotes {
                 offer.deliveryProvinceCode(), offer.deliveryProvinceName(),
                 forCustomer || offer.deliveryAddress() == null ? null : offer.deliveryAddress().addressId(),
                 addressView(offer.deliveryAddress()), originWarehouseId, originWarehouseName,
-                !forCustomer && offer.shippingFeeDerived(), freight);
-    }
-
-    /** VC-2: the budget beside the fee of the offer as it stands - the difference shown, never refused. */
-    private static FreightView freightView(QuoteShippingSnapshots.LatestBudget budget, Quote.Offer offer,
-                                           Map<UUID, String> names) {
-        BigDecimal fee = sentFreight(offer).shippingFee();
-        return new FreightView(budget.estimateId(), budget.fingerprint().equals(offerFingerprint(offer)),
-                budget.status(), budget.notPricedReason(), budget.routeKind(), budget.contingencyPercent(),
-                budget.estimatedCost(), budget.budget(), budget.suggestedFee(), fee,
-                com.stockflow.order.internal.domain.FreightBudgetMath.difference(fee, budget.budget()),
-                com.stockflow.order.internal.domain.FreightBudgetMath.differencePercent(fee, budget.budget()),
-                budget.computedAt(), names.get(budget.computedBy()));
+                !forCustomer && offer.shippingFeeDerived());
     }
 
     /** The offer a reader is shown of a quote, at which revision, and whether it is a revision being written. */
@@ -1685,24 +1632,17 @@ class QuoteService implements Quotes {
         if (!node.isObject()) {
             return null;
         }
-        com.stockflow.common.domain.GeoPoint geo = com.stockflow.common.domain.GeoPoint.ofNullable(
-                node.path("latitude").isNumber() ? node.path("latitude").decimalValue() : null,
-                node.path("longitude").isNumber() ? node.path("longitude").decimalValue() : null,
-                textOrNull(node.path("geoSource")));
         return new com.stockflow.order.internal.domain.QuoteDeliveryAddress(null, textOrNull(node.path("recipientName")),
                 textOrNull(node.path("phone")), textOrNull(node.path("line1")), textOrNull(node.path("line2")),
                 textOrNull(node.path("wardCode")), textOrNull(node.path("wardName")),
                 textOrNull(node.path("provinceCode")), textOrNull(node.path("provinceName")),
-                textOrNull(node.path("countryCode")), textOrNull(node.path("postalCode")), geo);
+                textOrNull(node.path("countryCode")), textOrNull(node.path("postalCode")));
     }
 
     private static DeliveryAddressView addressView(com.stockflow.order.internal.domain.QuoteDeliveryAddress address) {
         return address == null ? null : new DeliveryAddressView(address.recipientName(), address.phone(),
                 address.line1(), address.line2(), address.wardCode(), address.wardName(), address.provinceCode(),
-                address.provinceName(), address.countryCode(), address.postalCode(),
-                com.stockflow.common.domain.GeoPoint.latitudeOf(address.geo()),
-                com.stockflow.common.domain.GeoPoint.longitudeOf(address.geo()),
-                com.stockflow.common.domain.GeoPoint.sourceOf(address.geo()));
+                address.provinceName(), address.countryCode(), address.postalCode());
     }
 
     private static BigDecimal amount(com.stockflow.common.domain.Money money) {

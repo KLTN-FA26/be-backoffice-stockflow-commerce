@@ -1,11 +1,5 @@
 package com.stockflow.customer.internal.controller.dto;
 
-import java.math.BigDecimal;
-import jakarta.validation.constraints.DecimalMin;
-import jakarta.validation.constraints.DecimalMax;
-import jakarta.validation.constraints.AssertTrue;
-import io.swagger.v3.oas.annotations.media.Schema;
-import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.stockflow.common.validation.VietnamPhone;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
@@ -25,22 +19,6 @@ public record SaveAddressRequest(
         @NotBlank @Pattern(regexp = "VN", message = "only VN addresses are supported") String countryCode,
         @Size(max = 20) String postalCode,
         boolean defaultAddress,
-        @PositiveOrZero Long version,
-        /*
-         * kltn-docs 18 BR-13: the point of the Goong suggestion the user picked, all three or none. Bounds as
-         * GeoPoint / ck_address_geo (Vietnam, islands included).
-         */
-        @DecimalMin("6") @DecimalMax("24") BigDecimal latitude,
-        @DecimalMin("102") @DecimalMax("118") BigDecimal longitude,
-        @Pattern(regexp = "GOONG") String geoSource
+        @PositiveOrZero Long version
 ) {
-    /** 18 BR-13: the point is whole or absent - a lone latitude is a client bug, refused as 400. */
-    @JsonIgnore
-    @Schema(hidden = true)
-    @AssertTrue(message = "latitude, longitude and geoSource are all given or all left out")
-    public boolean isGeoWhole() {
-        boolean none = latitude == null && longitude == null && geoSource == null;
-        boolean all = latitude != null && longitude != null && geoSource != null;
-        return none || all;
-    }
 }

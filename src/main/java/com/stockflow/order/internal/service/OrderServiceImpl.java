@@ -221,11 +221,6 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 // 4B-3 (14 BR-21): the rate fixed on the accepted quote line; the tax is the line's total at it.
                 orderLine.withTax(line.taxRate());
             }
-            if (line.freightBudgetPerCarton() != null) {
-                // VC-11: the shipping budget of one carton as the quote was sent, so a booking can weigh the price of
-                // a vehicle against the share of the goods on it.
-                orderLine.withFreightBudgetPerCarton(line.freightBudgetPerCarton());
-            }
             orderLine.withRequestedDeliveryDate(line.requestedDeliveryDate());
             if (line.designSnapshotId() != null) {
                 orderLine.recordDesignChecksum(designs.verifySnapshotForSku(line.designSnapshotId(), command.customerId(), line.sku().code()).checksum());
@@ -1918,13 +1913,13 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     private static CheckoutCustomer.CheckoutAddress agreedAddress(PlaceOrderCommand.AgreedAddress agreed) {
         return new CheckoutCustomer.CheckoutAddress(agreed.recipientName(), agreed.phone(), agreed.line1(),
                 agreed.line2(), agreed.wardCode(), agreed.wardName(), agreed.provinceCode(), agreed.provinceName(),
-                agreed.countryCode(), agreed.postalCode(), agreed.geo());
+                agreed.countryCode(), agreed.postalCode());
     }
 
     private static OrderAddressSnapshot toSnapshot(CheckoutCustomer.CheckoutAddress address) {
         return new OrderAddressSnapshot(address.recipientName(), address.phone(), address.line1(),
                 address.line2(), address.wardCode(), address.wardName(), address.provinceCode(),
-                address.provinceName(), address.countryCode(), address.postalCode(), address.geo());
+                address.provinceName(), address.countryCode(), address.postalCode());
     }
 
     private static OrderSummary.AddressSummary toSummary(OrderAddressSnapshot address) {
@@ -1932,6 +1927,6 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         return new OrderSummary.AddressSummary(address.recipientName(), address.phone(),
                 address.line1(), address.line2(), address.wardCode(), address.wardName(),
                 address.provinceCode(), address.provinceName(), address.countryCode(),
-                address.postalCode(), address.geo());
+                address.postalCode());
     }
 }

@@ -23,7 +23,7 @@ public final class DeliverableOffers {
 
     public static QuoteDeliveryAddress address() {
         return new QuoteDeliveryAddress(ADDRESS_ID, "Nguyen Van A", "0901234567", "12 Le Loi", null, "26734",
-                "Phuong Ben Nghe", "79", "Thanh pho Ho Chi Minh", "VN", null, null);
+                "Phuong Ben Nghe", "79", "Thanh pho Ho Chi Minh", "VN", null);
     }
 
     /**
@@ -42,7 +42,7 @@ public final class DeliverableOffers {
             lines.add(QuoteLine.carton(line.id(), line.lineNo(), line.sku(), line.uomConversionId(),
                     line.unitsPerCarton(), line.quantity(), line.tiers(), line.acceptedQuantity(),
                     line.acceptedUnitPrice(), line.taxClass(), line.taxRate(),
-                    DeliveryBatchSplit.even(line.quantity(), batches), typedFee ? null : BigDecimal.ZERO, null));
+                    DeliveryBatchSplit.even(line.quantity(), batches), typedFee ? null : BigDecimal.ZERO));
         }
         QuoteDeliveryAddress address = address();
         return new Quote.Offer(offer.validUntil(), offer.terms(), offer.requestedDeliveryDate(), lines, offer.fees(),

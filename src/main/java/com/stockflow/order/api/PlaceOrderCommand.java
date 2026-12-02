@@ -50,12 +50,10 @@ public record PlaceOrderCommand(
     /**
      * VC-8: the delivery address the customer accepted on the quote, as the quote kept it - the order is delivered
      * there, whatever the address book says now. Required fields as the order's address snapshot needs them.
-     *
-     * @param geo the point the quote kept, or null
      */
     public record AgreedAddress(String recipientName, String phone, String line1, String line2, String wardCode,
                                 String wardName, String provinceCode, String provinceName, String countryCode,
-                                String postalCode, com.stockflow.common.domain.GeoPoint geo) {
+                                String postalCode) {
 
         public AgreedAddress {
             if (recipientName == null || phone == null || line1 == null || wardCode == null || wardName == null
@@ -95,19 +93,9 @@ public record PlaceOrderCommand(
      *                         null for any other line
      * @param taxRate          the VAT rate fixed on the accepted quote line (4B-3, 14 BR-21), a percentage; null for a
      *                         line without VAT
-     * @param freightBudgetPerCarton VC-11: the shipping budget of one carton as the quote revision was sent; null for
-     *                         a quote sent before the budget, or a carton that could not be measured. Only on a line
-     *                         in cartons
      */
     public record Line(Sku sku, int quantity, Money unitPrice, UUID designSnapshotId,
-                       java.time.LocalDate requestedDeliveryDate, Carton carton, java.math.BigDecimal taxRate,
-                       java.math.BigDecimal freightBudgetPerCarton) {
-
-        /** Without a shipping budget. */
-        public Line(Sku sku, int quantity, Money unitPrice, UUID designSnapshotId,
-                    java.time.LocalDate requestedDeliveryDate, Carton carton, java.math.BigDecimal taxRate) {
-            this(sku, quantity, unitPrice, designSnapshotId, requestedDeliveryDate, carton, taxRate, null);
-        }
+                       java.time.LocalDate requestedDeliveryDate, Carton carton, java.math.BigDecimal taxRate) {
 
         /** Without VAT. */
         public Line(Sku sku, int quantity, Money unitPrice, UUID designSnapshotId,
@@ -138,9 +126,6 @@ public record PlaceOrderCommand(
             }
             if (carton != null && (long) carton.cartons() * carton.unitsPerCarton() != quantity) {
                 throw new IllegalArgumentException("quantity must be cartons x unitsPerCarton");
-            }
-            if (freightBudgetPerCarton != null && (carton == null || freightBudgetPerCarton.signum() < 0)) {
-                throw new IllegalArgumentException("a shipping budget per carton is on a line in cartons, not negative");
             }
         }
     }

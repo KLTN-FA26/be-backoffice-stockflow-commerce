@@ -2,8 +2,8 @@ package com.stockflow.order.internal.domain;
 
 /**
  * How Sales decided to deliver again the goods of a shipment that came back (WF-05 redelivery spec R2; kltn-docs 17
- * §4.15 step 64, D58 (3)). Stored as text in {@code ordering.delivery_failure_case.redelivery_mode} and
- * {@code ordering.delivery_failure_fee_suggestion.mode}, whose CHECKs list the same names.
+ * §4.15 step 64, D58 (3)). Stored as text in {@code ordering.delivery_failure_case.redelivery_mode}, whose CHECK lists
+ * the same names.
  *
  * <p>Both keep the goods on their own delivery batch - a new shipment of the same order and batch, its payment
  * installments and its e-invoice the batch's own; they differ only in the trip that carries them, which is what the

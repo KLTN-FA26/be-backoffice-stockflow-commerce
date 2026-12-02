@@ -56,15 +56,10 @@ final class FulfillmentWorkResourceDeclarations {
             apiPath = "/api/v1/fulfillment/waybill-imports", actions = {Action.READ, Action.CREATE})
     static final class WaybillImports { private WaybillImports() { } }
 
-    @PermissionResource(code = FulfillmentResources.DELIVERY_OUTCOME_IMPORTS, group = "Fulfillment",
-            label = "Delivery outcomes applied from a file", route = "/fulfillment/delivery-outcome-imports",
-            apiPath = "/api/v1/fulfillment/delivery-outcome-imports", actions = {Action.READ, Action.CREATE})
-    static final class DeliveryOutcomeImports { private DeliveryOutcomeImports() { } }
-
-    @PermissionResource(code = FulfillmentResources.CARRIER_EVENTS, group = "Fulfillment",
-            label = "Carrier webhook events and their error list", route = "/fulfillment/carrier-events",
-            apiPath = "/api/v1/fulfillment/carrier-events", actions = {Action.READ, Action.UPDATE})
-    static final class CarrierEvents { private CarrierEvents() { } }
+    @PermissionResource(code = FulfillmentResources.TRACKING_MILESTONES, group = "Fulfillment",
+            label = "Tracking milestones of a vehicle that left", route = "/fulfillment/loads",
+            apiPath = "/api/v1/fulfillment/loads", actions = {Action.UPDATE})
+    static final class TrackingMilestones { private TrackingMilestones() { } }
 
     @PermissionResource(code = FulfillmentResources.DELIVERY_CORRECTIONS, group = "Fulfillment",
             label = "Delivery outcome corrected when the carrier reported it wrongly", route = "/fulfillment/shipments",

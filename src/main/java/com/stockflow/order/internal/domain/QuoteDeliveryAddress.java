@@ -1,12 +1,9 @@
 package com.stockflow.order.internal.domain;
 
-import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 
 import java.util.UUID;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * Where a quote's goods are to be delivered, as Sales chose it from the customer's address book (VC-7; HOP-DONG-API
@@ -19,11 +16,10 @@ import java.util.stream.Stream;
  * {@code ck_quote_delivery_address}.</p>
  *
  * @param addressId the book entry it was taken from; null once that entry was deleted (the snapshot stays)
- * @param geo       the point the book kept (Goong, 18 BR-13); null when never placed on the map
  */
 public record QuoteDeliveryAddress(UUID addressId, String recipientName, String phone, String line1, String line2,
                                    String wardCode, String wardName, String provinceCode, String provinceName,
-                                   String countryCode, String postalCode, GeoPoint geo) {
+                                   String countryCode, String postalCode) {
 
     public QuoteDeliveryAddress {
         recipientName = clean(recipientName);
@@ -58,13 +54,7 @@ public record QuoteDeliveryAddress(UUID addressId, String recipientName, String 
     /** The same snapshot, no longer tied to its book entry (the entry was deleted). */
     public QuoteDeliveryAddress withoutBookEntry() {
         return new QuoteDeliveryAddress(null, recipientName, phone, line1, line2, wardCode, wardName, provinceCode,
-                provinceName, countryCode, postalCode, geo);
-    }
-
-    /** One line as a carrier reads it, the shape the booking route builds: {@code line1, line2, ward, province}. */
-    public String addressLine() {
-        return Stream.of(line1, line2, wardName, provinceName).filter(part -> part != null && !part.isBlank())
-                .collect(Collectors.joining(", "));
+                provinceName, countryCode, postalCode);
     }
 
     private static String clean(String value) {

@@ -94,7 +94,7 @@ reshaped by the rescope (ADR-0010).
 | `order` | quotes, sales contracts, orders, delivery batches, shipping-warehouse choice and release, production orders and producers, cancellations, return requests |
 | `payment` | installments of signed contracts, payment receipts, credit position, settlements, refund records (no money ledger), credit requests (the accountant approves; approving writes the customer's credit through `customer :: api`) |
 | `invoicing` | VAT e-invoices drawn up per delivery and issued through an e-invoice provider (kltn-docs 21) |
-| `fulfillment` | pick lists, staging, carton check and labelling, shipments, load plans, dispatch, carriers (Ahamove), proof of delivery |
+| `fulfillment` | pick lists, staging, carton check and labelling, shipments, load plans, dispatch, carriers (declared by hand), tracking milestones, proof of delivery |
 | `procurement` | goods receipts against production orders and return receipts (name kept; purchasing is gone) |
 | `product`, `catalog`, `design`, `customer`, `identity`, `chat`, `notification`, `reporting` | as their `package-info` says; `chat` and `reporting` are the smallest, check before assuming a feature exists |
 | `common`, `contracts` | the shared base layer and the event records |
@@ -217,7 +217,7 @@ process stays in `event_publication` and is retried (migration `V20260901000400`
 
 **Receipts from the bank (SePay, credit plan part C; `docs/bank-feed-sepay.md`).** `BankTransactionService` keeps every
 incoming transfer SePay's webhook reports (`payment.bank_transaction`, once per SePay id and bank reference), then, in
-short transactions like `CarrierEventService`, records a receipt through `PaymentReceiptService.record` when the content
+short transactions, records a receipt through `PaymentReceiptService.record` when the content
 names exactly one payable installment for no more than it owes; anything else waits for the Accountant (`NEEDS_REVIEW`).
 Lock order: the transfer's row, then what `record` takes. The receipt's recorder is the DISABLED system user
 `BankFeedUser`; a nightly catch-up reads SePay's API v2 for what the webhook missed.
@@ -401,17 +401,18 @@ names the line a replacement replaces); the hold stays while the replacements ar
 accepts that held (or PACKED) order for that session only - and completing it in full resolves the hold back to PACKED
 and makes the new shipment.
 
-### Shipping a full truckload, and Ahamove
+### Shipping a full truckload, declared by hand
 
 Every order ships as a full truckload through a load plan (`LoadPlanService`: plan row → shipments → dispatch loads, in
-that order); parcel carriers, delivery-mode choice and COD are gone. A carrier with a booking API gets its order made
-by the system: `CarrierBookingService` (Ahamove v3, `AhamoveGateway`) books in three steps so that no row lock or
-connection is held while the carrier answers — claim (`REQUESTED`, one live claim per load), call, then book the load
-under its locks or record the refusal. A call that does not come back is **not a refusal**: the claim becomes
-`UNCONFIRMED` and keeps the load until a dispatcher has checked the carrier's portal, because a second order would send
-a second truck. `CarrierBookingSweeper` cancels, with no transaction open, orders at carriers that no load wants any
-more. Carrier webhooks (`CarrierWebhookController`) are kept first and applied afterwards in short transactions
-(`CarrierEventService`: received → matched → applied, a refusal is NEEDS_REVIEW); the error list shows calls left RECEIVED.
+that order); parcel carriers, delivery-mode choice and COD are gone. **The system talks to no carrier** (owner decision
+2026-12-02, `V20270206000100`): the warehouse books a vehicle outside the system and records it on the load
+(`POST /fulfillment/loads/{id}/booking`: carrier, plate, driver, waybill number, and the agreed price excluding VAT,
+required); the waybill number is typed or imported from the template file and required before the handover (09
+BR-23). After the vehicle left, the warehouse manager types the milestones the carrier told them (`PICKED_UP`,
+`IN_TRANSIT`, once each, append-only, `fulfillment-tracking-milestones:UPDATE`) and records each shipment's outcome by
+hand. There is no carrier API, webhook, carrier event list, delivery outcome file, trip budget or overrun approval;
+old rows the integration wrote keep their historical values (`shipment_event.source` CARRIER_WEBHOOK,
+`waybill_change.source` WEBHOOK/API, POD files and milestones with no recorder).
 
 ### Cycle count — by carton, a thin document over the adjustment (SCRUM-146, 4C-3)
 
@@ -603,7 +604,7 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   address-change surcharge (`DeliveredShipmentsService.redeliveryFees`), and only when no delivery follows on the
   fee-rest invoice (`OrderShippingFee.redeliveryFees`; owner 2026-12-01). A returned shipment whose units left on a
   redelivery ends its PR 1 wait at that handover (`Order.redeliveredUnitsOf`, `order_shipment.redelivered_at`) and is
-  not "ended undelivered": a redelivered order is DELIVERED. A redelivery (and its fee suggestion) waits for the
+  not "ended undelivered": a redelivered order is DELIVERED. A redelivery waits for the
   return receipt (`DELIVERY_FAILURE_GOODS_NOT_RECEIVED`; `ck_delivery_failure_case_receipt` allows no REDELIVERY
   without one), while termination may come from the report - AGREED at any time, NOTICE only once the goods are back
   and the answer period passed (`noticeAllowed`; 400 field basis), counted from the receipt or, after a missed ride
@@ -614,11 +615,8 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   termination weighs A1 per case, a REDELIVERY case by the cause recorded at its decision. An OPEN case holds only its
   own cartons out of quarantine and put away (`CartonReturns.putAwayOf`, review S3). Rows decided before PR 2 keep the
   old `ck_delivery_failure_case_fee` branch, are never invoiced, and do not block a release (review m1).
-- **Fee suggestion** (`RedeliveryFeeSuggestionService`, r2 §3.9): vehicles x the cheapest complete priced vehicle
-  type's `rental_price` for the returned cartons (`CartonMeasures`, shared with the quote estimate); WITH_NEXT_BATCH the
-  difference to the next batch alone, floored at 0. Asked with no transaction open, stored append-only
-  (`delivery_failure_fee_suggestion`); the case keeps the suggestion it names and the fee entered. A live carrier
-  quote (Ahamove) is one more `RedeliveryFeeSource` ahead of `VehicleRentalFeeSource`; nothing calls Ahamove today.
+- **No fee suggestion** (decision 2026-12-02, Q14): delivering again is booking another vehicle; Sales type the
+  redelivery fee, as the contract allows (`V20270206000200` dropped the rental-price suggestion).
 
 Lock order: order row → (installments) → SKU advisory locks. A case is written only under its order's lock.
 

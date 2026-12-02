@@ -172,7 +172,6 @@ public interface Quotes {
      * @param batchCartons      VC-10: the cartons per planned delivery batch; staff only (null on the customer's copy)
      * @param shippingSurchargePerCarton VC-2: the surcharge per carton Sales set; staff only - the customer sees one
      *                          SHIPPING_FEE line
-     * @param freightBudgetPerCarton VC-11: the budget of one carton as the revision was sent; staff only
      */
     record LineView(UUID id, int lineNo, String measure, String sku, Integer cartons, Integer unitsPerCarton,
                     int units, UUID designSnapshotId, String printSpec, boolean priced, Integer moq, List<Tier> tiers,
@@ -181,9 +180,9 @@ public interface Quotes {
                     String taxClass, BigDecimal taxRate, BigDecimal proposedTax, BigDecimal acceptedTax,
                     com.stockflow.product.api.Purchasability purchasability, String designName, String previewUrl,
                     String productName, String variantName, List<Integer> batchCartons,
-                    BigDecimal shippingSurchargePerCarton, BigDecimal freightBudgetPerCarton) {
+                    BigDecimal shippingSurchargePerCarton) {
 
-        /** Without the shipping of the line (VC-2, VC-10, VC-11). */
+        /** Without the shipping of the line (VC-2, VC-10). */
         public LineView(UUID id, int lineNo, String measure, String sku, Integer cartons, Integer unitsPerCarton,
                         int units, UUID designSnapshotId, String printSpec, boolean priced, Integer moq,
                         List<Tier> tiers, BigDecimal proposedUnitPrice, BigDecimal proposedLineTotal,
@@ -194,7 +193,7 @@ public interface Quotes {
             this(id, lineNo, measure, sku, cartons, unitsPerCarton, units, designSnapshotId, printSpec, priced, moq,
                     tiers, proposedUnitPrice, proposedLineTotal, acceptedCartons, acceptedUnits, acceptedUnitPrice,
                     acceptedLineTotal, taxClass, taxRate, proposedTax, acceptedTax, purchasability, designName,
-                    previewUrl, productName, variantName, null, null, null);
+                    previewUrl, productName, variantName, null, null);
         }
 
         /** Without the product and variant names. */
@@ -265,7 +264,6 @@ public interface Quotes {
      * @param originWarehouseName its name; staff only
      * @param shippingFeeDerived VC-1: every carton line carries its surcharge, so the fee line is theirs; false on the
      *                      customer's copy
-     * @param freight       VC-2, VC-4: the newest budget estimate beside the fee; staff only, null on the customer's copy
      */
     record QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
                      Instant validUntil, String terms,
@@ -280,9 +278,9 @@ public interface Quotes {
                      PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
                      String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
                      DeliveryAddressView deliveryAddress, UUID originWarehouseId, String originWarehouseName,
-                     boolean shippingFeeDerived, FreightView freight) {
+                     boolean shippingFeeDerived) {
 
-        /** Without the delivery address, the origin warehouse and the freight (VC-7, VC-9). */
+        /** Without the delivery address and the origin warehouse (VC-7, VC-9). */
         public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
                          Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
                          List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
@@ -298,7 +296,7 @@ public interface Quotes {
                     respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
                     createdBy, version, customerName, customerCode, sentByName, respondedByName, priceReviewPending,
                     priceReview, priceCheck, plannedDeliveryBatches, deliveryProvinceCode, deliveryProvinceName, null,
-                    null, null, null, false, null);
+                    null, null, null, false);
         }
 
         /** Without the delivery plan (QF). */
@@ -351,21 +349,7 @@ public interface Quotes {
     /** VC-7: the delivery address snapshot of a quote, as the customer sees and accepts it. */
     record DeliveryAddressView(String recipientName, String phone, String line1, String line2, String wardCode,
                                String wardName, String provinceCode, String provinceName, String countryCode,
-                               String postalCode, BigDecimal latitude, BigDecimal longitude, String geoSource) {
-    }
-
-    /**
-     * VC-2, VC-4, HOP-DONG-API §3.3 Q2: the newest budget estimate of the quote beside its fee - staff only.
-     *
-     * @param matchesOffer       whether it was estimated for exactly the offer as it stands (a send needs one that is)
-     * @param fee                the SHIPPING_FEE amount of the offer now, 0 for none
-     * @param difference         {@code fee - budget}; null without a budget
-     * @param differencePercent  {@code difference x 100 / budget}, 2 dp; null without a budget
-     */
-    record FreightView(UUID estimateId, boolean matchesOffer, String status, String notPricedReason, String routeKind,
-                       BigDecimal contingencyPercent, BigDecimal estimatedCost, BigDecimal budget,
-                       BigDecimal suggestedFee, BigDecimal fee, BigDecimal difference, BigDecimal differencePercent,
-                       Instant computedAt, String computedByName) {
+                               String postalCode) {
     }
 
     /**

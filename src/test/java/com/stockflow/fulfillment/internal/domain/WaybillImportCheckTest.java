@@ -17,10 +17,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 class WaybillImportCheckTest {
 
     private static final UUID GHN = UUID.randomUUID();
-    private static final UUID AHA = UUID.randomUUID();
 
     private static WaybillImportCheck.LoadFacts load(String code, LoadStatus status, UUID carrier, String number) {
-        return new WaybillImportCheck.LoadFacts(UUID.randomUUID(), code, status, carrier, carrier == AHA, number,
+        return new WaybillImportCheck.LoadFacts(UUID.randomUUID(), code, status, carrier, number,
                 true);
     }
 
@@ -63,12 +62,11 @@ class WaybillImportCheckTest {
     @DisplayName("every reason a line is refused, each line on its own")
     void refusals() {
         WaybillImportCheck.LoadFacts outside = new WaybillImportCheck.LoadFacts(UUID.randomUUID(), "LD-X",
-                LoadStatus.VEHICLE_BOOKED, GHN, false, null, false);
+                LoadStatus.VEHICLE_BOOKED, GHN, null, false);
         Map<String, WaybillImportCheck.LoadFacts> loads = Map.of(
                 "LD-P", load("LD-P", LoadStatus.PLANNED, null, null),
                 "LD-C", load("LD-C", LoadStatus.CANCELLED, GHN, null),
                 "LD-D", load("LD-D", LoadStatus.DISPATCHED, GHN, "WB-D"),
-                "LD-A", load("LD-A", LoadStatus.VEHICLE_BOOKED, AHA, null),
                 "LD-R", load("LD-R", LoadStatus.VEHICLE_BOOKED, GHN, null),
                 "LD-F1", load("LD-F1", LoadStatus.VEHICLE_BOOKED, GHN, null),
                 "LD-F2", load("LD-F2", LoadStatus.LOADING, GHN, null),
@@ -87,7 +85,6 @@ class WaybillImportCheckTest {
                 row(10, "LD-P", "WB-10"),
                 row(11, "LD-C", "WB-11"),
                 row(12, "LD-D", "WB-12"),
-                row(13, "LD-A", "WB-13"),
                 row(14, "LD-F1", "WB-SAME"),
                 row(15, "LD-F2", "WB-SAME"),
                 row(16, "LD-T", "WB-HELD")), loads, Map.of(GHN, Map.of("WB-HELD", held("LD-OTHER"))), null);
@@ -96,9 +93,8 @@ class WaybillImportCheckTest {
         assertThat(results(verdicts)).containsExactly("2:MISSING_FIELDS", "3:MISSING_FIELDS", "4:INVALID_WAYBILL",
                 "5:INVALID_VEHICLE_DETAILS", "6:LOAD_NOT_FOUND", "7:LOAD_OUT_OF_SCOPE", "8:LOAD_REPEATED",
                 "9:LOAD_REPEATED", "10:LOAD_NOT_BOOKED", "11:LOAD_CANCELLED", "12:LOAD_LEFT",
-                "13:WAYBILL_FROM_CARRIER_API", "14:DUPLICATE_IN_FILE", "15:DUPLICATE_IN_FILE",
-                "16:DUPLICATE_IN_CARRIER");
-        assertThat(verdicts.get(14).holder()).isEqualTo("LD-OTHER");
+                "14:DUPLICATE_IN_FILE", "15:DUPLICATE_IN_FILE", "16:DUPLICATE_IN_CARRIER");
+        assertThat(verdicts.get(13).holder()).isEqualTo("LD-OTHER");
         assertThat(verdicts.get(5).load()).isNull();
         assertThat(verdicts).noneMatch(WaybillImportCheck.Verdict::applies);
     }
@@ -120,7 +116,7 @@ class WaybillImportCheckTest {
             + "its line makes no other line a duplicate")
     void otherWarehousesStayUnseen() {
         WaybillImportCheck.LoadFacts outside = new WaybillImportCheck.LoadFacts(UUID.randomUUID(), "LD-X",
-                LoadStatus.VEHICLE_BOOKED, GHN, false, null, false);
+                LoadStatus.VEHICLE_BOOKED, GHN, null, false);
         Map<String, WaybillImportCheck.LoadFacts> loads = Map.of(
                 "LD-1", load("LD-1", LoadStatus.VEHICLE_BOOKED, GHN, null),
                 "LD-2", load("LD-2", LoadStatus.VEHICLE_BOOKED, GHN, null),

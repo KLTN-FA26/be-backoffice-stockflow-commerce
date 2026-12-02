@@ -152,7 +152,7 @@ services:
       RESEND_FROM: ${RESEND_FROM:-}
       RESEND_REPLY_TO: ${RESEND_REPLY_TO:-}
       RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
-      # Seals carriers' API keys and webhook secrets in the database (openssl rand -base64 32). Blank: they cannot be
+      # Seals the e-invoice provider's password in the database (openssl rand -base64 32). Blank: it cannot be
       # saved until it is set. Keep it with the database backups: without it the sealed secrets cannot be read.
       STOCKFLOW_SECRETS_KEY: ${STOCKFLOW_SECRETS_KEY:-}
       # Contract e-signing. The secret is required (openssl rand -base64 48, at least 32 characters): it seals the
@@ -195,8 +195,6 @@ services:
       BANK_FEED_ACCOUNT_NUMBER: ${BANK_FEED_ACCOUNT_NUMBER:-${COMPANY_BANK_ACCOUNT_NUMBER:-}}
       BANK_FEED_API_TOKEN: ${BANK_FEED_API_TOKEN:-}
       BANK_FEED_API_BASE_URL: ${BANK_FEED_API_BASE_URL:-https://userapi.sepay.vn/v2}
-      # Goong address suggestions (kltn-docs 18 BR-13; .env.example). Blank: off, address inputs are plain text fields.
-      GOONG_API_KEY: ${GOONG_API_KEY:-}
       # The back-office AI assistant on Claude (docs/assistant-design.md; .env.example). Off unless ASSISTANT_ENABLED=true,
       # and then it needs ANTHROPIC_API_KEY. Its work features that ask no model (the work queue, an order's next steps,
       # the match suggestions...) answer either way. Every default is application.yml's own: compose hands an unset

@@ -1,6 +1,5 @@
 package com.stockflow.customer.internal.controller;
 
-import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.customer.api.CustomerAddressSummary;
 import com.stockflow.customer.api.CustomerRegistration;
 import com.stockflow.customer.api.CustomerSummary;
@@ -24,8 +23,7 @@ final class CustomerWebMapper {
         return new SaveAddressCommand(request.type(), request.recipientName(), request.phone(),
                 request.line1(), request.line2(), request.wardCode(), request.wardName(),
                 request.provinceCode(), request.provinceName(), request.countryCode(),
-                request.postalCode(), request.defaultAddress(), request.version(),
-                GeoPoint.ofNullable(request.latitude(), request.longitude(), request.geoSource()));
+                request.postalCode(), request.defaultAddress(), request.version());
     }
 
     /** With the tax code (or personal id) in full: the staff detail and edit, where it is entered and checked. */
@@ -110,7 +108,6 @@ final class CustomerWebMapper {
         return new CustomerAddressResponse(address.addressId(), address.customerId(), address.type(),
                 address.recipientName(), address.phone(), address.line1(), address.line2(),
                 address.wardCode(), address.wardName(), address.provinceCode(), address.provinceName(),
-                address.countryCode(), address.postalCode(), address.defaultAddress(), address.version(),
-                GeoPoint.latitudeOf(address.geo()), GeoPoint.longitudeOf(address.geo()), GeoPoint.sourceOf(address.geo()));
+                address.countryCode(), address.postalCode(), address.defaultAddress(), address.version());
     }
 }

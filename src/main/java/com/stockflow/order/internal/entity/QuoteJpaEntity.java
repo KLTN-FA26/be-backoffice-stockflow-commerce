@@ -104,9 +104,6 @@ public class QuoteJpaEntity extends BaseEntity {
     @Column(name = "delivery_ward_name", length = 120) private String deliveryWardName;
     @Column(name = "delivery_country_code", length = 2) private String deliveryCountryCode;
     @Column(name = "delivery_postal_code", length = 20) private String deliveryPostalCode;
-    @Column(name = "delivery_latitude", precision = 9, scale = 6) private java.math.BigDecimal deliveryLatitude;
-    @Column(name = "delivery_longitude", precision = 9, scale = 6) private java.math.BigDecimal deliveryLongitude;
-    @Column(name = "delivery_geo_source", length = 16) private String deliveryGeoSource;
 
     /** Migration ordering_quote_delivery_address_and_origin (VC-9): the warehouse the goods are expected to leave from, for the route only. */
     @Column(name = "origin_warehouse_id")
@@ -165,7 +162,7 @@ public class QuoteJpaEntity extends BaseEntity {
      */
     public void deliveryAddress(UUID addressId, String recipientName, String phone, String line1, String line2,
                                 String wardCode, String wardName, String countryCode, String postalCode,
-                                com.stockflow.common.domain.GeoPoint geo, UUID originWarehouseId) {
+                                UUID originWarehouseId) {
         this.deliveryAddressId = addressId;
         this.deliveryRecipientName = recipientName;
         this.deliveryPhone = phone;
@@ -175,9 +172,6 @@ public class QuoteJpaEntity extends BaseEntity {
         this.deliveryWardName = wardName;
         this.deliveryCountryCode = countryCode;
         this.deliveryPostalCode = postalCode;
-        this.deliveryLatitude = com.stockflow.common.domain.GeoPoint.latitudeOf(geo);
-        this.deliveryLongitude = com.stockflow.common.domain.GeoPoint.longitudeOf(geo);
-        this.deliveryGeoSource = com.stockflow.common.domain.GeoPoint.sourceOf(geo);
         this.originWarehouseId = originWarehouseId;
     }
 
@@ -190,9 +184,6 @@ public class QuoteJpaEntity extends BaseEntity {
     public String getDeliveryWardName() { return deliveryWardName; }
     public String getDeliveryCountryCode() { return deliveryCountryCode; }
     public String getDeliveryPostalCode() { return deliveryPostalCode; }
-    public com.stockflow.common.domain.GeoPoint getDeliveryGeo() {
-        return com.stockflow.common.domain.GeoPoint.ofNullable(deliveryLatitude, deliveryLongitude, deliveryGeoSource);
-    }
     public UUID getOriginWarehouseId() { return originWarehouseId; }
 
     public void priceReview(boolean pending) {

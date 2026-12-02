@@ -107,7 +107,6 @@ class CustomerPricingIntegrationTest {
     @Autowired CustomerService customers;
     @Autowired CustomerPriceService prices;
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired EntityManager entityManager;
 
@@ -503,6 +502,6 @@ class CustomerPricingIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
+        return new com.stockflow.support.SendableQuotes(quotes, freightCustomers);
     }
 }

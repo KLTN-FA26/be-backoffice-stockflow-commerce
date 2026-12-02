@@ -33,11 +33,11 @@ public interface Shipments {
                   BigDecimal widthCm, BigDecimal heightCm) { }
 
     /**
-     * One step of the timeline, with where it came from and who or what recorded it (09 BR-02): {@code source} MANUAL
-     * (a person, {@code recordedBy}) or CARRIER_WEBHOOK (nobody; {@code carrierEventId} names the carrier's event).
+     * One step of the timeline, with who recorded it (09 BR-02): {@code source} MANUAL, a person ({@code recordedBy});
+     * steps the carrier's webhook wrote before 2026-12-02 keep CARRIER_WEBHOOK, recorded by nobody.
      */
-    record Step(String status, Instant occurredAt, UUID recordedBy, String recordedByName, String note, String source,
-                UUID carrierEventId) { }
+    record Step(String status, Instant occurredAt, UUID recordedBy, String recordedByName, String note,
+                String source) { }
 
     /**
      * A failure reason the warehouse manager corrected: before and after, why, who and when.

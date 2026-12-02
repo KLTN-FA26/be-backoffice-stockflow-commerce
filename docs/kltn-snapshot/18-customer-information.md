@@ -73,7 +73,7 @@ Quản lý **hồ sơ khách sỉ (customer profile)** và dữ liệu đi kèm:
 | Tài khoản đăng nhập | Email người liên hệ (khoá đăng nhập; không đổi được), số điện thoại; mật khẩu do khách đặt khi kích hoạt | Sale / Khách |
 | Điều khoản thương mại | **Lịch thanh toán mặc định** (các đợt: tên, %, mốc `ON_SIGNING` / `BEFORE_DELIVERY` / `AFTER_DELIVERY`, N ngày; tổng 100%), **hạn mức công nợ** (≥ 0), **kỳ hạn công nợ** (0–365 ngày) | Lịch: Sale đặt, Kế toán duyệt phần trả sau giao (Kế toán tự sửa là đã duyệt — BR-27); hạn mức & kỳ hạn: Kế toán |
 | Bảng giá riêng (giá nội bộ) | Bậc giá theo số thùng + đơn giá / cái cho từng SKU riêng của khách; chỉ nhân viên xem, không hiện trên sàn | Quản lý kinh doanh ([13](../13-catalog/README.md)) |
-| Sổ địa chỉ | Địa chỉ **giao hàng** và **xuất hoá đơn** (nhiều địa chỉ mỗi loại), mỗi loại một địa chỉ mặc định. Địa chỉ Việt Nam hai cấp (phường / xã, tỉnh / thành); bắt buộc tên người nhận, điện thoại, địa chỉ chi tiết | Khách / Sale |
+| Sổ địa chỉ | Địa chỉ **giao hàng** và **xuất hoá đơn** (nhiều địa chỉ mỗi loại), mỗi loại một địa chỉ mặc định. Địa chỉ Việt Nam hai cấp (phường / xã, tỉnh / thành); bắt buộc tên người nhận, điện thoại, địa chỉ chi tiết. | Khách / Sale |
 | Nhóm khách | Mã nhóm (cố định), tên, mô tả | Quản lý kinh doanh |
 | Dữ liệu phái sinh | Lịch sử báo giá, đơn & hợp đồng, **dư nợ & quá hạn**, bản thiết kế khách tự làm (kể cả bản đã duyệt) và SKU theo mẫu của khách, lịch sử chat | 12, 14, 15, 16, 17 |
 
@@ -389,6 +389,10 @@ stateDiagram-v2
 
 - **BR-27:** **Lịch thanh toán mặc định — ai làm gì.** **Sale đặt / sửa** lịch (§4.1 bước 5a). Lịch có đợt `AFTER_DELIVERY` chỉ lưu được khi khách có hạn mức > 0 (BR-03) và **chờ Kế toán duyệt**; lịch không có đợt trả sau giao không cần duyệt. **Kế toán duyệt**; Kế toán **tự sửa** thì lịch coi như **đã duyệt**, không thêm người duyệt thứ hai (không áp bốn mắt của sản phẩm, hợp đồng cho lịch này). **Quản lý kinh doanh chỉ xem.** Mọi lần lưu / duyệt ghi người và thời điểm, kèm phiên bản. Lịch chỉ là mẫu cho hợp đồng mới (BR-04).
 - **BR-28:** **Kế toán đọc thông tin pháp lý, không sửa.** Kế toán xem tên công ty, mã số thuế, địa chỉ đăng ký kinh doanh, người đại diện của khách để đối chiếu và phát hành hoá đơn; thiếu hay sai thì **nhờ Sale bổ sung** trên hồ sơ, rồi làm mới thông tin bên mua trên hoá đơn nháp ([21](../21-e-invoice/README.md) §4.2). Gửi lại email hoá đơn là **quyền riêng**, không đi theo quyền sửa thông tin pháp lý, nên Kế toán vẫn gửi lại được ([21](../21-e-invoice/README.md) BR-14). Thông tin pháp lý chỉ Sale, Quản lý kinh doanh (và System Admin) sửa, luôn ghi lịch sử (BR-10).
+
+**Gợi ý địa chỉ** *(✅ Đã chốt 2026-12-01 — đổi số từ BR-13 khi đưa `main` vào `develop`, 2026-12-02)*
+
+- **BR-29:** *(Bỏ — Quyết định 02/12/2026: không còn gợi ý địa chỉ từ dịch vụ bản đồ Goong và không dùng toạ độ; mọi ô địa chỉ là ô nhập thường — [open-questions E28](../../open-questions/README.md).)*
 
 ### Edge case
 

@@ -221,7 +221,7 @@ public final class Quote {
             if (lines.stream().allMatch(line -> line.shippingSurchargePerCarton() == null)) {
                 return;
             }
-            BigDecimal derived = FreightBudgetMath.fee(lines.stream().map(line -> new FreightBudgetMath.Surcharge(
+            BigDecimal derived = ShippingFeeMath.fee(lines.stream().map(line -> new ShippingFeeMath.Surcharge(
                     line.quantity(), line.shippingSurchargePerCarton())).toList());
             QuoteFee shipping = fees.stream().filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.SHIPPING_FEE)
                     .findFirst().orElse(null);
@@ -240,7 +240,7 @@ public final class Quote {
             if (lines.stream().allMatch(line -> line.shippingSurchargePerCarton() == null)) {
                 return null;
             }
-            return FreightBudgetMath.fee(lines.stream().map(line -> new FreightBudgetMath.Surcharge(line.quantity(),
+            return ShippingFeeMath.fee(lines.stream().map(line -> new ShippingFeeMath.Surcharge(line.quantity(),
                     line.shippingSurchargePerCarton())).toList());
         }
 
@@ -623,19 +623,6 @@ public final class Quote {
         status = QuoteStatus.ACCEPTED;
         respondedAt = now;
         respondedBy = by;
-    }
-
-    /**
-     * VC-11: the budget of one carton of each line, from the estimate the revision was just sent with, kept on the line
-     * so the order copies it at conversion. Written in the sending transaction only, right after the send; a line not
-     * named (not measured, or nothing priced) has none.
-     */
-    public void recordFreightBudgets(Map<UUID, BigDecimal> perCartonByLine) {
-        Objects.requireNonNull(perCartonByLine, "perCartonByLine");
-        if (status != QuoteStatus.SENT) {
-            throw new IllegalStateException("Budgets are recorded as quote " + quoteNumber + " is sent, not " + status);
-        }
-        offer.lines().forEach(line -> line.recordFreightBudget(perCartonByLine.get(line.id())));
     }
 
     /** SENT → CHANGES_REQUESTED within the validity, saying what to change. */

@@ -82,10 +82,7 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
             @AttributeOverride(name = "provinceCode", column = @Column(name = "shipping_province_code", length = 20)),
             @AttributeOverride(name = "provinceName", column = @Column(name = "shipping_province_name", length = 120)),
             @AttributeOverride(name = "countryCode", column = @Column(name = "shipping_country_code", length = 2)),
-            @AttributeOverride(name = "postalCode", column = @Column(name = "shipping_postal_code", length = 20)),
-            @AttributeOverride(name = "latitude", column = @Column(name = "shipping_latitude", precision = 9, scale = 6)),
-            @AttributeOverride(name = "longitude", column = @Column(name = "shipping_longitude", precision = 9, scale = 6)),
-            @AttributeOverride(name = "geoSource", column = @Column(name = "shipping_geo_source", length = 16))
+            @AttributeOverride(name = "postalCode", column = @Column(name = "shipping_postal_code", length = 20))
     })
     private OrderAddressJpaEmbeddable shippingAddress;
 
@@ -100,10 +97,7 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
             @AttributeOverride(name = "provinceCode", column = @Column(name = "billing_province_code", length = 20)),
             @AttributeOverride(name = "provinceName", column = @Column(name = "billing_province_name", length = 120)),
             @AttributeOverride(name = "countryCode", column = @Column(name = "billing_country_code", length = 2)),
-            @AttributeOverride(name = "postalCode", column = @Column(name = "billing_postal_code", length = 20)),
-            @AttributeOverride(name = "latitude", column = @Column(name = "billing_latitude", precision = 9, scale = 6)),
-            @AttributeOverride(name = "longitude", column = @Column(name = "billing_longitude", precision = 9, scale = 6)),
-            @AttributeOverride(name = "geoSource", column = @Column(name = "billing_geo_source", length = 16))
+            @AttributeOverride(name = "postalCode", column = @Column(name = "billing_postal_code", length = 20))
     })
     private OrderAddressJpaEmbeddable billingAddress;
 

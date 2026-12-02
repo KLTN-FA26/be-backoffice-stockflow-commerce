@@ -3,8 +3,6 @@ package com.stockflow.customer.internal.controller;
 public final class CustomerResources {
     public static final String CUSTOMERS = "customer-customers";
     public static final String ADDRESSES = "customer-addresses";
-    /** Goong address suggestions while an address is typed (kltn-docs 18 BR-13); V20270201000400 grants it. */
-    public static final String ADDRESS_SUGGESTIONS = "address-suggestions";
     /** Activate, suspend or close a customer account: the Sales Manager's (V20261022000200). */
     public static final String STATUS = "customer-status";
     /** Commercial terms: payment terms allowed, deposit share, credit limit and days (SCRUM-427). */

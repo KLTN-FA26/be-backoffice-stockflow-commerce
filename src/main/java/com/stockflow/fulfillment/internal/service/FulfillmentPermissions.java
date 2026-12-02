@@ -22,14 +22,6 @@ public final class FulfillmentPermissions {
      */
     public static final String CONSOLIDATION_SETTINGS = "fulfillment-consolidation-settings";
 
-    /**
-     * Requests to book a vehicle over its trip's budget (VC-12; V20270204000130): READ for whoever books vehicles, the
-     * Sales Manager and the administrator; APPROVE (approve or reject, never one's own request) for the Sales Manager
-     * and the administrator. A service checks it too: the approvers are the ones told of a new request. Declared by
-     * {@code FreightOverrunsResourceDeclaration}.
-     */
-    public static final String FREIGHT_OVERRUNS = "fulfillment-freight-overruns";
-
     /** READ: every task of the caller's warehouses, not only the ones assigned to them. */
     public static final String TASK_OVERSIGHT = "fulfillment-task-oversight";
 
@@ -82,16 +74,10 @@ public final class FulfillmentPermissions {
     public static final String WAYBILL_IMPORTS = "fulfillment-waybill-imports";
 
     /**
-     * READ: the template and past imports; CREATE: preview and apply a file of delivery outcomes (WF-05 fix plan item
-     * 5; V20261122000100). Warehouse managers and the system admin.
+     * UPDATE: record a milestone of a vehicle's journey the carrier told the warehouse about - picked up, on its way
+     * (kltn-docs 09 §4.5, decision 2026-12-02; V20270206000100). Warehouse manager and system admin.
      */
-    public static final String DELIVERY_OUTCOME_IMPORTS = "fulfillment-delivery-outcome-imports";
-
-    /**
-     * READ: what carriers reported through their webhooks, and the error list; UPDATE: mark an error-list event dealt
-     * with, with a note (3-5; kltn-docs 09 §4.5 step 8; V20261108001700). Warehouse manager and system admin.
-     */
-    public static final String CARRIER_EVENTS = "fulfillment-carrier-events";
+    public static final String TRACKING_MILESTONES = "fulfillment-tracking-milestones";
 
     /**
      * UPDATE: correct a shipment's outcome the carrier reported wrongly, DELIVERED ↔ DELIVERY_FAILED with a reason
