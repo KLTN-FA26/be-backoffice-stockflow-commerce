@@ -188,6 +188,11 @@ class ChatHttpIntegrationTest {
                 .andExpect(jsonPath("$.data.contexts[0].refId").value(variant.toString()))
                 .andExpect(jsonPath("$.data.contexts[0].productId").value(product.toString()))
                 .andExpect(jsonPath("$.data.contexts[0].sku").value("LY-GIAY-DEMO-12OZ"));
+        // The customer sees it named once and can open its storefront page: /catalog/variants/{slug}.
+        String slug = jdbc.queryForObject("SELECT slug FROM product.variants WHERE id = ?", String.class, variant);
+        http.asCustomer(alice.account(), get(MINE + "/" + json.readTree(opened).path("data").path("id").asText()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.contexts[0].slug").value(slug));
 
         // Taken off the storefront: no new conversation about it.
         tx.executeWithoutResult(s -> jdbc.update(
