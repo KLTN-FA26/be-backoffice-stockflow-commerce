@@ -53,7 +53,7 @@ class QuoteShippingEstimatorRealPlannerTest {
         when(transactions.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
         when(vehicleTypes.findAll()).thenAnswer(call -> List.copyOf(catalogue));
         // V20261111000000__baseline.sql, fulfillment.vehicle_type: code, kind, inner L x W x H, gusset, payload, doors.
-        seed("PICKUP", "PICKUP", 1500, 1140, 500, 0, "800", null, null, "500000");
+        seed("PICKUP", "PICKUP", 1500, 1140, 1050, 0, "800", null, null, "500000");
         seed("TRUCK-1T25", "TRUCK", 3100, 1600, 1600, 0, "1250", null, null, "800000");
         seed("TRUCK-2T5", "TRUCK", 4300, 1800, 1800, 0, "2500", null, null, "1200000");
         seed("TRUCK-5T", "TRUCK", 5200, 2050, 2050, 0, "5000", null, null, "1800000");
@@ -147,5 +147,37 @@ class QuoteShippingEstimatorRealPlannerTest {
         assertThat(answer.took()).as("within the wall limit (%s) plus %s grace, measured %s ms",
                 CONFIGURED.quoteEstimateWallLimit(), GRACE, answer.took().toMillis())
                 .isLessThanOrEqualTo(ceiling);
+    }
+
+    /**
+     * Owner decision 2026-12-03 (V20270221030000): the pickup preset has a closed canopy, 1050 mm inner height instead
+     * of the open bed's 500. Thirteen cartons of 60 x 40 x 50 cm (20 kg each) could not be stacked on the open bed -
+     * four or five to a vehicle, three pickups - and now fit in fewer.
+     */
+    @Test
+    @DisplayName("13 cartons of 60 x 40 x 50 cm: three pickups on the old 500 mm open bed, fewer than three with the "
+            + "1050 mm closed canopy")
+    void aClosedCanopyPickupTakesMoreCartons() {
+        List<QuoteShippingEstimator.Carton> cartons = List.of(
+                new QuoteShippingEstimator.Carton("CARTON", 600, 400, 500, new BigDecimal("20"), 13));
+
+        catalogue.removeIf(t -> "PICKUP".equals(t.getCode()));
+        seed("PICKUP", "PICKUP", 1500, 1140, 500, 0, "800", null, null, "500000");
+        QuoteShippingEstimator.VehicleOption openBed = pickupOption(cartons);
+        assertThat(openBed.unplacedCartons()).isZero();
+        assertThat(openBed.vehicles()).as("open bed: %s", openBed).isGreaterThanOrEqualTo(3);
+
+        catalogue.removeIf(t -> "PICKUP".equals(t.getCode()));
+        seed("PICKUP", "PICKUP", 1500, 1140, 1050, 0, "800", null, null, "500000");
+        QuoteShippingEstimator.VehicleOption canopy = pickupOption(cartons);
+        log.info("13 cartons 60x40x50 on the PICKUP preset: open bed {} vehicles, canopy {}", openBed.vehicles(),
+                canopy.vehicles());
+        assertThat(canopy.unplacedCartons()).isZero();
+        assertThat(canopy.vehicles()).as("closed canopy: %s", canopy).isLessThan(3).isLessThan(openBed.vehicles());
+    }
+
+    private QuoteShippingEstimator.VehicleOption pickupOption(List<QuoteShippingEstimator.Carton> cartons) {
+        return service.estimate(cartons).stream().filter(o -> "PICKUP".equals(o.code())).findFirst()
+                .orElseThrow(() -> new AssertionError("the estimate tried no PICKUP type"));
     }
 }

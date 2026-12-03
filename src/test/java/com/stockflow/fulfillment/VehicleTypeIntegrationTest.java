@@ -269,6 +269,9 @@ class VehicleTypeIntegrationTest {
                 + "WHERE kind <> 'CONTAINER' AND is_preset", Integer.class)).containsExactly(0);
         assertThat(jdbc.queryForObject("SELECT inner_width_mm FROM fulfillment.vehicle_type WHERE code = 'PICKUP'",
                 Integer.class)).isEqualTo(1140);
+        // A closed box like every other type (owner decision 2026-12-03, V20270221030000): the pickup has a canopy.
+        assertThat(jdbc.queryForObject("SELECT inner_height_mm FROM fulfillment.vehicle_type WHERE code = 'PICKUP'",
+                Integer.class)).isEqualTo(1050);
         assertThat(jdbc.queryForObject("SELECT inner_length_mm FROM fulfillment.vehicle_type WHERE code = 'TRUCK-8T'",
                 Integer.class)).isBetween(7400, 8000);
     }
@@ -297,7 +300,7 @@ class VehicleTypeIntegrationTest {
                         "UPDATE fulfillment.vehicle_type SET gusset_mm = 900 WHERE code = 'PICKUP'"))
                 .hasMessageContaining("ck_vehicle_type_gusset_fits");
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> jdbc.update(
-                        "UPDATE fulfillment.vehicle_type SET gusset_mm = 500 WHERE code = 'PICKUP'"))
+                        "UPDATE fulfillment.vehicle_type SET gusset_mm = 1050 WHERE code = 'PICKUP'"))
                 .hasMessageContaining("ck_vehicle_type_gusset_fits");
     }
 
