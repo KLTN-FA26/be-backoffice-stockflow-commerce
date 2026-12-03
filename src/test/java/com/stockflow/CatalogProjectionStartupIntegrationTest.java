@@ -2,7 +2,6 @@ package com.stockflow;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
-import static org.hamcrest.Matchers.empty;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -96,26 +95,22 @@ class CatalogProjectionStartupIntegrationTest {
     void startupRebuildsWithoutRepublishAndStaysSafeOnRestart() throws Exception {
         // No manual project/publish call before these assertions: ApplicationReadyEvent did the backfill.
         String auth = authorization();
-        String initialSeo = null; // the demo products carry no SEO title
-        mvc.perform(get("/api/v1/catalog/products")).andExpect(status().isUnauthorized());
-        mvc.perform(get("/api/v1/catalog/products").header("Authorization", auth))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(2))
-                .andExpect(jsonPath("$.data.items.length()").value(2));
-        assertBox(auth, initialSeo);
-        mvc.perform(get("/api/v1/catalog/products/ly-giay-demo").header("Authorization", auth))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.variants[0].sku").value(DemoData.BLANK_CUP))
-                .andExpect(jsonPath("$.data.variants[0].price").doesNotExist());
+        // The storefront shows the marked variants (kltn-docs 13 chốt lại 2026-12-02): the cup's blank and the box's two.
+        mvc.perform(get("/api/v1/catalog/variants")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/catalog/variants").header("Authorization", auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(3))
+                .andExpect(jsonPath("$.data.items.length()").value(3));
+        assertBox(auth);
+        mvc.perform(get("/api/v1/catalog/variants/" + slugOf(DemoData.BLANK_CUP)).header("Authorization", auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.sku").value(DemoData.BLANK_CUP))
+                .andExpect(jsonPath("$.data.price").doesNotExist());
         for (String role : List.of("SALES_MANAGER", "SALES_STAFF", "WAREHOUSE_STAFF",
                 "WAREHOUSE_MANAGER")) {
             String signedIn = authorization(role);
-            mvc.perform(get("/api/v1/catalog/products").header("Authorization", signedIn))
-                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.items.length()").value(2));
-            assertBox(signedIn, initialSeo);
+            mvc.perform(get("/api/v1/catalog/variants").header("Authorization", signedIn))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.items.length()").value(3));
+            assertBox(signedIn);
         }
-        mvc.perform(get("/api/v1/catalog/products/private-draft").header("Authorization", auth))
-                .andExpect(status().isNotFound());
-        mvc.perform(get("/api/v1/catalog/products/private-approved").header("Authorization", auth))
-                .andExpect(status().isNotFound());
         assertThat(jdbc.queryForObject("select count(*) from catalog.product_listing", Long.class)).isEqualTo(2);
         // The cup's blank and the box's two variants; the customers' own cups are not on the catalogue.
         assertThat(jdbc.queryForObject("select count(*) from catalog.catalog_entry", Long.class)).isEqualTo(3);
@@ -159,12 +154,12 @@ class CatalogProjectionStartupIntegrationTest {
         assertThat(jdbc.queryForList("select * from product.products order by id")).isEqualTo(source);
         assertThat(jdbc.queryForList("select * from catalog.product_listing order by product_id")).isEqualTo(listings);
         assertThat(jdbc.queryForObject("select count(*) from catalog.catalog_entry", Long.class)).isEqualTo(3);
-        assertBox(auth, initialSeo);
+        assertBox(auth);
 
         // Partial projection loss at the same revision must also be detected.
         tx.executeWithoutResult(s -> jdbc.update("delete from catalog.catalog_entry where sku=?", BOX_GREY));
         listener.retry();
-        assertBox(auth, initialSeo);
+        assertBox(auth);
         assertThat(jdbc.queryForObject("select count(*) from catalog.catalog_entry", Long.class)).isEqualTo(3);
 
         tx.executeWithoutResult(s -> {
@@ -172,31 +167,31 @@ class CatalogProjectionStartupIntegrationTest {
             jdbc.update("delete from catalog.product_listing where slug='hop-giay-demo'");
         });
         listener.retry();
-        assertBox(auth, initialSeo);
+        assertBox(auth);
         assertThat(jdbc.queryForList("select * from product.products order by id")).isEqualTo(source);
 
         UUID box = DemoData.PRODUCT_BOX;
         commerce.unpublish(box);
         listener.rebuildPublished();
-        mvc.perform(get("/api/v1/catalog/products/hop-giay-demo").header("Authorization", auth))
+        mvc.perform(get("/api/v1/catalog/variants/" + slugOf(BOX_GREY)).header("Authorization", auth))
                 .andExpect(status().isNotFound());
         commerce.publish(box);
-        var listing = commerce.get(box);
-        commerce.edit(box, listing.revision(), "hop-giay-demo", "New source SEO", "New source description");
         listener.rebuildPublished();
-        assertBox(auth, "New source SEO");
-        assertThat(jdbc.queryForObject("select slug from product.products where id=?", String.class, box))
-                .isEqualTo("hop-giay-demo");
+        assertBox(auth);
     }
 
-    /** The box's page: both variants, no price and no stock indicator on either (kltn-docs 13 BR-04, BR-11; 5-3). */
-    private void assertBox(String auth, String seo) throws Exception {
-        var result = mvc.perform(get("/api/v1/catalog/products/hop-giay-demo").header("Authorization", auth))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.slug").value("hop-giay-demo"))
-                .andExpect(jsonPath("$.data.variants[*].sku").value(containsInAnyOrder(BOX_GREY, BOX_BLUE)))
-                .andExpect(jsonPath("$.data.variants[*].price").value(empty()))
-                .andExpect(jsonPath("$.data.variants[*].availability").value(empty()));
-        if (seo == null) result.andExpect(jsonPath("$.data.seoTitle").doesNotExist());
-        else result.andExpect(jsonPath("$.data.seoTitle").value(seo));
+    private String slugOf(String sku) {
+        return jdbc.queryForObject("select slug from product.variants where sku=?", String.class, sku);
+    }
+
+    /** The box's two variant pages: no price and no stock indicator on either (kltn-docs 13 BR-04, BR-11; 5-3). */
+    private void assertBox(String auth) throws Exception {
+        for (String sku : List.of(BOX_GREY, BOX_BLUE)) {
+            mvc.perform(get("/api/v1/catalog/variants/" + slugOf(sku)).header("Authorization", auth))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.sku").value(sku))
+                    .andExpect(jsonPath("$.data.siblings[*].sku").value(containsInAnyOrder(BOX_GREY, BOX_BLUE)))
+                    .andExpect(jsonPath("$.data.price").doesNotExist())
+                    .andExpect(jsonPath("$.data.availability").doesNotExist());
+        }
     }
 }

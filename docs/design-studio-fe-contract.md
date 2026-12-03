@@ -59,7 +59,7 @@ before they press a button.
 All need a signed-in customer. A design is its owner's; anyone else gets 404, so a design's id reveals nothing.
 
 ### Template (P2)
-`GET /api/v1/catalog/products/{slug}/customization` returns the active templates of the product's `ACTIVE` variants.
+`GET /api/v1/catalog/variants/{slug}/customization` returns the active template of that variant.
 Each template is `{templateId, code, name, sku, minDpi, printColor, allowedFileFormats, maxFileSizeMb,
 allowedFontCodes?, model, printAreas, hasCartonSpec, model3d?}`. Filter `templates[]` by `sku`. `printColor` is
 `FULL_COLOR` or `BLACK_ONLY` (kltn-docs 01 §4.10, 2026-12-02; it replaced `colorMode` and `maxColors`): on a black-only

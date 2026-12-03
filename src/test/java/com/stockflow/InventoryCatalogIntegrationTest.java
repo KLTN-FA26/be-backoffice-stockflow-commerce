@@ -284,7 +284,7 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
 {"version":-1,"unitOfMeasure":"EACH","storageClass":"NORMAL","requiresAdultSignature":false}
 """))
                 .andExpect(MockMvcResultMatchers.status().isBadRequest());
-        mvc.perform(MockMvcRequestBuilders.get("/api/v1/catalog/products"))
+        mvc.perform(MockMvcRequestBuilders.get("/api/v1/catalog/variants"))
                 .andExpect(MockMvcResultMatchers.status().isOk());
     }
 
@@ -484,10 +484,11 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
                         + " (?,?,'https://example.test/private.jpg')",
                 UUID.randomUUID(),
                 f.skuId());
-        var listing = catalog.edit(f.product(), 0, "gallery-" + f.sku(), null, null);
         catalog.publish(f.product());
         projection.project(f.product());
-        String path = "/api/v1/catalog/products/" + listing.slug();
+        // The storefront page is the variant's (kltn-docs 13 chốt lại 2026-12-02).
+        String path = "/api/v1/catalog/variants/"
+                + jdbc.queryForObject("select slug from product.variants where id=?", String.class, f.skuId());
         mvc.perform(MockMvcRequestBuilders.get(path))
                 .andExpect(
                         MockMvcResultMatchers.jsonPath("$.data.galleryUrl")

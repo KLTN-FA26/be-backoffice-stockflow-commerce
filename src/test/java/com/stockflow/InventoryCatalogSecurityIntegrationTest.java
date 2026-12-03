@@ -82,6 +82,20 @@ values (?,?,'Table',?,'DRAFT')
         return id;
     }
 
+    /**
+     * The storefront page of one DRAFT variant of a new product: the product has no slug or SEO of its own any more,
+     * a variant's page carries them (kltn-docs 13 chốt lại 2026-12-02, Q2), under the same {@code catalog-listings}
+     * permission.
+     */
+    private String variantPage() {
+        UUID id = product();
+        UUID variant = UUID.randomUUID();
+        tx.executeWithoutResult(s -> jdbc.update("insert into product.variants(id,product_id,sku,name,status,"
+                + "attribute_signature) values (?,?,?,'Table','DRAFT','')", variant, id,
+                "SECV-" + variant.toString().substring(0, 8).toUpperCase(java.util.Locale.ROOT)));
+        return "/api/v1/products/" + id + "/variants/" + variant + "/ecommerce";
+    }
+
     @Test
     void previouslyPublishedCanonicalProductAppearsWithoutRepublishing() throws Exception {
         UUID id = product();
@@ -110,15 +124,15 @@ values (?,?,'Table',?,'DRAFT')
                 Long.class, id)).isZero();
         projection.project(id);
         String authorization = token("product-products:READ");
-        mvc.perform(get("/api/v1/catalog/products/sec-" + id).header("Authorization", authorization))
+        // The storefront shows its marked variant (kltn-docs 13 chốt lại 2026-12-02).
+        String variantSlug = jdbc.queryForObject("select slug from product.variants where id=?", String.class, variant);
+        mvc.perform(get("/api/v1/catalog/variants/" + variantSlug).header("Authorization", authorization))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.slug").value("sec-" + id))
-                .andExpect(jsonPath("$.data.seoTitle").value("Canonical SEO"))
-                .andExpect(jsonPath("$.data.variants[0].price").doesNotExist());
-        mvc.perform(get("/api/v1/catalog/products").param("size", "100")
-                        .header("Authorization", authorization))
+                .andExpect(jsonPath("$.data.sku").value(sku))
+                .andExpect(jsonPath("$.data.price").doesNotExist());
+        mvc.perform(get("/api/v1/catalog/variants").param("q", sku).header("Authorization", authorization))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.items[?(@.slug == 'sec-" + id + "')]").isNotEmpty());
+                .andExpect(jsonPath("$.data.items[?(@.sku == '" + sku + "')]").isNotEmpty());
         assertThat(jdbc.queryForMap("select * from product.products where id=?", id)).isEqualTo(source);
         var listing = jdbc.queryForMap("select * from catalog.product_listing where product_id=?", id);
         var entry = jdbc.queryForMap("select * from catalog.catalog_entry where sku=?", sku);
@@ -130,8 +144,8 @@ values (?,?,'Table',?,'DRAFT')
 
     @Test
     void anonymousCannotReadB2bCatalogOrManageProducts() throws Exception {
-        mvc.perform(get("/api/v1/catalog/products")).andExpect(status().isUnauthorized());
-        mvc.perform(get("/api/v1/products/" + UUID.randomUUID() + "/ecommerce"))
+        mvc.perform(get("/api/v1/catalog/variants")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/products/" + UUID.randomUUID() + "/variants/" + UUID.randomUUID() + "/ecommerce"))
                 .andExpect(status().isUnauthorized());
     }
 
@@ -144,7 +158,7 @@ values (?,?,'Table',?,'DRAFT')
     @Test
     void authenticatedUserCanReadCatalogButAvailabilityIsForActiveCustomersOnly() throws Exception {
         String authorization = token("product-products:READ");
-        mvc.perform(get("/api/v1/catalog/products").header("Authorization", authorization))
+        mvc.perform(get("/api/v1/catalog/variants").header("Authorization", authorization))
                 .andExpect(status().isOk());
         mvc.perform(
                         get("/api/v1/catalog/products/availability")
@@ -155,15 +169,15 @@ values (?,?,'Table',?,'DRAFT')
 
     @Test
     void readPermissionCannotEditOrPublish() throws Exception {
-        UUID id = product();
+        String page = variantPage();
+        String id = page.split("/")[4];
         String read = token("product-products:READ");
-        mvc.perform(get("/api/v1/products/" + id + "/ecommerce").header("Authorization", read))
-                .andExpect(status().isOk());
+        mvc.perform(get(page).header("Authorization", read)).andExpect(status().isOk());
         mvc.perform(
-                        put("/api/v1/products/" + id + "/ecommerce")
+                        put(page)
                                 .header("Authorization", read)
                                 .contentType("application/json")
-                                .content("{\"revision\":0,\"slug\":\"read-only\"}"))
+                                .content("{\"version\":0,\"slug\":\"read-only\"}"))
                 .andExpect(status().isForbidden());
         mvc.perform(post("/api/v1/products/" + id + "/publication").header("Authorization", read))
                 .andExpect(status().isForbidden());
@@ -171,23 +185,24 @@ values (?,?,'Table',?,'DRAFT')
 
     /**
      * Role screens P-2 (V20270130000100): the slug and SEO are {@code catalog-listings:UPDATE}, the Sales Manager's,
-     * no longer every product editor's - so a holder of that edits a draft's listing, still cannot publish it, and the
-     * draft stays off the storefront.
+     * no longer every product editor's - so a holder of that edits a draft variant's page, still cannot publish its
+     * product, and the draft stays off the storefront.
      */
     @Test
     void updateCanEditButCannotPublishAndDraftRemainsPrivate() throws Exception {
-        UUID id = product();
+        String page = variantPage();
+        String id = page.split("/")[4];
         String update = token("catalog-listings:UPDATE");
         String slug = "private-" + id;
         mvc.perform(
-                        put("/api/v1/products/" + id + "/ecommerce")
+                        put(page)
                                 .header("Authorization", update)
                                 .contentType("application/json")
-                                .content("{\"revision\":0,\"slug\":\"" + slug + "\"}"))
+                                .content("{\"version\":0,\"slug\":\"" + slug + "\"}"))
                 .andExpect(status().isOk());
         mvc.perform(post("/api/v1/products/" + id + "/publication").header("Authorization", update))
                 .andExpect(status().isForbidden());
-        mvc.perform(get("/api/v1/catalog/products/" + slug).header("Authorization", update))
+        mvc.perform(get("/api/v1/catalog/variants/" + slug).header("Authorization", update))
                 .andExpect(status().isNotFound());
     }
 
@@ -219,10 +234,10 @@ values (?,?,'Table',?,'DRAFT')
         String authorization = TestTokens.bearer(decoder, UUID.randomUUID(), "SYSTEM_ADMIN");
         String token = authorization.substring("Bearer ".length());
         mvc.perform(
-                        put("/api/v1/products/" + product() + "/ecommerce")
+                        put(variantPage())
                                 .header("Authorization", authorization)
                                 .contentType("application/json")
-                                .content("{\"revision\":0,\"slug\":\"admin-" + token + "\"}"))
+                                .content("{\"version\":0,\"slug\":\"admin-" + token.substring(0, 20) + "\"}"))
                 .andExpect(status().isOk());
     }
 
@@ -233,10 +248,10 @@ values (?,?,'Table',?,'DRAFT')
                 java.util.Map.of("permissions", List.of("catalog-listings:UPDATE", "product-products:UPDATE")));
         String token = authorization.substring("Bearer ".length());
         mvc.perform(
-                        put("/api/v1/products/" + product() + "/ecommerce")
+                        put(variantPage())
                                 .header("Authorization", authorization)
                                 .contentType("application/json")
-                                .content("{\"revision\":0,\"slug\":\"obsolete-" + token + "\"}"))
+                                .content("{\"version\":0,\"slug\":\"obsolete-" + token.substring(0, 20) + "\"}"))
                 .andExpect(status().isForbidden());
     }
 }

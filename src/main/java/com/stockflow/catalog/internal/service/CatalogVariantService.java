@@ -58,15 +58,17 @@ public class CatalogVariantService {
     private final CategoryNavigation categories;
     private final CatalogCustomizationService customizations;
     private final com.stockflow.product.api.PrintConfigs printConfigs;
+    private final SearchProperties properties;
 
     public CatalogVariantService(CatalogVariantSearchRepository entries, ProductPublication products,
                                  CategoryNavigation categories, CatalogCustomizationService customizations,
-                                 com.stockflow.product.api.PrintConfigs printConfigs) {
+                                 com.stockflow.product.api.PrintConfigs printConfigs, SearchProperties properties) {
         this.entries = entries;
         this.products = products;
         this.categories = categories;
         this.customizations = customizations;
         this.printConfigs = printConfigs;
+        this.properties = properties;
     }
 
     /**
@@ -94,17 +96,25 @@ public class CatalogVariantService {
             case NEWEST -> CatalogVariantSearchRepository.Order.NEWEST;
             case TITLE -> CatalogVariantSearchRepository.Order.TITLE;
         };
-        var found = entries.search(query, order, only, paging.getPageNumber(), paging.getPageSize());
-        // The projection may lag a hidden product by an event: its status is read live.
-        Set<UUID> live = products.published(found.rows().stream().map(CatalogVariantSearchRepository.Row::productId).collect(Collectors.toSet()));
-        Map<UUID, String> images = live.isEmpty() ? Map.of() : products.variantImageUrls(live);
-        List<Card> cards = found.rows().stream().filter(r -> live.contains(r.productId()))
+        // The best rankingWindow matches are read and the ones whose product left publication dropped before paging:
+        // the projection may lag a hidden product by an event, and a page must stay full and the total true, as the
+        // product search did (SearchProperties.rankingWindow).
+        var found = entries.search(query, order, only, 0, properties.rankingWindow());
+        Set<UUID> live = products.published(found.rows().stream().map(CatalogVariantSearchRepository.Row::productId)
+                .collect(Collectors.toSet()));
+        List<CatalogVariantSearchRepository.Row> visible = found.rows().stream()
+                .filter(r -> live.contains(r.productId())).toList();
+        int from = (int) Math.min(paging.getOffset(), visible.size());
+        List<CatalogVariantSearchRepository.Row> pageRows =
+                visible.subList(from, Math.min(from + paging.getPageSize(), visible.size()));
+        Set<UUID> onPage = pageRows.stream().map(CatalogVariantSearchRepository.Row::productId)
+                .collect(Collectors.toSet());
+        Map<UUID, String> images = onPage.isEmpty() ? Map.of() : products.variantImageUrls(onPage);
+        List<Card> cards = pageRows.stream()
                 .map(r -> new Card(r.variantId(), r.productId(), r.sku(), r.slug(), r.title(), r.seoTitle(),
                         images.get(r.variantId())))
                 .toList();
-        long totalPages = (found.total() + paging.getPageSize() - 1) / paging.getPageSize();
-        return new PageResponse<>(cards, paging.getPageNumber(), paging.getPageSize(), found.total(),
-                (int) totalPages, paging.getPageNumber() + 1 < totalPages, paging.getPageNumber() > 0);
+        return PageResponse.of(cards, page, size, visible.size());
     }
 
     public VariantView detail(String slug) {
