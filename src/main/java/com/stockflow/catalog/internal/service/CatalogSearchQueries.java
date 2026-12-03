@@ -9,15 +9,19 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
-/** {@link CatalogSearch} over {@link CatalogSearchService}: one search, ranked by relevance, first page only. */
+/**
+ * {@link CatalogSearch} over the storefront's variant search ({@link CatalogVariantService}): one search, ranked by
+ * relevance, first page only. A match is one variant on the storefront, as a card of the storefront is (kltn-docs 13
+ * chốt lại 2026-12-02).
+ */
 @Service
 @Transactional(readOnly = true)
 class CatalogSearchQueries implements CatalogSearch {
 
-    private final CatalogSearchService search;
+    private final CatalogVariantService variants;
 
-    CatalogSearchQueries(CatalogSearchService search) {
-        this.search = search;
+    CatalogSearchQueries(CatalogVariantService variants) {
+        this.variants = variants;
     }
 
     @Override
@@ -28,9 +32,9 @@ class CatalogSearchQueries implements CatalogSearch {
         if (limit < 1 || limit > MAX_RESULTS) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "limit must be between 1 and " + MAX_RESULTS);
         }
-        return search.search(text.strip(), "relevance", 0, limit).items().stream()
-                .map(card -> new CatalogMatch(card.title(), card.slug(), card.skus().stream()
-                        .map(sku -> new CatalogMatch.Variant(sku.sku(), sku.name())).toList()))
+        return variants.search(text.strip(), "relevance", null, 0, limit).items().stream()
+                .map(card -> new CatalogMatch(card.title(), card.slug(),
+                        List.of(new CatalogMatch.Variant(card.sku(), card.title()))))
                 .toList();
     }
 }
