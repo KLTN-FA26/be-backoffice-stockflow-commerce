@@ -94,6 +94,8 @@ class InventoryServiceImpl implements InventoryService {
     private final StockPackageRepository stockPackages;
     private final com.stockflow.common.security.CurrentUserProvider users;
 
+    private OwnReturnedCartons ownReturned;
+
     InventoryServiceImpl(InventoryEventPublisher events,
                          StockOperations operations, InventoryItemDirectory items, Clock clock,
                          InventoryPolicyRepository policies,
@@ -469,7 +471,9 @@ class InventoryServiceImpl implements InventoryService {
                     served.stream().map(r -> r.id().value()).toList());
         }
         policies.lock(command.sku().code());   // re-entrant: the caller may have taken it in prepareReservation
-        int available = cartonsToPromiseAt(command.sku(), warehouse, command.unitsPerCarton());
+        int available = cartonsToPromiseAt(command.sku(), warehouse, command.unitsPerCarton())
+                + (command.ownReturns() ? ownReturnsOf(command.orderId(), command.sku(), warehouse,
+                        command.unitsPerCarton()).size() : 0);
         int cartons = Math.min(command.cartons(), available);
         if (cartons == 0) {
             log.info("Order {}: no carton of {} of {} available at {} to hold", command.orderId(),
@@ -826,6 +830,7 @@ class InventoryServiceImpl implements InventoryService {
         record Planned(SkuReservation from, int sequence, StockAllocator.AllocationLine line) { }
         List<Planned> planned = new ArrayList<>();
         Map<Sku, List<StockAllocator.Candidate>> pools = new LinkedHashMap<>();
+        Map<Sku, List<StockAllocator.Candidate>> ownPools = new LinkedHashMap<>();
         // Every SKU's pool, then the stand points of all their bins in one read, before any carton is locked: the
         // lock order does not change.
         held.stream().map(SkuReservation::sku).distinct()
@@ -846,8 +851,9 @@ class InventoryServiceImpl implements InventoryService {
             int ownHere = held.stream().filter(r -> r.sku().equals(of.sku())
                     && r.unitsPerCarton() == of.unitsPerCarton() && warehouse.equals(r.warehouseCode()))
                     .mapToInt(SkuReservation::cartons).sum();
-            requireRoomBesideHoldsAt(of.sku(), warehouse, of.unitsPerCarton(), want.getValue(), ownHere,
-                    pickableCandidates(of.sku(), warehouse, null));
+            List<StockAllocator.Candidate> room = new ArrayList<>(pickableCandidates(of.sku(), warehouse, null));
+            room.addAll(ownReturnedPool(command.orderId(), of.sku(), warehouse));
+            requireRoomBesideHoldsAt(of.sku(), warehouse, of.unitsPerCarton(), want.getValue(), ownHere, room);
         }
         for (SkuReservation reservation : held) {
             if (reservation.warehouseCode() != null && !reservation.warehouseCode().equals(warehouse)) {
@@ -858,8 +864,23 @@ class InventoryServiceImpl implements InventoryService {
             }
             List<StockAllocator.Candidate> pool = pools.computeIfAbsent(reservation.sku(),
                     sku -> pickableCandidates(sku, warehouse, null));
-            List<StockAllocator.AllocationLine> lines = plan(reservation.sku(), pool, reservation.cartons(),
-                    reservation.unitsPerCarton(), warehouse, points, here);
+            // WF-05 redelivery (2026-12-02): the order's own returned cartons waiting in a dispatch area first - the
+            // very goods that came back leave again from where they wait; the bins make up only what they lack.
+            List<StockAllocator.AllocationLine> lines = new ArrayList<>();
+            List<StockAllocator.Candidate> own = ownPools.computeIfAbsent(reservation.sku(),
+                    sku -> new ArrayList<>(ownReturnedPool(command.orderId(), sku, warehouse)));
+            for (java.util.Iterator<StockAllocator.Candidate> it = own.iterator();
+                 it.hasNext() && lines.size() < reservation.cartons(); ) {
+                StockAllocator.Candidate candidate = it.next();
+                if (StockAllocator.isCartonOf(candidate, reservation.unitsPerCarton())) {
+                    lines.add(new StockAllocator.AllocationLine(candidate));
+                    it.remove();
+                }
+            }
+            if (lines.size() < reservation.cartons()) {
+                lines.addAll(plan(reservation.sku(), pool, reservation.cartons() - lines.size(),
+                        reservation.unitsPerCarton(), warehouse, points, here));
+            }
             // The next hold's cartons are chosen from where this one's walk ends: the order's cartons lie together.
             for (StockAllocator.AllocationLine line : lines) {
                 here = points.getOrDefault(line.candidate().location().code(), here);
@@ -1039,6 +1060,27 @@ class InventoryServiceImpl implements InventoryService {
      */
     private List<StockAllocator.Candidate> pickableCandidates(Sku sku, String warehouse, StockPackageId excluded) {
         return new PickableStock(stockPackages, locations, cycleCounts).candidates(sku, warehouse, excluded);
+    }
+
+    /**
+     * WF-05 redelivery (team decision 2026-12-02): the order's own returned cartons of the SKU and count waiting in a
+     * dispatch area of the warehouse ({@link OwnReturnedCartons}) - stock nobody else may take, delivered again straight
+     * from there. None in a context without the helper.
+     */
+    private List<StockAllocator.Candidate> ownReturnsOf(UUID orderId, Sku sku, String warehouse, int unitsPerCarton) {
+        return ownReturned == null ? List.of() : ownReturned.candidates(orderId, sku, warehouse).stream()
+                .filter(c -> StockAllocator.isCartonOf(c, unitsPerCarton)).toList();
+    }
+
+    /** {@link #ownReturnsOf} of every count: the pool an allocation of the order draws on first. */
+    private List<StockAllocator.Candidate> ownReturnedPool(UUID orderId, Sku sku, String warehouse) {
+        return ownReturned == null ? List.of() : ownReturned.candidates(orderId, sku, warehouse);
+    }
+
+    /** Injected by setter: the constructor is the one the module's tests build. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void ownReturned(OwnReturnedCartons ownReturned) {
+        this.ownReturned = ownReturned;
     }
 
     /**

@@ -314,6 +314,56 @@ class FlowAuditHandOffTest {
             assertThat(service.readiness(held.id().value()).reason()).isEqualTo("ORDER_ON_HOLD");
             verify(shippingWarehouses, never()).coverage(any());
         }
+
+        /**
+         * WF-05 redelivery (team decision 2026-12-02): a failed delivery holds the order at once. Two shipments handed
+         * over; S1 delivered, S2 failed and reported back - the order ON_HOLD for it, its return waiting for Sales.
+         */
+        private Order heldForAReturn() {
+            UUID s1 = UUID.randomUUID();
+            UUID s2 = UUID.randomUUID();
+            Order order = OrderFixtures.released();
+            order.decidePartialShipment(true);
+            order.startPicking(STAFF, NOW);
+            order.markPacked(NOW, STAFF);
+            order.recordHandover(new com.stockflow.order.api.ShipmentHandover(s1, List.of(
+                    new com.stockflow.order.api.ShipmentHandover.Line(order.lines().get(0).id(), 10)), NOW, STAFF));
+            order.recordHandover(new com.stockflow.order.api.ShipmentHandover(s2, List.of(
+                    new com.stockflow.order.api.ShipmentHandover.Line(order.lines().get(1).id(), 5)), NOW, STAFF));
+            order.recordShipmentDelivered(s1, NOW, STAFF);
+            order.recordShipmentDeliveryFailed(s2, com.stockflow.order.api.DeliveryFailureReason.CUSTOMER_ABSENT, null,
+                    NOW, STAFF);
+            order.holdForFailedDelivery(NOW, STAFF);
+            order.recordShipmentReturned(s2, NOW, STAFF);
+            when(repository.findById(order.id())).thenReturn(Optional.of(order));
+            when(failures.ofOrder(order.id().value())).thenReturn(List.of());
+            return order;
+        }
+
+        @Test
+        @DisplayName("held for a failed delivery whose return waits for Sales: the release's own refusal, "
+                + "DELIVERY_FAILURE_DECISION_PENDING, not a bare ORDER_ON_HOLD - the page and the button agree")
+        void heldForAReturnNamesTheDecisionSalesOwe() {
+            Order order = heldForAReturn();
+            assertThat(order.status()).isEqualTo(OrderStatus.ON_HOLD);
+
+            OrderReleases.ReleaseReadiness readiness = service.readiness(order.id().value());
+
+            assertThat(readiness.releasable()).isFalse();
+            assertThat(readiness.reason()).isEqualTo(ErrorCode.DELIVERY_FAILURE_DECISION_PENDING.name());
+        }
+
+        @Test
+        @DisplayName("held for another reason, nothing waiting for Sales: ORDER_ON_HOLD as before")
+        void heldForAnotherReason() {
+            Order order = scheduled(20);
+            order.putOnHold(com.stockflow.order.api.HoldReason.CUSTOMER, "call back", STAFF, NOW);
+
+            OrderReleases.ReleaseReadiness readiness = service.readiness(order.id().value());
+
+            assertThat(readiness.releasable()).isFalse();
+            assertThat(readiness.reason()).isEqualTo(OrderReleases.ReleaseReadiness.ON_HOLD);
+        }
     }
 
     // ---- L5 / L7: the notices that follow the holds -----------------------------------------------------------------

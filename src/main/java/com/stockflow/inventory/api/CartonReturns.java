@@ -104,4 +104,13 @@ public interface CartonReturns {
      * quarantine area it came back into, written off, or unknown is absent. A read.
      */
     Set<String> putAwayOf(Collection<String> lpns);
+
+    /**
+     * Of these LPNs, the cartons that came back for order {@code orderId} and wait for it, AVAILABLE and held for
+     * nobody, in a dispatch area (WF-05 redelivery, team decision 2026-12-02): delivered again straight from there, so
+     * a redelivery takes them at its release rather than holding other stock in their place. A read.
+     */
+    default Set<String> atDispatchFor(UUID orderId, Collection<String> lpns) {
+        return Set.of();
+    }
 }
