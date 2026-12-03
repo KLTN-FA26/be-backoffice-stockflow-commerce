@@ -85,6 +85,8 @@ class CancellationRequestServiceTest {
         assertThat(command.getValue().retainedPercent()).isEqualByComparingTo("30");
         assertThat(command.getValue().cancelledBy()).isEqualTo(STAFF);
         assertThat(command.getValue().agreedFee()).isNull();
+        // CHAT-HOP-DONG D11.1 (F13): the decision is said after the cancel, so the chat's card follows it.
+        inOrder.verify(orders).cancellationDecided(request, order);
     }
 
     @Test
@@ -153,6 +155,8 @@ class CancellationRequestServiceTest {
         assertThat(saved.decidedBy()).isEqualTo(STAFF);
         assertThat(saved.decisionNote()).isEqualTo("Already printed");
         verify(orders, never()).cancelLoaded(any(), any());
+        // D11.1 (F13): a rejection is said too, for the chat's card.
+        verify(orders).cancellationDecided(saved);
     }
 
     @Test

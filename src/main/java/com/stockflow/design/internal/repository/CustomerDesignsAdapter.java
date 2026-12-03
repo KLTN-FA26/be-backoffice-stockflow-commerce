@@ -65,4 +65,22 @@ class CustomerDesignsAdapter implements CustomerDesigns {
                         + " ORDER BY coalesce(d.last_modified_at, d.created_at) DESC, d.id DESC LIMIT :limit",
                 Map.of("customer", customerId, "limit", Math.max(1, Math.min(limit, MAX_LIMIT))), ROW);
     }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<CustomerDesign> recentProjects(UUID customerId, String q, int limit) {
+        if (customerId == null) {
+            return List.of();
+        }
+        String needle = q == null || q.isBlank() ? null : "%" + q.strip().toLowerCase(java.util.Locale.ROOT) + "%";
+        Map<String, Object> params = new java.util.HashMap<>();
+        params.put("customer", customerId);
+        params.put("limit", Math.max(1, Math.min(limit, MAX_LIMIT)));
+        if (needle != null) {
+            params.put("q", needle);
+        }
+        return jdbc.query(PROJECTS + " WHERE p.customer_id = :customer"
+                + (needle == null ? "" : " AND lower(p.name) LIKE :q")
+                + " ORDER BY coalesce(p.last_modified_at, p.created_at) DESC, p.id DESC LIMIT :limit", params, ROW);
+    }
 }

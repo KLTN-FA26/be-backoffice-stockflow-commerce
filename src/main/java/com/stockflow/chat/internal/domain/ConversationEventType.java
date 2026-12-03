@@ -31,5 +31,13 @@ public enum ConversationEventType {
     CSAT_SUBMITTED,
     MERGED,
     FIRST_RESPONSE_OVERDUE,
-    RESOLUTION_OVERDUE
+    RESOLUTION_OVERDUE,
+    /** The agent asked to be reminded (CHAT-HOP-DONG D8). */
+    SNOOZED,
+    /** The reminder ended: due, the customer wrote, the agent cancelled it, it changed hands, ended or was merged. */
+    UNSNOOZED,
+    /** An internal question was asked of a named colleague (D4). */
+    INTERNAL_REQUEST_OPENED,
+    INTERNAL_REQUEST_ANSWERED,
+    INTERNAL_REQUEST_WITHDRAWN
 }

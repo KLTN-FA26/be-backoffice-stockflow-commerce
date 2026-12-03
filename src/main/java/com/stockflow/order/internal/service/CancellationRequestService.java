@@ -109,6 +109,8 @@ public class CancellationRequestService {
         requests.save(request);
         orders.cancelLoaded(order, new CancelOrderCommand(request.reasonCode(), request.note(), retainedPercent, by,
                 agreedFee, feeBearer));
+        // CHAT-HOP-DONG D11.1 (F13): whoever follows the request - the chat's card - learns it was approved.
+        orders.cancellationDecided(request, order);
         log.info("Cancellation request {} approved; order {} cancelled", requestId, order.orderNumber());
         return orderService.findById(orderId).orElseThrow();
     }
@@ -120,7 +122,9 @@ public class CancellationRequestService {
         log.info("Cancellation request {} rejected", requestId);
         // The order is not changed by a refusal, but what the coordinator reads on it is: the request is answered.
         orderTouch.touch(java.util.List.of(orderId));
-        return requests.save(request);
+        CancellationRequest saved = requests.save(request);
+        orders.cancellationDecided(saved);
+        return saved;
     }
 
     private CancellationRequest load(UUID orderId, UUID requestId) {

@@ -18,9 +18,9 @@ Enum product.customer_skus_status {
   OBSOLETE
 }
 
-Enum product.customization_templates_color_mode {
-  RGB
-  CMYK
+Enum product.customization_templates_print_color {
+  FULL_COLOR
+  BLACK_ONLY
 }
 
 Enum product.media_kind {
@@ -1130,6 +1130,17 @@ Enum chat.conversation_event_type {
   MERGED
   FIRST_RESPONSE_OVERDUE
   RESOLUTION_OVERDUE
+  SNOOZED
+  UNSNOOZED
+  INTERNAL_REQUEST_OPENED
+  INTERNAL_REQUEST_ANSWERED
+  INTERNAL_REQUEST_WITHDRAWN
+}
+
+Enum chat.internal_request_status {
+  OPEN
+  ANSWERED
+  WITHDRAWN
 }
 
 Enum chat.message_card_kind {
@@ -1143,6 +1154,9 @@ Enum chat.message_card_kind {
   ORDER_STATUS
   PRODUCTION_PROGRESS
   CSAT_SURVEY
+  CANCELLATION_REQUEST
+  RETURN_REQUEST
+  DELIVERY_FAILURE
 }
 
 Enum chat.message_card_state {
@@ -1411,10 +1425,8 @@ Table product.customization_templates [headercolor: #2E86AB] {
   code                   varchar(50) [not null]
   name                   varchar(255) [not null]
   min_dpi                int [not null, default: 300]
-  color_mode             product.customization_templates_color_mode [not null, default: 'CMYK']
   allowed_file_formats   text[] [not null]
   max_file_size_mb       int [not null]
-  max_colors             int
   allowed_font_codes     text[]
   is_active              boolean [not null, default: false]
   version                bigint [not null, default: 0]
@@ -1431,6 +1443,7 @@ Table product.customization_templates [headercolor: #2E86AB] {
   model_file_checksum    varchar(64)
   model_surfaces_json    jsonb [not null, default: `'[]'::jsonb`]
   print_version          bigint [not null, default: 0]
+  print_color            product.customization_templates_print_color [not null, default: 'FULL_COLOR']
   indexes {
     (variant_id, code) [unique]
   }
@@ -5225,6 +5238,13 @@ Table chat.conversation [headercolor: #4C93A8] {
   continued_from_id         uuid
   merged_into_id            uuid
   requeued_at               timestamptz
+  general                   boolean [not null, default: false]
+  awaiting_reply_since      timestamptz
+  escalated_at              timestamptz
+  snoozed_until             timestamptz
+  snoozed_by                uuid
+  merged_at                 timestamptz
+  merged_by                 uuid
 }
 
 Table chat.conversation_context [headercolor: #4C93A8] {
@@ -5274,6 +5294,30 @@ Table chat.conversation_event [headercolor: #4C93A8] {
   last_modified_by varchar(100)
 }
 
+Table chat.internal_request [headercolor: #4C93A8] {
+  id                  uuid [pk]
+  conversation_id     uuid [not null]
+  asked_by            uuid [not null]
+  assignee_id         uuid [not null]
+  context_id          uuid
+  question            varchar(2000) [not null]
+  question_message_id uuid
+  status              chat.internal_request_status [not null]
+  asked_at            timestamptz [not null]
+  answer              varchar(4000)
+  answered_by         uuid
+  answered_at         timestamptz
+  answer_message_id   uuid
+  withdrawn_by        uuid
+  withdrawn_at        timestamptz
+  withdrawn_reason    varchar(24)
+  version             bigint [not null, default: 0]
+  created_at          timestamptz [not null]
+  created_by          varchar(100)
+  last_modified_at    timestamptz
+  last_modified_by    varchar(100)
+}
+
 Table chat.message [headercolor: #4C93A8] {
   id                uuid [pk]
   conversation_id   uuid [not null]
@@ -5299,9 +5343,9 @@ Table chat.message [headercolor: #4C93A8] {
   deleted_at        timestamptz
   deleted_by        uuid
   indexes {
-    (id, conversation_id) [unique]
-    (id, kind) [unique]
     (conversation_id, seq) [unique]
+    (id, kind) [unique]
+    (id, conversation_id) [unique]
   }
 }
 
@@ -6289,10 +6333,12 @@ Ref: chat.conversation.assigned_agent_id > identity.app_user.id
 Ref: chat.conversation.continued_from_id > chat.conversation.id [delete: restrict]
 Ref: chat.conversation.customer_id > customer.customer.id [delete: restrict]
 Ref: chat.conversation.escalated_to_id > identity.app_user.id
+Ref: chat.conversation.merged_by > identity.app_user.id
 Ref: chat.conversation.merged_into_id > chat.conversation.id [delete: restrict]
 Ref: chat.conversation.opened_by > identity.app_user.id
 Ref: chat.conversation.order_id > ordering.customer_order.id [delete: restrict]
 Ref: chat.conversation.resolved_by > identity.app_user.id
+Ref: chat.conversation.snoozed_by > identity.app_user.id
 Ref: chat.conversation_context.attached_by > identity.app_user.id
 Ref: chat.conversation_context.contract_id > ordering.sales_contract.id [delete: restrict]
 Ref: chat.conversation_context.conversation_id > chat.conversation.id [delete: restrict]
@@ -6309,6 +6355,14 @@ Ref: chat.conversation_event.(context_id, conversation_id) > chat.conversation_c
 Ref: chat.conversation_event.conversation_id > chat.conversation.id [delete: restrict]
 Ref: chat.conversation_event.(message_id, conversation_id) > chat.message.(id, conversation_id) [delete: restrict]
 Ref: chat.conversation_event.target_user_id > identity.app_user.id
+Ref: chat.internal_request.answer_message_id > chat.message.id
+Ref: chat.internal_request.answered_by > identity.app_user.id
+Ref: chat.internal_request.asked_by > identity.app_user.id
+Ref: chat.internal_request.assignee_id > identity.app_user.id
+Ref: chat.internal_request.(context_id, conversation_id) > chat.conversation_context.(id, conversation_id) [delete: restrict]
+Ref: chat.internal_request.conversation_id > chat.conversation.id [delete: restrict]
+Ref: chat.internal_request.question_message_id > chat.message.id
+Ref: chat.internal_request.withdrawn_by > identity.app_user.id
 Ref: chat.message.(context_id, conversation_id) > chat.conversation_context.(id, conversation_id) [delete: restrict]
 Ref: chat.message.conversation_id > chat.conversation.id [delete: cascade]
 Ref: chat.message.deleted_by > identity.app_user.id
@@ -6595,6 +6649,7 @@ TableGroup chat_group [color: #4C93A8] {
   chat.conversation
   chat.conversation_context
   chat.conversation_event
+  chat.internal_request
   chat.message
   chat.message_attachment
   chat.message_mention

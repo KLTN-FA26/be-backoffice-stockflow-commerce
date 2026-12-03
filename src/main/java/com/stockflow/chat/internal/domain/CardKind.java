@@ -28,5 +28,14 @@ public enum CardKind {
     /** Where a production order stands (16 §4.5 step 14). */
     PRODUCTION_PROGRESS,
     /** The satisfaction survey sent when a conversation is resolved (16 §4.6 step 18). */
-    CSAT_SURVEY
+    CSAT_SURVEY,
+    /**
+     * A cancellation request of an order and how it was decided (CHAT-HOP-DONG D11.1): shown, never acted on in the
+     * chat - the decision is the order module's (16 BR-03).
+     */
+    CANCELLATION_REQUEST,
+    /** A return request and where it stands, from the request to the refund (D11.2). */
+    RETURN_REQUEST,
+    /** A delivery that failed and what Sales decided: deliver again or cancel the rest (D11.3). */
+    DELIVERY_FAILURE
 }

@@ -74,15 +74,16 @@ class CycleCountController {
     }
 
     @GetMapping
-    @Operation(summary = "Cycle counts, changed last first, without their lines; by status and warehouse")
+    @Operation(summary = "Cycle counts, changed last first, without their lines; by status, warehouse and assignee")
     @RequiresPermission(resource = InventoryResources.CYCLE_COUNTS, action = Action.READ, scope = DataScope.WAREHOUSE)
     public ApiResponse<PageResponse<CycleCountSummaryResponse>> list(
             @RequestParam(required = false) String status,
             @RequestParam(required = false) UUID warehouseId,
+            @RequestParam(required = false) UUID assignedUserId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size,
             @AuthenticatedUser CurrentUser actor) {
-        PageResponse<CycleCountSummary> found = counts.list(status, warehouseId, decides(actor), page,
+        PageResponse<CycleCountSummary> found = counts.list(status, warehouseId, assignedUserId, decides(actor), page,
                 size == null ? Pages.DEFAULT_PAGE_SIZE : size);
         // One lookup of names and one of warehouses for the whole page, never one per row.
         Map<UUID, String> names = labels.names(found.items().stream().map(CycleCountSummary::assignedUserId));

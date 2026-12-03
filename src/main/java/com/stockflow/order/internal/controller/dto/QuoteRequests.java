@@ -49,11 +49,23 @@ public final class QuoteRequests {
             @DecimalMin(value = "0", message = "shippingSurchargePerCarton is not negative")
             @DecimalMax(value = "10000000", message = "shippingSurchargePerCarton is at most 10 000 000")
             @Digits(integer = 8, fraction = 0, message = "shippingSurchargePerCarton is whole VND")
-            BigDecimal shippingSurchargePerCarton) {
+            BigDecimal shippingSurchargePerCarton,
+            @Schema(description = "F3: the price of one carton, whole VND - sent instead of tiers. Stored as one tier "
+                    + "from the line's cartons at cartonPrice / unitsPerCarton per piece; a price that does not divide "
+                    + "is refused (400 QUOTE_CARTON_PRICE_NOT_DIVISIBLE, the two nearest that do in details.lines)")
+            @DecimalMin(value = "1", message = "cartonPrice must be positive")
+            @Digits(integer = 15, fraction = 0, message = "cartonPrice is whole VND")
+            BigDecimal cartonPrice) {
 
         /** A line without its shipping (an even split, no surcharge). */
         public Line(String sku, int cartons, List<Tier> tiers) {
-            this(sku, cartons, tiers, null, null);
+            this(sku, cartons, tiers, null, null, null);
+        }
+
+        /** A line priced by tiers (before F3). */
+        public Line(String sku, int cartons, List<Tier> tiers, List<Integer> batchCartons,
+                    BigDecimal shippingSurchargePerCarton) {
+            this(sku, cartons, tiers, batchCartons, shippingSurchargePerCarton, null);
         }
     }
 

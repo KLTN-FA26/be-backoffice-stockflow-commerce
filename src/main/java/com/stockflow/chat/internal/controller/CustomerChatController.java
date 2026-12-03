@@ -67,15 +67,18 @@ class CustomerChatController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Open a conversation from the page the customer is on (optionally about a document of theirs: "
-            + "contextKind + contextId), or reuse their open one about the same document; optionally with a first "
-            + "message. 404 CHAT_CONTEXT_NOT_FOUND for a document that is not theirs (16 BR-02)")
+            + "contextKind + contextId), or reuse their open one about the same document - without one, their newest "
+            + "open general conversation; `reused` says which. fresh=true always opens a new one, with a subject of "
+            + "3-120 characters (400 VALIDATION_FAILED), up to the open general conversations allowed (409 "
+            + "CHAT_TOO_MANY_OPEN_CONVERSATIONS, details.openConversationIds). Optionally with a first message. 404 "
+            + "CHAT_CONTEXT_NOT_FOUND for a document that is not theirs (16 BR-02)")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.CREATE, scope = DataScope.OWN)
     @RateLimit(limit = 30, perSeconds = 3600, key = RateLimit.Key.USER, bucket = "chat-open")
     public ApiResponse<ChatConversationView> open(@AuthenticatedUser CurrentUser user,
                                                   @RequestBody ChatRequests.OpenConversation request) {
         return ApiResponse.ok(chat.open(user, new CustomerChatService.Open(request.subject(),
                 CustomerChatService.ref(request.contextKind(), request.contextId()), request.text(),
-                request.clientMessageId())));
+                request.clientMessageId(), Boolean.TRUE.equals(request.fresh()))));
     }
 
     @GetMapping

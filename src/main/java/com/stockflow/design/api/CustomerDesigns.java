@@ -17,4 +17,10 @@ public interface CustomerDesigns {
 
     /** The customer's designs, the most recently changed first, at most {@code limit}. */
     List<CustomerDesign> recentDesigns(UUID customerId, int limit);
+
+    /**
+     * The customer's design projects whose name contains {@code q} (case ignored; all for a blank one), the most
+     * recently changed first, at most {@code limit}: the chat's "attach a document" picker (CHAT-HOP-DONG D12.6).
+     */
+    List<CustomerDesign> recentProjects(UUID customerId, String q, int limit);
 }

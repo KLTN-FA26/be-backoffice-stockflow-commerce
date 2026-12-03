@@ -91,6 +91,9 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
      * @param shippingSurchargePerCarton VC-2: the surcharge per carton Sales set; null on the customer's copy, who
      *                         sees one shipping fee line
      * @param freightBudgetPerCarton VC-11: the budget of one carton as the revision was sent; staff only
+     * @param cartonPrice      F3: the price of one carton at the proposed cartons - proposedUnitPrice x unitsPerCarton;
+     *                         null when unpriced and on a legacy line
+     * @param acceptedCartonPrice F3: acceptedUnitPrice x unitsPerCarton; null until accepted
      */
     public record Line(UUID id, int lineNo, String measure, String sku, Integer cartons, Integer unitsPerCarton,
                        int units, UUID designSnapshotId, String printSpec, boolean priced, Integer moq,
@@ -99,7 +102,8 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
                        BigDecimal acceptedLineTotal, String taxClass, BigDecimal taxRate, BigDecimal proposedTax,
                        BigDecimal acceptedTax, String purchasability, String designName, String previewUrl,
                        String productName, String variantName, List<Integer> batchCartons,
-                       BigDecimal shippingSurchargePerCarton, BigDecimal freightBudgetPerCarton) {
+                       BigDecimal shippingSurchargePerCarton, BigDecimal freightBudgetPerCarton,
+                       BigDecimal cartonPrice, BigDecimal acceptedCartonPrice) {
     }
 
     /** A fee line with its VAT (14 BR-17, BR-20, BR-21); {@code amount} null for a plate fee not priced yet. */

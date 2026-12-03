@@ -71,7 +71,8 @@ class SkuDesignsService implements SkuDesigns {
             if (design != null) {
                 String name = design.getName() == null || design.getName().isBlank() ? sku.name() : design.getName();
                 found.put(code, new SkuDesign(code, design.getId(), name,
-                        design.getCurrentArtifactId() == null ? null : previews.get(design.getCurrentArtifactId())));
+                        design.getCurrentArtifactId() == null ? null : previews.get(design.getCurrentArtifactId()),
+                        sku.designSnapshotId()));
             }
         });
         return found;

@@ -68,7 +68,9 @@ uploaded image is never checked. A cup's `material` may also be `pp`.
 - `model` is the cup or bag geometry:
   - `{kind: "parametric-cup", topDiameterMm, bottomDiameterMm, heightMm, rimMm, bandTopOffsetMm, bandBottomOffsetMm,
     material}`;
-  - or `{kind: "parametric-bag", widthMm, gussetMm, heightMm, topFoldMm, handle, material}`.
+  - or `{kind: "parametric-bag", widthMm, gussetMm, heightMm, topFoldMm, bottomMarginMm, material}` - every figure
+    measured on the `.glb`: the fold and the bottom margin are the body above and below the print meshes (kltn-docs 01
+    §4.10, 2026-12-03). No `handle`: a handle is only a shape in the file (sent anyway, ignored).
   - No glue flap, no bottom fold, no bleed, no safe margin (owner decision 2026-12-01, kltn-docs 01 §4.10): the shop
     describes where the artwork sits, the producer builds the press's file. A print area is
     `{code, name, xMm, yMm, widthMm, heightMm, shape, uvMapping}`; a cup's `shape` is `rect` or
@@ -286,13 +288,12 @@ would leave the measurements of the file before.
   **every** save without a file, whether or not the template has one. Values are stored as sent and compared after
   rounding each to 0.01 mm, so re-sending what was read is never refused:
   - cup: `topDiameterMm`, `bottomDiameterMm`, `heightMm`, `bandTopOffsetMm`, `bandBottomOffsetMm`;
-  - bag: `widthMm`, `gussetMm`, and `round(heightMm) − round(topFoldMm)` (each rounded first, then subtracted; the
-    fold may move if the height moves with it);
+  - bag: `widthMm`, `gussetMm`, `heightMm`, `topFoldMm`, `bottomMarginMm` (all measured on the file since 2026-12-03);
   - the model's `kind`, and the set of `model3d.surfaces`. A request with no `surfaces` keeps the stored rows whose
     print area the new model still has, and drops the others.
 
   Free to change without a file: `name`, `minDpi`, `printColor`, `allowedFileFormats`, `maxFileSizeMb`,
-  `allowedFontCodes`, `rimMm`, `topFoldMm` (with the height, as above), `material`, `handle`, and each print area's
+  `allowedFontCodes`, `rimMm`, `material`, and each print area's
   name. A template
   written before files were required, with none, is read as before and takes only these edits until a file is
   uploaded with it. One written before models were stored (no `model` at all) is refused (409) on any save without

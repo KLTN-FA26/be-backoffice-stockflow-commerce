@@ -263,9 +263,10 @@ class CycleCountRepositoryAdapter implements CycleCountRepository {
      * book quantity it was judged against (re-read at counting).</p>
      */
     @Override
-    public List<Header> findHeaders(CycleCountStatus status, Set<UUID> warehouses, long offset, int limit) {
+    public List<Header> findHeaders(CycleCountStatus status, Set<UUID> warehouses, UUID assignee, long offset,
+                                    int limit) {
         MapSqlParameterSource params = new MapSqlParameterSource().addValue("offset", offset).addValue("limit", limit);
-        String where = where(status, warehouses, params);
+        String where = where(status, warehouses, assignee, params);
         if (where == null) {
             return List.of();
         }
@@ -296,9 +297,9 @@ class CycleCountRepositoryAdapter implements CycleCountRepository {
     }
 
     @Override
-    public long count(CycleCountStatus status, Set<UUID> warehouses) {
+    public long count(CycleCountStatus status, Set<UUID> warehouses, UUID assignee) {
         MapSqlParameterSource params = new MapSqlParameterSource();
-        String where = where(status, warehouses, params);
+        String where = where(status, warehouses, assignee, params);
         if (where == null) {
             return 0;
         }
@@ -421,7 +422,8 @@ class CycleCountRepositoryAdapter implements CycleCountRepository {
     }
 
     /** {@code warehouses} null for every warehouse; empty for none, answered without a query (null). */
-    private static String where(CycleCountStatus status, Set<UUID> warehouses, MapSqlParameterSource params) {
+    private static String where(CycleCountStatus status, Set<UUID> warehouses, UUID assignee,
+                                MapSqlParameterSource params) {
         if (warehouses != null && warehouses.isEmpty()) {
             return null;
         }
@@ -433,6 +435,10 @@ class CycleCountRepositoryAdapter implements CycleCountRepository {
         if (warehouses != null) {
             conditions.add("c.warehouse_id IN (:warehouses)");
             params.addValue("warehouses", warehouses);
+        }
+        if (assignee != null) {
+            conditions.add("c.assigned_user_id = :assignee");
+            params.addValue("assignee", assignee);
         }
         return String.join(" AND ", conditions);
     }

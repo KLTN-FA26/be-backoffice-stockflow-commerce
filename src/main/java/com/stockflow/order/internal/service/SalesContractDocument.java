@@ -234,13 +234,22 @@ class SalesContractDocument {
         String piece = t.getString("document.unit.piece");
         for (OrderLine line : facts.order().lines()) {
             List<String> details = new ArrayList<>();
-            if (line.cartons() != null && line.unitsPerCarton() != null) {
+            BigDecimal rate = line.taxRate() == null ? BigDecimal.ZERO : line.taxRate();
+            if (line.cartons() != null && line.unitsPerCarton() != null && line.unitsPerCarton() > 0) {
+                // F4 (owner decision 2026-12-03): priced by the carton, the price of a piece beside it ("≈ đ/cái").
                 details.add(t.getString("document.goods.packing").formatted(DocumentFormats.number(line.cartons()),
                         DocumentFormats.number(line.unitsPerCarton())));
+                details.add(t.getString("document.goods.perPiece").formatted(
+                        DocumentFormats.money(line.unitPrice().amount())));
+                rows.add(SalesDocumentLines.goodsRow(++no, line.sku().code(), facts.names().get(line.sku().code()),
+                        details, t.getString("document.unit.carton"), DocumentFormats.number(line.cartons()),
+                        line.unitPrice().amount().multiply(BigDecimal.valueOf(line.unitsPerCarton())),
+                        line.lineTotal().amount(), rate));
+                continue;
             }
             rows.add(SalesDocumentLines.goodsRow(++no, line.sku().code(), facts.names().get(line.sku().code()),
                     details, piece, DocumentFormats.number(line.quantity()), line.unitPrice().amount(),
-                    line.lineTotal().amount(), line.taxRate() == null ? BigDecimal.ZERO : line.taxRate()));
+                    line.lineTotal().amount(), rate));
         }
         for (OrderFee fee : facts.order().fees()) {
             rows.add(SalesDocumentLines.goodsRow(++no, fee.sku() == null ? null : fee.sku().code(),
