@@ -165,6 +165,16 @@ public interface UserJpaRepository extends BaseJpaRepository<UserJpaEntity> {
             """, nativeQuery = true)
     boolean isActiveAndHolds(@Param("userId") UUID userId, @Param("permission") String permission);
 
+    /** Of {@code userIds}, the ACTIVE accounts one of whose roles grants {@code permission}: one statement. */
+    @Query(value = """
+            SELECT DISTINCT u.id FROM identity.app_user u
+              JOIN identity.user_role ur ON ur.user_id = u.id
+              JOIN identity.role_permission rp ON rp.role_id = ur.role_id
+              JOIN identity.permission p ON p.id = rp.permission_id
+             WHERE u.id IN (:userIds) AND u.status = 'ACTIVE' AND p.code = :permission
+            """, nativeQuery = true)
+    List<UUID> activeHoldingAmong(@Param("userIds") Collection<UUID> userIds, @Param("permission") String permission);
+
     /** The "must change password" flag alone, for the per-request gate: no entity, no joins. Empty for an unknown id. */
     @Query("select u.mustChangePassword from UserJpaEntity u where u.id = :id")
     java.util.Optional<Boolean> findMustChangePassword(@Param("id") UUID id);

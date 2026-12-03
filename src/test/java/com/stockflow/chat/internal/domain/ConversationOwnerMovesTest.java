@@ -196,8 +196,9 @@ class ConversationOwnerMovesTest {
         switch (state) {
             case ACTIVE -> { }
             case WAITING_ON_CUSTOMER, WAITING_ON_INTERNAL ->
-                    c.changeStatus(AGENT, state, "x", T0, WINDOW);
-            case ESCALATED -> c.changeStatus(AGENT, state, "Ngoai tham quyen", T0, WINDOW);
+                    c.changeStatus(AGENT, state, "x", null, T0, WINDOW, true);
+            case ESCALATED -> c.changeStatus(AGENT, state, "Ngoai tham quyen", Identifiers.newId(), T0, WINDOW,
+                    false);
             case REOPENED -> {
                 c.changeStatus(AGENT, ConversationStatus.RESOLVED, null, T0, WINDOW);
                 c.acceptCustomerMessage(PORTAL, T0.plusSeconds(1));

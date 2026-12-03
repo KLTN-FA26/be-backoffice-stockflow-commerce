@@ -158,15 +158,30 @@ class QuoteDocument {
             if (SalesDocumentLines.filled(line.printSpec())) {
                 details.add(t.getString("document.goods.print").formatted(line.printSpec()));
             }
-            if (!line.tiers().isEmpty()) {
+            // F4 (owner decision 2026-12-03): a carton line is priced by the carton, with the price of a piece beside it
+            // ("≈ đ/cái"); one tier is that price, so only several tiers (a quote priced before F3) are listed.
+            boolean byCarton = cartons && line.unitsPerCarton() != null && line.unitsPerCarton() > 0;
+            if (byCarton && unitPrice != null) {
+                details.add(t.getString("document.goods.perPiece").formatted(DocumentFormats.money(unitPrice)));
+            }
+            if (line.tiers().size() > (byCarton ? 1 : 0)) {
                 String tier = t.getString("quote.pdf.tier." + (cartons ? "CARTON" : "UNIT"));
                 details.add(t.getString("quote.pdf.tiers").formatted(line.tiers().stream()
                         .map(each -> tier.formatted(DocumentFormats.number(each.minQuantity()),
                                 DocumentFormats.money(each.unitPrice())))
                         .collect(Collectors.joining("; "))));
             }
-            rows.add(SalesDocumentLines.goodsRow(++no, line.sku(), names.get(line.sku()), details, piece,
-                    DocumentFormats.number(units), unitPrice, net, line.taxRate()));
+            if (byCarton) {
+                int count = accepted && line.acceptedCartons() != null ? line.acceptedCartons()
+                        : line.cartons() == null ? 0 : line.cartons();
+                rows.add(SalesDocumentLines.goodsRow(++no, line.sku(), names.get(line.sku()), details,
+                        t.getString("document.unit.carton"), DocumentFormats.number(count),
+                        unitPrice == null ? null : unitPrice.multiply(BigDecimal.valueOf(line.unitsPerCarton())), net,
+                        line.taxRate()));
+            } else {
+                rows.add(SalesDocumentLines.goodsRow(++no, line.sku(), names.get(line.sku()), details, piece,
+                        DocumentFormats.number(units), unitPrice, net, line.taxRate()));
+            }
         }
         for (Quotes.FeeView fee : q.fees()) {
             String kind = t.getString("contract.pdf.fee." + fee.kind().name());

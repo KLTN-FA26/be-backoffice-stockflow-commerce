@@ -228,7 +228,9 @@ class SalesContractService implements SalesContracts {
         // Điều 318: the complaint period is written in the contract, the configured one unless agreed otherwise.
         contract.agreeReturnWindow(order, given.returnWindowDays() == null ? (int) returnPolicy.window().toDays()
                 : given.returnWindowDays());
-        contract.reviseAgreement(order, merged(ContractAgreement.NONE, given.agreement()), standard());
+        // F7 / L14: drawn up with the legal representatives as signers, unless Sales named others.
+        contract.reviseAgreement(order, merged(ContractAgreement.NONE, given.agreement(), contract.seller(),
+                contract.buyer()).withRepresentatives(contract.seller(), contract.buyer()), standard());
         contract.drawnUpBy(user.userId());
         SalesContract saved = contracts.save(contract);
         log.info("Sales contract {} drawn up for order {}", saved.contractNumber(), order.orderNumber());
@@ -283,7 +285,8 @@ class SalesContractService implements SalesContracts {
             contract.agreeReturnWindow(order, given.returnWindowDays());
         }
         if (given.agreement() != null) {
-            contract.reviseAgreement(order, merged(contract.agreement(), given.agreement()), standard());
+            contract.reviseAgreement(order, merged(contract.agreement(), given.agreement(), contract.seller(),
+                    contract.buyer()), standard());
         }
         SalesContract saved = contracts.save(contract);
         return view(saved, order, draftWarning(order, saved));
@@ -294,19 +297,63 @@ class SalesContractService implements SalesContracts {
      * a blank text clears the special terms or a signer's name, the signers are replaced whole when given.
      */
     static ContractAgreement merged(ContractAgreement current, SalesContracts.AgreementInput given) {
+        return merged(current, given, null, null);
+    }
+
+    /**
+     * {@link #merged(ContractAgreement, SalesContracts.AgreementInput)} against the contract's parties (F7 / L14): a
+     * signer sent with both name and title blank goes back to that party's legal representative, and one with exactly
+     * one of them blank is refused for that field - a signer is a name with a title.
+     *
+     * @throws BusinessException {@code VALIDATION_FAILED} naming {@code sellerSigner.name}, {@code sellerSigner.title},
+     *         {@code buyerSigner.name} or {@code buyerSigner.title}
+     */
+    static ContractAgreement merged(ContractAgreement current, SalesContracts.AgreementInput given,
+                                    com.stockflow.order.internal.domain.ContractParty sellerParty,
+                                    com.stockflow.order.internal.domain.ContractParty buyerParty) {
         if (given == null) {
             return current;
         }
-        ContractAgreement.SellerSigner seller = given.sellerSigner() == null ? current.seller()
-                : new ContractAgreement.SellerSigner(given.sellerSigner().name(), given.sellerSigner().title(),
-                given.sellerSigner().authorizationRef());
-        ContractAgreement.BuyerSigner buyer = given.buyerSigner() == null ? current.buyer()
-                : new ContractAgreement.BuyerSigner(given.buyerSigner().name(), given.buyerSigner().title());
+        ContractAgreement.SellerSigner seller = current.seller();
+        if (given.sellerSigner() != null) {
+            SalesContracts.SellerSigner typed = given.sellerSigner();
+            seller = blank(typed.name()) && blank(typed.title()) && sellerParty != null
+                    ? new ContractAgreement.SellerSigner(sellerParty.representative(),
+                    sellerParty.representativeTitle(), null)
+                    : new ContractAgreement.SellerSigner(requireTyped(typed.name(), typed.title(), "sellerSigner"),
+                    typed.title(), typed.authorizationRef());
+        }
+        ContractAgreement.BuyerSigner buyer = current.buyer();
+        if (given.buyerSigner() != null) {
+            SalesContracts.BuyerSigner typed = given.buyerSigner();
+            buyer = blank(typed.name()) && blank(typed.title()) && buyerParty != null
+                    ? new ContractAgreement.BuyerSigner(buyerParty.representative(), buyerParty.representativeTitle())
+                    : new ContractAgreement.BuyerSigner(requireTyped(typed.name(), typed.title(), "buyerSigner"),
+                    typed.title());
+        }
         return new ContractAgreement(given.specialTerms() == null ? current.specialTerms() : given.specialTerms(),
                 given.penaltyPercent() == null ? current.penaltyPercent() : given.penaltyPercent(),
                 given.quantityTolerancePercent() == null ? current.quantityTolerancePercent()
                         : given.quantityTolerancePercent(),
                 given.warrantyMonths() == null ? current.warrantyMonths() : given.warrantyMonths(), seller, buyer);
+    }
+
+    private static boolean blank(String text) {
+        return text == null || text.isBlank();
+    }
+
+    /**
+     * F7: a signer typed is a name with a title - exactly one of them blank is refused for its field. Both blank is not
+     * this method's: the caller resets the signer to the representative.
+     */
+    private static String requireTyped(String name, String title, String signer) {
+        if (blank(name) != blank(title)) {
+            String field = signer + (blank(name) ? ".name" : ".title");
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A signer is named with a name and a title",
+                    List.of(com.stockflow.common.api.FieldError.localized(field, "must not be blank", "NotBlank",
+                            "refusal.contract.signerTitled"))).localized("refusal.contract.signerTitled");
+        }
+        return name;
     }
 
     /** The configured terms a contract starts from, which an override is measured against (QĐ-4). */
@@ -1052,7 +1099,7 @@ class SalesContractService implements SalesContracts {
                 portalCustomerSignature(full.customerSignature()), portalCompanySignature(full.companySignature()),
                 inForce(contract) ? full.verificationCode() : null,
                 // CT2: the customer reads the plan they were quoted, never the warning Sales gets.
-                full.plannedDeliveryBatches(), null);
+                full.plannedDeliveryBatches(), null, full.signingPending(), null);
     }
 
     /** Signed by both sides: the code printed on the certificate page is the customer's to have only then. */
@@ -1395,6 +1442,8 @@ class SalesContractService implements SalesContracts {
                 .map(i -> installmentView(i, dues.get(i.seq()))).toList();
         boolean overdue = contract.overdueToSign(today());
         ContractAgreement agreement = contract.agreement();
+        // F7 / L14: a signer not named is the party's legal representative - shown as such, as the paper prints it.
+        ContractAgreement shown = agreement.withRepresentatives(contract.seller(), contract.buyer());
         SignatureView signature = evidence.view(contract.id(), contract.revision(), true);
         Integer planned = quoteSearch.plannedDeliveryBatchesOf(order.id().value()).orElse(null);
         return new ContractView(contract.id(), contract.contractNumber(), contract.orderId(),
@@ -1409,10 +1458,10 @@ class SalesContractService implements SalesContracts {
                 creditReviews.latest(contract.id()).map(SalesContractService::creditReviewView).orElse(null),
                 contract.revision(), contract.signBy(), overdue, agreement.specialTerms(), agreement.penaltyPercent(),
                 agreement.quantityTolerancePercent(), agreement.warrantyMonths(),
-                agreement.seller().isNone() ? null : new SellerSigner(agreement.seller().name(),
-                        agreement.seller().title(), agreement.seller().authorizationRef()),
-                agreement.buyer().isNone() ? null : new BuyerSigner(agreement.buyer().name(),
-                        agreement.buyer().title()),
+                shown.seller().isNone() ? null : new SellerSigner(shown.seller().name(),
+                        shown.seller().title(), shown.seller().authorizationRef()),
+                shown.buyer().isNone() ? null : new BuyerSigner(shown.buyer().name(),
+                        shown.buyer().title()),
                 new StandardTermsView(defaults.penaltyPercent(), defaults.quantityTolerancePercent(),
                         defaults.warrantyMonths()), contract.nonStandard(), contract.termsReview().name(),
                 contract.termsReview() == TermsReview.NONE ? null : new TermsReviewView(contract.termsReviewNote(),
@@ -1421,7 +1470,10 @@ class SalesContractService implements SalesContracts {
                 contract.customerSignedAt(), contract.status() == SalesContractStatus.SENT && !overdue,
                 contract.status() == SalesContractStatus.SENT, signature.customer(), signature.company(),
                 signature.verificationCode(), planned,
-                scheduleWarning(contract.status(), planned, contract.schedule().size()));
+                scheduleWarning(contract.status(), planned, contract.schedule().size()),
+                ContractView.signingPending(contract.status().name()),
+                shown.signerWarnings(contract.seller(), contract.buyer()).stream()
+                        .map(w -> new SalesContracts.SignerWarning(w.field(), w.code())).toList());
     }
 
     /**

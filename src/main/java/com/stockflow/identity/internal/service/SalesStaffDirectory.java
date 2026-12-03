@@ -102,6 +102,17 @@ class SalesStaffDirectory implements SalesStaff {
                 && users.isActiveAndHolds(userId, permission.strip());
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> holdingPermission(Collection<UUID> userIds, String permission) {
+        Set<UUID> ids = userIds == null ? Set.of() : userIds.stream().filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toSet());
+        if (ids.isEmpty() || permission == null || permission.isBlank()) {
+            return Set.of();
+        }
+        return Set.copyOf(users.activeHoldingAmong(ids, permission.strip()));
+    }
+
     private List<UUID> ids(Set<String> roleCodes) {
         return users.findActiveStaffHoldingAnyRole(roleCodes).stream().map(UserJpaEntity::getId).toList();
     }

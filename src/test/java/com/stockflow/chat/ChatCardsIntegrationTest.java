@@ -165,8 +165,8 @@ class ChatCardsIntegrationTest {
     }
 
     @Test
-    @DisplayName("AUTH-2: a supervisor in charge of the conversation but without sales-quotes:CREATE draws up nothing "
-            + "from the card -> 403; the request stays open")
+    @DisplayName("AUTH-2: a supervisor who took the conversation over (CHAT-HOP-DONG D6.3) but lacks "
+            + "sales-quotes:CREATE draws up nothing from the card -> 403; the request stays open")
     void quoteRequestCardNeedsQuoteCreate() throws Exception {
         UUID project = project(alice);
         UUID requestId = Identifiers.newId();
@@ -178,6 +178,12 @@ class ChatCardsIntegrationTest {
         UUID conversation = (UUID) posted.get("conversation_id");
         claim(sales, conversation);
         UUID manager = new StaffFixtures(jdbc, tx, entityManager).staff("SALES_MANAGER");
+        // 16 BR-12 (D6.3): a supervisor acts towards the customer once they have it - "Tiếp quản".
+        cardAction(Role.SALES_MANAGER, manager, conversation, (UUID) posted.get("id"), "{\"action\":\"CREATE_QUOTE\"}")
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_NOT_ASSIGNEE"));
+        http.asRole(Role.SALES_MANAGER, manager, post(STAFF + "/" + conversation + "/assignment")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"agentId\":\"" + manager + "\"}"))
+                .andExpect(status().isOk());
 
         cardAction(Role.SALES_MANAGER, manager, conversation, (UUID) posted.get("id"), "{\"action\":\"CREATE_QUOTE\"}")
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.errorCode").value("FORBIDDEN"));
@@ -362,6 +368,28 @@ class ChatCardsIntegrationTest {
         assertThat(rows.get(1).get("status")).isEqualTo("DELIVERED");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation WHERE customer_id = ?", Long.class,
                 alice.customer())).as("no conversation opened for it").isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("CHAT-HOP-DONG D3 (F2, F3): a card about a new document prefers the customer's general conversation to "
+            + "a newer one about another document, and landing there leaves it general")
+    void aCardPrefersTheGeneralConversation() throws Exception {
+        UUID general = openAsCustomer(alice, "Hoi chung");
+        UUID project = project(alice);
+        UUID topic = UUID.fromString(json.readTree(http.asCustomer(alice.account(), post(MINE)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"contextKind\":\"DESIGN_PROJECT\",\"contextId\":\""
+                        + project + "\",\"text\":\"Du an moi\"}")).andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data").path("id").asText());
+        jdbc.update("UPDATE chat.conversation SET last_message_at = NOW() + INTERVAL '1 minute' WHERE id = ?", topic);
+        UUID order = order(alice);
+        documentCards.shipmentChanged(shipment(order, alice, "HANDED_OVER"));
+        assertThat(jdbc.queryForObject("SELECT conversation_id FROM chat.message WHERE card_kind = 'ORDER_STATUS' AND"
+                + " card_payload->>'orderId' = ?", UUID.class, order.toString()))
+                .as("the general one, not the newer one about the project").isEqualTo(general);
+        assertThat(jdbc.queryForObject("SELECT general FROM chat.conversation WHERE id = ?", Boolean.class, general))
+                .isTrue();
+        assertThat(conversations.findOpenAbout(alice.customer(), null)).get()
+                .extracting(com.stockflow.chat.internal.domain.Conversation::id).isEqualTo(general);
     }
 
     @Test

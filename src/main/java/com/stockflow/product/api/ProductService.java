@@ -3,6 +3,7 @@ package com.stockflow.product.api;
 import com.stockflow.common.api.PageResponse;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -50,6 +51,12 @@ public interface ProductService {
 
     /** Paginated, filterable list. */
     PageResponse<ProductSummary> list(ListProductsQuery query);
+
+    /**
+     * Catalogue products whose code or name matches {@code q}, at most {@code limit}: the chat's "attach a document"
+     * picker (CHAT-HOP-DONG D12.6). A read.
+     */
+    List<ProductSummary> searchProducts(String q, int limit);
 
     /**
      * Replaces a DRAFT product's editable fields. The command's {@code version} must be the product's

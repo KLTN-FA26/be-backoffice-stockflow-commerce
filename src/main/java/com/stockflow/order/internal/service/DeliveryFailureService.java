@@ -303,6 +303,16 @@ public class DeliveryFailureService {
         reevaluateFees(event.orderId(), event.receivedBy(), event.receivedAt().truncatedTo(ChronoUnit.MICROS));
     }
 
+    /**
+     * The case was opened or moved: {@link com.stockflow.contracts.DeliveryFailureCaseChanged} (CHAT-HOP-DONG D11.3,
+     * F14), inside this transaction, after the order's lock - the lock order is unchanged.
+     */
+    private void caseChanged(DeliveryFailureCase failure, Order order) {
+        publisher.publishEvent(new com.stockflow.contracts.DeliveryFailureCaseChanged(Identifiers.newId(),
+                failure.id(), order.id().value(), order.orderNumber().value(), order.customerId(),
+                failure.status().name(), now()));
+    }
+
     /** The order's redelivery fees where the facts of their trips put them now ({@code reevaluateTripFees}). */
     private void reevaluateFees(UUID orderId, UUID by, Instant at) {
         orders.findById(new OrderId(orderId)).ifPresent(order -> orderService.reevaluateTripFees(order, by, at));
@@ -389,6 +399,7 @@ public class DeliveryFailureService {
                     shipment.deliveryBatchId(), event.receiptId(), event.receiptNumber(), event.warehouseId(),
                     reason == null ? DeliveryFailureReason.OTHER : reason, shipment.failureNote(),
                     shipment.quantities(), cartons, goodsBackAt));
+            caseChanged(failure, order);
         }
         if (awaitsSales) {
             Map<UUID, Integer> perCarton = new java.util.HashMap<>();
@@ -416,6 +427,7 @@ public class DeliveryFailureService {
         if (failure.status() == DeliveryFailureCase.Status.OPEN) {
             failure.cancel(CLOSED_BEFORE_RECEIVED, event.receivedBy(), goodsBackAt);
             cases.save(failure);
+            caseChanged(failure, order);
         }
         log.info("Order {}: the goods of shipment {} came back on receipt {}; its case records them, {}",
                 order.orderNumber(), shipment.id(), event.receiptNumber(), failure.status());
@@ -525,6 +537,7 @@ public class DeliveryFailureService {
         failure.redeliver(new DeliveryFailureCase.Redelivery(command.mode(), travelsWith, net, rate, tax),
                 command.cause(), command.note(), by, now);
         cases.save(failure);
+        caseChanged(failure, order);
         if (order.heldForDeliveryFailure() && !decisionsWait(order, cases.ofOrder(orderId))) {
             orderService.resumeAfterDeliveryFailure(orderId, command.note(), by, now);
         }
@@ -555,6 +568,7 @@ public class DeliveryFailureService {
         DeliveryFailureCase failure = load(orderId, caseId);
         failure.withdrawRedelivery(now());
         cases.save(failure);
+        caseChanged(failure, order);
         // Review round 2 N6: as OPEN the case wants only its own cartons put away - stock held beyond that for the
         // decision (substitutes first) goes back to the other orders.
         shippingWarehouses.releaseBeyondWanted(order, failure);
@@ -632,6 +646,7 @@ public class DeliveryFailureService {
             }
             failure.cancel(command.note(), command.cause(), command.basis(), by, now());
             cases.save(failure);
+            caseChanged(failure, order);
             reevaluateFees(orderId, by, now());
             log.info("Order {}: the delivery failure case of receipt {} recorded goods owed to nobody; closed",
                     order.orderNumber(), failure.receiptNumber());
@@ -765,6 +780,7 @@ public class DeliveryFailureService {
         for (DeliveryFailureCase each : undecided) {
             each.cancel(command.note(), command.causeOf(each, named), command.basis(), by, now);
             cases.save(each);
+            caseChanged(each, order);
         }
         // Round 3: the follow-up cases just closed settle their trips' fees before the closure's money, so what is
         // refundable is worked out with them; what still waited is dropped once the closure leaves nothing to decide.
@@ -859,6 +875,7 @@ public class DeliveryFailureService {
                 .ifPresent(failure -> {
                     failure.cancel(CLOSED_BEFORE_RECEIVED, by, at);
                     cases.save(failure);
+                    orders.findById(new OrderId(failure.orderId())).ifPresent(order -> caseChanged(failure, order));
                 });
         // Review money M4 (owner decision 6b), round 3: a redelivery trip the carrier lost charges nothing.
         cases.findByRedeliveryShipment(shipmentId).stream().findFirst()

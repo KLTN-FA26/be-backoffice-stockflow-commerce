@@ -2,7 +2,9 @@ package com.stockflow.chat.internal.controller;
 
 import com.stockflow.chat.internal.controller.dto.ChatRequests;
 import com.stockflow.chat.internal.domain.ContextKind;
+import com.stockflow.chat.internal.domain.Conversation;
 import com.stockflow.chat.internal.domain.ConversationStatus;
+import com.stockflow.chat.internal.domain.InboxFilter;
 import com.stockflow.chat.internal.service.ChatAgentLoadView;
 import com.stockflow.chat.internal.service.ChatAgentView;
 import com.stockflow.chat.internal.service.ChatAttachmentService;
@@ -15,6 +17,7 @@ import com.stockflow.chat.internal.service.ChatReadMarkerView;
 import com.stockflow.chat.internal.service.ChatStaffView;
 import com.stockflow.chat.internal.service.CustomerChatService;
 import com.stockflow.chat.internal.service.CustomerOverviewService;
+import com.stockflow.chat.internal.service.InternalRequests;
 import com.stockflow.chat.internal.service.StaffChatService;
 import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.api.PageResponse;
@@ -89,9 +92,12 @@ class StaffChatController {
             + "the ended ones), mine, unassigned, overdue (a late first response or resolution), unread (only those "
             + "with a message the caller has not read, counted as /unread-count counts them; every status unless "
             + "status is given), awaitingReply (\"Khách đang chờ trả lời\": the open ones the caller answers for - "
-            + "assigned to them, or of a customer they own or cover today - with a message from the customer they have "
-            + "not read; system lines and colleagues' notes do not count), customer or document; the overdue first "
-            + "(16 BR-09), then the most recent")
+            + "assigned to them, or of a customer they own or cover today - whose customer's last message no staff "
+            + "message to the customer answered yet: unanswered, not unread, CHAT-HOP-DONG D12.1), customer or "
+            + "document; the overdue first (16 BR-09), then the most recent. D8/D12: sort PRIORITY (default) | WAITING_LONGEST | RECENT; "
+            + "snoozed EXCLUDE (default: the caller's snoozed ones hidden) | ONLY | INCLUDE; mentioned (a note names "
+            + "the caller after their read marker); waitingOn (several, the values of the view's waitingOn); "
+            + "escalatedToMe")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ApiResponse<PageResponse<ChatConversationView>> inbox(@AuthenticatedUser CurrentUser user,
             @RequestParam(required = false) Set<ConversationStatus> status,
@@ -102,9 +108,15 @@ class StaffChatController {
             @RequestParam(required = false) ContextKind contextKind, @RequestParam(required = false) UUID contextId,
             @RequestParam(defaultValue = "false") boolean unread,
             @RequestParam(defaultValue = "false") boolean awaitingReply,
-            @RequestParam(defaultValue = "0") int page, @RequestParam(required = false) Integer size) {
+            @RequestParam(defaultValue = "0") int page, @RequestParam(required = false) Integer size,
+            @RequestParam(required = false) InboxFilter.Sort sort,
+            @RequestParam(required = false) InboxFilter.Snoozed snoozed,
+            @RequestParam(defaultValue = "false") boolean mentioned,
+            @RequestParam(required = false) Set<Conversation.WaitingOn> waitingOn,
+            @RequestParam(defaultValue = "false") boolean escalatedToMe) {
         return ApiResponse.ok(chat.inbox(user, new StaffChatService.InboxQuery(status, mine, unassigned, overdue,
-                customerId, CustomerChatService.ref(contextKind, contextId), unread, awaitingReply, page, size)));
+                customerId, CustomerChatService.ref(contextKind, contextId), unread, awaitingReply, page, size, sort,
+                snoozed, mentioned, waitingOn == null ? Set.of() : waitingOn, escalatedToMe)));
     }
 
     @PostMapping("/conversations")
@@ -222,13 +234,21 @@ class StaffChatController {
     }
 
     @PostMapping("/conversations/{conversationId}/status")
-    @Operation(summary = "Move the conversation (16 §5): WAITING_ON_CUSTOMER, WAITING_ON_INTERNAL, ESCALATED (reason "
-            + "required), RESOLVED, ACTIVE. 409 CHAT_TRANSITION_NOT_ALLOWED for a move 16 §5 does not have from here")
+    @Operation(summary = "Move the conversation (16 §5): WAITING_ON_CUSTOMER, WAITING_ON_INTERNAL (an internal "
+            + "question inline - internalRequest {assigneeId, question, contextId} - or one already open, else 409 "
+            + "CHAT_INTERNAL_REQUEST_REQUIRED; from ASSIGNED, REOPENED or WAITING_ON_CUSTOMER through ACTIVE), ESCALATED "
+            + "(reason and targetUserId, an active chat supervisor, required: 409 CHAT_ESCALATION_TARGET_INVALID), "
+            + "RESOLVED (open internal questions withdrawn), ACTIVE. 409 CHAT_TRANSITION_NOT_ALLOWED for a move 16 §5 "
+            + "does not have from here; 409 CHAT_CONSULTEE_NOT_AVAILABLE for an inline question to someone who does not "
+            + "answer them")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.UPDATE)
     public ApiResponse<ChatConversationView> status(@PathVariable UUID conversationId,
                                                     @AuthenticatedUser CurrentUser user,
                                                     @RequestBody ChatRequests.ChangeStatus request) {
-        return ApiResponse.ok(chat.changeStatus(user, conversationId, request.status(), request.reason()));
+        ChatRequests.InternalQuestion asked = request.internalRequest();
+        return ApiResponse.ok(chat.changeStatus(user, conversationId, request.status(), request.reason(),
+                request.targetUserId(), asked == null ? null : new InternalRequests.Ask(asked.assigneeId(),
+                        asked.question(), asked.contextId(), true)));
     }
 
     @PostMapping("/conversations/{conversationId}/contexts")
@@ -282,7 +302,9 @@ class StaffChatController {
 
     @GetMapping("/customers/{customerId}/overview")
     @Operation(summary = "The customer beside the conversation: profile, recent orders, quotes, contracts, production "
-            + "orders, open instalments, designs and the conversations the caller may read, each from its own module")
+            + "orders, open instalments, designs and the conversations the caller may read, each from its own module; "
+            + "taxCode, contactName, receivable {outstanding, overdue, currency, openCount} over every open installment, "
+            + "and the orders not yet ended (CHAT-HOP-DONG D13)")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ApiResponse<ChatCustomerOverview> overview(@PathVariable UUID customerId,
                                                       @AuthenticatedUser CurrentUser user) {

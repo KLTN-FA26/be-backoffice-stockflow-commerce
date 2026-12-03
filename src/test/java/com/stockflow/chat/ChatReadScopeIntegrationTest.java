@@ -247,10 +247,11 @@ class ChatReadScopeIntegrationTest {
                 .param("conversationId", conversation.toString())), 0);
         assertThat(queued(otherSales)).as("the queued conversation of an owned customer is not theirs to count")
                 .isEqualTo(queuedBefore);
+        // The review of 2026-12-03: the panel beside a conversation is no side door into another salesperson's
+        // customer either - it answers as for one that does not exist.
         as(Role.SALES_STAFF, otherSales, get("/api/v1/chat/customers/" + alice.customer() + "/overview"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.customerId").value(alice.customer().toString()))
-                .andExpect(jsonPath("$.data.conversations.length()").value(0));
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CUSTOMER_NOT_FOUND"));
 
         // The owner's lists hold them.
         total(as(Role.SALES_STAFF, owner, get(STAFF).param("customerId", alice.customer().toString())), 2);
