@@ -106,6 +106,11 @@ class PutawayTripsImpl implements PutawayTrips {
     }
 
     @Override
+    public Optional<UUID> openTripCarrying(UUID putawayTaskId) {
+        return trips.findOpenTripCarrying(putawayTaskId);
+    }
+
+    @Override
     public Optional<PutawayTripView> lockTripCarrying(UUID putawayTaskId) {
         return trips.findOpenTripCarrying(putawayTaskId).flatMap(trips::findByIdForUpdate).map(this::toView);
     }

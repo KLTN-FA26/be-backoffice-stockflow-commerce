@@ -78,6 +78,12 @@ public class PickJpaEntity extends BaseEntity {
     /** 4C-5: when, and by whom, the staged task was moved to dispatch (07 §4.3 step 8). */
     @Column(name = "moved_to_dispatch_at") private Instant movedToDispatchAt;
     @Column(name = "moved_to_dispatch_by") private UUID movedToDispatchBy;
+    /**
+     * WF-05 redelivery (team decision 2026-12-02): the DISPATCH area this task's cartons were brought to when they left
+     * stock - where a carrier's return of them for a reason Sales decide goes back to. Written once
+     * ({@code tg_pick_dispatch_area}); null before the first carton left, or in a warehouse with no dispatch area.
+     */
+    @Column(name = "dispatch_location_code", length = 64) private String dispatchLocationCode;
 
     protected PickJpaEntity() {
     }
@@ -194,6 +200,16 @@ public class PickJpaEntity extends BaseEntity {
     }
 
     /**
+     * Records the DISPATCH area the task's cartons are brought to, the first time one of them leaves stock; later
+     * cartons go to the same area, so it is never changed. Null (a warehouse with no dispatch area) records nothing.
+     */
+    public void recordDispatchArea(String locationCode) {
+        if (dispatchLocationCode == null && locationCode != null) {
+            dispatchLocationCode = locationCode;
+        }
+    }
+
+    /**
      * Back to PICKING, for the same assignee, until the new lines are picked and the task completes again:
      * <ul>
      *   <li>from PICKED, the order's remaining cartons were allocated and added to the task (a top-up, 07 §4.3 step 7).
@@ -288,4 +304,5 @@ public class PickJpaEntity extends BaseEntity {
     public Instant getStagedAt() { return stagedAt; }
     public Instant getMovedToDispatchAt() { return movedToDispatchAt; }
     public UUID getMovedToDispatchBy() { return movedToDispatchBy; }
+    public String getDispatchLocationCode() { return dispatchLocationCode; }
 }

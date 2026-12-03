@@ -1356,7 +1356,8 @@ class FtlDispatchIntegrationTest {
         as(manager, "WAREHOUSE_MANAGER", body(post(correction), "{\"outcome\":\"DELIVERY_FAILED\","
                 + "\"failureReason\":\"CUSTOMER_ABSENT\",\"reason\":\"the customer says nothing arrived\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.shipment.status").value("DELIVERY_FAILED"));
-        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        // WF-05 redelivery (team decision 2026-12-02): a failure for a reason Sales decide holds the order at once.
+        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
         assertThat(jdbc.queryForObject("SELECT from_status || '>' || to_status || ':' || reason FROM "
                 + "fulfillment.delivery_outcome_correction WHERE shipment_id = ?", String.class, shipment))
                 .isEqualTo("DELIVERED>DELIVERY_FAILED:the customer says nothing arrived");
@@ -2971,13 +2972,20 @@ class FtlDispatchIntegrationTest {
         });
     }
 
-    /** 20 §4.8, 05 BR-14: the cartons that came back are released from quarantine and put away on a bin. */
+    /**
+     * 20 §4.8, 05 BR-14: the cartons that came back are put away on a bin - released from quarantine when they came back
+     * LOST / DAMAGED, else from the dispatch area they came back to, through their CARRIER_RETURN task (WF-05
+     * redelivery, team decision 2026-12-02).
+     */
     private void releasedFromQuarantine(UUID shipment) {
         var quarantine = context.getBean(com.stockflow.inventory.internal.service.CartonQuarantineService.class);
         var putaway = context.getBean(com.stockflow.inventory.internal.service.PutawayService.class);
         WithCurrentUser.run(confirmedOrders().sales(), DataScope.ALL, () -> {
             for (String lpn : lpnsOf(shipment)) {
-                UUID task = quarantine.release(lpn, coordinator);
+                List<UUID> fromDispatch = jdbc.queryForList("SELECT t.id FROM warehouse.putaway_task t JOIN "
+                        + "inventory.stock_package p ON p.id = t.stock_package_id WHERE p.lpn = ? "
+                        + "AND t.status = 'PENDING' AND t.source = 'CARRIER_RETURN'", UUID.class, lpn);
+                UUID task = fromDispatch.isEmpty() ? quarantine.release(lpn, coordinator) : fromDispatch.getFirst();
                 String bin = putaway.get(task).suggestions().stream().map(s -> s.locationCode()).findFirst()
                         .orElse("HCM-A01-1-A");
                 putaway.confirm(task, bin, lpn, coordinator);
@@ -3624,9 +3632,9 @@ class FtlDispatchIntegrationTest {
 
     @Test
     @DisplayName("RTM-RETURNED while held: a partly shipped order is held for the customer; the warehouse manager "
-            + "records the shipment as failed (OTHER) and back - its units closed and settled, the order stays ON_HOLD "
-            + "for the customer with that one hold open and none raised for the failed delivery; resolved, it is "
-            + "PARTIALLY_FULFILLED again, its other shipment still to leave")
+            + "records the shipment as failed (OTHER) and back - nothing closed or settled on the return alone; the "
+            + "order stays ON_HOLD, now for the failed delivery (WF-05 redelivery 2026-12-02), the customer's hold "
+            + "suspended beside it, not resolved, and the case OPEN for Sales")
     void aShipmentBackWhileTheOrderIsHeldLeavesTheHoldAsItIs() throws Exception {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         OrderSummary order = ftlOrder(2, customer);
@@ -3644,20 +3652,18 @@ class FtlDispatchIntegrationTest {
         assertThat(shipmentStatus(both[0])).isEqualTo("RETURNED");
         OrderSummary held = orders.findById(orderId).orElseThrow();
         assertThat(held.status()).isEqualTo(OrderStatus.ON_HOLD);
-        assertThat(held.lifecycle().holdReason()).isEqualTo(HoldReason.CUSTOMER);
-        assertThat(openHolds(orderId)).containsExactly("CUSTOMER");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.order_hold WHERE order_id = ? AND reason = "
-                + "'DELIVERY_FAILED'", Long.class, orderId)).isZero();
+        // WF-05 redelivery (team decision 2026-12-02): every failure Sales decide holds the order at once; a hold it
+        // stood on for another reason is suspended under it (17 §4.9, BR-17), its row left open.
+        assertThat(held.lifecycle().holdReason()).isEqualTo(HoldReason.DELIVERY_FAILED);
+        assertThat(openHolds(orderId)).containsExactlyInAnyOrder("CUSTOMER", "DELIVERY_FAILED");
+        assertThat(jdbc.queryForObject("SELECT suspended_at IS NOT NULL FROM ordering.order_hold WHERE order_id = ? "
+                + "AND reason = 'CUSTOMER'", Boolean.class, orderId)).as("the customer's hold suspended").isTrue();
+        assertThat(jdbc.queryForObject("SELECT status FROM ordering.delivery_failure_case WHERE shipment_id = ?",
+                String.class, both[0])).isEqualTo("OPEN");
         assertThat(jdbc.queryForObject("SELECT SUM(cancelled_quantity) FROM ordering.order_line WHERE order_id = ?",
                 Integer.class, orderId)).as("nothing closed on the return alone (Q-7)").isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.order_settlement WHERE order_id = ?", Long.class,
                 orderId)).isZero();
-
-        sales(body(post(ORDERS + "/" + orderId + "/hold/resolution"), "{\"note\":\"Khách nhận phần còn lại\"}"))
-                .andExpect(status().isOk());
-        assertThat(orders.findById(orderId).orElseThrow().status()).as("the other shipment still to leave")
-                .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
-        assertThat(openHolds(orderId)).isEmpty();
     }
 
     // ---- WF-05 redelivery spec PR 1: a return for a reason Sales decide waits for them ---------------------------
@@ -3719,8 +3725,10 @@ class FtlDispatchIntegrationTest {
         assertThat(held.status()).isEqualTo(OrderStatus.ON_HOLD);
         assertThat(held.lifecycle().holdReason()).isEqualTo(HoldReason.DELIVERY_FAILED);
         assertThat(openHolds(orderId)).containsExactly("DELIVERY_FAILED");
+        // WF-05 redelivery (team decision 2026-12-02): held at the failure itself, never RETURNED, and the receipt
+        // writes no transition of its own.
         assertThat(statusHistory(orderId)).as("never RETURNED while the goods were on their way back (step 62)")
-                .endsWith("DELIVERY_FAILED>PARTIALLY_FULFILLED", "PARTIALLY_FULFILLED>ON_HOLD");
+                .endsWith("DELIVERY_FAILED>ON_HOLD");
 
         JsonNode waiting = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
         assertThat(waiting.path("status").asText()).isEqualTo("OPEN");
@@ -3995,8 +4003,8 @@ class FtlDispatchIntegrationTest {
                 ConfirmedOrders.Line.cartons(cup, 4, 6_000_000))).orderId();
         UUID[] first = handedOver(confirmedOrders().release(orderId, HCM, coordinator), ghn);
         failedAndCameBack(first[0], "REFUSED");
-        assertThat(orders.findById(orderId).orElseThrow().status()).as("batch 2 still to come")
-                .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(orders.findById(orderId).orElseThrow().status())
+                .as("held for Sales from the failure (WF-05 redelivery 2026-12-02)").isEqualTo(OrderStatus.ON_HOLD);
 
         assertThat(releaseRefused(orderId)).as("the receipt is still to come")
                 .isEqualTo("DELIVERY_FAILURE_DECISION_PENDING");
@@ -4033,7 +4041,8 @@ class FtlDispatchIntegrationTest {
         assertThat(jdbc.queryForMap("SELECT status, receipt_id, goods_back_at FROM ordering.delivery_failure_case "
                 + "WHERE id = ?", caseId)).containsEntry("status", "OPEN").containsEntry("receipt_id", null)
                 .containsEntry("goods_back_at", null);
-        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        // WF-05 redelivery (team decision 2026-12-02): ON_HOLD from the failure, before the receipt.
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
         JsonNode onItsWay = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
         assertThat(onItsWay.path("awaitingReceipt").asBoolean()).isTrue();
         assertThat(onItsWay.path("awaitingDecision").asBoolean()).isTrue();

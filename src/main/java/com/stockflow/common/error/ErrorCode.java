@@ -939,6 +939,12 @@ public enum ErrorCode {
     /** Team plan 4D-2 (kltn-docs 03 §4.2 step 10): a carton still in the warehouse has not come back. */
     RETURN_CARTON_IN_WAREHOUSE("This carton is in the warehouse; it has not come back", 409),
     /**
+     * WF-05 redelivery (team decision 2026-12-02): a carrier's return for a reason Sales decide goes back to the dispatch
+     * area each carton left from; when nothing recorded that area, or it can no longer take stock, the carton is refused
+     * rather than put into quarantine or any other area.
+     */
+    RETURN_DISPATCH_ORIGIN_UNKNOWN("The dispatch area this carton left from is not known or cannot take it back", 409),
+    /**
      * WF-05 TH-4 (kltn-docs 20 BR-14): a carton that came back opened - fewer units in it than its label - is not whole,
      * so it never goes back on sale; it is only written off.
      */

@@ -60,6 +60,15 @@ public interface LocationDirectory {
     }
 
     /**
+     * Whether the location is a DISPATCH area: where picked cartons are checked, labelled and loaded, and - since WF-05
+     * redelivery (2026-12-02) - where a carrier's return for a reason Sales decide comes back to. Never pickable, so
+     * stock there is in no promise and no allocation. False unless an adapter says otherwise.
+     */
+    default boolean isDispatchArea(LocationId location) {
+        return false;
+    }
+
+    /**
      * Where a person stands on the warehouse map to reach each location, for the choice between cartons of one receipt
      * day (nearest first); a location the map cannot place is absent.
      */

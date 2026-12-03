@@ -25,6 +25,14 @@ public record NewPutawayTask(UUID goodsReceiptId, UUID goodsReceiptLineId, Strin
         this(goodsReceiptId, goodsReceiptLineId, sku, quantity, stockPackageId, PutawaySource.RECEIPT);
     }
 
+    /**
+     * A carton a carrier brought back for a reason Sales decide, waiting AVAILABLE in the dispatch area it left from
+     * (WF-05 redelivery, 2026-12-02); put away only if a warehouse manager chooses to.
+     */
+    public static NewPutawayTask carrierReturn(String sku, int quantity, UUID stockPackageId) {
+        return new NewPutawayTask(null, null, sku, quantity, stockPackageId, PutawaySource.CARRIER_RETURN);
+    }
+
     /** A carton a warehouse manager released from quarantine, to go back into a bin. */
     public static NewPutawayTask quarantineRelease(String sku, int quantity, UUID stockPackageId) {
         return new NewPutawayTask(null, null, sku, quantity, stockPackageId, PutawaySource.QUARANTINE_RELEASE);

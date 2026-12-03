@@ -266,16 +266,31 @@ public class PutawayService {
         StorageLocationView target = requireTarget(locationCode, source, task, reads);
 
         boolean release = task.source() == PutawaySource.QUARANTINE_RELEASE;
-        operations.reclassifyStockPackages(new ReclassifyStockPackagesCommand(source.lpn(), target.locationCode(),
-                StockDisposition.AVAILABLE, MoveReference.PUTAWAY_TASK, task.id(), actorId, null, release));
+        boolean carrierReturn = task.source() == PutawaySource.CARRIER_RETURN;
+        if (carrierReturn) {
+            // WF-05 redelivery (2026-12-02): allocated to its order's redelivery, the carton is picked where it stands -
+            // putting it away would send the picker to an empty dispatch area.
+            stockPackages.findByLpn(source.lpn()).filter(StockPackage::isHeld).ifPresent(held -> {
+                throw new BusinessException(ErrorCode.STOCK_PACKAGE_HELD, ("Carton %s is allocated to its order's "
+                        + "redelivery; it is picked, not put away").formatted(held.lpn()));
+            });
+            // The carton is AVAILABLE already, in the dispatch area it came back to; it only changes place - one MOVE
+            // line naming the task, its status travelling with it.
+            operations.moveStockPackages(new com.stockflow.inventory.api.MoveStockPackagesCommand(source.lpn(),
+                    target.locationCode(), MoveReference.PUTAWAY_TASK, task.id(), actorId));
+        } else {
+            operations.reclassifyStockPackages(new ReclassifyStockPackagesCommand(source.lpn(), target.locationCode(),
+                    StockDisposition.AVAILABLE, MoveReference.PUTAWAY_TASK, task.id(), actorId, null, release));
+        }
         PutawayTaskView after = tasks.recordPutaway(task.id(), units, left, target.id());
         // The carton left its cart, whichever screen put it away; the trip is COMPLETED with its last one.
         trips.taskPutAway(task.id());
-        if ("DONE".equals(after.status()) && !release) {
+        if ("DONE".equals(after.status()) && !release && !carrierReturn) {
             events.publishEvent(new PutawayCompleted(task.goodsReceiptId(), task.goodsReceiptLineId(), task.id()));
         } else if ("DONE".equals(after.status())) {
-            // No receipt closes on a quarantine release, but its carton is stock to promise again: the orders waiting
-            // for it - first the one a returned shipment's carton came back for - hold it now (WF-05 fix plan).
+            // No receipt closes on a quarantine release, nor on a carrier's return put away from the dispatch area, but
+            // its carton is now on a pickable bin, stock to promise again: the orders waiting for it - first the one a
+            // returned shipment's carton came back for, its delivery failure case - hold it now (WF-05 fix plan).
             events.publishEvent(new com.stockflow.contracts.QuarantineStockReleased(task.id(), source.lpn(),
                     target.locationCode()));
         }
