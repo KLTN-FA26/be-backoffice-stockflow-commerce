@@ -18,8 +18,7 @@ import java.util.stream.Collectors;
  * The storefront's variant pages (kltn-docs 13 chốt lại 2026-12-02): one catalog entry per variant marked for the
  * storefront, searched and listed on its own - a hit names a variant, not a product. Text matches the entry's
  * accent-folded {@code search_document} (the last word as a prefix), a SKU starting with the input, or - when
- * nothing else does - a title within trigram distance. The product search ({@link CatalogSearchRepository}) stays
- * for {@code /catalog/products} until the storefront has moved.
+ * nothing else does - a title within trigram distance.
  */
 @Repository
 public class CatalogVariantSearchRepository {

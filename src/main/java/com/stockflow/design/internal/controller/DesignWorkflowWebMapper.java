@@ -36,7 +36,7 @@ class DesignWorkflowWebMapper {
     DesignDraftResponse toResponse(DesignWorkflowService.DraftView d) {
         return new DesignDraftResponse(d.id(), d.customerId(), d.productId(), d.ownerUserId(), d.name(), d.spec(),
                 d.status(), d.currentArtifactId(), d.reviewedBy(), d.reviewNotes(), d.version(), d.parentSnapshotId(),
-                d.productSlug(), d.sku(), d.templateCode(), d.reviewRequestedAt(), d.reviewedAt(), d.updatedAt(),
+                d.sku(), d.templateCode(), d.reviewRequestedAt(), d.reviewedAt(), d.updatedAt(),
                 d.currentArtifactId(), d.projectId(), d.previewUrl(), d.variantName(), d.productName(),
                 d.customerSku(), d.customerName(), d.unitsPerCarton(), d.projectName(), d.projectStatus(),
                 d.reviewedByName(), d.printColor(), d.variantSlug());

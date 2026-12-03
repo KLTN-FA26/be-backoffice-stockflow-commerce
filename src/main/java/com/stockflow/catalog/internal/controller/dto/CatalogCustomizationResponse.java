@@ -6,15 +6,15 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * {@code GET /api/v1/catalog/products/{slug}/customization} (the storefront's P2): the shape the design studio parses
+ * {@code GET /api/v1/catalog/variants/{slug}/customization} (the storefront's P2): the shape the design studio parses
  * with its {@code customizationDtoSchema} - every length in millimetres, the model and shapes discriminated by
  * {@code kind} and {@code type}.
  */
 @Schema(description = "The templates a customer may design on, one per ACTIVE variant that has an active template")
 public record CatalogCustomizationResponse(
         UUID productId, String kind, List<Template> templates,
-        @Schema(description = "The product's published title: the same value as `title` on GET "
-                + "/api/v1/catalog/products/{slug} and on the list cards, so the studio needs no second call to name "
+        @Schema(description = "The variant page's title: the same value as `title` on GET "
+                + "/api/v1/catalog/variants/{slug} and on the list cards, so the studio needs no second call to name "
                 + "a design")
         String productTitle) {
 
