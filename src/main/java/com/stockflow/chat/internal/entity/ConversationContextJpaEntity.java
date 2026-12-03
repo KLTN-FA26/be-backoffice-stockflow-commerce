@@ -55,7 +55,7 @@ public class ConversationContextJpaEntity extends BaseEntity {
     @Column(name = "einvoice_id", updatable = false)
     private UUID einvoiceId;
 
-    /** A catalogue variant ({@code product.variants.id}) a context of kind VARIANT names (V20270211000300). */
+    /** A catalogue variant ({@code product.variants.id}) a context of kind VARIANT names (V20270220110300). */
     @Column(name = "variant_id", updatable = false)
     private UUID variantId;
 
