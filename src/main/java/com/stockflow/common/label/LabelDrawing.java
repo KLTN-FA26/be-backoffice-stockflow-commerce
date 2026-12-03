@@ -30,9 +30,9 @@ public final class LabelDrawing {
     private static final float POINTS_PER_MM = 72f / 25.4f;
 
     /** 3 and 2 dots of a 203 dpi thermal head, then the narrowest bar common scanners still resolve. */
-    private static final double[] BAR_MODULE_WIDTHS_MM = {0.375, 0.25, 0.19};
-    private static final int BARCODE_QUIET_MODULES = 10;
-    private static final int QR_QUIET_MODULES = 4;
+    static final double[] BAR_MODULE_WIDTHS_MM = {0.375, 0.25, 0.19};
+    static final int BARCODE_QUIET_MODULES = 10;
+    static final int QR_QUIET_MODULES = 4;
 
     /** The size {@link #cut} measures at: the small secondary lines of a label, not its headline. */
     public static final float CONTEXT_POINTS = 6.5f;
@@ -166,6 +166,16 @@ public final class LabelDrawing {
         double module = moduleWidth(total, widthMm);
         bars(out, cell, modules, leftMm + (widthMm - module * total) / 2 + BARCODE_QUIET_MODULES * module, topMm,
                 module, heightMm);
+    }
+
+    /**
+     * The width {@link #centredBarcode} really draws {@code code} in, quiet zones included, when offered
+     * {@code maxWidthMm}: the widest printable module fits a whole number of times, so a short code leaves room over
+     * that a caller laying out its neighbours can use as white space instead of padding the box.
+     */
+    public static double barcodeWidthMm(String code, double maxWidthMm) {
+        int total = new Code128Writer().encode(code).length + 2 * BARCODE_QUIET_MODULES;
+        return moduleWidth(total, maxWidthMm) * total;
     }
 
     private static double moduleWidth(int totalModules, double widthMm) {
