@@ -83,7 +83,11 @@ class CartonCheckController {
 
     /**
      * A worker starts the order's check (08 §4.1 step 2); again, answered as it is. 409 PACKING_NOT_READY before every
-     * carton is at the dispatch area (a task still STAGED included), PACKING_TAKEN for another worker.
+     * carton is at the dispatch area (a task still STAGED included), PACKING_TAKEN for another worker. The same
+     * transaction issues the shipping labels (version 1) of every carton that has none (owner decision
+     * LC-MOBPHAT-0212): web or mobile, the client calls nothing more, and the mobile app never prints. It never fails
+     * for want of a label: an order on hold, or a SKU with no measured carton spec, leaves the cartons unlabelled and
+     * the session says why ({@code holdReason}, {@code skusWithoutCartonSpec}, {@code labelsToPrint}).
      */
     @PostMapping("/tasks/{taskId}/packing-start")
     @RequiresPermission(resource = FulfillmentResources.PACKING, action = Action.UPDATE)
@@ -127,9 +131,11 @@ class CartonCheckController {
     }
 
     /**
-     * Issues the shipping labels (08 §4.3; owner decision LC-IN-0212): the client calls it right after
-     * {@code packing-start}, with no body for every carton that has none. Each takes its carton spec's size and weight
-     * and gets label version 1; a carton's status does not change, and nothing is locked. 422 CARTON_SPEC_UNMEASURED
+     * Issues the shipping labels (08 §4.3; owner decisions LC-IN-0212, LC-MOBPHAT-0212) for the cartons named, or with no
+     * body for every carton that has none. {@code packing-start} issues them already, so after it this is a retry that
+     * changes nothing; it is still how a carton received since gets its label, and how the labels are issued once a
+     * hold or an unmeasured carton spec that stopped them at the start is resolved. Each takes its carton spec's size
+     * and weight and gets label version 1; a carton's status does not change, and nothing is locked. 422 CARTON_SPEC_UNMEASURED
      * naming the SKUs whose carton spec has no size or weight (BR-07); 409 PACK_ORDER_ON_HOLD while the order is held. A
      * retry is 200 with nothing changed. Then print them: {@code POST .../shipping-labels}.
      */

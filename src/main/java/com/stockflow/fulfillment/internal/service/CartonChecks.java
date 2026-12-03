@@ -37,6 +37,13 @@ public interface CartonChecks {
      * A worker starts the order's check (08 §4.1 step 2, §5.1 Pending → In Progress): the cartons the task picked are
      * TO_CHECK. Again, answered as it is for that worker or a manager.
      *
+     * <p>Starting also issues the version 1 shipping labels of every carton that has none, in the same transaction
+     * (owner decisions LC-IN-0212, LC-MOBPHAT-0212: from the web station or the mobile app alike; the mobile app never
+     * prints). It never fails for want of a label: an order on hold, or a SKU whose carton spec is unmeasured, leaves
+     * the cartons unlabelled - the session says so ({@code holdReason}, {@code skusWithoutCartonSpec},
+     * {@code labelsToPrint}) - and {@link #label} issues them once that is resolved. A second start changes nothing
+     * more than that.</p>
+     *
      * @throws com.stockflow.common.error.BusinessException {@code PACKING_NOT_READY} until picking is complete (a task
      *         still STAGED included, 08 BR-01); {@code PACKING_TAKEN}; {@code PACK_STATE_CONFLICT} on hold or cancelled
      */
@@ -68,8 +75,10 @@ public interface CartonChecks {
     Session check(UUID taskId, String lpn, CurrentUser actor);
 
     /**
-     * Issues the shipping labels (08 §4.3; owner decision LC-IN-0212): for the cartons named, or for every carton that
-     * has none - the client asks right after {@link #start}. Each takes its SKU's carton-spec size, full weight and
+     * Issues the shipping labels (08 §4.3; owner decisions LC-IN-0212, LC-MOBPHAT-0212): for the cartons named, or for
+     * every carton that has none. {@link #start} already did it for every carton the session held then, so this is a
+     * retry that changes nothing - except for a carton received since (a replacement) and after a hold or an unmeasured
+     * carton spec that stopped the labels at the start was resolved. Each takes its SKU's carton-spec size, full weight and
      * may-rotate flag, and the volumetric weight, at version 1; the carton's status does not change and nothing is
      * locked (owner decision LC-Q2). Print them with {@link #labels}. Asking again answers the session as it is.
      *

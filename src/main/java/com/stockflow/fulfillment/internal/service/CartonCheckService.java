@@ -239,8 +239,43 @@ class CartonCheckService implements CartonChecks {
         if (check.start(actor.userId(), isManager(actor), clock.instant())) {
             log.info("Check of order {} started by {}", ctx.pick().getOrderNumber(), actor.userId());
         }
+        issueLabelsAtStart(ctx, check, actor);
         store.save(check, ctx.pack());
         return view(ctx, check);
+    }
+
+    /**
+     * Owner decision LC-MOBPHAT-0212: whoever starts the session - the web station or the mobile app - the server issues
+     * the version 1 shipping labels of every carton that has none, in the same transaction ({@link #label} with no
+     * carton named). The mobile app never prints; the web station prints afterwards. A second start finds every carton
+     * labelled and changes nothing.
+     *
+     * <p>Starting never fails for want of a label (08 §4.3 step 5, §6 edge cases): an order on hold issues none yet
+     * ("Chờ Sale gỡ rồi in nhãn"), and a SKU without a measured carton spec stops every label (all or nothing, BR-07)
+     * and is listed by the session ({@code skusWithoutCartonSpec}). The station then asks again with
+     * {@code carton-labels} once the hold or the spec is resolved. {@link CartonCheck#label} refuses before it changes
+     * anything, so a refused attempt leaves the session untouched.</p>
+     */
+    private void issueLabelsAtStart(Context ctx, CartonCheck check, CurrentUser actor) {
+        if (check.status() != PackStatus.IN_PROGRESS) {
+            return;   // a COMPLETED session answered as it is
+        }
+        try {
+            requireNotHeld(ctx);
+            List<CartonCheck.Carton> issued = check.label(null, specs(check.cartons()), measures.divisor(),
+                    actor.userId(), clock.instant());
+            if (!issued.isEmpty()) {
+                log.info("Order {}: {} shipping label(s) issued at the start", ctx.pick().getOrderNumber(),
+                        issued.size());
+            }
+        } catch (BusinessException notYet) {
+            if (notYet.errorCode() != ErrorCode.PACK_ORDER_ON_HOLD
+                    && notYet.errorCode() != ErrorCode.CARTON_SPEC_UNMEASURED) {
+                throw notYet;
+            }
+            log.info("Order {}: no shipping label at the start ({})", ctx.pick().getOrderNumber(),
+                    notYet.errorCode());
+        }
     }
 
     @Override

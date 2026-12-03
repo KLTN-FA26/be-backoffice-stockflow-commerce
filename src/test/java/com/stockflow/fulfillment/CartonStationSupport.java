@@ -105,8 +105,9 @@ final class CartonStationSupport {
     }
 
     /**
-     * Starts the check, issues the shipping labels (LC-IN-0212: right after the start, no body) and scans the LPN of
-     * every picked carton: all of them are CHECKED, their labels printed and not yet scanned ({@link #labelAll}).
+     * Starts the check - which issues the shipping labels itself (LC-MOBPHAT-0212); the {@code carton-labels} call the
+     * web station still makes right after is a retry that changes nothing - and scans the LPN of every picked carton:
+     * all of them are CHECKED, their labels printed and not yet scanned ({@link #labelAll}).
      */
     static void startAndScanAll(Worker worker, JdbcTemplate jdbc, UUID task) throws Exception {
         post(worker, BASE + "/tasks/" + task + "/packing-start", null).andExpect(status().isOk());

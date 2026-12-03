@@ -716,6 +716,154 @@ class CartonCheckServiceTest {
     }
 
     @Nested
+    @DisplayName("starting issues the shipping labels (owner decision LC-MOBPHAT-0212)")
+    class LabelsAtStart {
+
+        private final CartonSpec measured = new CartonSpec("SKU-A", "CARTON", 10, new BigDecimal("60"),
+                new BigDecimal("40"), new BigDecimal("40"), new BigDecimal("12"), true);
+        private final CartonSpec unmeasured = new CartonSpec("SKU-A", "CARTON", 10, null, null, null, null, true);
+
+        private List<String> barcodes(CartonChecks.Session session) {
+            return session.cartons().stream().map(CartonChecks.Carton::labelBarcode).toList();
+        }
+
+        @Test
+        @DisplayName("start gives every carton its version 1 label, with the carton spec's measures and one print "
+                + "each; no carton changes status and nothing is left to print")
+        void startIssuesVersionOneLabels() {
+            var session = service.start(pick.getId(), actor);
+
+            assertThat(session.status()).isEqualTo("IN_PROGRESS");
+            assertThat(session.cartons()).hasSize(2).allSatisfy(c -> {
+                assertThat(c.labelVersion()).isEqualTo(1);
+                assertThat(c.labelBarcode()).isEqualTo("SO-0001-C" + c.packageNo() + "-V1");
+                assertThat(c.status()).isEqualTo("TO_CHECK");
+                assertThat(c.lengthCm()).isNotNull();
+                assertThat(c.weightKg()).isNotNull();
+            });
+            assertThat(session.labelsToPrint()).isZero();
+            assertThat(session.skusWithoutCartonSpec()).isEmpty();
+            assertThat(check.printsMade()).hasSize(2)
+                    .allSatisfy(print -> assertThat(print.labelVersion()).isEqualTo(1));
+            verify(orders, never()).recordFirstLabel(any());
+        }
+
+        @Test
+        @DisplayName("a second start - a retry, or the manager - changes nothing: same codes, no new print")
+        void secondStartChangesNothing() {
+            var first = service.start(pick.getId(), actor);
+            var again = service.start(pick.getId(), actor);
+            var byManager = service.start(pick.getId(), manager);
+
+            assertThat(barcodes(again)).containsExactlyElementsOf(barcodes(first));
+            assertThat(byManager.cartons()).extracting(CartonChecks.Carton::labelVersion).containsOnly(1);
+            assertThat(check.printsMade()).hasSize(2);
+        }
+
+        @Test
+        @DisplayName("carton-labels after the start answers the session as it is: nothing issued, nothing printed again")
+        void labelAfterStartIsANoOp() {
+            var started = service.start(pick.getId(), actor);
+
+            var labelled = service.label(pick.getId(), null, actor);
+            var named = service.label(pick.getId(), List.of("LPN-1"), actor);
+
+            assertThat(barcodes(labelled)).containsExactlyElementsOf(barcodes(started));
+            assertThat(barcodes(named)).containsExactlyElementsOf(barcodes(started));
+            assertThat(check.printsMade()).hasSize(2);
+        }
+
+        @Test
+        @DisplayName("the mobile flow - start, scan the LPN, scan the label - never calls label and reaches LABELED")
+        void mobileFlowNeedsNoLabelCall() {
+            var started = service.start(pick.getId(), actor);
+            service.check(pick.getId(), "LPN-1", actor);
+
+            var session = service.scanLabel(pick.getId(), "LPN-1", started.cartons().get(0).labelBarcode(), actor);
+
+            assertThat(session.cartons().stream().filter(c -> c.lpn().equals("LPN-1")).findFirst().orElseThrow()
+                    .status()).isEqualTo("LABELED");
+            assertThat(check.printsMade()).hasSize(2);
+        }
+
+        @Test
+        @DisplayName("a COMPLETED session answers as it is: starting issues nothing")
+        void completedSessionIssuesNothing() {
+            var started = service.start(pick.getId(), actor);
+            for (var carton : started.cartons()) {
+                service.check(pick.getId(), carton.lpn(), actor);
+                service.scanLabel(pick.getId(), carton.lpn(), carton.labelBarcode(), actor);
+            }
+            service.complete(pick.getId(), PackingCompletion.whole(), actor);
+
+            var session = service.start(pick.getId(), actor);
+
+            assertThat(session.status()).isEqualTo("COMPLETED");
+            assertThat(check.printsMade()).hasSize(2);
+        }
+
+        @Test
+        @DisplayName("an unmeasured carton spec does not fail the start and stops every label (all or nothing, BR-07); "
+                + "once measured, the next start issues them")
+        void unmeasuredSpecStopsEveryLabelWithoutFailingTheStart() {
+            when(itemControls.cartonSpecsOfLpns(any())).thenAnswer(call -> {
+                java.util.Map<String, CartonSpec> specs = new java.util.HashMap<>();
+                java.util.Collection<String> lpns = call.getArgument(0);
+                if (lpns != null) {
+                    lpns.forEach(lpn -> specs.put(lpn, lpn.equals("LPN-2") ? unmeasured : measured));
+                }
+                return specs;
+            });
+
+            var session = service.start(pick.getId(), actor);
+
+            assertThat(session.status()).isEqualTo("IN_PROGRESS");
+            assertThat(session.cartons()).extracting(CartonChecks.Carton::labelVersion).containsOnly(0);
+            assertThat(session.skusWithoutCartonSpec()).containsExactly("SKU-A");
+            assertThat(session.labelsToPrint()).isEqualTo(2);
+            assertThat(check.printsMade()).isEmpty();
+            assertThat(refusal(() -> service.label(pick.getId(), null, actor)).errorCode())
+                    .isEqualTo(ErrorCode.CARTON_SPEC_UNMEASURED);
+
+            when(itemControls.cartonSpecsOfLpns(any())).thenAnswer(everyLpn(measured));
+            var restarted = service.start(pick.getId(), actor);
+
+            assertThat(restarted.cartons()).extracting(CartonChecks.Carton::labelVersion).containsOnly(1);
+            assertThat(restarted.labelsToPrint()).isZero();
+        }
+
+        @Test
+        @DisplayName("an order on hold starts without labels (08 §6: 'chờ Sale gỡ rồi in nhãn'); after the hold "
+                + "the next start issues them")
+        void heldOrderStartsWithoutLabels() {
+            orderIs(order(OrderStatus.ON_HOLD, BigDecimal.ZERO, com.stockflow.order.api.HoldReason.ADDRESS));
+
+            var session = service.start(pick.getId(), actor);
+
+            assertThat(session.status()).isEqualTo("IN_PROGRESS");
+            assertThat(session.holdReason()).isEqualTo("ADDRESS");
+            assertThat(session.cartons()).extracting(CartonChecks.Carton::labelVersion).containsOnly(0);
+            assertThat(session.labelsToPrint()).isEqualTo(2);
+            assertThat(check.printsMade()).isEmpty();
+
+            orderIs(order(OrderStatus.PICKING, BigDecimal.ZERO));
+            var resumed = service.start(pick.getId(), actor);
+
+            assertThat(resumed.cartons()).extracting(CartonChecks.Carton::labelVersion).containsOnly(1);
+        }
+
+        @Test
+        @DisplayName("a task started by someone else is still PACKING_TAKEN and issues nothing more")
+        void anotherWorkerIssuesNothing() {
+            service.start(pick.getId(), actor);
+
+            assertThat(refusal(() -> service.start(pick.getId(), colleague)).errorCode())
+                    .isEqualTo(ErrorCode.PACKING_TAKEN);
+            assertThat(check.printsMade()).hasSize(2);
+        }
+    }
+
+    @Nested
     @DisplayName("a held order at the station (WF4-K2, owner decision P5): only label and complete are refused")
     class HeldOrder {
 
