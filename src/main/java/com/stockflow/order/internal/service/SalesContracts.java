@@ -60,6 +60,15 @@ public interface SalesContracts {
 
     record BuyerSigner(String name, String title) { }
 
+    /**
+     * F7 / L14: one thing on the signers worth a second look - never a refusal.
+     *
+     * @param field the request field it is about: {@code sellerSigner.title}, {@code buyerSigner.title},
+     *              {@code sellerSigner.authorizationRef}
+     * @param code  {@code TITLE_LOOKS_LIKE_NAME} or {@code SELLER_SIGNER_WITHOUT_AUTHORIZATION}
+     */
+    record SignerWarning(String field, String code) { }
+
     /** The terms every contract starts from, for the editor to show beside an override. */
     record StandardTermsView(int penaltyPercent, int quantityTolerancePercent, int warrantyMonths) { }
 
@@ -288,6 +297,11 @@ public interface SalesContracts {
      * @param scheduleWarning  CT2 (QUYET-DINH C1): the schedule of a DRAFT has another number of batches than the quote
      *                         planned - Sales is warned, never stopped, and the cartons are never split for them; null
      *                         when they agree or there is no plan, once the contract is sent, and on the customer's copy
+     * @param signingPending   L16: the contract still waits for a signature (DRAFT, SENT, CUSTOMER_SIGNED) - "Hạn ký"
+     *                         is shown only then
+     * @param signerWarnings   F7 / L14: what on the signers is worth a second look - a title that reads like a name, a
+     *                         seller's signer other than the representative with no authorization; never a refusal.
+     *                         Empty when nothing; null on the customer's copy
      */
     record ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status, Party seller,
                         Party buyer, int freeSampleRounds, Totals totals, List<BatchView> deliverySchedule,
@@ -302,7 +316,46 @@ public interface SalesContracts {
                         String termsReview, TermsReviewView termsReviewDetail, Instant customerSignedAt,
                         boolean canSign, boolean canRequestChanges, CustomerSignatureView customerSignature,
                         CompanySignatureView companySignature, String verificationCode,
-                        Integer plannedDeliveryBatches, ScheduleWarning scheduleWarning) {
+                        Integer plannedDeliveryBatches, ScheduleWarning scheduleWarning, boolean signingPending,
+                        List<SignerWarning> signerWarnings) {
+
+        /**
+         * Without whether signing is pending and the signer warnings (L16, F7): worked out from the status - pending
+         * while DRAFT, SENT or CUSTOMER_SIGNED - and no warning.
+         */
+        public ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status,
+                            Party seller, Party buyer, int freeSampleRounds, Totals totals,
+                            List<BatchView> deliverySchedule, List<InstallmentView> paymentPlan, Instant sentAt,
+                            UUID sentBy, LocalDate signedOn, String signedFileName, Instant signedAt, UUID signedBy,
+                            Instant cancelledAt, UUID cancelledBy, String cancellationReason, Instant completedAt,
+                            long version, CreditWarning creditWarning, Integer returnWindowDays,
+                            boolean appendixAvailable, String creditReview, CreditReviewView latestCreditReview,
+                            int revision, LocalDate signBy, boolean overdueToSign, String specialTerms,
+                            Integer penaltyPercent, Integer quantityTolerancePercent, Integer warrantyMonths,
+                            SellerSigner sellerSigner, BuyerSigner buyerSigner, StandardTermsView standardTerms,
+                            boolean nonStandardTerms, String termsReview, TermsReviewView termsReviewDetail,
+                            Instant customerSignedAt, boolean canSign, boolean canRequestChanges,
+                            CustomerSignatureView customerSignature, CompanySignatureView companySignature,
+                            String verificationCode, Integer plannedDeliveryBatches,
+                            ScheduleWarning scheduleWarning) {
+            this(id, contractNumber, orderId, orderNumber, status, seller, buyer, freeSampleRounds, totals,
+                    deliverySchedule, paymentPlan, sentAt, sentBy, signedOn, signedFileName, signedAt, signedBy,
+                    cancelledAt, cancelledBy, cancellationReason, completedAt, version, creditWarning,
+                    returnWindowDays, appendixAvailable, creditReview, latestCreditReview, revision, signBy,
+                    overdueToSign, specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths,
+                    sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
+                    customerSignedAt, canSign, canRequestChanges, customerSignature, companySignature,
+                    verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending(status), null);
+        }
+
+        /**
+         * L16: a contract still waits for a signature while it is a draft, sent, or signed by the customer only - the
+         * "Hạn ký" line is shown only then. CHANGES_REQUESTED is the customer's name for a draft that came back.
+         */
+        public static boolean signingPending(String status) {
+            return "DRAFT".equals(status) || "SENT".equals(status) || "CUSTOMER_SIGNED".equals(status)
+                    || "CHANGES_REQUESTED".equals(status);
+        }
 
         /** Without the quote's delivery plan (CT2): a view drawn for a paper, or a test. */
         public ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status,
@@ -339,7 +392,7 @@ public interface SalesContracts {
                     overdueToSign, specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths,
                     sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
                     customerSignedAt, canSign, canRequestChanges, customer, company, code, plannedDeliveryBatches,
-                    scheduleWarning);
+                    scheduleWarning, signingPending, signerWarnings);
         }
 
         /** Before the contract's content and signing were looked at: a view drawn for a paper, or a test. */

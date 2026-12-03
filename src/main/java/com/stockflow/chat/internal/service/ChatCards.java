@@ -35,12 +35,14 @@ import java.util.UUID;
  * the one place a card is written, so every card is logged (CARD_SENT, CARD_ACTION, CARD_STATE_CHANGED) and pushed the
  * same way, whichever module's event or which side's action caused it.
  *
- * <p><b>Which conversation a card goes to.</b> The customer's open conversation about the card's document; else one
- * about a related document (an invoice's order, an installment's contract); else the customer's most recently active
- * open conversation, whatever it is about - a customer talks to Sales in one thread, and a card should land where they
- * already are; only when there is none does the system open a conversation for it, routed like any other (16 §4.1).
- * The card's document is attached to the conversation it lands in, so the card names it and the document's page lists
- * the conversation.</p>
+ * <p><b>Which conversation a card goes to</b> (CHAT-HOP-DONG D3). The customer's open conversation about the card's
+ * document; else one about a related document (an invoice's order, an installment's contract); else the customer's
+ * newest open <i>general</i> conversation - a card prefers the thread the customer opened about nothing in particular
+ * to one about an unrelated topic (F3: an invoice card landed in a thread about a new design project); else the most
+ * recently active open conversation, whatever it is about ([OWNER] O2: kept, so threads do not fragment); only when
+ * there is none does the system open a conversation for it, routed like any other (16 §4.1). The card's document is
+ * attached to the conversation it lands in, so the card names it and the document's page lists the conversation -
+ * which no longer turns a general conversation into a document's one: {@code general} is fixed when it opens (F2).</p>
  */
 @Service
 @Transactional
@@ -114,7 +116,7 @@ public class ChatCards {
         Instant now = clock.instant();
         String body = write(payload);
         ConversationWriter.Posted posted = writer.post(c, sender, null, fallbackText,
-                conversation -> conversation.acceptSystemMessage(now),
+                conversation -> conversation.acceptCard(sender, now),
                 seq -> ChatMessage.card(Identifiers.newId(), c.id(), seq, sender, kind, body, contextId, fallbackText,
                         now));
         c.logMessageAction(ConversationEventType.CARD_SENT, sender, posted.message().id(), contextId, null,
@@ -215,6 +217,9 @@ public class ChatCards {
                 break;
             }
             found = conversations.findOpenAbout(card.customerId(), related);
+        }
+        if (found.isEmpty()) {
+            found = conversations.findOpenAbout(card.customerId(), null);
         }
         if (found.isEmpty()) {
             found = conversations.newestOpenOf(card.customerId());

@@ -21,6 +21,13 @@ public interface OrderRepository {
      */
     java.util.List<UUID> waitingForStockAtShippingWarehouse();
 
+    /**
+     * Flow audit L7: the orders that may be releasable now - CONFIRMED, AWAITING_STOCK or PARTIALLY_FULFILLED, with a
+     * shipping warehouse among {@code warehouseIds} (any, when null; none, when empty) - earliest signed first, at most
+     * {@code limit}. Whether one really is, is the release's to say ({@code OrderReleases.readiness}).
+     */
+    java.util.List<UUID> releaseCandidates(java.util.Collection<UUID> warehouseIds, int limit);
+
 
     Optional<Order> findById(OrderId id);
 

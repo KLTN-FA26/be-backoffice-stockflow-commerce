@@ -131,8 +131,24 @@ public class DeliveryBatchService {
                                List<com.stockflow.payment.api.HandoverBlocks.BlockingInstallment> installments) {
     }
 
-    /** The order's delivery schedule in force. */
-    public record Schedule(UUID orderId, String orderNumber, String contractNumber, List<BatchView> batches) {
+    /**
+     * The order's delivery schedule in force.
+     *
+     * @param releaseReadiness flow audit L2 / L7: whether the warehouse may release now, and which batch - the back
+     *                         office's schedule only ({@code GET /orders/{orderId}/delivery-batches}); null elsewhere
+     */
+    public record Schedule(UUID orderId, String orderNumber, String contractNumber, List<BatchView> batches,
+                           OrderReleases.ReleaseReadiness releaseReadiness) {
+
+        /** Without the release readiness. */
+        public Schedule(UUID orderId, String orderNumber, String contractNumber, List<BatchView> batches) {
+            this(orderId, orderNumber, contractNumber, batches, null);
+        }
+
+        /** The same schedule with the release readiness. */
+        public Schedule withReleaseReadiness(OrderReleases.ReleaseReadiness readiness) {
+            return new Schedule(orderId, orderNumber, contractNumber, batches, readiness);
+        }
     }
 
     /**

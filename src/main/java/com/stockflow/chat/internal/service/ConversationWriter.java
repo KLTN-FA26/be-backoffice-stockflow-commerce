@@ -43,6 +43,10 @@ import java.util.function.ToLongFunction;
  * owner change committing just before ours would still have the row pushed to the former owner. And when a change can
  * take the conversation away from someone following it - it changed hands, or it ended - its live subscriptions are
  * judged again after the commit ({@link SocketRevocations#afterCommit}).</p>
+ *
+ * <p>Telling people outside the conversation (CHAT-HOP-DONG D10): whoever a conversation is given to - at its opening,
+ * or when its agent changed in a save, whoever made the change unless it was them - and the agent whose customer
+ * wrote, are told on the bell by {@link ChatStaffNotices}, in this transaction.</p>
  */
 @Component
 public class ConversationWriter {
@@ -64,13 +68,16 @@ public class ConversationWriter {
     private final AgentDirectory agents;
     private final ChatAccess access;
     private final SocketRevocations revocations;
+    private final ChatStaffNotices staffNotices;
     private final Clock clock;
 
     public ConversationWriter(ConversationRepository conversations, ChatMessageRepository messages,
                               ReadMarkers markers, ConversationRouter router, ChatBroadcaster broadcaster,
                               ChatViews views, CustomerService customers, ChatProperties properties,
                               ChatNotifier notifier, SalesOwnerNotices ownerNotices, AgentDirectory agents,
-                              ChatAccess access, SocketRevocations revocations, Clock clock) {
+                              ChatAccess access, SocketRevocations revocations, ChatStaffNotices staffNotices,
+                              Clock clock) {
+        this.staffNotices = staffNotices;
         this.agents = agents;
         this.access = access;
         this.revocations = revocations;
@@ -130,7 +137,8 @@ public class ConversationWriter {
     /**
      * Opens a conversation of {@code customerId} about {@code about} (the primary first, already checked against the
      * customer, BR-02), routes it, and logs both. One the customer opens that waits in the queue - nobody looks after
-     * them today - is told to the chat supervisors (16 §4.1 step 2, BR-13).
+     * them today - is told to the chat supervisors (16 §4.1 step 2, BR-13); one routed to an agent is told to them
+     * unless they opened it (D10 B1). Opened about no document, it is a general conversation for good (D3).
      *
      * @param assignTo        the agent it goes to straight away (Sales opening it themselves); null to route it
      * @param continuedFromId the ended conversation it continues; null for a fresh one
@@ -152,7 +160,7 @@ public class ConversationWriter {
                 : about.get(0).ref().id();
         Conversation.Due due = clockRunning ? due(now) : Conversation.Due.NONE;
         Conversation c = Conversation.open(Identifiers.newId(), customerId, subject, orderId, opener, continuedFromId,
-                now, due);
+                now, due, about.isEmpty());
         c.route(assignTo != null ? assignTo : router.agentFor(c).orElse(null), now);
         conversations.save(c);
         for (int i = 0; i < about.size(); i++) {
@@ -165,6 +173,7 @@ public class ConversationWriter {
         if (c.status() == ConversationStatus.QUEUED && opener.isCustomer()) {
             ownerNotices.queued(c);
         }
+        staffNotices.given(c, opener.userId());
         return c;
     }
 
@@ -208,6 +217,9 @@ public class ConversationWriter {
         if (sender.isStaff() && stored.visibility() == Visibility.CUSTOMER) {
             notifier.salesReplied(c, customerAccounts, stored.sentAt());
         }
+        if (sender.isCustomer()) {
+            staffNotices.customerWrote(c, stored.sentAt());
+        }
         if (before != c.status() || !Objects.equals(agentBefore, c.assignedAgentId())) {
             changed(c, agentBefore);
         } else {
@@ -244,9 +256,26 @@ public class ConversationWriter {
 
     /** Saves a change of the conversation that posted no message (a claim, an assignment, a status), and tells. */
     public void save(Conversation c, UUID agentBefore) {
+        save(c, agentBefore, null);
+    }
+
+    /**
+     * {@link #save(Conversation, UUID)} of a change {@code by} made (null: the system): when it gave the conversation
+     * to someone else than {@code by}, they hear of it on the bell (D10 B1).
+     */
+    public void save(Conversation c, UUID agentBefore, UUID by) {
+        persist(c);
+        changed(c, agentBefore, by);
+    }
+
+    /**
+     * Stores the conversation and its log lines without telling anyone: one stored move of several the database judges
+     * one at a time (ASSIGNED to ACTIVE before WAITING_ON_INTERNAL, RESOLVED to REOPENED before ACTIVE); the last
+     * one is {@link #save}d.
+     */
+    public void persist(Conversation c) {
         conversations.save(c);
         conversations.append(c.pullLog());
-        changed(c, agentBefore);
     }
 
     /**
@@ -260,6 +289,14 @@ public class ConversationWriter {
      *                    {@link ChatAccess#rowRecipients} like everyone who reads it
      */
     public void changed(Conversation c, UUID agentBefore) {
+        changed(c, agentBefore, null);
+    }
+
+    /** {@link #changed(Conversation, UUID)} of a change {@code by} made: whoever it was given to is told (D10 B1). */
+    public void changed(Conversation c, UUID agentBefore, UUID by) {
+        if (c.assignedAgentId() != null && !Objects.equals(agentBefore, c.assignedAgentId())) {
+            staffNotices.given(c, by);
+        }
         Instant now = clock.instant();
         broadcaster.conversation(c.id(), new ChatEvent(ChatEvent.CONVERSATION_UPDATED, c.id(),
                 views.rows(List.of(c), null, null).get(0), now));

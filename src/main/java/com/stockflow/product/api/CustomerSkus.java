@@ -69,6 +69,12 @@ public interface CustomerSkus {
     Optional<CustomerSku> findById(UUID id);
 
     /**
+     * The customer's own SKUs whose code or name contains {@code q} (case ignored; every one for a blank {@code q}),
+     * the newest first, at most {@code limit}: the chat's "attach a document" picker (CHAT-HOP-DONG D12.6).
+     */
+    java.util.List<CustomerSku> customerSkus(UUID customerId, String q, int limit);
+
+    /**
      * {@link #find} of each of {@code skus} in one read, by SKU as stored; catalogue and unknown SKUs are absent. What a
      * page of quote, order or contract lines reads to name each line's design without a read per line.
      */

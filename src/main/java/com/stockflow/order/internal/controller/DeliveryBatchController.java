@@ -50,9 +50,12 @@ class DeliveryBatchController {
     private final DeliveryBatchService batches;
     private final CustomerService customers;
     private final OrderWarehouseVisibility warehouseVisibility;
+    private final com.stockflow.order.internal.service.OrderReleases releases;
 
     DeliveryBatchController(DeliveryBatchService batches, CustomerService customers,
-                            OrderWarehouseVisibility warehouseVisibility) {
+                            OrderWarehouseVisibility warehouseVisibility,
+                            com.stockflow.order.internal.service.OrderReleases releases) {
+        this.releases = releases;
         this.batches = batches;
         this.customers = customers;
         this.warehouseVisibility = warehouseVisibility;
@@ -75,7 +78,9 @@ class DeliveryBatchController {
             throw new BusinessException(ErrorCode.NOT_FOUND, "No order " + orderId);
         }
         // The blocking installments' figures only for who may read installments (BE-2 review S2-4), as the order list.
-        return ApiResponse.ok(batches.schedule(orderId, user.can(OrderController.PAYMENT_INSTALLMENTS, Action.READ)));
+        // Flow audit L2 / L7: which batch the warehouse may release now, and why not - the release dialog's gate.
+        return ApiResponse.ok(batches.schedule(orderId, user.can(OrderController.PAYMENT_INSTALLMENTS, Action.READ))
+                .withReleaseReadiness(releases.readiness(orderId)));
     }
 
     @GetMapping("/me/{orderId}/delivery-batches")

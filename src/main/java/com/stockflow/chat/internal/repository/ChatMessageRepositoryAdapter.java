@@ -207,6 +207,13 @@ class ChatMessageRepositoryAdapter implements ChatMessageRepository {
         return ordered(ids);
     }
 
+    /** {@code pg_advisory_xact_lock} returns void, hence the outer select; released at commit or rollback. */
+    @Override
+    public void lockCard(CardKind kind, UUID documentId) {
+        entityManager.createNativeQuery("SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(:key, 0)))"
+                + " AS locked").setParameter("key", "chat-card:" + kind.name() + ":" + documentId).getSingleResult();
+    }
+
     @Override
     public List<ChatMessage> openCardsIn(UUID conversationId, CardKind kind) {
         @SuppressWarnings("unchecked")
