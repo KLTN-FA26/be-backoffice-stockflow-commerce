@@ -71,6 +71,20 @@ public sealed interface OrderEvent extends DomainEvent {
         }
     }
 
+    /** Confirmed by its contract, its payment or accounting's credit approval (flow audit L4): Sales choose the warehouse. */
+    record Confirmed(UUID eventId, Instant occurredAt, com.stockflow.contracts.OrderConfirmed payload)
+            implements OrderEvent {
+
+        public Confirmed(com.stockflow.contracts.OrderConfirmed payload) {
+            this(UUID.randomUUID(), Instant.now(), payload);
+        }
+
+        @Override
+        public String aggregateId() {
+            return payload.orderId().toString();
+        }
+    }
+
     /** Ready to fulfil from its warehouse: released with nothing to print, or production finished. */
     record Released(UUID eventId, Instant occurredAt, OrderReleased payload) implements OrderEvent {
 

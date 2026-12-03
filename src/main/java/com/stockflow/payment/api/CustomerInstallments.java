@@ -33,6 +33,21 @@ public interface CustomerInstallments {
     List<OpenInstallment> openOf(UUID customerId, int limit);
 
     /**
+     * What the customer still owes, in total (15 §4.3: the receivables), for the chat's customer panel
+     * (CHAT-HOP-DONG D13, F30: summing {@link #openOf}'s capped rows on the client would be wrong).
+     *
+     * @param outstanding what every open installment still owes - the plan's and the fee items' (a cancellation's, a
+     *                    failed trip's) alike
+     * @param overdue     of that, what is past its due date
+     * @param openCount   how many open installments
+     */
+    record Receivable(BigDecimal outstanding, BigDecimal overdue, String currency, int openCount) {
+    }
+
+    /** {@link Receivable} of {@code customerId}: one aggregate statement over every open installment. */
+    Receivable standing(UUID customerId);
+
+    /**
      * How one instalment is paid by transfer, as the chat's transfer card shows it (kltn-docs 16 §4.4, BR-06): what it
      * still owes and what the transfer says. The account itself is {@link PaymentService#companyBankAccount}.
      *

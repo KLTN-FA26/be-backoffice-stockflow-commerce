@@ -72,6 +72,25 @@ class CustomerInstallmentsAdapter implements CustomerInstallments {
 
     @Override
     @Transactional(readOnly = true)
+    public Receivable standing(UUID customerId) {
+        if (customerId == null) {
+            return new Receivable(BigDecimal.ZERO, BigDecimal.ZERO, "VND", 0);
+        }
+        LocalDate today = BusinessCalendar.date(clock.instant());
+        return jdbc.queryForObject("""
+                SELECT coalesce(sum(i.amount - i.paid_amount - i.reduced_amount), 0) AS outstanding,
+                       coalesce(sum(i.amount - i.paid_amount - i.reduced_amount)
+                                FILTER (WHERE i.due_date < :today), 0) AS overdue,
+                       coalesce(min(i.currency), 'VND') AS currency, count(*) AS open_count
+                  FROM payment.installment i
+                 WHERE i.customer_id = :customer AND i.status IN ('NOT_DUE', 'DUE', 'PARTIALLY_PAID')""",
+                Map.of("customer", customerId, "today", today),
+                (rs, n) -> new Receivable(rs.getBigDecimal("outstanding"), rs.getBigDecimal("overdue"),
+                        rs.getString("currency"), rs.getInt("open_count")));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public List<OpenInstallment> openOf(UUID customerId, int limit) {
         if (customerId == null) {
             return List.of();

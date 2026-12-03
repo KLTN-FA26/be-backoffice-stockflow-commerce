@@ -52,7 +52,18 @@ public interface Quotes {
      * @param shippingSurchargePerCarton VC-2: whole VND 0..10 000 000; null while not set (the quote is not sent so)
      */
     record Line(String sku, int cartons, List<Tier> tiers, boolean unpricedWithoutOwnPrice, List<Integer> batchCartons,
-                BigDecimal shippingSurchargePerCarton) {
+                BigDecimal shippingSurchargePerCarton, BigDecimal cartonPrice) {
+
+        /**
+         * A line priced by tiers or the customer's own price - no carton price (before F3).
+         *
+         * <p>{@code cartonPrice} (F3, owner decision 2026-12-03): the price of one carton, whole VND, instead of tiers -
+         * stored as one tier from the line's cartons at the price of one piece, which it must divide into.</p>
+         */
+        public Line(String sku, int cartons, List<Tier> tiers, boolean unpricedWithoutOwnPrice,
+                    List<Integer> batchCartons, BigDecimal shippingSurchargePerCarton) {
+            this(sku, cartons, tiers, unpricedWithoutOwnPrice, batchCartons, shippingSurchargePerCarton, null);
+        }
 
         /** A line without its shipping yet (an even split, no surcharge). */
         public Line(String sku, int cartons, List<Tier> tiers, boolean unpricedWithoutOwnPrice) {

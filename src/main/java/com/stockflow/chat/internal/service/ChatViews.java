@@ -12,8 +12,11 @@ import com.stockflow.chat.internal.domain.Conversation;
 import com.stockflow.chat.internal.domain.ConversationContext;
 import com.stockflow.chat.internal.domain.ConversationRepository;
 import com.stockflow.chat.internal.domain.ConversationStatus;
+import com.stockflow.chat.internal.domain.InternalRequest;
+import com.stockflow.chat.internal.domain.InternalRequestRepository;
 import com.stockflow.chat.internal.domain.LogEntry;
 import com.stockflow.chat.internal.domain.ReadMarkers;
+import com.stockflow.customer.api.CustomerLabel;
 import com.stockflow.customer.api.CustomerService;
 import org.springframework.stereotype.Component;
 
@@ -33,8 +36,9 @@ import java.util.stream.Collectors;
  * unread counts, contexts) for a whole page, never one per row.
  *
  * <p>What the customer may see is decided by the {@link Audience} handed in, which the message repository applies in
- * its queries; the staff-only fields of a conversation (the escalation reason, the moves open to the caller) are only
- * filled for the staff.</p>
+ * its queries; the staff-only fields of a conversation (the escalation reason, the moves open to the caller, whom it
+ * waits for by name, the customer's code, the snooze, the open internal questions - CHAT-HOP-DONG §3.4) are only filled
+ * for the staff.</p>
  */
 @Component
 public class ChatViews {
@@ -48,11 +52,14 @@ public class ChatViews {
     private final CustomerService customers;
     private final ObjectMapper json;
     private final ChatProperties properties;
+    private final InternalRequestRepository requests;
     private final Clock clock;
 
     public ChatViews(ConversationRepository conversations, ChatMessageRepository messages, ReadMarkers markers,
                      ContextResolver contexts, AgentDirectory agents, ChatPresence presence,
-                     CustomerService customers, ObjectMapper json, ChatProperties properties, Clock clock) {
+                     CustomerService customers, ObjectMapper json, ChatProperties properties,
+                     InternalRequestRepository requests, Clock clock) {
+        this.requests = requests;
         this.properties = properties;
         this.conversations = conversations;
         this.messages = messages;
@@ -105,10 +112,16 @@ public class ChatViews {
         Map<UUID, ChatMessage> last = messages.lastOf(ids, audience);
         Map<UUID, Long> unread = viewerId == null ? Map.of() : messages.unread(ids, viewerId, audience);
         Map<UUID, List<ConversationContext>> about = conversations.contextsOf(ids);
-        Map<UUID, String> customerNames = customers.fullNames(page.stream().map(Conversation::customerId)
+        Map<UUID, CustomerLabel> labels = customers.labels(page.stream().map(Conversation::customerId)
                 .collect(Collectors.toSet()));
+        Map<UUID, InternalRequest> oldest = staff == null ? Map.of() : requests.oldestOpenOf(ids);
+        Map<UUID, Long> openRequests = staff == null ? Map.of() : requests.openCounts(ids);
         Set<UUID> people = new HashSet<>();
-        page.forEach(c -> people.add(c.assignedAgentId()));
+        page.forEach(c -> {
+            people.add(c.assignedAgentId());
+            people.add(c.escalatedToId());
+        });
+        oldest.values().forEach(r -> people.add(r.assigneeId()));
         last.values().forEach(m -> people.add(m.senderId()));
         Map<UUID, String> names = agents.names(people);
         Instant now = clock.instant();
@@ -117,9 +130,41 @@ public class ChatViews {
             List<ChatConversationView.Context> rows = about.getOrDefault(c.id(), List.of()).stream()
                     .map(x -> new ChatConversationView.Context(x.id(), x.ref().kind(), x.ref().id(), x.primary(), null,
                             null, x.attachedAt())).toList();
-            return view(c, staff, forViewer, name(customerNames, c.customerId()), name(names, c.assignedAgentId()),
-                    now, newest == null ? null : message(newest, names), unread.getOrDefault(c.id(), 0L), rows, null);
+            CustomerLabel label = labels.get(c.customerId());
+            ChatConversationView row = view(c, staff, forViewer, label == null ? null : label.name(),
+                    name(names, c.assignedAgentId()), now, newest == null ? null : message(newest, names),
+                    unread.getOrDefault(c.id(), 0L), rows, null);
+            return row.withHandling(handling(c, staff, forViewer, label, oldest.get(c.id()),
+                    openRequests.getOrDefault(c.id(), 0L), names, now));
         }).toList();
+    }
+
+    /**
+     * The overhaul's fields of one conversation (CHAT-HOP-DONG §3.4): whom it waits on - the pure
+     * {@link Conversation#waitingOn} given its oldest open internal question - and, for the staff, by name; and what the
+     * staff caller may do, asked of the aggregate's own predicates as the older {@code can*} are.
+     */
+    private ChatConversationView.Handling handling(Conversation c, Actor staff, boolean forViewer, CustomerLabel label,
+                                                   InternalRequest oldest, long openRequests, Map<UUID, String> names,
+                                                   Instant now) {
+        Conversation.Waiting waiting = c.waitingOn(oldest == null ? null : oldest.askedAt(),
+                oldest == null ? null : oldest.assigneeId());
+        boolean isStaff = staff != null;
+        boolean viewer = isStaff && forViewer;
+        boolean open = !c.status().isEnded();
+        return new ChatConversationView.Handling(c.general(), waiting.on(), waiting.since(),
+                isStaff && waiting.who() != null ? new ChatConversationView.Person(waiting.who(),
+                        name(names, waiting.who())) : null,
+                isStaff ? c.awaitingReplySince() : null, isStaff && label != null ? label.code() : null,
+                isStaff ? c.escalatedToId() : null, isStaff ? name(names, c.escalatedToId()) : null,
+                isStaff ? c.escalatedAt() : null, isStaff ? c.snoozedUntil() : null,
+                viewer ? staff.userId().equals(c.snoozedBy()) : null, isStaff ? (int) openRequests : null,
+                c.mergedIntoId(), null, null,
+                viewer ? c.snoozableBy(staff) : null,
+                viewer ? open && c.mergedIntoId() == null && c.steers(staff) : null,
+                viewer ? c.status().isEnded() && c.mergedIntoId() == null && c.steers(staff) : null,
+                viewer ? c.takeOverOpenTo(staff) : null,
+                viewer ? open && c.steers(staff) : null);
     }
 
     /** A conversation's page: its contexts with their numbers and statuses, and everyone's read markers. */
@@ -134,13 +179,17 @@ public class ChatViews {
         }
         List<ChatReadMarkerView> read = markers.of(c.id()).stream()
                 .map(m -> new ChatReadMarkerView(c.id(), m.userId(), m.readerType(), m.seq(), m.at())).toList();
+        List<ChatConversationView.MergedFrom> merged = conversations.mergedInto(c.id()).stream()
+                .map(source -> new ChatConversationView.MergedFrom(source.id(), source.subject(), source.createdAt(),
+                        source.mergedAt(), source.lastMessageSeq())).toList();
         return new ChatConversationView(row.id(), row.customerId(), row.customerName(), row.subject(), row.status(),
                 row.nextStatuses(), row.assignedAgentId(), row.assignedAgentName(), row.agentOnline(),
                 row.escalationReason(), row.firstResponseDueAt(), row.firstRespondedAt(), row.firstResponseOverdue(),
                 row.resolutionDueAt(), row.resolutionOverdue(), row.reopenUntil(), row.continuedFromId(),
                 row.createdAt(), row.lastMessageAt(), row.lastSeq(), row.unread(), row.lastMessage(), about, read,
                 row.withinBusinessHours(), row.expectedResponseAt(), row.resolvedAt(), row.canRate(), row.csatScore(), row.csatComment(), row.csatSubmittedAt(),
-                row.canReply(), row.canClaim(), row.canAssign(), row.priority());
+                row.canReply(), row.canClaim(), row.canAssign(), row.priority(),
+                row.handling().withMergedFrom(merged));
     }
 
     public List<ChatLogEntryView> log(List<LogEntry> entries) {
@@ -180,7 +229,7 @@ public class ChatViews {
                 s.resolvedAt(), s.status() == ConversationStatus.RESOLVED && s.csatSubmittedAt() == null, s.csatScore(),
                 staff == null ? null : s.csatComment(), s.csatSubmittedAt(),
                 viewer ? c.answerableBy(staff) : null, viewer ? c.claimableBy(staff) : null,
-                viewer ? c.assignableBy(staff) : null, staff != null && s.requeuedAt() != null);
+                viewer ? c.assignableBy(staff) : null, staff != null && s.requeuedAt() != null, null);
     }
 
     private ChatMessageView message(ChatMessage m, Map<UUID, String> names) {

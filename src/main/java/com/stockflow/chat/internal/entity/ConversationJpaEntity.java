@@ -113,12 +113,35 @@ public class ConversationJpaEntity extends BaseEntity {
     @Column(name = "requeued_at")
     private Instant requeuedAt;
 
+    /** CHAT-HOP-DONG D3: opened about no document; set at the insert, never changed. */
+    @Column(name = "general", nullable = false, updatable = false)
+    private boolean general;
+
+    @Column(name = "awaiting_reply_since")
+    private Instant awaitingReplySince;
+
+    @Column(name = "escalated_at")
+    private Instant escalatedAt;
+
+    @Column(name = "snoozed_until")
+    private Instant snoozedUntil;
+
+    @Column(name = "snoozed_by")
+    private UUID snoozedBy;
+
+    @Column(name = "merged_at")
+    private Instant mergedAt;
+
+    @Column(name = "merged_by")
+    private UUID mergedBy;
+
     protected ConversationJpaEntity() {
     }
 
     public ConversationJpaEntity(UUID id, UUID customerId, UUID orderId, String subject, SenderType openedByType,
-                                 UUID openedBy, UUID continuedFromId) {
+                                 UUID openedBy, UUID continuedFromId, boolean general) {
         super(id);
+        this.general = general;
         this.customerId = customerId;
         this.orderId = orderId;
         this.subject = subject;
@@ -134,7 +157,14 @@ public class ConversationJpaEntity extends BaseEntity {
                       UUID escalatedToId, Instant resolvedAt, UUID resolvedBy, Instant autoClosedAt, Instant closedAt,
                       Instant reopenUntil, Instant lastCustomerMessageAt, Instant lastMessageAt, long lastMessageSeq,
                       Integer csatScore, String csatComment, Instant csatSubmittedAt, UUID mergedIntoId,
-                      Instant requeuedAt) {
+                      Instant requeuedAt, Instant awaitingReplySince, Instant escalatedAt, Instant snoozedUntil,
+                      UUID snoozedBy, Instant mergedAt, UUID mergedBy) {
+        this.awaitingReplySince = awaitingReplySince;
+        this.escalatedAt = escalatedAt;
+        this.snoozedUntil = snoozedUntil;
+        this.snoozedBy = snoozedBy;
+        this.mergedAt = mergedAt;
+        this.mergedBy = mergedBy;
         this.status = status;
         this.assignedAgentId = assignedAgentId;
         this.assignedAt = assignedAt;
@@ -191,4 +221,11 @@ public class ConversationJpaEntity extends BaseEntity {
     public UUID getContinuedFromId() { return continuedFromId; }
     public UUID getMergedIntoId() { return mergedIntoId; }
     public Instant getRequeuedAt() { return requeuedAt; }
+    public boolean isGeneral() { return general; }
+    public Instant getAwaitingReplySince() { return awaitingReplySince; }
+    public Instant getEscalatedAt() { return escalatedAt; }
+    public Instant getSnoozedUntil() { return snoozedUntil; }
+    public UUID getSnoozedBy() { return snoozedBy; }
+    public Instant getMergedAt() { return mergedAt; }
+    public UUID getMergedBy() { return mergedBy; }
 }

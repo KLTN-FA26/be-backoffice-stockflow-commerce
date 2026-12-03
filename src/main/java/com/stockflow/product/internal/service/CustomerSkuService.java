@@ -177,6 +177,24 @@ public class CustomerSkuService implements CustomerSkus {
 
     @Override
     @Transactional(readOnly = true)
+    public List<CustomerSku> customerSkus(UUID customerId, String q, int limit) {
+        if (customerId == null) {
+            return List.of();
+        }
+        String needle = q == null || q.isBlank() ? null : "%" + q.strip().toLowerCase(java.util.Locale.ROOT) + "%";
+        var query = entityManager.createQuery("select s from CustomerSkuJpaEntity s where s.customerId = :customer"
+                        + (needle == null ? "" : " and (lower(s.sku) like :q or lower(s.name) like :q)")
+                        + " order by s.createdAt desc, s.id desc", CustomerSkuJpaEntity.class)
+                .setParameter("customer", customerId)
+                .setMaxResults(Math.max(1, Math.min(limit, 50)));
+        if (needle != null) {
+            query.setParameter("q", needle);
+        }
+        return query.getResultList().stream().map(this::view).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public Map<String, CustomerSku> findAll(Collection<String> skus) {
         if (skus == null || skus.isEmpty()) {
             return Map.of();

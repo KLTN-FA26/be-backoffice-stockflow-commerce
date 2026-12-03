@@ -109,8 +109,10 @@ class QuoteDocumentTest {
         assertThat(text.replaceAll("\\s+", "")).as("QD10: an offer, not the contract")
                 .contains("Báogiákhôngphảihợpđồng;hợpđồngchỉgiaokếtkhihaiBênkýHợpđồngmuabán.");
         assertThat(SalesDocumentSamples.watermarkedPages(pdf)).as("a quote that stands has no watermark").isZero();
-        // One goods row: quantity, unit price, amount and rate side by side, in that order.
-        assertThat(text).containsSubsequence("Cái", "1.000", "2.000", "2.000.000", "10%");
+        // F4: one goods row priced by the carton - unit, cartons, the price of a carton, amount and rate side by side,
+        // in that order - with the price of a piece beside it.
+        assertThat(text).containsSubsequence("Thùng", "20", "100.000", "2.000.000", "10%");
+        assertThat(text).contains("≈ 2.000 đ/cái");
     }
 
     @Test
@@ -123,7 +125,7 @@ class QuoteDocumentTest {
         assertThat(text).contains("Đóng gói: 30 thùng x 50 cái/thùng", "Cộng tiền hàng 2.850.000",
                 "Khách hàng đã chấp nhận báo giá lúc 09:30 ngày 10/11/2026.", "Tổng cộng thanh toán 3.685.000",
                 "Số tiền bằng chữ: Ba triệu sáu trăm tám mươi lăm nghìn đồng.")
-                .containsSubsequence("1.500", "1.900", "2.850.000")
+                .containsSubsequence("30", "95.000", "2.850.000").contains("≈ 1.900 đ/cái")
                 .doesNotContain("20 thùng x 50", "2.750.000");
     }
 

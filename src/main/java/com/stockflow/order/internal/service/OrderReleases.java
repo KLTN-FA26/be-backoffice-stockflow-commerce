@@ -42,6 +42,49 @@ public interface OrderReleases {
      */
     ReleaseWarnings releaseWarnings(UUID orderId);
 
+    /**
+     * Flow audit L2 / L7: whether the warehouse may release the order now, and if not why - the same routing and checks
+     * as {@link #release}, read without throwing, so the order page shows "Xuất kho" only when it would pass. Warnings
+     * ({@link #releaseWarnings}) never make it false.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code NOT_FOUND} (no such order)
+     */
+    ReleaseReadiness readiness(UUID orderId);
+
+    /**
+     * {@link #readiness} of each order of a warehouse (or of any, {@code warehouseIds} null) that could be releasable
+     * now - CONFIRMED, AWAITING_STOCK or PARTIALLY_FULFILLED with a shipping warehouse - looking at no more than
+     * {@code candidates} of them, earliest signed first; the warehouse manager's work row "Đợt giao đủ hàng, chờ xuất
+     * kho". Keyed by order id, in that order.
+     */
+    java.util.Map<UUID, ReleaseReadiness> readinessOfCandidates(java.util.Collection<UUID> warehouseIds,
+                                                                 int candidates);
+
+    /**
+     * @param releasable     the release would pass its checks now
+     * @param reason         null when releasable; else the release's own refusal code (ORDER_STOCK_NOT_HELD,
+     *                       DELIVERY_BATCH_NOT_NEXT, DELIVERY_BATCH_ALL_RELEASED, DELIVERY_FAILURE_*,
+     *                       ORDER_PRINT_GOODS_NOT_RECEIVED, ORDER_INVALID_TRANSITION) or one of this view's:
+     *                       {@link #NOT_CONFIRMED}, {@link #ON_HOLD}, {@link #STATUS_NOT_RELEASABLE},
+     *                       {@link #NO_SHIPPING_WAREHOUSE}
+     * @param kind           what the release would let go ({@link ReleasePlan#kind}); null before that is known
+     * @param deliveryBatchId the batch it would release; null for an order released whole
+     * @param neededCartons  the cartons of that batch (of every line for an order released whole); null when not counted
+     * @param heldCartons    of them, held at the shipping warehouse (or picked); null when not counted
+     * @param warehouseId    the warehouse it would be released from; null when none is chosen
+     */
+    record ReleaseReadiness(boolean releasable, String reason, String kind, UUID deliveryBatchId, Integer batchSeq,
+                            Integer neededCartons, Integer heldCartons, UUID warehouseId) {
+        public static final String NOT_CONFIRMED = "ORDER_NOT_CONFIRMED";
+        public static final String ON_HOLD = "ORDER_ON_HOLD";
+        public static final String STATUS_NOT_RELEASABLE = "ORDER_STATUS_NOT_RELEASABLE";
+        public static final String NO_SHIPPING_WAREHOUSE = "NO_SHIPPING_WAREHOUSE";
+
+        static ReleaseReadiness blocked(String reason) {
+            return new ReleaseReadiness(false, reason, null, null, null, null, null, null);
+        }
+    }
+
     /** @param outcome OVERDUE: the customer owes something overdue */
     record CreditWarning(String outcome) {
         public static final String OVERDUE = "OVERDUE";
