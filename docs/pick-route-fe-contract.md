@@ -40,3 +40,24 @@ same day the one nearest the walk is taken - the walk starting at the warehouse'
 one receipt day measure the distance walked round shelves, walls and closed doors - the same way `path` is drawn - so
 the order matches the lines on the map. A bin no way leads to comes after every one that can be reached. A warehouse
 with no map still measures |dx| + |dy|.
+
+## Where the cartons go is chosen at the release (2026-12-04)
+
+The release dialog ("Xuất kho") chooses where the order's cartons go, and the cartons of one receipt day are chosen
+nearest that place - so a task picking to a staging area gets cartons near the staging area, not near dispatch:
+
+```
+POST /api/v1/orders/{orderId}/release
+{ "warehouseId": "...", "deliveryBatchId": null,
+  "destination": "STAGING",              optional: DISPATCH (default) | STAGING
+  "stagingLocationCode": "HCM-STG01" }   optional: the warehouse's only active staging area when omitted
+-> 422 STAGING_AREA_INVALID: not an active staging area of the warehouse, or none named while it has none or several
+```
+
+- `GET /api/v1/fulfillment/task-candidates` carries `releaseDestination` (`DISPATCH` | `STAGING`) and
+  `releaseStagingLocationCode`: the create-task dialog proposes them.
+- `POST /api/v1/fulfillment/tasks` **without** `destination` takes the release's; a destination sent wins.
+- Changing a PENDING task's destination afterwards does not choose the cartons again; only the walk starts elsewhere.
+- An order picked ahead of its release (awaiting stock) chooses its cartons when the task is created, nearest the
+  task's destination.
+

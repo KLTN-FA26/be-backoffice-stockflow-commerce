@@ -35,6 +35,7 @@ import com.stockflow.warehouse.api.WarehouseView;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -161,8 +162,12 @@ class FulfillmentServiceImpl implements FulfillmentService {
         UUID warehouseId = pickingWarehouse(order);
         WarehouseScope.requireWarehouse(warehouseId);
         requireWarehouseAssignee(assignedUserId, warehouseId);
-        PickDestination to = destination == null ? PickDestination.DISPATCH : destination;
-        String stagingArea = stagingAreaFor(warehouseId, to, stagingLocationCode);
+        // No destination of its own (decided 2026-12-04): where the release sent the cartons - they were chosen nearest
+        // it - else the dispatch area.
+        Optional<String> releasedTo = destination == null ? orders.releaseStagingArea(orderId) : Optional.empty();
+        PickDestination to = destination != null ? destination
+                : releasedTo.isPresent() ? PickDestination.STAGING : PickDestination.DISPATCH;
+        String stagingArea = stagingAreaFor(warehouseId, to, releasedTo.orElse(stagingLocationCode));
         // In this transaction, under the order's row lock (A1): READY_TO_FULFILL → PICKING; a later batch leaves the
         // order PARTIALLY_FULFILLED.
         if (!laterBatch) {
@@ -240,11 +245,13 @@ class FulfillmentServiceImpl implements FulfillmentService {
                                         String stagingLocationCode, CurrentUser actor) {
         PickDestination to = destination == null ? PickDestination.DISPATCH : destination;
         requireAwaitingStockDestination(order, to);
-        PrePicking.PrePick prePick = prePicking.prePick(order.orderId(), actor.userId());
+        // The order resolves the staging area (decided 2026-12-04): its cartons are chosen nearest where they go.
+        PrePicking.PrePick prePick = prePicking.prePick(order.orderId(), actor.userId(),
+                to == PickDestination.STAGING, stagingLocationCode);
         UUID warehouseId = prePick.warehouseId();
         WarehouseScope.requireWarehouse(warehouseId);
         requireWarehouseAssignee(assignedUserId, warehouseId);
-        String stagingArea = stagingAreaFor(warehouseId, to, stagingLocationCode);
+        String stagingArea = prePick.stagingLocationCode();
         var now = clock.instant();
         var pick = new PickJpaEntity(Identifiers.newId(), order.orderId(), order.orderNumber(), warehouseId,
                 PickStatus.PENDING, to, stagingArea).numbered(numbers.next(BusinessCalendar.date(now)))
@@ -427,29 +434,7 @@ class FulfillmentServiceImpl implements FulfillmentService {
      * @throws BusinessException {@code STAGING_AREA_INVALID} otherwise
      */
     private String stagingAreaFor(UUID warehouseId, PickDestination destination, String requested) {
-        if (destination != PickDestination.STAGING) {
-            return null;
-        }
-        if (requested != null && !requested.isBlank()) {
-            return warehouses.findLocation(requested.trim())
-                    .filter(view -> view.areaType() == StorageLocationView.AreaType.STAGING)
-                    .filter(view -> warehouseId.equals(view.warehouseId()) && view.usable())
-                    .map(StorageLocationView::locationCode)
-                    .orElseThrow(() -> new BusinessException(ErrorCode.STAGING_AREA_INVALID,
-                            "%s is not an active staging area of the task's warehouse".formatted(requested.trim()),
-                            List.of(FieldError.of("stagingLocationCode", "must be an active staging area of the "
-                                    + "task's warehouse"))));
-        }
-        List<String> areas = warehouses.areasOf(warehouseId, StorageLocationView.AreaType.STAGING).stream()
-                .filter(StorageLocationView::usable).map(StorageLocationView::locationCode).toList();
-        if (areas.size() != 1) {
-            throw new BusinessException(ErrorCode.STAGING_AREA_INVALID, areas.isEmpty()
-                    ? "The warehouse has no active staging area" : "The warehouse has %d active staging areas; name one"
-                            .formatted(areas.size()),
-                    List.of(FieldError.of("stagingLocationCode", areas.isEmpty()
-                            ? "the warehouse has no active staging area" : "name one of " + String.join(", ", areas))));
-        }
-        return areas.get(0);
+        return destination != PickDestination.STAGING ? null : warehouses.stagingArea(warehouseId, requested);
     }
 
     @Override

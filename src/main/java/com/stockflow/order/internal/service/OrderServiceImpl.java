@@ -128,6 +128,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     private final org.springframework.beans.factory.ObjectProvider<com.stockflow.order.spi.LabelledNotHandedOver> labelled;
     /** Every closure of the rest of an order, one row each (WF4-CLOSE-HIST-SCHEMA). */
     private final OrderRemainderClosureJpaRepository remainderClosures;
+    private com.stockflow.order.internal.domain.ReleaseDestinations releaseDestinations;
     /**
      * WF-05 BE-37: the returns, followed when closing the rest delivers the order. Looked up, not injected: the return
      * service reaches this one through the delivery failures, and a constructor cycle would not start.
@@ -2025,5 +2026,18 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 address.line1(), address.line2(), address.wardCode(), address.wardName(),
                 address.provinceCode(), address.provinceName(), address.countryCode(),
                 address.postalCode(), address.geo());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<String> releaseStagingArea(UUID orderId) {
+        return releaseDestinations == null ? Optional.empty()
+                : Optional.ofNullable(releaseDestinations.stagingAreasOf(List.of(orderId)).get(orderId));
+    }
+
+    /** Injected by setter: the constructor is the one the module's tests build. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void releaseDestinations(com.stockflow.order.internal.domain.ReleaseDestinations releaseDestinations) {
+        this.releaseDestinations = releaseDestinations;
     }
 }

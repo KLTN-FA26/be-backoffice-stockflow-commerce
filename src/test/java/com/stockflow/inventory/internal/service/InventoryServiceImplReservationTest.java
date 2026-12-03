@@ -370,6 +370,30 @@ class InventoryServiceImplReservationTest {
         }
 
         @Test
+        @DisplayName("within a receipt day, the carton nearest where the cartons go: the release's staging area when it "
+                + "chose one (walkFrom), else the dispatch area")
+        void nearestToWhereTheCartonsGo() {
+            java.time.Instant sameDay = NOW.minus(java.time.Duration.ofDays(1));
+            StockPackage nearDispatch = received("HCM-A01-1-A", "L1", 25, sameDay);
+            StockPackage nearStaging = received("HCM-A09-1-A", "L2", 25, sameDay);
+            availabilityIs(nearDispatch, nearStaging);
+            when(locations.dispatchArea("HCM")).thenReturn(java.util.Optional.of("HCM-DSP01"));
+            when(locations.standPoints(anyCollection())).thenReturn(Map.of(
+                    "HCM-DSP01", new StockAllocator.Point(java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO),
+                    "HCM-STG01", new StockAllocator.Point(java.math.BigDecimal.valueOf(40), java.math.BigDecimal.ZERO),
+                    "HCM-A01-1-A", new StockAllocator.Point(java.math.BigDecimal.ONE, java.math.BigDecimal.ZERO),
+                    "HCM-A09-1-A", new StockAllocator.Point(java.math.BigDecimal.valueOf(39), java.math.BigDecimal.ZERO)));
+            SkuReservation toDispatch = hold("CUP-12OZ", 1, 25);
+            when(skuReservations.findHeldForOrder(ORDER)).thenReturn(List.of(toDispatch));
+            when(skuReservations.findHeldForOrderForUpdate(ORDER)).thenReturn(List.of(toDispatch));
+
+            service.allocate(new AllocateStockCommand(ORDER, "HCM", null, "HCM-STG01"));
+
+            assertThat(nearStaging.unitsHeld()).as("from the staging area").isEqualTo(25);
+            assertThat(nearDispatch.unitsHeld()).isZero();
+        }
+
+        @Test
         @DisplayName("an allocation is one whole carton of the hold's count, pinned to its order and its reservation")
         void anAllocationIsOneCarton() {
             StockPackage bin = stock("HCM-A01-1-A", "L1", 10);

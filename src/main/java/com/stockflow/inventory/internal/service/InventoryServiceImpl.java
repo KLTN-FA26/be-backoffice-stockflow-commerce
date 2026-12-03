@@ -837,11 +837,14 @@ class InventoryServiceImpl implements InventoryService {
                 .forEach(sku -> pools.put(sku, pickableCandidates(sku, warehouse, null)));
         // The walk starts where the cartons go: the warehouse's dispatch area, when the map has one. The map is read
         // and walked here, under the SKU locks: one grid search per carton chosen, small on a warehouse map.
+        // Since 2026-12-04 a release that sends the cartons to a STAGING area starts the walk there (walkFrom); the
+        // dispatch area still stands in when the map cannot place it.
         Optional<String> dispatch = locations.dispatchArea(warehouse);
-        StockAllocator.Distances walk = locations.walkingDistances(warehouse, Stream.concat(dispatch.stream(),
-                pools.values().stream().flatMap(List::stream).map(c -> c.location().code()))
-                .collect(Collectors.toSet()));
-        String here = dispatch.filter(walk::places).orElse(null);
+        Optional<String> walkFrom = Optional.ofNullable(command.walkFrom());
+        StockAllocator.Distances walk = locations.walkingDistances(warehouse, Stream.of(walkFrom.stream(),
+                dispatch.stream(), pools.values().stream().flatMap(List::stream).map(c -> c.location().code()))
+                .flatMap(codes -> codes).collect(Collectors.toSet()));
+        String here = walkFrom.filter(walk::places).or(() -> dispatch.filter(walk::places)).orElse(null);
         int sequence = 0;
         // Cartons of one count are their own stock (ADR-0011): room is asked for per SKU and count.
         record Wanted(Sku sku, int unitsPerCarton) { }
