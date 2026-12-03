@@ -4,6 +4,7 @@ import com.stockflow.product.api.ProductSummary;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -33,4 +34,7 @@ public interface ProductSearchRepository {
      * candidates a possible duplicate is looked for among (SCRUM-88). Both ids are required.
      */
     List<ProductSummary> sameBrandAndCategory(UUID brandId, UUID categoryId);
+
+    /** The products named, in one query; an unknown id is left out. For a list of variants across products. */
+    List<ProductSummary> summaries(Collection<UUID> productIds);
 }
