@@ -176,10 +176,18 @@ class ChatHttpIntegrationTest {
     void aCustomerTalksAboutAVariantOnTheStorefront() throws Exception {
         UUID variant = jdbc.queryForObject("SELECT id FROM product.variants WHERE sku = 'LY-GIAY-DEMO-12OZ'", UUID.class);
         String body = "{\"contextKind\":\"VARIANT\",\"contextId\":\"" + variant + "\"}";
-        http.asCustomer(alice.account(), post(MINE).contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().is2xxSuccessful());
+        String opened = body(http.asCustomer(alice.account(), post(MINE).contentType(MediaType.APPLICATION_JSON)
+                .content(body)).andExpect(status().is2xxSuccessful()));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation_context WHERE variant_id = ? "
                 + "AND kind = 'VARIANT'", Long.class, variant)).isPositive();
+        // Staff see which variant it is, by SKU, and can open its page: /products/{productId}/variants/{refId}.
+        UUID product = jdbc.queryForObject("SELECT product_id FROM product.variants WHERE id = ?", UUID.class, variant);
+        String conversation = json.readTree(opened).path("data").path("id").asText();
+        perform(Role.SALES_MANAGER, manager, get(STAFF + "/" + conversation))
+                .andExpect(jsonPath("$.data.contexts[0].kind").value("VARIANT"))
+                .andExpect(jsonPath("$.data.contexts[0].refId").value(variant.toString()))
+                .andExpect(jsonPath("$.data.contexts[0].productId").value(product.toString()))
+                .andExpect(jsonPath("$.data.contexts[0].sku").value("LY-GIAY-DEMO-12OZ"));
 
         // Taken off the storefront: no new conversation about it.
         tx.executeWithoutResult(s -> jdbc.update(
