@@ -26,7 +26,6 @@ public enum ErrorCode {
     /** Publishing, or a quote or order line (the field error carries this code): the product is not approved. */
     PRODUCT_NOT_APPROVED("The product is not approved", 409),
     PRODUCT_CATEGORY_REQUIRED("A valid product category is required", 409),
-    PRODUCT_SKU_REQUIRED("At least one variant must be marked for the storefront", 409),
     PRODUCT_GALLERY_REQUIRED("An approved non-empty product gallery is required", 409),
     /** Review of #109, item 6: a quote, its acceptance or its order, or a new sample, on a SKU no longer ACTIVE. */
     SKU_NOT_SELLABLE("The SKU is no longer active; change the line to an active SKU", 409),
