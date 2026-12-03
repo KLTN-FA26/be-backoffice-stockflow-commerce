@@ -182,6 +182,23 @@ public enum ErrorCode {
      * hand the conversation over, which makes them a reader.
      */
     CHAT_MENTION_NOT_READER("Someone you mentioned cannot read this conversation; hand it over to them instead", 409),
+    /**
+     * The customer already has the most open general conversations allowed (CHAT-HOP-DONG D2,
+     * {@code stockflow.chat.max-open-general-per-customer}); {@code details.openConversationIds} names them.
+     */
+    CHAT_TOO_MANY_OPEN_CONVERSATIONS("You already have the most open conversations allowed; continue one of them", 409),
+    /** Two conversations that cannot be merged (D7): the localized reason says why. */
+    CHAT_MERGE_NOT_ALLOWED("These conversations cannot be merged", 409),
+    /** An internal question already answered or withdrawn (D4): it does not change any more. */
+    CHAT_INTERNAL_REQUEST_CLOSED("This internal question was already answered or withdrawn", 409),
+    /** "Waiting on another team" names nobody (D4): ask a colleague first. */
+    CHAT_INTERNAL_REQUEST_REQUIRED("Ask a colleague first: say whom the conversation waits for", 409),
+    /** The person asked does not answer internal questions ({@code chat-internal-requests:UPDATE}, D4). */
+    CHAT_CONSULTEE_NOT_AVAILABLE("This person does not answer internal questions", 409),
+    /** An escalation names no active chat supervisor (D6). */
+    CHAT_ESCALATION_TARGET_INVALID("Escalate to an active chat supervisor", 409),
+    /** Only the assigned agent snoozes their own open conversation (D8). */
+    CHAT_SNOOZE_NOT_ALLOWED("Only the agent in charge snoozes an open conversation", 409),
     /** The inventory item already has a unit with this code (its base unit included). */
     UOM_CONVERSION_DUPLICATE("This SKU already has a unit of measure with this code", 409),
     /** 01 BR-03: one active carton per SKU ({@code uk_uom_conversions_one_carton}); the other is retired first. */
@@ -393,6 +410,11 @@ public enum ErrorCode {
     PRODUCTION_ORDER_NOT_ALLOWED("A production order is drawn up for a confirmed order of a contract", 409),
     /** 4A-2 (17 BR-05): the delivery batch lacks nothing - held, or on its way. */
     PRODUCTION_ORDER_NOTHING_SHORT("The delivery batch lacks nothing to produce", 409),
+    /**
+     * Flow audit L6 (17 §4.3 step 6): production delivers to the order's shipping warehouse, which Sales have not chosen
+     * yet - the coordinator waits for Sales, who are told.
+     */
+    PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE("Waiting for Sales to choose the order's shipping warehouse", 409),
     /** 4A-2: a line makes no more than its delivery batch lacks. */
     PRODUCTION_ORDER_EXCEEDS_SHORTAGE("A line makes more cartons than the delivery batch lacks", 409),
     /** SCRUM-839 (17 §4.13, BR-31): a replacement names posted DAMAGED write-offs of the lot of the one it replaces. */
@@ -484,6 +506,11 @@ public enum ErrorCode {
     CHAT_MESSAGE_NOT_FOUND("Message not found", 404),
     /** A saved reply that does not exist, is archived, or is another agent's own. */
     CHAT_CANNED_RESPONSE_NOT_FOUND("Saved reply not found", 404),
+    /**
+     * An internal question that does not exist, or that the caller neither asked, was asked, nor supervises
+     * (CHAT-HOP-DONG D4): one answer for both.
+     */
+    CHAT_INTERNAL_REQUEST_NOT_FOUND("Internal question not found", 404),
     /** WF-05 E2 (kltn-docs 21 §5.1): the e-invoice's status does not allow this - an issued invoice above all, which is never cancelled or changed (TT 91 Điều 10). */
     EINVOICE_INVALID_TRANSITION("The e-invoice's status does not allow this", 409),
     /** WF-05 E2 (21 BR-03): only a draft e-invoice is corrected. */
@@ -1070,6 +1097,12 @@ public enum ErrorCode {
     QUOTE_ORIGIN_WAREHOUSE_INACTIVE("The warehouse chosen is no longer active", 409),
     /** VC-1, VC-2: the fee line is the sum of the lines' surcharges per carton, so it is never typed beside them. */
     QUOTE_SHIPPING_FEE_DERIVED("The shipping fee is the sum of the per-carton surcharges of the lines; it is not typed",
+            400),
+    /**
+     * F3 (owner decision 2026-12-03): a price per carton is stored as the price of one piece, so it divides by the
+     * carton's pieces; the two nearest prices that do are in the details.
+     */
+    QUOTE_CARTON_PRICE_NOT_DIVISIBLE("The price of a carton does not divide by its pieces; choose a price that does",
             400),
     /** VC-2: every carton line carries its surcharge (0 allowed) before the quote is sent. */
     QUOTE_SHIPPING_SURCHARGE_MISSING("Every line needs its shipping surcharge per carton (0 is allowed) before sending",

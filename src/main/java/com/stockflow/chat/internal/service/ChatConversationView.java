@@ -1,6 +1,8 @@
 package com.stockflow.chat.internal.service;
 
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.stockflow.chat.internal.domain.ContextKind;
+import com.stockflow.chat.internal.domain.Conversation;
 import com.stockflow.chat.internal.domain.ConversationStatus;
 
 import java.time.Instant;
@@ -43,6 +45,8 @@ import java.util.UUID;
  * @param priority            whether it is back in the queue because its agent's account was locked or disabled
  *                            (BR-S08, 16 BR-14): shown first in the queue; false once someone has it, and always for a
  *                            customer
+ * @param handling            how the conversation is being handled (CHAT-HOP-DONG §3.4), its fields written at the top
+ *                            level of the JSON beside the others
  */
 public record ChatConversationView(UUID id, UUID customerId, String customerName, String subject,
                                    ConversationStatus status, Set<ConversationStatus> nextStatuses,
@@ -55,7 +59,73 @@ public record ChatConversationView(UUID id, UUID customerId, String customerName
                                    List<ChatReadMarkerView> readMarkers, boolean withinBusinessHours,
                                    Instant expectedResponseAt, Instant resolvedAt, boolean canRate, Integer csatScore,
                                    String csatComment, Instant csatSubmittedAt, Boolean canReply, Boolean canClaim,
-                                   Boolean canAssign, boolean priority) {
+                                   Boolean canAssign, boolean priority, @JsonUnwrapped Handling handling) {
+
+    /**
+     * The fields of the chat overhaul (CHAT-HOP-DONG §3.4). All nullable or defaulted, so a client written before them
+     * reads the rest unchanged; the staff-only ones are null in a customer's view, and the caller's own {@code can*}
+     * are null in the staff queue's realtime row, which is no one's in particular.
+     *
+     * @param general              opened about no document (D3)
+     * @param waitingOn            whom it waits on now (D12.1)
+     * @param waitingSince         since when
+     * @param waitingFor           the person waited for, when one is known; staff only
+     * @param awaitingReplySince   the first unanswered customer message (D12.1); staff only
+     * @param customerCode         the customer's code; staff only
+     * @param escalatedToId        the supervisor it was escalated to (D6); staff only, with the name and time
+     * @param snoozedUntil         the agent's reminder (D8); staff only
+     * @param snoozedByMe          whether that reminder is the caller's; staff only
+     * @param openInternalRequests how many internal questions are open (D4); staff only
+     * @param mergedIntoId         the conversation it was merged into (D7)
+     * @param mergedFrom           the conversations merged into it; detail only
+     * @param reused               on the customer's open only: an open conversation was reused (D2)
+     * @param canSnooze            the staff caller may snooze it (D8)
+     * @param canMerge             the staff caller may merge it into another (D7)
+     * @param canReopen            the staff caller may reopen it, or continue it in a new one past its window (D9)
+     * @param canTakeOver          the staff caller, a supervisor who may not answer it, may take it over (D6.3)
+     * @param canAskInternal       the staff caller may ask a colleague about it (D4)
+     */
+    public record Handling(boolean general, Conversation.WaitingOn waitingOn, Instant waitingSince,
+                           Person waitingFor, Instant awaitingReplySince, String customerCode, UUID escalatedToId,
+                           String escalatedToName, Instant escalatedAt, Instant snoozedUntil, Boolean snoozedByMe,
+                           Integer openInternalRequests, UUID mergedIntoId, List<MergedFrom> mergedFrom, Boolean reused,
+                           Boolean canSnooze, Boolean canMerge, Boolean canReopen, Boolean canTakeOver,
+                           Boolean canAskInternal) {
+
+        Handling withMergedFrom(List<MergedFrom> sources) {
+            return new Handling(general, waitingOn, waitingSince, waitingFor, awaitingReplySince, customerCode,
+                    escalatedToId, escalatedToName, escalatedAt, snoozedUntil, snoozedByMe, openInternalRequests,
+                    mergedIntoId, sources, reused, canSnooze, canMerge, canReopen, canTakeOver, canAskInternal);
+        }
+
+        Handling withReused(boolean wasReused) {
+            return new Handling(general, waitingOn, waitingSince, waitingFor, awaitingReplySince, customerCode,
+                    escalatedToId, escalatedToName, escalatedAt, snoozedUntil, snoozedByMe, openInternalRequests,
+                    mergedIntoId, mergedFrom, wasReused, canSnooze, canMerge, canReopen, canTakeOver, canAskInternal);
+        }
+    }
+
+    /** A staff member, by display name. */
+    public record Person(UUID userId, String name) {
+    }
+
+    /** A conversation merged into this one (D7): its messages stay there, read through this one. */
+    public record MergedFrom(UUID id, String subject, Instant createdAt, Instant mergedAt, long lastSeq) {
+    }
+
+    /** The same view, saying whether the customer's open reused an open conversation (D2). */
+    public ChatConversationView withReused(boolean wasReused) {
+        return withHandling(handling.withReused(wasReused));
+    }
+
+    ChatConversationView withHandling(Handling next) {
+        return new ChatConversationView(id, customerId, customerName, subject, status, nextStatuses, assignedAgentId,
+                assignedAgentName, agentOnline, escalationReason, firstResponseDueAt, firstRespondedAt,
+                firstResponseOverdue, resolutionDueAt, resolutionOverdue, reopenUntil, continuedFromId, createdAt,
+                lastMessageAt, lastSeq, unread, lastMessage, contexts, readMarkers, withinBusinessHours,
+                expectedResponseAt, resolvedAt, canRate, csatScore, csatComment, csatSubmittedAt, canReply, canClaim,
+                canAssign, priority, next);
+    }
 
     /**
      * A document the conversation is about.

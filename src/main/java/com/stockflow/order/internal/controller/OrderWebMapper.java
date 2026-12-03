@@ -83,7 +83,11 @@ final class OrderWebMapper {
                                                 line.unitPrice().amount(),
                                                 line.lineTotal().amount(),
                                                 line.reservationIds(),
-                                                line.designSnapshotId(),
+                                                // L5 / L9: a line of a customer's own SKU is printed to the SKU's
+                                                // approved snapshot; the line's own is set on a legacy print line only.
+                                                line.designSnapshotId() != null ? line.designSnapshotId()
+                                                        : extras.design(line.sku()) == null ? null
+                                                        : extras.design(line.sku()).designSnapshotId(),
                                                 line.designChecksum(),
                                                 progress.containsKey(line.lineId())
                                                         ? progress.get(line.lineId()).shippedQuantity() : null,
@@ -148,6 +152,14 @@ final class OrderWebMapper {
                                 fee.taxRate(), fee.taxAmount().amount())).toList(),
                 extras.sourceQuoteId(), extras.sourceQuoteNumber()).withLoadingStarted(loadingStarted(summary))
                 .withVersion(internal ? summary.version() : null);
+    }
+
+    /** The release readiness as the order answers it (L2 / L7); null for none. */
+    static OrderResponse.ReleaseReadiness toReadiness(
+            com.stockflow.order.internal.service.OrderReleases.ReleaseReadiness readiness) {
+        return readiness == null ? null : new OrderResponse.ReleaseReadiness(readiness.releasable(), readiness.reason(),
+                readiness.kind(), readiness.deliveryBatchId(), readiness.batchSeq(), readiness.neededCartons(),
+                readiness.heldCartons());
     }
 
     /**

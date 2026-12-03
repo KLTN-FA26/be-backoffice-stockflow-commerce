@@ -8,6 +8,10 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+-- V20270210000200: WAITING_ON_INTERNAL needs an open internal question, checked at commit. This script sweeps the
+-- lifecycle alone - 99_chat_overhaul.sql checks that invariant - and places conversations in every state with the
+-- lifecycle trigger off, which pending deferred checks would forbid; so the deferred check is off here.
+ALTER TABLE chat.conversation DISABLE TRIGGER tg_conversation_waiting_on_internal;
 -- Refused by the named rule: a statement that breaks something else proves nothing.
 CREATE FUNCTION pg_temp.expect_fail_by(label TEXT, rule TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN

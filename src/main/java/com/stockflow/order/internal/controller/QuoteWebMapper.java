@@ -19,8 +19,14 @@ final class QuoteWebMapper {
     static List<Quotes.Line> lines(List<QuoteRequests.Line> lines) {
         return lines.stream().map(line -> new Quotes.Line(line.sku(), line.cartons(), line.tiers() == null ? null
                         : line.tiers().stream().map(t -> new Quotes.Tier(t.minQuantity(), t.unitPrice())).toList(),
-                        false, line.batchCartons(), line.shippingSurchargePerCarton()))
+                        false, line.batchCartons(), line.shippingSurchargePerCarton(), line.cartonPrice()))
                 .toList();
+    }
+
+    /** F3: the price of one carton from the price of a piece; null when either is unknown. */
+    static java.math.BigDecimal perCarton(java.math.BigDecimal unitPrice, Integer unitsPerCarton) {
+        return unitPrice == null || unitsPerCarton == null ? null
+                : unitPrice.multiply(java.math.BigDecimal.valueOf(unitsPerCarton));
     }
 
     static List<Quotes.Fee> fees(List<QuoteRequests.Fee> fees) {
@@ -44,7 +50,9 @@ final class QuoteWebMapper {
                         l.acceptedUnitPrice(), l.acceptedLineTotal(), l.taxClass(), l.taxRate(), l.proposedTax(),
                         l.acceptedTax(), l.purchasability() == null ? null : l.purchasability().name(),
                         l.designName(), l.previewUrl(), l.productName(), l.variantName(), l.batchCartons(),
-                        l.shippingSurchargePerCarton(), l.freightBudgetPerCarton())).toList(),
+                        l.shippingSurchargePerCarton(), l.freightBudgetPerCarton(),
+                        perCarton(l.proposedUnitPrice(), l.unitsPerCarton()),
+                        perCarton(l.acceptedUnitPrice(), l.unitsPerCarton()))).toList(),
                 q.fees().stream().map(f -> new QuoteResponse.Fee(f.id(), f.kind().name(), f.sku(), f.amount(),
                         f.taxClass(), f.taxRate(), f.tax())).toList(),
                 q.priced(), totals(q.proposed()), totals(q.accepted()), q.proposedTotal(), q.acceptedTotal(), q.sentAt(), q.sentBy(), q.respondedAt(), q.respondedBy(), q.customerFeedback(),

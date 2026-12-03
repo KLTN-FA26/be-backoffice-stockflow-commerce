@@ -72,6 +72,27 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
     }
 
     @Override
+    public java.util.List<UUID> releaseCandidates(java.util.Collection<UUID> warehouseIds, int limit) {
+        if (warehouseIds != null && warehouseIds.isEmpty()) {
+            return java.util.List.of();
+        }
+        var query = entityManager.createNativeQuery("""
+                        SELECT id FROM ordering.customer_order
+                         WHERE status IN ('CONFIRMED', 'AWAITING_STOCK', 'PARTIALLY_FULFILLED')
+                           AND shipping_warehouse_id IS NOT NULL
+                           AND (CAST(:anyWarehouse AS boolean) OR shipping_warehouse_id IN (:warehouses))
+                         ORDER BY contract_signed_at NULLS LAST, id
+                         LIMIT :limit""")
+                .setParameter("anyWarehouse", warehouseIds == null)
+                .setParameter("warehouses", warehouseIds == null ? java.util.List.of(new UUID(0, 0))
+                        : java.util.List.copyOf(warehouseIds))
+                .setParameter("limit", limit);
+        @SuppressWarnings("unchecked")
+        java.util.List<UUID> ids = query.getResultList();
+        return ids;
+    }
+
+    @Override
     public Optional<Order> findById(OrderId id) {
         return jpa.findByIdWithLines(id.value()).map(this::toDomain);
     }
@@ -304,8 +325,27 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
                 .and(placedBetween(criteria.placedFrom(), criteria.placedBefore()))
                 .and(matches(criteria.search()))
                 .and(inWarehouses(criteria.warehouseIds()))
-                .and(feeBorneBy(criteria.feeBearer()));
+                .and(feeBorneBy(criteria.feeBearer()))
+                .and(ofCustomers(criteria.customerIds()))
+                .and(criteria.awaitingShippingWarehouse() ? awaitingShippingWarehouse() : null);
         return jpa.findAll(spec, pageable).map(OrderPersistenceMapper::toListSummary);
+    }
+
+    /** Flow audit L4, "responsibleToMe": only these customers' orders; null no limit, empty none. */
+    private static Specification<OrderJpaEntity> ofCustomers(java.util.Set<UUID> ids) {
+        if (ids == null) {
+            return null;
+        }
+        return (root, query, cb) -> ids.isEmpty() ? cb.disjunction() : root.get("customerId").in(ids);
+    }
+
+    /**
+     * Flow audit L4: confirmed by its contract with no shipping warehouse chosen - the orders the hourly follow-up
+     * reminds Sales of ({@code SalesFollowUpsAdapter.confirmedWithoutWarehouse}), so the row and the notice agree.
+     */
+    private static Specification<OrderJpaEntity> awaitingShippingWarehouse() {
+        return (root, query, cb) -> cb.and(cb.equal(root.get("status"), com.stockflow.order.api.OrderStatus.CONFIRMED),
+                cb.isNotNull(root.get("contractSignedAt")), cb.isNull(root.get("shippingWarehouseId")));
     }
 
     /**

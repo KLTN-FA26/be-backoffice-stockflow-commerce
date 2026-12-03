@@ -124,6 +124,9 @@ class SalesContractDocumentTest {
     @DisplayName("the total in words follows the total; a total not in whole dong leaves out the words, not the PDF")
     void totalInWords() throws IOException {
         String whole = SalesDocumentSamples.text(document.render(facts()));
+        // F4: a carton line is priced by the carton, the price of a piece beside it.
+        assertThat(whole).containsPattern("≈ [0-9.]+ đ/cái").containsSubsequence("Ly giấy 12oz in theo thiết kế",
+                "Thùng", "20");
         assertThat(whole).containsSubsequence("Tổng giá trị Hợp đồng (đã gồm thuế GTGT) 2.750.000",
                 "Tổng giá trị Hợp đồng bằng chữ: Hai triệu bảy trăm năm mươi nghìn đồng.", "ĐIỀU 2.");
 

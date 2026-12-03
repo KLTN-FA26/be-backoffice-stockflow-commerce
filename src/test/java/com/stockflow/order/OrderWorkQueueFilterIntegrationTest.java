@@ -178,7 +178,10 @@ class OrderWorkQueueFilterIntegrationTest {
         contractSent = ours.send(orderSent, ConfirmedOrders.paidOnSigning(), 1).id();
         UUID orderSigned = ours.draft(mine, List.of(ConfirmedOrders.Line.cartons(mySku, 2, 10_000)));
         contractCustomerSigned = ours.send(orderSigned, ConfirmedOrders.paidOnSigning(), 1).id();
-        sql("UPDATE ordering.sales_contract SET status = 'CUSTOMER_SIGNED', customer_signed_at = NOW() WHERE id = ?",
+        // sent_at is the application's clock, NOW() the database's: never before it (ck_sales_contract_customer_signed),
+        // whichever clock runs ahead on this machine.
+        sql("UPDATE ordering.sales_contract SET status = 'CUSTOMER_SIGNED', customer_signed_at = GREATEST(NOW(), "
+                + "sent_at) WHERE id = ?",
                 contractCustomerSigned);
         UUID theirOrder = others.draft(theirs, List.of(ConfirmedOrders.Line.cartons(theirSku, 2, 10_000)));
         theirContractSent = others.send(theirOrder, ConfirmedOrders.paidOnSigning(), 1).id();
@@ -215,6 +218,33 @@ class OrderWorkQueueFilterIntegrationTest {
     }
 
     // ---------------------------------------------------------------------------------------------- Q-1 quotes
+
+    @Test
+    @DisplayName("flow audit L4: GET /orders?responsibleToMe&awaitingShippingWarehouse is the Sales row \"Đơn đã xác "
+            + "nhận, cần chọn kho xuất\": each Sale their own customers' confirmed orders with no warehouse")
+    void ordersAwaitingTheirWarehouse() throws Exception {
+        // Salespeople and customers of their own, so the other lists of this class keep exactly their rows.
+        ConfirmedOrders first = new ConfirmedOrders(context);
+        ConfirmedOrders second = new ConfirmedOrders(context);
+        UUID firstCustomer = customer();
+        UUID secondCustomer = customer();
+        CustomerSkuRows.Issued firstSku = CustomerSkuRows.issue(jdbc, tx, entityManager, firstCustomer, 10);
+        CustomerSkuRows.Issued secondSku = CustomerSkuRows.issue(jdbc, tx, entityManager, secondCustomer, 10);
+        UUID awaiting = first.confirmed(firstCustomer, ConfirmedOrders.Line.cartons(firstSku, 2, 10_000)).orderId();
+        UUID unpaid = first.signed(firstCustomer, ConfirmedOrders.Line.cartons(firstSku, 2, 10_000)).orderId();
+        UUID theirs = second.confirmed(secondCustomer, ConfirmedOrders.Line.cartons(secondSku, 2, 10_000))
+                .orderId();
+        Map<String, List<String>> row = Map.of("responsibleToMe", List.of("true"),
+                "awaitingShippingWarehouse", List.of("true"));
+
+        // CustomerSkuRows.issue leaves a confirmed order of the SKU's history too (no warehouse): it is listed as well.
+        assertThat(rows(Role.SALES_STAFF, first.sales().userId(), "/api/v1/orders", "orderId", row))
+                .contains(awaiting.toString()).doesNotContain(unpaid.toString(), theirs.toString());
+        assertThat(rows(Role.SALES_STAFF, second.sales().userId(), "/api/v1/orders", "orderId", row))
+                .contains(theirs.toString()).doesNotContain(awaiting.toString(), unpaid.toString());
+        assertThat(rows(Role.SALES_STAFF, first.sales().userId(), "/api/v1/orders", "orderId", mine()))
+                .as("without the new filter: the unpaid order too").contains(awaiting.toString(), unpaid.toString());
+    }
 
     @Test
     @DisplayName("Q-1 quotes responsibleToMe: the owner and the stand-in in force see the owner's customer's quotes, the "

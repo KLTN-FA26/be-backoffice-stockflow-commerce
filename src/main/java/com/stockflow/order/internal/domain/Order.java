@@ -439,6 +439,19 @@ public final class Order extends AggregateRoot {
                     at);
         }
         registerPlaced();
+        registerConfirmedIfSo("CONTRACT_SIGNED", at);
+    }
+
+    /**
+     * Flow audit L4: an order that has just become CONFIRMED says so, for Sales to choose its shipping warehouse at once.
+     * Called by the three routes there are (signing, the installments on signing paid, credit approved), right after
+     * their transition; a route that left the order elsewhere registers nothing.
+     */
+    private void registerConfirmedIfSo(String route, Instant at) {
+        if (status == OrderStatus.CONFIRMED) {
+            registerEvent(new OrderEvent.Confirmed(new com.stockflow.contracts.OrderConfirmed(id.value(),
+                    orderNumber.value(), customerId, route, at)));
+        }
     }
 
     /**
@@ -452,6 +465,7 @@ public final class Order extends AggregateRoot {
             return false;
         }
         transitionTo(OrderStatus.CONFIRMED, null, "INSTALLMENT_PAID", at);
+        registerConfirmedIfSo("INSTALLMENT_PAID", at);
         return true;
     }
 
@@ -472,6 +486,7 @@ public final class Order extends AggregateRoot {
         requireCreditHold();
         clearHold();
         transitionTo(paysOnSigning ? OrderStatus.PENDING_PAYMENT : OrderStatus.CONFIRMED, by, "CREDIT_APPROVED", at);
+        registerConfirmedIfSo("CREDIT_APPROVED", at);
     }
 
     /**

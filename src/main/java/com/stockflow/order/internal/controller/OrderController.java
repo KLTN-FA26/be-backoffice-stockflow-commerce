@@ -94,6 +94,10 @@ class OrderController {
     private final com.stockflow.payment.api.PaymentService payments;
     /** 17 BR-32: staff cancellations and closures, recorded as done on the owner's behalf; the "làm hộ" history. */
     private final com.stockflow.order.internal.service.OrderOperations operations;
+    private final com.stockflow.order.internal.service.ShippingWarehouseService shippingWarehouses;
+    private final com.stockflow.order.internal.service.OrderReleases releases;
+    /** Flow audit L4: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
+    private final com.stockflow.customer.api.SalesReach reach;
 
     OrderController(OrderService orderService, CustomerService customerService,
                     CustomerOrders customerOrders,
@@ -105,7 +109,13 @@ class OrderController {
                     com.stockflow.order.internal.service.OrderSettlementService settlements,
                     com.stockflow.warehouse.api.WarehouseService warehouses,
                     com.stockflow.payment.api.PaymentService payments,
-                    com.stockflow.order.internal.service.OrderOperations operations) {
+                    com.stockflow.order.internal.service.OrderOperations operations,
+                    com.stockflow.order.internal.service.ShippingWarehouseService shippingWarehouses,
+                    com.stockflow.order.internal.service.OrderReleases releases,
+                    com.stockflow.customer.api.SalesReach reach) {
+        this.reach = reach;
+        this.shippingWarehouses = shippingWarehouses;
+        this.releases = releases;
         this.operations = operations;
         this.payments = payments;
         this.warehouses = warehouses;
@@ -137,9 +147,9 @@ class OrderController {
                 .filter(order -> ownCustomerId != null || warehouseVisibility.visible(orderId, user))
                 .map(order -> ownCustomerId == null
                         // Staff read the customer's name on the order; a customer reads their own order as before.
-                        ? forReader(withWarehouse(withSettlement(OrderWebMapper.toResponse(order, true,
+                        ? forReader(withNextSteps(withWarehouse(withSettlement(OrderWebMapper.toResponse(order, true,
                                 OrderWebMapper.labelOf(customerService.labels(java.util.List.of(order.customerId())),
-                                        order.customerId()), extras(order)))), user)
+                                        order.customerId()), extras(order))))), user)
                         : OrderWebMapper.toResponse(order, false, null, extras(order)))
                 .map(ApiResponse::ok)
                 .orElseThrow(() -> new BusinessException(
@@ -277,14 +287,24 @@ class OrderController {
             @RequestParam(required = false) String sort,
             @Parameter(description = "D50: only orders whose cancellation or closure of the rest kept a fee borne by "
                     + "this side; COMPANY is the accountant's \"Phí do công ty chịu\" filter")
-            @RequestParam(required = false) com.stockflow.order.api.CancellationFeeBearer feeBearer) {
+            @RequestParam(required = false) com.stockflow.order.api.CancellationFeeBearer feeBearer,
+            @Parameter(description = "Flow audit L4: only the orders of the customers the caller owns or covers today "
+                    + "(empty for a caller who owns or covers none)")
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
+            @Parameter(description = "Flow audit L4: only orders confirmed by their contract whose shipping warehouse "
+                    + "is not chosen yet - with responsibleToMe, the Sales home row \"Đơn đã xác nhận, cần chọn kho "
+                    + "xuất\"; totalElements counts it")
+            @RequestParam(defaultValue = "false") boolean awaitingShippingWarehouse) {
         // Customers hold sales-orders:READ for their own orders; this list is every customer's.
         ScopeGuards.requireBackOffice(user);
         var found = orderService.list(new ListOrdersQuery(page,
                         size == null ? Pages.DEFAULT_PAGE_SIZE : size, search, OrderStatusFilter.parse(statuses),
                         customerId,
                         placedFrom, placedTo, sort,
-                        com.stockflow.order.internal.service.OrderWarehouseVisibility.limitOf(user), feeBearer));
+                        com.stockflow.order.internal.service.OrderWarehouseVisibility.limitOf(user), feeBearer,
+                        // Role screens Q-5, QUYET-DINH B4: "mine" is whom the caller answers for today, per request.
+                        responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null,
+                        awaitingShippingWarehouse));
         // One query for the names of the whole page - not one per row.
         var labels = customerService.labels(found.items().stream().map(OrderSummary::customerId).toList());
         // And one for their warehouses.
@@ -466,6 +486,18 @@ class OrderController {
     private OrderResponse withWarehouse(OrderResponse response) {
         return response.warehouseId() == null ? response : OrderWebMapper.withWarehouse(response,
                 warehouses.findWarehouses(java.util.List.of(response.warehouseId())));
+    }
+
+    /**
+     * Flow audit L1, L2 / L7: the staff detail names the warehouse Sales chose (beside the one it was released from) and
+     * whether the warehouse may release it now - what the header's "Kho xuất" and the "Xuất kho" button read.
+     */
+    private OrderResponse withNextSteps(OrderResponse response) {
+        var chosen = shippingWarehouses.chosenWarehouse(response.orderId()).orElse(null);
+        var readiness = releases.readiness(response.orderId());
+        return response.withShippingWarehouse(chosen == null ? null : chosen.id(), chosen == null ? null
+                        : chosen.code(), chosen == null ? null : chosen.name())
+                .withReleaseReadiness(OrderWebMapper.toReadiness(readiness));
     }
 
     /** F-1 (BE-34): the order's detail for staff carries when it was refunded and what it still waits for. */

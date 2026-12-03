@@ -68,6 +68,119 @@ public record ContractAgreement(String specialTerms, Integer penaltyPercent, Int
     /** The configured terms a contract starts from, which an override is measured against. */
     public record Standard(int penaltyPercent, int quantityTolerancePercent, int warrantyMonths) { }
 
+    /**
+     * L14 / F7 (owner decision 2026-12-03): a signer not named signs as the party's legal representative - the contract
+     * is drawn up with them named, and Sales change a signer only when someone else signs under an authorization.
+     * A signer already named is kept.
+     */
+    public ContractAgreement withRepresentatives(ContractParty sellerParty, ContractParty buyerParty) {
+        SellerSigner s = seller.isNone() && sellerParty != null
+                ? new SellerSigner(sellerParty.representative(), sellerParty.representativeTitle(), null) : seller;
+        BuyerSigner b = buyer.isNone() && buyerParty != null
+                ? new BuyerSigner(buyerParty.representative(), buyerParty.representativeTitle()) : buyer;
+        return new ContractAgreement(specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths, s, b);
+    }
+
+    /**
+     * F7: a signer named on a draft has a name and a title - neither is left blank. Stated here for an edit and as
+     * {@code ck_sales_contract_signer_titled} on a DRAFT row; a contract sent before the rule keeps what it printed.
+     *
+     * @throws BusinessException {@code VALIDATION_FAILED} naming the field left blank
+     */
+    public void requireTitledSigners() {
+        if (!seller.isNone() && seller.title() == null) {
+            throw untitled("sellerSigner.title");
+        }
+        if (!buyer.isNone() && buyer.title() == null) {
+            throw untitled("buyerSigner.title");
+        }
+    }
+
+    static BusinessException untitled(String field) {
+        return new BusinessException(ErrorCode.VALIDATION_FAILED, "A signer is named with a name and a title",
+                java.util.List.of(com.stockflow.common.api.FieldError.localized(field, "must not be blank", "NotBlank",
+                        "refusal.contract.signerTitled"))).localized("refusal.contract.signerTitled");
+    }
+
+    /** F7: something on the signers worth a second look; a warning, never a refusal. */
+    public record SignerWarning(String field, String code) {
+        public static final String TITLE_LOOKS_LIKE_NAME = "TITLE_LOOKS_LIKE_NAME";
+        public static final String SELLER_SIGNER_WITHOUT_AUTHORIZATION = "SELLER_SIGNER_WITHOUT_AUTHORIZATION";
+    }
+
+    /**
+     * F7 / L14: what Sales are warned of - a title that reads like a person's name (the name and the title typed in each
+     * other's box: "Văn Minh · Hoàng Minh"), and a seller's signer who is not the legal representative and names no
+     * authorization. Read against the parties the contract prints.
+     */
+    public java.util.List<SignerWarning> signerWarnings(ContractParty sellerParty, ContractParty buyerParty) {
+        java.util.List<String> names = new java.util.ArrayList<>();
+        java.util.stream.Stream.of(seller.name(), buyer.name(),
+                        sellerParty == null ? null : sellerParty.representative(),
+                        buyerParty == null ? null : buyerParty.representative())
+                .filter(java.util.Objects::nonNull).forEach(names::add);
+        java.util.List<SignerWarning> warnings = new java.util.ArrayList<>();
+        if (looksLikeName(seller.title(), names)) {
+            warnings.add(new SignerWarning("sellerSigner.title", SignerWarning.TITLE_LOOKS_LIKE_NAME));
+        }
+        if (looksLikeName(buyer.title(), names)) {
+            warnings.add(new SignerWarning("buyerSigner.title", SignerWarning.TITLE_LOOKS_LIKE_NAME));
+        }
+        if (!seller.isNone() && seller.authorizationRef() == null && sellerParty != null
+                && !sameName(seller.name(), sellerParty.representative())) {
+            warnings.add(new SignerWarning("sellerSigner.authorizationRef",
+                    SignerWarning.SELLER_SIGNER_WITHOUT_AUTHORIZATION));
+        }
+        return java.util.List.copyOf(warnings);
+    }
+
+    /** Words of a position, without accents, that a title has and a name does not. */
+    private static final java.util.List<String> POSITION_WORDS = java.util.List.of("giam doc", "tong", "pho", "truong",
+            "chu tich", "ke toan", "quan ly", "dai dien", "uy quyen", "thanh vien", "chu nhiem", "chu doanh nghiep",
+            "chu so huu", "chu cua hang", "chu ho", "can bo", "nhan vien", "thu ky", "giam sat", "dieu hanh", "gd",
+            "tgd", "pgd", "director", "manager", "ceo", "cfo", "coo", "cto", "president", "chairman", "head",
+            "officer", "owner", "representative", "lead", "partner", "secretary", "chief", "executive");
+
+    /**
+     * Whether a title reads like a person's name: the same as a name on the contract, or two to five capitalised words
+     * of letters with no word of a position in them. A heuristic for a warning: "Giám đốc", "Phó Tổng Giám đốc" and
+     * "Director" pass; "Hoàng Minh" does not.
+     */
+    public static boolean looksLikeName(String title, java.util.List<String> names) {
+        if (title == null || title.isBlank()) {
+            return false;
+        }
+        String stripped = title.strip();
+        if (names.stream().anyMatch(name -> sameName(name, stripped))) {
+            return true;
+        }
+        String plain = " " + plain(stripped) + " ";
+        if (POSITION_WORDS.stream().anyMatch(word -> plain.contains(" " + word + " "))) {
+            return false;
+        }
+        String[] words = stripped.split("\\s+");
+        if (words.length < 2 || words.length > 5) {
+            return false;
+        }
+        for (String word : words) {
+            if (!Character.isUpperCase(word.codePointAt(0)) || !word.codePoints().allMatch(Character::isLetter)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean sameName(String a, String b) {
+        return a != null && b != null && plain(a).equals(plain(b));
+    }
+
+    /** Lower case, accents and đ dropped, spaces single: "Giám  Đốc" reads "giam doc". */
+    private static String plain(String text) {
+        String lower = text.strip().toLowerCase(java.util.Locale.ROOT).replace('đ', 'd');
+        String decomposed = java.text.Normalizer.normalize(lower, java.text.Normalizer.Form.NFD);
+        return decomposed.replaceAll("\\p{M}+", "").replaceAll("[^a-z0-9]+", " ").strip();
+    }
+
     public ContractAgreement {
         specialTerms = text(specialTerms, 4000, "refusal.contract.specialTerms", "Special terms");
         penaltyPercent = within(penaltyPercent, 0, 8, "refusal.contract.penaltyPercent", "Penalty");

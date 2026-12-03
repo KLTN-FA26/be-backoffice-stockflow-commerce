@@ -54,9 +54,11 @@ class DeliveryFailureGoodsReceivedTest {
     private final DeliveryFailureCases cases = mock(DeliveryFailureCases.class);
     private final OrderServiceImpl orderService = mock(OrderServiceImpl.class);
     private final PaymentService payments = mock(PaymentService.class);
+    private final org.springframework.context.ApplicationEventPublisher publisher =
+            mock(org.springframework.context.ApplicationEventPublisher.class);
     private final DeliveryFailureService service = new DeliveryFailureService(orders, cases, orderService,
             mock(ShippingWarehouseService.class), payments, mock(OrderEventPublisher.class),
-            mock(org.springframework.context.ApplicationEventPublisher.class), mock(SettlementCandidates.class),
+            publisher, mock(SettlementCandidates.class),
             new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
             mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.domain.TaxRates.class),
             Clock.fixed(CLOCK, ZoneOffset.UTC));
@@ -350,6 +352,16 @@ class DeliveryFailureGoodsReceivedTest {
         assertThat(order.heldForDeliveryFailure()).isTrue();
         assertThat(order.owesUnitsOf(S2)).isTrue();
         assertThat(order.lines().get(1).cancelledQuantity()).isZero();
+        // CHAT-HOP-DONG D11.3 (F14): the case opened is said, for the chat's card - ids and the status only.
+        org.mockito.ArgumentCaptor<Object> said = org.mockito.ArgumentCaptor.forClass(Object.class);
+        verify(publisher, org.mockito.Mockito.atLeastOnce()).publishEvent(said.capture());
+        assertThat(said.getAllValues()).filteredOn(com.stockflow.contracts.DeliveryFailureCaseChanged.class::isInstance)
+                .singleElement().satisfies(event -> {
+                    var changed = (com.stockflow.contracts.DeliveryFailureCaseChanged) event;
+                    assertThat(changed.caseId()).isEqualTo(failure.id());
+                    assertThat(changed.status()).isEqualTo("OPEN");
+                    assertThat(changed.customerId()).isEqualTo(order.customerId());
+                });
     }
 
     @Test

@@ -59,6 +59,15 @@ public interface ChatMessageRepository {
     /** The cards of {@code kinds} in one of {@code states}, in the customer's conversations, the newest first. */
     List<ChatMessage> cardsOf(UUID customerId, Collection<CardKind> kinds, Collection<CardState> states);
 
+    /**
+     * Serialises posting or updating the card of {@code kind} about one document until this transaction ends
+     * (CHAT-HOP-DONG D11, the review of 2026-12-03): a transaction-scoped advisory lock
+     * {@code chat-card:<kind>:<documentId>}, taken before the card is looked up, so two events about the same document
+     * at once - two listeners, each in its own transaction - post one card, and open at most one conversation for it.
+     * Taken before any conversation row lock ({@code chat/package-info.java}).
+     */
+    void lockCard(CardKind kind, UUID documentId);
+
     /** The cards of {@code kind} still OPEN in one conversation. */
     List<ChatMessage> openCardsIn(UUID conversationId, CardKind kind);
 

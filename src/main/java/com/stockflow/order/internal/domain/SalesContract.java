@@ -227,7 +227,8 @@ public final class SalesContract {
      */
     public void reviseAgreement(Order order, ContractAgreement agreement, ContractAgreement.Standard standard) {
         requireRevisable(order);
-        this.agreement = Objects.requireNonNull(agreement, "agreement");
+        Objects.requireNonNull(agreement, "agreement").requireTitledSigners();
+        this.agreement = agreement;
         this.nonStandard = agreement.deviates(Objects.requireNonNull(standard, "standard"));
         resetTermsReview();
     }

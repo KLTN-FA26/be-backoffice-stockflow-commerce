@@ -188,8 +188,93 @@ public record OrderResponse(
                 + "From then the order cannot be cancelled and its delivery address cannot change (409 "
                 + "ORDER_ALREADY_LOADING), so a client hides Cancel and the address change; until then both are open, "
                 + "even once the order is packed")
-        boolean loadingStarted
+        boolean loadingStarted,
+
+        @Schema(description = "Flow audit L1: the warehouse Sales chose to ship the order from (PUT "
+                + "/orders/{orderId}/shipping-warehouse) - not warehouseId, which is the one it was released from. Set "
+                + "on GET /orders/{orderId} for staff; null until chosen, and elsewhere", nullable = true)
+        UUID shippingWarehouseId,
+
+        @Schema(description = "Its code (prefix); set where shippingWarehouseId is", nullable = true, example = "HCM")
+        String shippingWarehouseCode,
+
+        @Schema(description = "Its name; set where shippingWarehouseId is", nullable = true)
+        String shippingWarehouseName,
+
+        @Schema(description = "Flow audit L2 / L7: whether the warehouse may release the order now (Xuat kho), and "
+                + "why not. Set on GET /orders/{orderId} for staff; null elsewhere", nullable = true)
+        ReleaseReadiness releaseReadiness
 ) {
+
+    /**
+     * Whether {@code POST /orders/{orderId}/release} would pass its checks now - the same routing and checks, answered
+     * rather than thrown. Warnings (an overdue customer) never make it false.
+     *
+     * @param reason        null when releasable; else the release's refusal code - ORDER_STOCK_NOT_HELD,
+     *                      DELIVERY_BATCH_NOT_NEXT, DELIVERY_BATCH_ALL_RELEASED, DELIVERY_FAILURE_DECISION_PENDING,
+     *                      DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT, DELIVERY_FAILURE_BATCH_IN_FLIGHT,
+     *                      ORDER_PRINT_GOODS_NOT_RECEIVED, ORDER_INVALID_TRANSITION - or ORDER_NOT_CONFIRMED,
+     *                      ORDER_ON_HOLD, ORDER_STATUS_NOT_RELEASABLE, NO_SHIPPING_WAREHOUSE
+     * @param kind          ORDER, BATCH, REDELIVERY or REDELIVERY_WITH_NEXT_BATCH (as release-warnings' plan); null
+     *                      before the routing is reached
+     * @param neededCartons the cartons of the batch it would release (of the whole order for ORDER); null when not
+     *                      counted
+     * @param heldCartons   of them, held at the shipping warehouse; null when not counted
+     */
+    @Schema(name = "OrderReleaseReadiness")
+    public record ReleaseReadiness(boolean releasable, String reason, String kind, UUID deliveryBatchId,
+                                   Integer batchSeq, Integer neededCartons, Integer heldCartons) {
+    }
+
+    /** Without the shipping warehouse and the release readiness (callers written before the flow audit). */
+    public OrderResponse(UUID orderId, String orderNumber, UUID customerId, String customerName, String customerCode,
+                         String status, BigDecimal totalAmount, String currency, List<Line> lines, Instant placedAt,
+                         String createdBy, Instant lastModifiedAt, String lastModifiedBy, String contactName,
+                         String contactEmail, String contactPhone, Address shippingAddress, Address billingAddress,
+                         UUID warehouseId, Instant releasedAt, Cancellation cancellation, String holdReason,
+                         String statusBeforeHold, String holdReasonPublic, String holdNote, Instant packedAt,
+                         Instant firstLabeledAt, Instant shippedAt, Instant deliveredAt, String deliveryFailureReason,
+                         Instant completedAt, Instant closedAt, BigDecimal effectiveTotal,
+                         BigDecimal amountDueBeforeHandover, List<Shipment> shipments, Boolean allowPartialShipment,
+                         Boolean printLinesReady, BigDecimal netAmount, BigDecimal taxAmount, List<Fee> fees,
+                         UUID sourceQuoteId, String sourceQuoteNumber, Instant refundedAt,
+                         SettlementReadiness settlementReadiness, Long version, String warehouseCode,
+                         String warehouseName, BigDecimal paidAmount, BigDecimal outstandingAmount,
+                         BigDecimal overdueAmount, Boolean feeBorneByCompany, boolean loadingStarted) {
+        this(orderId, orderNumber, customerId, customerName, customerCode, status, totalAmount, currency, lines,
+                placedAt, createdBy, lastModifiedAt, lastModifiedBy, contactName, contactEmail, contactPhone,
+                shippingAddress, billingAddress, warehouseId, releasedAt, cancellation, holdReason, statusBeforeHold,
+                holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt, deliveryFailureReason,
+                completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments, allowPartialShipment,
+                printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber, refundedAt,
+                settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
+                overdueAmount, feeBorneByCompany, loadingStarted, null, null, null, null);
+    }
+
+    /** This response naming the shipping warehouse Sales chose (L1); nulls for none. */
+    public OrderResponse withShippingWarehouse(UUID id, String code, String name) {
+        return new OrderResponse(orderId, orderNumber, customerId, customerName, customerCode, status, totalAmount,
+                currency, lines, placedAt, createdBy, lastModifiedAt, lastModifiedBy, contactName, contactEmail,
+                contactPhone, shippingAddress, billingAddress, warehouseId, releasedAt, cancellation, holdReason,
+                statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
+                deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
+                allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
+                refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
+                overdueAmount, feeBorneByCompany, loadingStarted, id, code, name, releaseReadiness);
+    }
+
+    /** This response with whether the warehouse may release the order now (L2 / L7). */
+    public OrderResponse withReleaseReadiness(ReleaseReadiness readiness) {
+        return new OrderResponse(orderId, orderNumber, customerId, customerName, customerCode, status, totalAmount,
+                currency, lines, placedAt, createdBy, lastModifiedAt, lastModifiedBy, contactName, contactEmail,
+                contactPhone, shippingAddress, billingAddress, warehouseId, releasedAt, cancellation, holdReason,
+                statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
+                deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
+                allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
+                refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
+                overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode,
+                shippingWarehouseName, readiness);
+    }
     /** Without loadingStarted (callers written before LC-HUY): no carton of the order is on a truck. */
     public OrderResponse(UUID orderId,
                          String orderNumber,
@@ -287,7 +372,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paid, outstanding, overdue,
-                feeBorneByCompany, loadingStarted);
+                feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness);
     }
 
     /**
@@ -300,7 +385,7 @@ public record OrderResponse(
         List<Line> priceless = lines == null ? null : lines.stream().map(l -> new Line(l.lineId(), l.sku(),
                 l.quantity(), null, null, l.reservationIds(), l.designSnapshotId(), l.designChecksum(),
                 l.shippedQuantity(), l.deliveredQuantity(), l.cancelledQuantity(), l.requestedDeliveryDate(),
-                l.cartons(), l.unitsPerCarton(), l.taxRate(), null, l.designName(), l.previewUrl())).toList();
+                l.cartons(), l.unitsPerCarton(), l.taxRate(), null, l.designName(), l.previewUrl(), null)).toList();
         List<Shipment> unvalued = shipments == null ? null : shipments.stream().map(s -> new Shipment(s.shipmentId(),
                 s.status(), null, s.handedOverAt(), s.outcomeAt(), s.failureReason(), s.lines(), s.lostClosable()))
                 .toList();
@@ -313,7 +398,7 @@ public record OrderResponse(
                 statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
                 deliveryFailureReason, completedAt, closedAt, null, null, unvalued,
                 allowPartialShipment, printLinesReady, null, null, null, sourceQuoteId, sourceQuoteNumber,
-                refundedAt, null, version, warehouseCode, warehouseName, null, null, null, feeBorneByCompany, loadingStarted);
+                refundedAt, null, version, warehouseCode, warehouseName, null, null, null, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness);
     }
 
     /** This response with the fee-bearer badge of the back-office list (D50). */
@@ -325,7 +410,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount, borneByCompany, loadingStarted);
+                overdueAmount, borneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness);
     }
 
     /** Without the version: what was answered before WF-05 Q-12. */
@@ -359,7 +444,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount, feeBorneByCompany, started);
+                overdueAmount, feeBorneByCompany, started, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness);
     }
 
     /** This response with the order's version. */
@@ -371,7 +456,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount, feeBorneByCompany, loadingStarted);
+                overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness);
     }
 
     /** This response naming its warehouse: {@code code} and {@code name} of {@code warehouseId}, or nulls. */
@@ -382,7 +467,7 @@ public record OrderResponse(
                 statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
-                refundedAt, settlementReadiness, version, code, name, paidAmount, outstandingAmount, overdueAmount, feeBorneByCompany, loadingStarted);
+                refundedAt, settlementReadiness, version, code, name, paidAmount, outstandingAmount, overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness);
     }
 
     /**
@@ -421,7 +506,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refunded, readiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount, feeBorneByCompany, loadingStarted);
+                overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness);
     }
 
     /** With the quote it came from, without F-1's facts. */
@@ -557,8 +642,25 @@ public record OrderResponse(
 
             @Schema(description = "R5-3: a short-lived link showing that design's preview image; null when there is "
                     + "none")
-            String previewUrl
+            String previewUrl,
+
+            @Schema(description = "F3: the price of one carton, unitPrice x unitsPerCarton; null for a line not in "
+                    + "cartons and where prices are not shown")
+            BigDecimal cartonPrice
     ) {
+
+        /** Without the carton price given: worked out from the price of a piece and the pieces per carton. */
+        public Line(UUID lineId, String sku, int quantity, BigDecimal unitPrice, BigDecimal lineTotal,
+                    List<UUID> reservationIds, UUID designSnapshotId, String designChecksum, Integer shippedQuantity,
+                    Integer deliveredQuantity, Integer cancelledQuantity, java.time.LocalDate requestedDeliveryDate,
+                    Integer cartons, Integer unitsPerCarton, BigDecimal taxRate, BigDecimal taxAmount,
+                    String designName, String previewUrl) {
+            this(lineId, sku, quantity, unitPrice, lineTotal, reservationIds, designSnapshotId, designChecksum,
+                    shippedQuantity, deliveredQuantity, cancelledQuantity, requestedDeliveryDate, cartons,
+                    unitsPerCarton, taxRate, taxAmount, designName, previewUrl,
+                    unitPrice == null || unitsPerCarton == null || cartons == null ? null
+                            : unitPrice.multiply(BigDecimal.valueOf(unitsPerCarton)));
+        }
 
         public Line(UUID lineId, String sku, int quantity, BigDecimal unitPrice, BigDecimal lineTotal,
                     List<UUID> reservationIds, UUID designSnapshotId, String designChecksum, Integer shippedQuantity,

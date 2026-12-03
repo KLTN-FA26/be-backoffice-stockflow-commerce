@@ -13,7 +13,6 @@ import org.springframework.stereotype.Component;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.ResourceBundle;
 import java.util.UUID;
 
@@ -30,7 +29,8 @@ import java.util.UUID;
  *       (BR-S06, D3).</li>
  * </ul>
  * Posted in the caller's transaction, deduplicated by key; titles and bodies are the system's own words from the
- * Vietnamese bundle, like {@link ChatNotifier}'s - never what anyone typed.
+ * Vietnamese bundle, like {@link ChatNotifier}'s - never what anyone typed, and the customer by their <b>code</b>, never
+ * their name (CHAT-HOP-DONG D10, F29: the {@code InboxMessage} contract forbids names).
  */
 @Component
 public class SalesOwnerNotices {
@@ -57,7 +57,7 @@ public class SalesOwnerNotices {
         }
         ResourceBundle m = bundle();
         inbox.post(supervisors, new InboxMessage("CHAT", InboxSeverity.INFO, m.getString("inbox.chat.queued.title"),
-                m.getString("inbox.chat.queued.body").formatted(customerName(c.customerId())),
+                m.getString("inbox.chat.queued.body").formatted(customerCode(c.customerId())),
                 ChatNotifier.STAFF_LINK + c.id(), "CHAT_CONVERSATION", c.id().toString(), "chat-queued:" + c.id()));
     }
 
@@ -71,7 +71,7 @@ public class SalesOwnerNotices {
         String claimer = name(claimerId);
         inbox.post(managers, new InboxMessage("CHAT", InboxSeverity.INFO,
                 m.getString("inbox.chat.claimed.title").formatted(claimer),
-                m.getString("inbox.chat.claimed.body").formatted(customerName(c.customerId()), claimer),
+                m.getString("inbox.chat.claimed.body").formatted(customerCode(c.customerId()), claimer),
                 ChatNotifier.STAFF_LINK + c.id(), "SALES_OWNER", c.customerId().toString(),
                 "chat-claimed:" + c.customerId() + ":" + claimerId + ":" + c.id()));
     }
@@ -122,9 +122,8 @@ public class SalesOwnerNotices {
         return identity.displayNames(List.of(userId)).getOrDefault(userId, "?");
     }
 
-    private String customerName(UUID customerId) {
-        Map<UUID, String> names = customers.fullNames(List.of(customerId));
-        return names.getOrDefault(customerId, "?");
+    private String customerCode(UUID customerId) {
+        return customers.findById(customerId).map(com.stockflow.customer.api.CustomerSummary::code).orElse("?");
     }
 
     private static ResourceBundle bundle() {

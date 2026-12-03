@@ -210,12 +210,24 @@ class ChatHttpIntegrationTest {
         move(sales, conversation, "CLOSED", null).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("CHAT_TRANSITION_NOT_ALLOWED"));
         move(sales, conversation, "REOPENED", null).andExpect(status().isConflict());
-        move(sales, conversation, "WAITING_ON_INTERNAL", "Hoi ke toan").andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("WAITING_ON_INTERNAL"));
+        // CHAT-HOP-DONG D4: the wait names the colleague asked; without a question it is refused.
+        move(sales, conversation, "WAITING_ON_INTERNAL", "Hoi ke toan").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_INTERNAL_REQUEST_REQUIRED"));
+        UUID accountant = new StaffFixtures(jdbc, tx, entityManager).staff("ACCOUNTANT");
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/status")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"WAITING_ON_INTERNAL\",\"internalRequest\""
+                        + ":{\"assigneeId\":\"" + accountant + "\",\"question\":\"Hoi ke toan\"}}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("WAITING_ON_INTERNAL"));
         move(sales, conversation, "RESOLVED", null).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("CHAT_TRANSITION_NOT_ALLOWED"));
         move(sales, conversation, "ACTIVE", null).andExpect(status().isOk());
-        move(sales, conversation, "ESCALATED", "Giam gia vuot han muc").andExpect(status().isOk());
+        // D6: an escalation names the supervisor it goes to.
+        move(sales, conversation, "ESCALATED", "Giam gia vuot han muc").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_ESCALATION_TARGET_INVALID"));
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/status")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"ESCALATED\",\"reason\":"
+                        + "\"Giam gia vuot han muc\",\"targetUserId\":\"" + manager + "\"}"))
+                .andExpect(status().isOk());
         move(sales, conversation, "ACTIVE", null).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("CHAT_NOT_ASSIGNEE"));
         perform(Role.SALES_MANAGER, manager, post(STAFF + "/" + conversation + "/status")
