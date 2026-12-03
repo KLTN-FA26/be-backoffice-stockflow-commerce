@@ -144,7 +144,7 @@ public class OwnerChangeRequestService {
         return own(requests.of(customer.id(), OWN_LISTED));
     }
 
-    /** Every customer's requests for the managers, newest first. */
+    /** Every customer's requests for the managers, the one changed last first (SORT-COL-0303). */
     @Transactional(readOnly = true)
     public PageResponse<ManagerRow> list(OwnerChangeRequest.Status status, int page, int size) {
         int bounded = Math.max(1, Math.min(size, 100));

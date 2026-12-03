@@ -36,7 +36,6 @@ import com.stockflow.fulfillment.internal.repository.WaybillImportJpaRepository;
 import com.stockflow.fulfillment.internal.repository.WaybillImportRowJpaRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -283,7 +282,7 @@ class WaybillImportService implements WaybillImports {
     public PageResponse<ImportRow> list(int page, int size, CurrentUser actor) {
         Optional<AssignedWarehouses> restriction = WarehouseScope.restriction();
         var found = restriction.isEmpty()
-                ? imports.findAll(Pages.of(page, size, Sort.by(Sort.Direction.DESC, "uploadedAt", "id")))
+                ? imports.findAll(Pages.of(page, size, com.stockflow.common.persistence.SortWhitelist.updatedFirst()))
                 : imports.visibleTo(actor.userId(), nonEmpty(restriction.get().ids()), Pages.of(page, size));
         Map<UUID, String> names = identities.displayNames(found.getContent().stream()
                 .map(WaybillImportJpaEntity::getUploadedBy).filter(Objects::nonNull).distinct().toList());

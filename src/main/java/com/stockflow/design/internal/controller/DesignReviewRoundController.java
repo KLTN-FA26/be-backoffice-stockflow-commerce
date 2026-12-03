@@ -54,7 +54,7 @@ class DesignReviewRoundController {
     }
 
     @GetMapping
-    @Operation(summary = "Projects' review rounds waiting, the longest waiting first")
+    @Operation(summary = "Projects' review rounds waiting, changed last first")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.APPROVE)
     public ApiResponse<PageResponse<DesignReviewRoundResponse>> queue(@RequestParam(defaultValue = "0") int page,
                                                                       @RequestParam(required = false) Integer size) {

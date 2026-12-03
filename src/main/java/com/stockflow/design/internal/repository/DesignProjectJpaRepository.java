@@ -1,5 +1,6 @@
 package com.stockflow.design.internal.repository;
 
+import com.stockflow.common.persistence.AuditableEntity;
 import com.stockflow.common.persistence.BaseJpaRepository;
 import com.stockflow.design.internal.domain.ProjectStatus;
 import com.stockflow.design.internal.entity.DesignProjectJpaEntity;
@@ -25,12 +26,13 @@ public interface DesignProjectJpaRepository extends BaseJpaRepository<DesignProj
      * writes when it closes a round, under that round's design lock - so a closing project waiting on that design and
      * the decision waiting on the project would deadlock. The key never changes, so nothing needs the stronger lock.
      */
-    @Query(value = "SELECT * FROM design.design_project WHERE id = :id FOR NO KEY UPDATE", nativeQuery = true)
+    @Query(value = "SELECT *, " + AuditableEntity.UPDATED_COLUMN + " FROM design.design_project WHERE id = :id "
+            + "FOR NO KEY UPDATE", nativeQuery = true)
     Optional<DesignProjectJpaEntity> lockById(@Param("id") UUID id);
 
-    /** A user's own projects in the given statuses, the newest first (BR-17). */
+    /** A user's own projects in the given statuses, the one touched last first (BR-17, SORT-COL-0303). */
     @Query("select p from DesignProjectJpaEntity p where p.ownerUserId = :userId and p.status in :statuses "
-            + "order by p.createdAt desc, p.id desc")
+            + "order by coalesce(p.lastModifiedAt, p.createdAt) desc, p.id desc")
     Page<DesignProjectJpaEntity> findOwnedBy(@Param("userId") UUID userId,
                                              @Param("statuses") Collection<ProjectStatus> statuses, Pageable page);
 

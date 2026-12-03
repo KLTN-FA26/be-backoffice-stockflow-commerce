@@ -132,7 +132,8 @@ class ShipmentService implements Shipments {
             filters.add(Specs.contains("code", search.trim()));
         }
         var found = shipments.findAll(Specification.allOf(filters), Pages.of(page, size,
-                Sort.by(oldestFirst ? Sort.Direction.ASC : Sort.Direction.DESC, "readyAt", "id")));
+                oldestFirst ? Sort.by(Sort.Direction.ASC, "readyAt", "id")
+                        : com.stockflow.common.persistence.SortWhitelist.updatedFirst()));
         Map<UUID, ShipmentRow> rows = rows(found.getContent()).stream()
                 .collect(Collectors.toMap(ShipmentRow::shipmentId, Function.identity()));
         return Pages.toResponse(found, row -> rows.get(row.getId()));

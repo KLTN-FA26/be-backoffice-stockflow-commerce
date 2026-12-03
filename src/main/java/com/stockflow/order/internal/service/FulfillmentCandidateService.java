@@ -23,15 +23,16 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * The orders waiting for a fulfillment task. First released, first offered (kltn-docs 07 step 1: tasks follow the
- * order of release); the order number breaks a tie so a page boundary never moves between two reads. Orders awaiting
- * stock whose part held may be picked before their release (07 §4.1 step 1) come after them.
+ * The orders waiting for a fulfillment task, the one touched last first (owner decision SORT-FIFO-0303, SORT-COL-0303:
+ * this queue used to offer the first released first, kltn-docs 07 step 1); the id breaks a tie so a page boundary never
+ * moves between two reads. Orders awaiting stock whose part held may be picked before their release (07 §4.1 step 1)
+ * are in the same order.
  */
 @Service
 @Transactional(readOnly = true)
 class FulfillmentCandidateService implements FulfillmentCandidates {
 
-    private static final Sort FIRST_RELEASED = Sort.by(Sort.Order.asc("releasedAt"), Sort.Order.asc("orderNumber"));
+    private static final Sort LAST_TOUCHED_FIRST = com.stockflow.common.persistence.SortWhitelist.updatedFirst();
 
     private final OrderSearchRepository search;
     private final CustomerService customers;
@@ -67,10 +68,8 @@ class FulfillmentCandidateService implements FulfillmentCandidates {
     @Override
     public PageResponse<FulfillmentCandidate> awaitingTask(UUID warehouseId, Collection<UUID> awaitingBatchOrders,
                                                            int page, int size) {
-        // Orders awaiting stock are not released, so last (a null release sorts last): released orders are served
-        // first (07 §4.1 step 1).
         var candidates = search.awaitingTask(warehouseId, awaitingBatchOrders, prePickable(warehouseId),
-                Pages.of(page, size, FIRST_RELEASED));
+                Pages.of(page, size, LAST_TOUCHED_FIRST));
         // One query for every customer on the page (review of #150), not one per row.
         Map<UUID, String> names = customers.fullNames(candidates.getContent().stream()
                 .map(FulfillmentCandidate::customerId).filter(java.util.Objects::nonNull).distinct().toList());

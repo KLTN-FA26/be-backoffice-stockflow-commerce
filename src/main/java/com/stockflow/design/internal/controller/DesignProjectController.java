@@ -217,7 +217,7 @@ class DesignProjectController {
     }
 
     @GetMapping("/design-projects")
-    @Operation(summary = "The caller's design projects, the newest first; status ACTIVE or ARCHIVED")
+    @Operation(summary = "The caller's design projects, changed last first; status ACTIVE or ARCHIVED")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.READ)
     public ApiResponse<PageResponse<DesignProjectSummaryResponse>> list(@AuthenticatedUser CurrentUser user,
             @RequestParam(required = false) String status, @RequestParam(defaultValue = "0") int page,
@@ -465,7 +465,7 @@ class DesignProjectController {
     }
 
     @GetMapping("/design-project-quote-requests")
-    @Operation(summary = "Customers' project quote requests, the newest first. ready=true: every design of the request "
+    @Operation(summary = "Customers' project quote requests, changed last first. ready=true: every design of the request "
             + "is APPROVED (approvedCount == lineCount), false: one is not yet; responsibleToMe=true: the customers the "
             + "caller owns or covers today (none for a caller who owns or covers no customer)")
     @RequiresPermission(resource = DesignResources.QUOTE_REQUESTS, action = Action.READ)

@@ -116,7 +116,7 @@ class RefundController {
     }
 
     @GetMapping("/records")
-    @Operation(summary = "Refund records, newest first; filter by customer, order and status")
+    @Operation(summary = "Refund records, changed last first; filter by customer, order and status")
     @RequiresPermission(resource = PaymentResources.REFUNDS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<RefundRecordResponse>> records(
             @RequestParam(required = false) UUID customerId,

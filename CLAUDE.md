@@ -688,6 +688,17 @@ more than the list: in this stack, the dangerous failures are silent.
   SELECT before every INSERT, and a returned instance that is not the one passed in.
 - Hikari needs `auto-commit: false` alongside `provider_disables_autocommit: true`, or
   `@Transactional` rollback becomes a no-op.
+- **A list's default order is the row changed last first** (owner decision SORT-COL-0303):
+  `coalesce(last_modified_at, created_at) DESC, id DESC`, as `SortWhitelist.withDefaultUpdated()` for a list with a `sort`
+  parameter or `SortWhitelist.updatedFirst()` for one that builds its own `Pageable` - never a hand-written
+  `createdAt DESC`. `last_modified_at` is nullable, and PostgreSQL sorts NULL as the largest value, so a bare column puts a
+  never-modified row first. Only a route, a timeline, a ledger, a catalogue with its own order or a report keeps another
+  default. Auditing stamps `last_modified_at` only when a column of the row itself changed: news that lives in another table
+  (a payment, a shipment, a return) must touch the row - `OrderActivityListener` does it for orders.
+- Every entity carries the read-only `modifiedOrCreatedAt` formula (the sort key above). JPQL and Criteria queries need
+  nothing, but a **native** query that returns an entity must select `AuditableEntity.UPDATED_COLUMN` beside its own
+  columns, or Hibernate fails with "column modifiedOrCreatedAt was not found" on that path only.
+  `ArchitectureTest.aNativeQueryThatReturnsAnEntityMustSelectTheSortKey` fails a repository interface that forgets it.
 
 **HTTP**
 - The idempotency filter stores only settled outcomes. `isStorable` excludes 408, 409, 423, 425,

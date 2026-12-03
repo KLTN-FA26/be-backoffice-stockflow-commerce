@@ -19,8 +19,17 @@ public interface Carriers {
     record SaveCarrier(String code, String name, String contactName, String contactPhone, String status,
                        Long version) { }
 
-    /** Paged, by name; {@code status} ACTIVE / INACTIVE or null for both; {@code search} in code or name. */
-    PageResponse<CarrierView> list(String status, String search, int page, int size);
+    /**
+     * Paged, the one changed last first (SORT-DM-0303); {@code status} ACTIVE / INACTIVE or null for both; {@code search} in
+     * code or name; {@code sort} {@code name}, {@code code}, {@code status}, {@code createdAt} or {@code lastModifiedAt} (a
+     * picker asks for {@code name,asc}).
+     */
+    PageResponse<CarrierView> list(String status, String search, int page, int size, String sort);
+
+    /** The default order. */
+    default PageResponse<CarrierView> list(String status, String search, int page, int size) {
+        return list(status, search, page, size, null);
+    }
 
     CarrierView get(UUID id);
 

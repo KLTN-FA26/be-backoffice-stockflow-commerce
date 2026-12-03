@@ -9,7 +9,6 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Repository;
 
@@ -137,7 +136,7 @@ class BankTransactionLogAdapter implements BankTransactionLog {
             return cb.and(all.toArray(Predicate[]::new));
         };
         org.springframework.data.domain.Page<BankTransactionJpaEntity> found = transactions.findAll(spec,
-                PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "transactionAt", "id")));
+                PageRequest.of(page, size, com.stockflow.common.persistence.SortWhitelist.updatedFirst()));
         return new Page(found.getContent().stream().map(BankTransactionLogAdapter::toDomain).toList(),
                 found.getTotalElements());
     }

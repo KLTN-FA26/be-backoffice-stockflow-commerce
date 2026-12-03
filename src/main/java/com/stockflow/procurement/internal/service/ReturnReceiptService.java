@@ -37,7 +37,6 @@ import com.stockflow.identity.api.IdentityService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -113,7 +112,7 @@ public class ReturnReceiptService {
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
     private static final SortWhitelist SORT = SortWhitelist.of("receivedAt", "receiptNumber", "status")
-            .withDefault("receivedAt", Sort.Direction.DESC);
+            .withDefaultUpdated();
 
     /** What the warehouse asks for: one source, the quarantine area, a note. */
     public record Create(UUID shipmentId, UUID returnRequestId, String quarantineLocationCode, String note) {

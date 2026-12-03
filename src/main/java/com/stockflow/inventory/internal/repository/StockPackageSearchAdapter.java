@@ -55,7 +55,8 @@ class StockPackageSearchAdapter implements StockPackageSearch {
                     CASE WHEN\s""" + HELD + """
                      THEN p.nominal_qty ELSE 0 END AS reserved,
                     CASE WHEN p.status = 'IN_STOCK' THEN p.received_at END AS received_at,
-                    p.goods_receipt_line_id, p.closed_at, p.return_opened_at, p.return_ownership, p.return_request_id
+                    p.goods_receipt_line_id, p.closed_at, p.return_opened_at, p.return_ownership, p.return_request_id,
+                    p.created_at, p.last_modified_at
                FROM inventory.stock_package p
                JOIN inventory.inventory_items i ON i.id = p.inventory_item_id
                JOIN inventory.uom_conversions u ON u.id = p.uom_conversion_id
@@ -99,6 +100,13 @@ class StockPackageSearchAdapter implements StockPackageSearch {
     /** The column of each of {@link #SORTABLE}; checked when the class loads, so a gap fails startup, not a request. */
     private static final Map<String, String> SORT_COLUMNS =
             Map.of("lpn", "b.lpn", "locationCode", "b.location_code", "sku", "b.sku", "receivedAt", "b.received_at");
+
+    /**
+     * The two columns of the default order (SORT-DM-0303), which {@code SortWhitelist.withDefaultUpdated()} names by
+     * {@code modifiedOrCreatedAt} and {@code id}; the client asks for the first as {@code lastModifiedAt}.
+     */
+    private static final Map<String, String> UPDATED_COLUMNS = Map.of(
+            "modifiedOrCreatedAt", "coalesce(b.last_modified_at, b.created_at)", "id", "b.stock_package_id");
 
     static {
         if (!SORT_COLUMNS.keySet().equals(Set.copyOf(SORTABLE))) {
@@ -220,13 +228,16 @@ class StockPackageSearchAdapter implements StockPackageSearch {
     private static String orderBy(Sort sort) {
         List<String> orders = new ArrayList<>();
         for (Sort.Order order : sort) {
-            String column = SORT_COLUMNS.get(order.getProperty());
+            String column = UPDATED_COLUMNS.containsKey(order.getProperty())
+                    ? UPDATED_COLUMNS.get(order.getProperty()) : SORT_COLUMNS.get(order.getProperty());
             if (column == null) {
                 throw new IllegalArgumentException("Not a sortable carton property: " + order.getProperty());
             }
             orders.add(column + (order.isAscending() ? " ASC" : " DESC"));
         }
-        orders.add("b.stock_package_id");
+        if (sort.getOrderFor("id") == null) {
+            orders.add("b.stock_package_id");
+        }
         return String.join(", ", orders);
     }
 

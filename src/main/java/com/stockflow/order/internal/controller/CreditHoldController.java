@@ -121,7 +121,7 @@ class CreditHoldController {
     }
 
     @GetMapping("/credit-holds")
-    @Operation(summary = "Orders over their customer's credit limit, oldest first")
+    @Operation(summary = "Orders over their customer's credit limit, changed last first")
     @RequiresPermission(resource = OrderResources.CREDIT_HOLDS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<CreditHoldResponse>> holds(@RequestParam(defaultValue = "0") int page,
                                                                @RequestParam(required = false) Integer size) {
@@ -161,7 +161,7 @@ class CreditHoldController {
     }
 
     @GetMapping("/contract-credit-reviews")
-    @Operation(summary = "Contracts not sent because their credit check failed, waiting for accounting, oldest first "
+    @Operation(summary = "Contracts not sent because their credit check failed, waiting for accounting, changed last first "
             + "(15 BR-11, 2026-11-26): the figures as they were when Sales sent it, and the contract's version to "
             + "approve or refuse it with")
     @RequiresPermission(resource = OrderResources.CREDIT_HOLDS, action = Action.READ, scope = DataScope.ALL)

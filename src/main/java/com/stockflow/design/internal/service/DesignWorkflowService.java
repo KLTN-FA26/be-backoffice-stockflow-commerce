@@ -21,7 +21,6 @@ import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -105,7 +104,7 @@ public class DesignWorkflowService {
         authenticated(actor);
         Page<DesignDraftJpaEntity> found = drafts.findAll(DesignDraftJpaRepository.ownedBy(actor, statuses(status),
                 inProject), Pages.of(page.getPageNumber(), page.getPageSize(),
-                Sort.by(Sort.Direction.DESC, "createdAt", "id")));
+                com.stockflow.common.persistence.SortWhitelist.updatedFirst()));
         return new PageImpl<>(views.of(found.getContent()), found.getPageable(), found.getTotalElements());
     }
 

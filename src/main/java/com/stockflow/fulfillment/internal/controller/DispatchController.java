@@ -60,7 +60,7 @@ class DispatchController {
     }
 
     @GetMapping
-    @Operation(summary = "Loads of the caller's warehouses, newest first; status PLANNED, VEHICLE_BOOKED, LOADING, "
+    @Operation(summary = "Loads of the caller's warehouses, changed last first; status PLANNED, VEHICLE_BOOKED, LOADING, "
             + "DISPATCHED, CANCELLED (400 UNSUPPORTED_PARAMETER otherwise); search in load code, plate or the load "
             + "plan's code")
     @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)

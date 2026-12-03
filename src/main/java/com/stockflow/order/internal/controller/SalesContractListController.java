@@ -47,7 +47,7 @@ class SalesContractListController {
     }
 
     @GetMapping
-    @Operation(summary = "The contracts of every order, newest first. Filters: status (repeatable), salesOwnerId or "
+    @Operation(summary = "The contracts of every order, changed last first. Filters: status (repeatable), salesOwnerId or "
             + "mine=true (the Sales owner recorded on the contract), signByBefore (contracts waiting for the customer "
             + "whose signing deadline is before the day), termsReview (NONE, PENDING, APPROVED, REJECTED), q (a part of "
             + "the contract's or the order's number, or of the buyer's name), responsibleToMe=true (the customers the "

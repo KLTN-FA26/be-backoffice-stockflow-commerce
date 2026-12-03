@@ -13,7 +13,6 @@ import com.stockflow.order.internal.repository.ProducerSearch;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -29,7 +28,7 @@ public class ProducerService {
 
     private static final Logger log = LoggerFactory.getLogger(ProducerService.class);
     private static final SortWhitelist SORT = SortWhitelist.of("name", "code", "standardLeadDays", "createdAt")
-            .withDefault("name", Sort.Direction.ASC);
+            .withDefaultUpdated();
 
     private final ProducerRepository producers;
     private final ProducerSearch search;

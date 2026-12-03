@@ -57,6 +57,12 @@ import java.util.UUID;
         actions = {Action.VIEW_PAGE, Action.READ})
 class InstallmentController {
 
+    /**
+     * The customer's own installments stay by due date, the earliest first (owner decision SORT-KH-0303, an exception to
+     * the newest-change-first default of every other list): what a customer reads there is what to pay next.
+     */
+    private static final String MY_INSTALLMENTS_SORT = "dueDate,asc";
+
     private final InstallmentService installments;
     private final CustomerService customers;
     private final CustomerSearch customerSearch;
@@ -78,7 +84,7 @@ class InstallmentController {
     }
 
     @GetMapping
-    @Operation(summary = "Installments, earliest due first; filter by customer (its id, or search: a part of its name "
+    @Operation(summary = "Installments, the one changed last first (sort=dueDate,asc for the earliest due first); filter by customer (its id, or search: a part of its name "
             + "or tax code, case and accents aside - or of the contract number or the order number), the amount still "
             + "owed (outstanding), order, status, milestone, due day, whether their milestone came, "
             + "whether they are overdue (the aged-receivables reading: overdue is a flag worked out from the due day, "
@@ -128,7 +134,7 @@ class InstallmentController {
     }
 
     @GetMapping("/me")
-    @Operation(summary = "The signed-in customer's installments")
+    @Operation(summary = "The signed-in customer's installments, the earliest due first")
     @RequiresPermission(resource = PaymentResources.INSTALLMENTS, action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<PageResponse<InstallmentResponse>> mine(
             @RequestParam(required = false) UUID orderId,
@@ -138,7 +144,7 @@ class InstallmentController {
             @AuthenticatedUser CurrentUser user) {
         LocalDate today = installments.today();
         var found = installments.installments(customerOf(user), orderId, status, null, null, null, null,
-                page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, null);
+                page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, MY_INSTALLMENTS_SORT);
         var delivered = deliveredOf(found.items());
         return ApiResponse.ok(found.map(i -> PaymentWebMapper.toResponse(i, null, today, null, delivered)));
     }

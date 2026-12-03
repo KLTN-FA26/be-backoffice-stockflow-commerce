@@ -97,7 +97,7 @@ public interface UserJpaRepository extends BaseJpaRepository<UserJpaEntity> {
      * @param pattern {@code %text%}, its backslash, percent and underscore escaped with a backslash; null for everyone
      */
     @Query(value = """
-            SELECT u.* FROM identity.app_user u
+            SELECT u.*, coalesce(u.last_modified_at, u.created_at) AS "modifiedOrCreatedAt" FROM identity.app_user u
              WHERE u.status = 'ACTIVE'
                AND NOT EXISTS (SELECT 1 FROM identity.user_role ur JOIN identity.app_role r ON r.id = ur.role_id
                                 WHERE ur.user_id = u.id AND r.code = 'CUSTOMER')

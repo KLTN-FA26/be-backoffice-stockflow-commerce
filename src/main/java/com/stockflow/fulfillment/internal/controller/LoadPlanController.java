@@ -94,7 +94,7 @@ class LoadPlanController {
     }
 
     @GetMapping("/load-plans")
-    @Operation(summary = "Load plans of the caller's warehouses, newest first; status DRAFT, PLANNED, CONFIRMED, "
+    @Operation(summary = "Load plans of the caller's warehouses, changed last first; status DRAFT, PLANNED, CONFIRMED, "
             + "DISPATCHED, CANCELLED; search in the code")
     @RequiresPermission(resource = FulfillmentResources.LOAD_PLANS, action = Action.READ)
     public ApiResponse<PageResponse<LoadPlans.PlanRow>> list(@RequestParam(required = false) UUID warehouseId,

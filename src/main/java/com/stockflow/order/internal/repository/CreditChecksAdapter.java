@@ -66,7 +66,7 @@ class CreditChecksAdapter implements CreditChecks, CreditHoldSearch {
                 + " JOIN ordering.order_hold h ON h.order_id = o.id AND h.reason = 'CREDIT' AND h.resolved_at IS NULL"
                 + " WHERE o.status = 'ON_HOLD' AND o.hold_reason = 'CREDIT'";
         @SuppressWarnings("unchecked")
-        List<UUID> ids = entityManager.createNativeQuery("SELECT o.id" + held + " ORDER BY h.raised_at, o.id")
+        List<UUID> ids = entityManager.createNativeQuery("SELECT o.id" + held + " ORDER BY coalesce(o.last_modified_at, o.created_at) DESC, o.id DESC")
                 .setFirstResult((int) pageable.getOffset())
                 .setMaxResults(pageable.getPageSize())
                 .getResultList();

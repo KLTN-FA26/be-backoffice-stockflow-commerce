@@ -38,6 +38,14 @@ class InventoryItemSearchAdapter implements InventoryItemSearch {
             "lastMovementAt", "m.last_movement_at",
             "oldestLotReceivedAt", "s.oldest_received_at");
 
+    /**
+     * The two columns of the default order (SORT-DM-0303), which {@code SortWhitelist.withDefaultUpdated()} names by
+     * {@code modifiedOrCreatedAt} and {@code id}: never NULL, so no NULLS clause. The client asks for the first as
+     * {@code lastModifiedAt}.
+     */
+    private static final Map<String, String> UPDATED_COLUMNS = Map.of(
+            "modifiedOrCreatedAt", "coalesce(i.last_modified_at, i.created_at)", "id", "i.id");
+
     /** The stock statuses a carton may not be sold in, for {@code hasHeld}. */
     private static final String HELD_STATUSES = "('QUARANTINE','BLOCKED','DAMAGED')";
 
@@ -146,13 +154,21 @@ class InventoryItemSearchAdapter implements InventoryItemSearch {
     private static String orderBy(Sort sort) {
         List<String> orders = new ArrayList<>();
         for (Sort.Order order : sort) {
+            String updated = UPDATED_COLUMNS.get(order.getProperty());
+            if (updated != null) {
+                orders.add(updated + (order.isAscending() ? " ASC" : " DESC"));
+                continue;
+            }
             String column = SORT_COLUMNS.get(order.getProperty());
             if (column == null) {
                 throw new IllegalArgumentException("Not a sortable item property: " + order.getProperty());
             }
             orders.add(column + (order.isAscending() ? " ASC NULLS LAST" : " DESC NULLS LAST"));
         }
-        orders.add("i.sku");
+        // The id ends an order the whitelist built (it is unique); any other order ends on the SKU, which is too.
+        if (sort.getOrderFor("id") == null) {
+            orders.add("i.sku");
+        }
         return String.join(", ", orders);
     }
 

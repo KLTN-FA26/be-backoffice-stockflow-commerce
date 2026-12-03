@@ -173,7 +173,7 @@ class LeadRepositoryAdapter implements LeadRepository {
     @Override
     public List<Lead> list(LeadStatus status, UUID assignedTo, int page, int size) {
         return jdbc.query("SELECT " + COLUMNS + " FROM customer.lead " + where()
-                        + " ORDER BY submitted_at DESC, id DESC LIMIT :size OFFSET :offset",
+                        + " ORDER BY coalesce(last_modified_at, created_at) DESC, id DESC LIMIT :size OFFSET :offset",
                 filter(status, assignedTo).addValue("size", size).addValue("offset", (long) page * size), LEAD);
     }
 

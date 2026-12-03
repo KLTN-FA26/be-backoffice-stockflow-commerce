@@ -15,7 +15,6 @@ import com.stockflow.order.internal.domain.OrderRepository;
 import com.stockflow.order.internal.domain.ReturnRequest;
 import com.stockflow.order.internal.repository.DeliveredAndReturnedUnits;
 import com.stockflow.order.internal.repository.OrderSearchRepository;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -44,7 +43,7 @@ class CustomerOrdersService implements CustomerOrders {
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
     private static final SortWhitelist SORT = SortWhitelist.of("placedAt", "orderNumber", "totalAmount")
-            .withDefault("placedAt", Sort.Direction.DESC);
+            .withDefaultUpdated();
 
     /**
      * Statuses from which the goods are released to the warehouse or beyond. Printing is done outside the system before

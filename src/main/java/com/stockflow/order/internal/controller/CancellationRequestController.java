@@ -62,7 +62,7 @@ class CancellationRequestController {
     }
 
     @GetMapping("/cancellation-requests")
-    @Operation(summary = "Cancellation requests, newest first; status=PENDING is the queue to decide. customerId: the "
+    @Operation(summary = "Cancellation requests, changed last first; status=PENDING is the queue to decide. customerId: the "
             + "requests on that customer's orders; responsibleToMe=true: on the orders of the customers the caller owns "
             + "or covers today (empty for a caller who owns or covers none)")
     @RequiresPermission(resource = OrderResources.ORDER_CANCELLATIONS, action = Action.READ, scope = DataScope.ALL)

@@ -265,7 +265,7 @@ class SettlementBookAdapter implements SettlementBook, RefundSearch {
                 .addValue("limit", pageable.getPageSize()).addValue("offset", pageable.getOffset());
         long total = count("SELECT count(*) FROM payment.refund_record" + where, params);
         List<RefundRecord> content = jdbc.query("SELECT " + RECORD_COLUMNS + " FROM payment.refund_record" + where
-                + " ORDER BY recorded_at DESC, id DESC LIMIT :limit OFFSET :offset", params, RECORD);
+                + " ORDER BY coalesce(last_modified_at, created_at) DESC, id DESC LIMIT :limit OFFSET :offset", params, RECORD);
         return new PageImpl<>(content, pageable, total);
     }
 

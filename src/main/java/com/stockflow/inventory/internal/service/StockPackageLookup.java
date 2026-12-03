@@ -22,7 +22,6 @@ import com.stockflow.inventory.spi.ReceiptLineReceipts;
 import com.stockflow.inventory.spi.SkuNames;
 import com.stockflow.warehouse.api.PutawayTasks;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -53,7 +52,7 @@ public class StockPackageLookup {
     static final List<StockPackageStatus> LIVE = List.of(StockPackageStatus.RECEIVING, StockPackageStatus.IN_STOCK);
 
     private static final SortWhitelist SORT = SortWhitelist.of(StockPackageSearch.SORTABLE.toArray(String[]::new))
-            .withDefault("lpn", Sort.Direction.ASC);
+            .withDefaultUpdated();
 
     /** The shortest part of an LPN {@code q} searches by: shorter would match most of a day's labels. */
     static final int MIN_LPN_PART = 3;

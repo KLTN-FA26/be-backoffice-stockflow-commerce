@@ -5,6 +5,7 @@ import com.stockflow.order.internal.domain.DeliveryFailureCase;
 import com.stockflow.order.internal.domain.DeliveryFailureCases;
 import com.stockflow.order.internal.domain.RedeliveryMode;
 import jakarta.persistence.EntityManager;
+import org.springframework.data.domain.AuditorAware;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Repository;
 
@@ -71,9 +72,11 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
     static final String REPLY_PERIOD_FROM = "GREATEST(c.goods_back_at, c.last_missed_ride_at)";
 
     private final EntityManager entityManager;
+    private final AuditorAware<String> auditor;
 
-    DeliveryFailureCasesAdapter(EntityManager entityManager) {
+    DeliveryFailureCasesAdapter(EntityManager entityManager, AuditorAware<String> auditor) {
         this.entityManager = entityManager;
+        this.auditor = auditor;
     }
 
     @Override
@@ -85,10 +88,11 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             entityManager.createNativeQuery("""
                             INSERT INTO ordering.delivery_failure_case (id, order_id, shipment_id, delivery_batch_id,
                                 receipt_id, receipt_number, warehouse_id, failure_reason, failure_note, status,
-                                opened_at, goods_back_at)
+                                opened_at, goods_back_at, last_modified_at, last_modified_by)
                             VALUES (:id, :order, :shipment, CAST(:batch AS UUID), CAST(:receipt AS UUID),
                                     CAST(:receiptNumber AS VARCHAR), :warehouse, :reason, CAST(:note AS VARCHAR),
-                                    :status, :openedAt, CAST(:goodsBackAt AS TIMESTAMPTZ))""")
+                                    :status, :openedAt, CAST(:goodsBackAt AS TIMESTAMPTZ), NOW(),
+                                    CAST(:by AS VARCHAR))""")
                     .setParameter("id", c.id()).setParameter("order", c.orderId())
                     .setParameter("shipment", c.shipmentId()).setParameter("batch", c.deliveryBatchId())
                     .setParameter("receipt", c.receiptId()).setParameter("receiptNumber", c.receiptNumber())
@@ -96,6 +100,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                     .setParameter("note", c.failureNote()).setParameter("status", c.status().name())
                     .setParameter("openedAt", Timestamp.from(c.openedAt()))
                     .setParameter("goodsBackAt", timestamp(c.goodsBackAt()))
+                    .setParameter("by", auditor.getCurrentAuditor().orElse(null))
                     .executeUpdate();
             for (DeliveryFailureCase.Carton carton : c.cartons()) {
                 entityManager.createNativeQuery("""
@@ -144,6 +149,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                redelivery_withdrawn_reason = CAST(:withdrawnReason AS VARCHAR),
                                redelivery_withdrawn_at = CAST(:withdrawnAt AS TIMESTAMPTZ),
                                last_missed_ride_at = CAST(:lastMissedRideAt AS TIMESTAMPTZ),
+                               last_modified_at = NOW(),
+                               last_modified_by = CAST(:by AS VARCHAR),
                                version = version + 1
                          WHERE id = :id AND version = :version""")
                 .setParameter("mode", c.redelivery() == null ? null : c.redelivery().mode().name())
@@ -171,6 +178,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                 .setParameter("receipt", c.receiptId()).setParameter("receiptNumber", c.receiptNumber())
                 .setParameter("warehouse", c.warehouseId()).setParameter("goodsBackAt", timestamp(c.goodsBackAt()))
                 .setParameter("reason", c.failureReason().name()).setParameter("note", c.failureNote())
+                .setParameter("by", auditor.getCurrentAuditor().orElse(null))
                 .setParameter("id", c.id()).setParameter("version", c.version())
                 .executeUpdate();
         if (updated != 1) {
@@ -226,7 +234,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
         }
         Map<String, Object> parameters = new LinkedHashMap<>();
         String where = where(status, warehouses, customers, overdue, parameters);
-        return query(where + " ORDER BY c.opened_at DESC, c.id DESC", parameters, limit);
+        return query(where + " ORDER BY coalesce(c.last_modified_at, c.created_at) DESC, c.id DESC", parameters, limit);
     }
 
     @Override
