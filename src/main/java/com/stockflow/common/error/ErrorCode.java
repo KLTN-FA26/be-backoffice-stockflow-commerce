@@ -1023,6 +1023,11 @@ public enum ErrorCode {
     PACK_PARTIAL_NOT_ALLOWED("Partial shipments are not allowed", 409),
     PACK_NOTHING_TO_SHIP("No sealed package is waiting to ship", 409),
     /**
+     * XUAT3-KT (04/12/2026; kltn-docs 08 §4.4 step 8): "Đã kiểm thùng" needs the session's set of labels printed once
+     * ({@code POST /tasks/{taskId}/print-set}); nobody scans a carton to check it any more.
+     */
+    PACK_PRINT_SET_NOT_PRINTED("The set of shipping labels has not been printed yet", 409),
+    /**
      * Kltn-docs 08 §4.2 step 3, BR-05 (team plan 4C-6): the scanned LPN is not a carton picked for this task - another
      * order's, one never picked, or an unreadable code. Refused; the warehouse manager checks the picking and the stock.
      */
@@ -1053,7 +1058,12 @@ public enum ErrorCode {
     /** LC-HUY / LC-SAUXEP: from the first carton of the order scanned onto a truck it is not cancelled and its address does not change. */
     ORDER_ALREADY_LOADING("The order is on a truck; it can no longer be cancelled and its address cannot change", 409),
     LOAD_SCAN_NEEDS_SHIPPING_LABEL("This is a carton's LPN; scan the code on its shipping label to load it", 409),
-    LABEL_REPRINT_NEEDED("This carton needs its shipping label printed again", 409),
+    /**
+     * A carton's label must be printed (again) first. The loading scan says it of a carton labelled the old way;
+     * "Đã kiểm thùng" (XUAT3-KT) also of one whose current label version was not printed - its first, or one a reprint
+     * or an address change made.
+     */
+    LABEL_REPRINT_NEEDED("A carton still needs its shipping label printed", 409),
     /** {@code details.labelCodes}: the label codes (with version) still to scan on the vehicle. */
     HANDOVER_LABEL_RESCAN_NEEDED("Cartons whose label was printed again are not scanned on the vehicle yet", 409),
     /** Docs 09 §5: the shipment's status does not allow the step. */

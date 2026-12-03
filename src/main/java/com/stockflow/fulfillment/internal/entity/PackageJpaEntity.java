@@ -57,6 +57,13 @@ public class PackageJpaEntity extends BaseEntity {
     @Column(name = "label_verified_by") private UUID labelVerifiedBy;
     /** LC-CU-b: labelled the old way and not handed over yet; printing its label again clears it. */
     @Column(name = "legacy_label", nullable = false) private boolean legacyLabel;
+    /**
+     * XUAT3-KT: the version of the label printed last, when and by whom - NULL for a label never printed. The carton
+     * "needs its label printed again" while this differs from {@code labelVersion}.
+     */
+    @Column(name = "label_printed_version") private Integer labelPrintedVersion;
+    @Column(name = "label_printed_at") private Instant labelPrintedAt;
+    @Column(name = "label_printed_by") private UUID labelPrintedBy;
     @Column(name = "removed_at") private Instant removedAt;
     @Column(name = "removed_by") private UUID removedBy;
     @Enumerated(EnumType.STRING)
@@ -95,6 +102,24 @@ public class PackageJpaEntity extends BaseEntity {
         applyCarton(status, checkedAt, checkedBy, labeledAt, labeledBy, labelVersion, weightKg, lengthCm, widthCm,
                 heightCm, dimWeightKg, rotatable, shipmentId, removedAt, removedBy, removalReason, removalNote,
                 null, null, null, false);
+    }
+
+    /** As the full call, with when and by whom the label's current version was printed (XUAT3-KT). */
+    @SuppressWarnings("java:S107")
+    public void applyCarton(PackageStatus status, Instant checkedAt, UUID checkedBy, Instant labeledAt,
+                            UUID labeledBy, int labelVersion, BigDecimal weightKg, BigDecimal lengthCm,
+                            BigDecimal widthCm, BigDecimal heightCm, BigDecimal dimWeightKg, boolean rotatable,
+                            UUID shipmentId, Instant removedAt, UUID removedBy,
+                            CartonCheck.RemovalReason removalReason, String removalNote,
+                            Integer labelVerifiedVersion, Instant labelVerifiedAt, UUID labelVerifiedBy,
+                            boolean legacyLabel, Integer labelPrintedVersion, Instant labelPrintedAt,
+                            UUID labelPrintedBy) {
+        applyCarton(status, checkedAt, checkedBy, labeledAt, labeledBy, labelVersion, weightKg, lengthCm, widthCm,
+                heightCm, dimWeightKg, rotatable, shipmentId, removedAt, removedBy, removalReason, removalNote,
+                labelVerifiedVersion, labelVerifiedAt, labelVerifiedBy, legacyLabel);
+        this.labelPrintedVersion = labelPrintedVersion;
+        this.labelPrintedAt = labelPrintedAt;
+        this.labelPrintedBy = labelPrintedBy;
     }
 
     /** What the check station decided about a shipping carton (4C-6). */
@@ -154,6 +179,9 @@ public class PackageJpaEntity extends BaseEntity {
     public Instant getLabelVerifiedAt() { return labelVerifiedAt; }
     public UUID getLabelVerifiedBy() { return labelVerifiedBy; }
     public boolean isLegacyLabel() { return legacyLabel; }
+    public Integer getLabelPrintedVersion() { return labelPrintedVersion; }
+    public Instant getLabelPrintedAt() { return labelPrintedAt; }
+    public UUID getLabelPrintedBy() { return labelPrintedBy; }
     public Instant getRemovedAt() { return removedAt; }
     public UUID getRemovedBy() { return removedBy; }
     public CartonCheck.RemovalReason getRemovalReason() { return removalReason; }

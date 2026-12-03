@@ -2543,6 +2543,8 @@ class FtlDispatchIntegrationTest {
         queue.forEach(row -> queued.add(row.path("lpn").asText()));
         assertThat(queued).as("back onto a bin").contains(lpns.get(1)).doesNotContain(lpns.get(0));
 
+        // XUAT3-KT: "Đã kiểm thùng" needs the set printed, which the labelled carton left has not been yet.
+        CartonStationSupport.printSet(this::packer, jdbc, task);
         UUID rest = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task, "{}")
                 .path("shipmentId").asText());
         assertThat(orders.findById(orderId).orElseThrow().status()).as("a part left already (WF4-PF-NEXT)")

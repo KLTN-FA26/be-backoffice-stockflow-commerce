@@ -16,7 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * What an integration test does at the carton check station (team plan 4C-6, kltn-docs 08 §4) to turn a picked task into
- * a shipment READY_TO_DISPATCH: start the check, issue the labels, scan the LPN and then the label of every carton the task picked, and complete.
+ * a shipment READY_TO_DISPATCH: start the check, issue the labels, scan the LPN and then the label of every carton the task picked, print the set (the scans stay while the endpoints do; "Đã kiểm thùng" needs only the print, XUAT3-KT), and complete.
  * It replaces the repack station's "open a package, scan the SKU, seal it" that every dispatch test used before.
  *
  * <p>A label is refused for a carton whose spec declares no size (08 BR-07). The demo cups' cartons are measured
@@ -133,6 +133,22 @@ final class CartonStationSupport {
                     .andExpect(status().isOk());
             post(worker, BASE + "/tasks/" + task + "/carton-label-scans", "{\"lpn\":\"" + lpn + "\",\"labelCode\":\""
                     + carton.get("barcode") + "\"}").andExpect(status().isOk());
+        }
+        printSet(worker, jdbc, task);
+    }
+
+    /**
+     * "In bộ mẫu in" (XUAT3-KT): the session's set of labels printed, which "Đã kiểm thùng" asks for - once the check has
+     * a carton to print (a task whose cartons all left, or were all removed, has none and is not asked).
+     */
+    static void printSet(Worker worker, JdbcTemplate jdbc, UUID task) throws Exception {
+        Long toPrint = jdbc.queryForObject("SELECT count(*) FROM fulfillment.package p JOIN fulfillment.pack k "
+                + "ON k.id = p.pack_id WHERE k.pick_id = ? AND p.status <> 'REMOVED' AND p.shipment_id IS NULL", Long.class,
+                task);
+        if (toPrint != null && toPrint > 0) {
+            worker.call(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                    .post(BASE + "/tasks/" + task + "/print-set").header("Accept", "application/pdf, application/json"))
+                    .andExpect(status().isOk());
         }
     }
 
