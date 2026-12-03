@@ -35,8 +35,8 @@ import java.util.Set;
  * sort asked for - is checked where a list has rows to show it ({@code AdminOrderListIntegrationTest}).
  *
  * <p>The exceptions are as decided: the work queues (credit holds, contract credit reviews, task candidates) follow the
- * rule too (SORT-FIFO-0303); the delay alerts have no {@code last_modified_at} nor {@code created_at}, only
- * {@code opened_at}, and the delivery failures no {@code last_modified_at}.</p>
+ * rule too (SORT-FIFO-0303); the delay alerts, which have no {@code created_at}, fall back to {@code opened_at}
+ * (SORT-CA-0303 gave both them and the delivery failures a {@code last_modified_at}).</p>
  */
 @IntegrationTest
 @Import(PostgresContainer.class)
@@ -109,12 +109,10 @@ class OrderListsDefaultOrderIntegrationTest {
     }
 
     @Test
-    @DisplayName("delay alerts (opened_at, the table has no other stamp) and delivery failures (created_at): newest first, "
-            + "ties by id descending")
+    @DisplayName("delay alerts (coalesce(last_modified_at, opened_at)) and delivery failures: changed last first (SORT-CA-0303)")
     void tablesWithoutLastModified() {
         SqlLog.assertOrder("ordering.delay_alert", () -> asAdmin(() -> delayAlerts.list(null, null, false, false, 0, 20)),
-                java.util.regex.Pattern.compile("a\\.opened_at desc, a\\.id desc"));
-        SqlLog.assertOrder("ordering.delivery_failure_case", () -> asAdmin(() -> deliveryFailures.list(null, 20)),
-                SqlLog.CREATED_DESC);
+                java.util.regex.Pattern.compile("coalesce\\(a\\.last_modified_at, a\\.opened_at\\) desc, a\\.id desc"));
+        SqlLog.assertUpdatedFirst("ordering.delivery_failure_case", () -> asAdmin(() -> deliveryFailures.list(null, 20)));
     }
 }

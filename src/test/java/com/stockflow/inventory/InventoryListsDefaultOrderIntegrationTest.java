@@ -48,7 +48,7 @@ class InventoryListsDefaultOrderIntegrationTest {
     void lists() {
         SqlLog.assertUpdatedFirst("inventory.stock_adjustment", () -> asAdmin(() -> adjustments.adjustments(null, null,
                 null, 0, 20, null)));
-        SqlLog.assertOrder("inventory.cycle_count", () -> asAdmin(() -> cycleCounts.list(null, null, true, 0, 20)),
+        SqlLog.assertOrder("inventory.cycle_count", () -> asAdmin(() -> cycleCounts.list(null, null, null, true, 0, 20)),
                 Pattern.compile("coalesce\\(c\\.last_modified_at, c\\.created_at\\) desc, c\\.id desc"));
     }
 
@@ -59,7 +59,7 @@ class InventoryListsDefaultOrderIntegrationTest {
         var ids = RowClones.five(jdbc, tx, "inventory.cycle_count", template);
         var five = UpdatedOrderProbe.arrange(jdbc, tx, "inventory.cycle_count", ids);
         try {
-            var listed = WithCurrentUser.call(TestUsers.admin(), DataScope.ALL, () -> cycleCounts.list(null, null, true,
+            var listed = WithCurrentUser.call(TestUsers.admin(), DataScope.ALL, () -> cycleCounts.list(null, null, null, true,
                     0, 50)).items().stream().map(com.stockflow.inventory.internal.service.CycleCountSummary::id).toList();
             UpdatedOrderProbe.assertDefault(five, listed);
         } finally {

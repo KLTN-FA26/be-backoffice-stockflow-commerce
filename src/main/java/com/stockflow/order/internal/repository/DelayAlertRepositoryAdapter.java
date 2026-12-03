@@ -6,6 +6,7 @@ import com.stockflow.order.internal.domain.DelayAlertType;
 import com.stockflow.order.internal.domain.ProductionOrderKind;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.domain.ProductionScheduleQuery;
+import org.springframework.data.domain.AuditorAware;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -48,9 +49,11 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
             a.id, a.type, a.production_order_id, a.delivery_batch_id, a.sales_order_id, a.opened_at, a.closed_at""";
 
     private final NamedParameterJdbcTemplate named;
+    private final AuditorAware<String> auditor;
 
-    DelayAlertRepositoryAdapter(JdbcTemplate jdbc) {
+    DelayAlertRepositoryAdapter(JdbcTemplate jdbc, AuditorAware<String> auditor) {
         this.named = new NamedParameterJdbcTemplate(jdbc);
+        this.auditor = auditor;
     }
 
     // ---- DelayAlertRepository ---------------------------------------------------------------------------------------
@@ -77,23 +80,26 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
     public boolean open(DelayAlert alert) {
         return named.update("""
                         INSERT INTO ordering.delay_alert (id, type, production_order_id, delivery_batch_id,
-                                                          sales_order_id, opened_at)
-                        VALUES (:id, :type, :production, :batch, :order, :opened)
+                                                          sales_order_id, opened_at, last_modified_at, last_modified_by)
+                        VALUES (:id, :type, :production, :batch, :order, :opened, :opened, :by)
                         ON CONFLICT (type, subject_id) WHERE closed_at IS NULL DO NOTHING""",
                 new MapSqlParameterSource("id", alert.id())
                         .addValue("type", alert.type().name())
                         .addValue("production", alert.productionOrderId())
                         .addValue("batch", alert.deliveryBatchId())
                         .addValue("order", alert.salesOrderId())
-                        .addValue("opened", Timestamp.from(alert.openedAt()))) == 1;
+                        .addValue("opened", Timestamp.from(alert.openedAt()))
+                        .addValue("by", auditor.getCurrentAuditor().orElse(null))) == 1;
     }
 
     @Override
     public boolean close(UUID id, Instant at) {
         return named.update("""
-                        UPDATE ordering.delay_alert SET closed_at = GREATEST(:at, opened_at)
+                        UPDATE ordering.delay_alert SET closed_at = GREATEST(:at, opened_at),
+                               last_modified_at = GREATEST(now(), :at), last_modified_by = :by
                          WHERE id = :id AND closed_at IS NULL""",
-                new MapSqlParameterSource("id", id).addValue("at", Timestamp.from(at))) == 1;
+                new MapSqlParameterSource("id", id).addValue("at", Timestamp.from(at))
+                        .addValue("by", auditor.getCurrentAuditor().orElse(null))) == 1;
     }
 
     @Override
@@ -279,7 +285,7 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
         List<AlertView> items = named.query("SELECT " + ALERT_COLUMNS + """
                         , o.order_number, p.code AS production_code, b.seq,
                                COALESCE(p.receiving_warehouse_id, o.shipping_warehouse_id) AS warehouse_id
-                        """ + from + " ORDER BY a.opened_at DESC, a.id DESC LIMIT :limit OFFSET :offset", params,
+                        """ + from + " ORDER BY coalesce(a.last_modified_at, a.opened_at) DESC, a.id DESC LIMIT :limit OFFSET :offset", params,
                 (rs, row) -> {
                     DelayAlert alert = alert(rs, row);
                     Object seq = rs.getObject("seq");

@@ -70,30 +70,57 @@ public final class UpdatedOrderProbe {
 
     /** Stamps {@code ids} (five, any order) in {@code table} (schema-qualified) and names them a to e. */
     public static Five arrange(JdbcTemplate jdbc, TransactionTemplate tx, String table, List<UUID> ids) {
+        return arrange(jdbc, tx, table, "created_at", null, ids);
+    }
+
+    /**
+     * The same for a table whose "created" column has another name ({@code createdColumn}: a delay alert has only
+     * {@code opened_at}) and whose trigger {@code trigger} - null for none - refuses a change to it: the trigger is off for
+     * the stamping and for putting the stamps back, in the transaction that does it.
+     */
+    public static Five arrange(JdbcTemplate jdbc, TransactionTemplate tx, String table, String createdColumn,
+                               String trigger, List<UUID> ids) {
         assertThat(ids).hasSize(5).doesNotHaveDuplicates();
         List<Object[]> before = ids.stream().map(id -> jdbc.queryForObject(
-                "SELECT created_at, last_modified_at FROM " + table + " WHERE id = ?",
+                "SELECT " + createdColumn + ", last_modified_at FROM " + table + " WHERE id = ?",
                 (rs, n) -> new Object[]{rs.getTimestamp(1), rs.getTimestamp(2)}, id)).toList();
         Runnable restorer = () -> tx.executeWithoutResult(s -> {
+            triggerOff(jdbc, table, trigger);
             for (int i = 0; i < ids.size(); i++) {
-                jdbc.update("UPDATE " + table + " SET created_at = ?, last_modified_at = ? WHERE id = ?",
+                jdbc.update("UPDATE " + table + " SET " + createdColumn + " = ?, last_modified_at = ? WHERE id = ?",
                         before.get(i)[0], before.get(i)[1], ids.get(i));
             }
+            triggerOn(jdbc, table, trigger);
         });
         Five five = new Five(ids.get(0), ids.get(1), ids.get(2), ids.get(3), ids.get(4), restorer);
         tx.executeWithoutResult(s -> {
-            stamp(jdbc, table, five.a, 1, 9);
-            stamp(jdbc, table, five.b, 8, null);
-            stamp(jdbc, table, five.c, 0, 7);
-            stamp(jdbc, table, five.d, 2, 6);
-            stamp(jdbc, table, five.e, 3, 6);
+            triggerOff(jdbc, table, trigger);
+            stamp(jdbc, table, createdColumn, five.a, 1, 9);
+            stamp(jdbc, table, createdColumn, five.b, 8, null);
+            stamp(jdbc, table, createdColumn, five.c, 0, 7);
+            stamp(jdbc, table, createdColumn, five.d, 2, 6);
+            stamp(jdbc, table, createdColumn, five.e, 3, 6);
+            triggerOn(jdbc, table, trigger);
         });
         return five;
     }
 
+    private static void triggerOff(JdbcTemplate jdbc, String table, String trigger) {
+        if (trigger != null) {
+            jdbc.execute("ALTER TABLE " + table + " DISABLE TRIGGER " + trigger);
+        }
+    }
+
+    private static void triggerOn(JdbcTemplate jdbc, String table, String trigger) {
+        if (trigger != null) {
+            jdbc.execute("ALTER TABLE " + table + " ENABLE TRIGGER " + trigger);
+        }
+    }
+
     /** {@code created} and {@code modified} are days after the base; a null {@code modified} is a NULL column. */
-    private static void stamp(JdbcTemplate jdbc, String table, UUID id, int created, Integer modified) {
-        int changed = jdbc.update("UPDATE " + table + " SET created_at = ?, last_modified_at = ? WHERE id = ?",
+    private static void stamp(JdbcTemplate jdbc, String table, String createdColumn, UUID id, int created,
+                              Integer modified) {
+        int changed = jdbc.update("UPDATE " + table + " SET " + createdColumn + " = ?, last_modified_at = ? WHERE id = ?",
                 Timestamp.from(BASE.plus(Duration.ofDays(created))),
                 modified == null ? null : Timestamp.from(BASE.plus(Duration.ofDays(modified))), id);
         assertThat(changed).as("a row of %s with id %s", table, id).isEqualTo(1);
