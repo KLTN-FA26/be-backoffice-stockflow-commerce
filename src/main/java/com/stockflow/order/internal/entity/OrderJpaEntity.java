@@ -534,4 +534,9 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     public String warehouseAttribute() {
         return null;
     }
+
+    /** The order changed as a whole at {@code at}, though none of its own columns did; see {@link #touch}. */
+    public void touchedAt(java.time.Instant at) {
+        touch(at);
+    }
 }

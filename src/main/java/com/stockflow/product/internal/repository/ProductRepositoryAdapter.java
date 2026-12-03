@@ -111,6 +111,18 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
     }
 
     @Override
+    public java.util.Map<String, String> variantSlugsOf(java.util.Collection<String> skus) {
+        if (skus.isEmpty()) {
+            return java.util.Map.of();
+        }
+        java.util.Map<String, String> slugs = new java.util.HashMap<>();
+        jdbc.query("select sku, slug from product.variants where sku in ("
+                        + String.join(",", java.util.Collections.nCopies(skus.size(), "?")) + ")",
+                (java.sql.ResultSet r) -> { slugs.put(r.getString(1), r.getString(2)); }, skus.toArray());
+        return slugs;
+    }
+
+    @Override
     public java.util.Map<String, String> variantNamesOf(java.util.Collection<String> skus) {
         java.util.Map<String, String> names = new java.util.HashMap<>();
         if (skus == null || skus.isEmpty()) {
@@ -195,7 +207,7 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
     public Product save(Product product) {
         UUID id = product.id().value();
         ProductJpaEntity entity = jpa.findById(id)
-                .orElseGet(() -> new ProductJpaEntity(id, product.code(), slugFor(product.code(), id)));
+                .orElseGet(() -> new ProductJpaEntity(id, product.code()));
         ProductPersistenceMapper.applyToEntity(product, entity);
         entity = jpa.saveAndFlush(entity);
         writePrimaryCategory(id, product.categoryId());
@@ -229,6 +241,14 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
         return jpa.findAll(spec).stream().map(ProductPersistenceMapper::toSummary).toList();
     }
 
+    @Override
+    public List<ProductSummary> summaries(java.util.Collection<UUID> productIds) {
+        if (productIds.isEmpty()) {
+            return List.of();
+        }
+        return jpa.findAllById(productIds).stream().map(ProductPersistenceMapper::toSummary).toList();
+    }
+
     /** The one primary category ({@code uk_product_categories_primary}); secondary ones are kept. */
     private void writePrimaryCategory(UUID productId, UUID categoryId) {
         jdbc.update("""
@@ -242,11 +262,5 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
                     on conflict (product_id, category_id) do update set is_primary = true, last_modified_at = now()
                     """, com.stockflow.common.id.Identifiers.newId(), productId, categoryId);
         }
-    }
-
-    /** The storefront slug: the code in lower case, made unique with the id when another product has it. */
-    private String slugFor(String code, UUID id) {
-        String slug = Slugs.of(code);
-        return jpa.existsBySlug(slug) ? slug + "-" + id.toString().replace("-", "").substring(24) : slug;
     }
 }

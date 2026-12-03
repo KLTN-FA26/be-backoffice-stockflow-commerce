@@ -45,7 +45,6 @@ import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.persistence.Specs;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -185,6 +184,52 @@ class FulfillmentServiceImpl implements FulfillmentService {
     }
 
     /**
+     * WF-05 redelivery (team decision 2026-12-03, {@code RedeliveryReadyForCheck}): goods released to be delivered again
+     * on a trip of their own while every carton waits in the dispatch area they came back to skip picking. Their task
+     * is opened - assigned to whoever released them, to dispatch - and each carton is taken where it waits
+     * ({@link PickListService#takeAllWhereTheyWait}), so the task is PICKED and its check session waits at the carton
+     * check. The order stays PARTIALLY_FULFILLED, as a later batch's does.
+     *
+     * <p>Under the order's row lock, the picks read again under it (WF-05 review N4, as {@link #createTask}): a case
+     * withdrawn meanwhile, or picked already (the event delivered again), opens nothing. A carton found anywhere else
+     * than the dispatch area leaves the task PICKING for a picker rather than taking it unseen.</p>
+     */
+    public void openRedeliveryAtCheck(UUID orderId, UUID caseId, UUID releasedBy) {
+        orders.lockedStatus(orderId);
+        List<PickJpaEntity> existing = picks.findAllByOrderId(orderId);
+        var redelivery = orders.redeliveryToPick(orderId, redeliveryCasesOf(existing))
+                .filter(found -> found.caseId().equals(caseId));
+        if (redelivery.isEmpty()) {
+            log.info("Order {}: case {} has no redelivery left to open at the carton check", orderId, caseId);
+            return;
+        }
+        OrderSummary order = requireOrder(orderId);
+        UUID warehouseId = pickingWarehouse(order);
+        var now = clock.instant();
+        var pick = new PickJpaEntity(Identifiers.newId(), orderId, order.orderNumber(), warehouseId,
+                PickStatus.PENDING, PickDestination.DISPATCH, null)
+                .numbered(numbers.next(BusinessCalendar.date(now)))
+                .forDeliveryBatch(redelivery.get().deliveryBatchId())
+                .forRedelivery(caseId);
+        pick.assign(releasedBy, now);
+        picks.saveAndFlush(pick);      // the pick row first: its lines' trigger and foreign key look for it
+        packs.save(new PackJpaEntity(Identifiers.newId(), pick.getId(), PackStatus.PENDING, null));
+        pickLists.planLines(pick, order, releasedBy);
+        pick.start(releasedBy, now);
+        picks.save(pick);
+        if (!pickLists.takeAllWhereTheyWait(pick, releasedBy)) {
+            log.warn("Order {}: the cartons of case {} are not all in the dispatch area; task {} is left to a picker",
+                    order.orderNumber(), caseId, pick.getId());
+            return;
+        }
+        pickLists.requireAllPicked(pick, order);
+        pick.complete(releasedBy, now);
+        picks.save(pick);
+        log.info("Order {}: case {} delivered again straight from the dispatch area; task {} waits at the carton check",
+                order.orderNumber(), caseId, pick.getId());
+    }
+
+    /**
      * Kltn-docs 07 §4.1 step 2, 17 §4.4 step 15: a task for the part held of an order AWAITING_STOCK - its next delivery
      * batch's cartons held at the shipping warehouse - to the staging area, or to dispatch when Sales allowed a partial
      * shipment. The order allocates them and stays AWAITING_STOCK ({@link PrePicking#prePick}); the task picks that
@@ -276,7 +321,7 @@ class FulfillmentServiceImpl implements FulfillmentService {
             actor.require(FulfillmentPermissions.PICK_LISTS, Action.READ);
             filters.add((root, q, cb) -> cb.equal(root.get("assignedUserId"), actor.userId()));
         }
-        var newestFirst = Sort.by(Sort.Direction.DESC, "createdAt", "id");
+        var newestFirst = com.stockflow.common.persistence.SortWhitelist.updatedFirst();
         Page<PickJpaEntity> selected = picks.findAll(Specification.allOf(filters),
                 Pages.of(query.page(), query.size(), newestFirst));
         Map<UUID, String> names = identities.displayNames(selected.getContent().stream()

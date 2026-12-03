@@ -4,7 +4,6 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUserProvider;
 import com.stockflow.common.storage.StorageKeys;
-import com.stockflow.product.api.ProductEcommerce;
 import com.stockflow.product.api.ProductPublication;
 import com.stockflow.product.api.ProductStatus;
 import com.stockflow.product.api.PublicationProduct;
@@ -73,8 +72,8 @@ class ProductPublicationAdapter implements ProductPublication {
     }
 
     @Transactional(readOnly = true)
-    public ProductEcommerce ecommerce(UUID id) {
-        return products.ecommerce(id);
+    public long revision(UUID id) {
+        return products.revision(id);
     }
 
     @Transactional(readOnly = true)
@@ -114,6 +113,18 @@ class ProductPublicationAdapter implements ProductPublication {
                     List.copyOf(skus.getOrDefault(id, List.of())), kinds.get(id)));
         }
         return cards;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, String> variantImageUrls(Set<UUID> ids) {
+        Set<UUID> published = products.published(ids);
+        if (published.isEmpty()) return Map.of();
+        Map<UUID, ProductCommerceRepository.PublishedMedia> lead = new HashMap<>();
+        for (var m : approvedMedia(published)) lead.merge(m.variantId(), m, (a, b) -> LEAD_FIRST.compare(a, b) <= 0 ? a : b);
+        Map<UUID, String> urls = new HashMap<>();
+        lead.forEach((variantId, m) -> urls.put(variantId, image(m).url()));
+        return urls;
     }
 
     /** The product page's gallery order: the primary image leads, then {@code sort_order}, then id. */
@@ -164,22 +175,13 @@ class ProductPublicationAdapter implements ProductPublication {
         return new StorefrontProduct(id, facts.descriptionHtml(), facts.brand(), facts.category(), shown, sold);
     }
 
-    public void editEcommerce(UUID id, String slug, String title, String description) {
-        var product = lock(id);
-        if (product.status() == ProductStatus.DISCONTINUED)
-            throw new BusinessException(ErrorCode.CONFLICT);
-        var source = ecommerce(id);
-        if (source.everPublished() && !source.slug().equals(slug))
-            throw new BusinessException(ErrorCode.CONFLICT);
-        products.edit(id, slug, title, description, actor());
-    }
-
     public void publish(UUID id) {
         var p = lock(id);
         if (p.status() != ProductStatus.APPROVED && p.status() != ProductStatus.PUBLISHED)
             throw new BusinessException(ErrorCode.PRODUCT_NOT_APPROVED);
         if (p.categoryId() == null)
             throw new BusinessException(ErrorCode.PRODUCT_CATEGORY_REQUIRED);
+        // 13 BR-19, Q13: at least one variant marked for the storefront (skus are the marked ACTIVE ones).
         if (p.skus().isEmpty()) throw new BusinessException(ErrorCode.PRODUCT_SKU_REQUIRED);
         if (approvedMedia(List.of(id)).isEmpty())
             throw new BusinessException(ErrorCode.PRODUCT_GALLERY_REQUIRED);
@@ -193,6 +195,59 @@ class ProductPublicationAdapter implements ProductPublication {
         if (p.status() == ProductStatus.APPROVED) return;
         if (p.status() != ProductStatus.PUBLISHED) throw new BusinessException(ErrorCode.CONFLICT);
         products.publication(id, false, actor());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Optional<com.stockflow.product.api.VariantCommerce> variantCommerceOf(UUID variantId) {
+        return variants.findVariant(variantId).map(v -> commerce(read(v.getProductId()).status(), v));
+    }
+
+    @Override
+    public java.util.Optional<UUID> productOfVariantSlug(String slug) {
+        return variants.productOfSlug(slug);
+    }
+
+    @Override
+    public com.stockflow.product.api.VariantCommerce variantCommerce(UUID productId, UUID variantId) {
+        return commerce(read(productId).status(), variants.commerceOf(productId, variantId));
+    }
+
+    @Override
+    public com.stockflow.product.api.VariantCommerce editVariantCommerce(UUID productId, UUID variantId,
+                                                                         long version, String slug, String seoTitle,
+                                                                         String seoDescription) {
+        var product = lock(productId);
+        return commerce(product.status(),
+                variants.editCommerce(productId, variantId, version, slug, seoTitle, seoDescription));
+    }
+
+    /** Checklist of kltn-docs 13 BR-19: the product locked first, then a published image of the variant's own. */
+    @Override
+    public com.stockflow.product.api.VariantCommerce publishVariant(UUID productId, UUID variantId) {
+        var product = lock(productId);
+        boolean ownImage = products.hasPublishedImage(variantId);
+        if (!ownImage && variants.commerceOf(productId, variantId).getStatus()
+                == com.stockflow.product.internal.domain.VariantStatus.ACTIVE) {
+            throw new BusinessException(ErrorCode.PRODUCT_GALLERY_REQUIRED,
+                    "The variant needs a published image of its own to go on the storefront");
+        }
+        return commerce(product.status(), variants.publishVariant(productId, variantId, actor()));
+    }
+
+    @Override
+    public com.stockflow.product.api.VariantCommerce unpublishVariant(UUID productId, UUID variantId) {
+        var product = lock(productId);
+        return commerce(product.status(), variants.unpublishVariant(productId, variantId));
+    }
+
+    private static com.stockflow.product.api.VariantCommerce commerce(
+            ProductStatus productStatus, com.stockflow.product.internal.entity.VariantJpaEntity v) {
+        return new com.stockflow.product.api.VariantCommerce(v.getProductId(), v.getId(), v.getSku(), v.getName(),
+                v.getStatus().name(), productStatus, v.getSlug(), v.getSeoTitle(), v.getSeoDescription(),
+                v.getPublishedAt(), v.getPublishedBy(),
+                // The trigger stamps first_published_at in the database; a variant just marked has not been re-read.
+                v.getFirstPublishedAt() != null ? v.getFirstPublishedAt() : v.getPublishedAt(), v.getVersion());
     }
 
     /** The published images: whoever published one, its uploader included (ADR-0012 dropped four-eyes). */

@@ -59,7 +59,7 @@ class OwnerChangeRequestRepositoryAdapter implements OwnerChangeRequestRepositor
     public List<OwnerChangeRequest> list(OwnerChangeRequest.Status status, int page, int size) {
         return jdbc.query("SELECT " + COLUMNS + " FROM customer.sales_owner_change_request"
                         + " WHERE (CAST(:status AS varchar) IS NULL OR status = :status)"
-                        + " ORDER BY requested_at DESC, id DESC LIMIT :size OFFSET :offset",
+                        + " ORDER BY coalesce(last_modified_at, created_at) DESC, id DESC LIMIT :size OFFSET :offset",
                 new MapSqlParameterSource("status", status == null ? null : status.name()).addValue("size", size)
                         .addValue("offset", (long) page * size), REQUEST);
     }

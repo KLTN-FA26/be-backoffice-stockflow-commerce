@@ -32,7 +32,7 @@ final class ProductPersistenceMapper {
     }
 
     static ProductSummary toSummary(ProductJpaEntity e) {
-        return new ProductSummary(e.getId(), e.getCode(), e.getName(), e.getSlug(), e.getBrandId(),
+        return new ProductSummary(e.getId(), e.getCode(), e.getName(), e.getBrandId(),
                 e.getBrandName(), e.getCategoryId(), e.getShortDescription(), e.getDescription(),
                 e.getTaxClass(), e.getKind(), e.getStatus(), e.getCreatedAt(),
                 e.getCreatedBy(), e.getLastModifiedAt(), e.getLastModifiedBy(), e.getSubmittedBy(),

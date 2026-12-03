@@ -17,13 +17,9 @@ import java.util.UUID;
 /**
  * JPA mapping of a product master row (table {@code product.products}). Not the domain model.
  *
- * <p>Three kinds of column, on purpose:</p>
+ * <p>Two kinds of column, on purpose:</p>
  * <ul>
  *   <li>the master data the {@code Product} aggregate owns, read and written here;</li>
- *   <li>{@code slug}: written once, at creation, from the code. After that it is selling content,
- *       edited through the catalog by {@code ProductCommerceRepository} (and immutable once the
- *       product was ever published, trigger {@code tg_products_commerce_slug}) — so it is
- *       {@code updatable = false} here, or an admin edit of the name would write back a stale slug;</li>
  *   <li>{@code published_at}, {@code categoryId}, {@code categoryName}, {@code brandName}: read-only. Publication is the
  *       catalog's decision; the primary category lives in {@code product.product_categories} and is
  *       written by the repository adapter; the brand and category names are read for display. The
@@ -31,8 +27,8 @@ import java.util.UUID;
  *       fetch or an N+1.</li>
  * </ul>
  *
- * <p>SEO fields and {@code ever_published} are not mapped at all: nothing in this module reads them,
- * and an unmapped column is one Hibernate can never overwrite.</p>
+ * <p>A product has no storefront slug or SEO of its own: the storefront shows its variants, each with its own
+ * (kltn-docs 13 chốt lại 2026-12-02, Q2).</p>
  */
 @Entity
 @Table(name = "products", schema = "product")
@@ -43,10 +39,6 @@ public class ProductJpaEntity extends BaseEntity {
 
     @Column(name = "name", nullable = false, length = 255)
     private String name;
-
-
-    @Column(name = "slug", nullable = false, length = 255, updatable = false)
-    private String slug;
 
     @Column(name = "brand_id")
     private UUID brandId;
@@ -117,10 +109,9 @@ public class ProductJpaEntity extends BaseEntity {
     protected ProductJpaEntity() {
     }
 
-    public ProductJpaEntity(UUID id, String code, String slug) {
+    public ProductJpaEntity(UUID id, String code) {
         super(id);
         this.code = code;
-        this.slug = slug;
     }
 
     public void setDetails(String name, UUID brandId, String shortDescription, String description,
@@ -151,7 +142,6 @@ public class ProductJpaEntity extends BaseEntity {
 
     public String getCode() { return code; }
     public String getName() { return name; }
-    public String getSlug() { return slug; }
     public UUID getBrandId() { return brandId; }
     public String getBrandName() { return brandName; }
     public UUID getCategoryId() { return categoryId; }

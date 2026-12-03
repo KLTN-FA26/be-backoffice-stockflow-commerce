@@ -376,7 +376,7 @@ class PickListService implements PickLists {
     }
 
     @Override
-    public PickLineView confirm(UUID taskId, UUID lineId, String locationCode, String lpn, CurrentUser actor) {
+    public PickLineView confirm(UUID taskId, UUID lineId, String lpn, CurrentUser actor) {
         PickJpaEntity pick = lockPick(taskId);
         WarehouseScope.requireWarehouse(pick.getWarehouseId());
         TaskAccess.requireWorker(pick, actor);
@@ -385,7 +385,7 @@ class PickListService implements PickLists {
         PickList list = toList(pick, stored);
         Instant now = clock.instant();
 
-        PickList.Confirmation outcome = list.confirm(lineId, locationCode, lpn, actor.userId(), now);
+        PickList.Confirmation outcome = list.confirm(lineId, lpn, actor.userId(), now);
         PickLine line = outcome.line();
         String barcode = barcodesOf(List.of(line.sku())).get(line.sku());
         if (outcome.repeated()) {
@@ -413,6 +413,39 @@ class PickListService implements PickLists {
                 line.status() == PickLineStatus.STAGED ? "staged at " + line.stagedLocationCode() : "picked",
                 line.lpn(), line.pickedQty(), line.sku(), line.locationCode());
         return view(taskId, line, barcode);
+    }
+
+    /**
+     * WF-05 redelivery (team decision 2026-12-03): a redelivery released straight to the carton check - every carton
+     * of it waiting in the dispatch area it came back to - is picked where it waits, by the rules of a scan
+     * ({@link PickList#confirm}: the line's own location and LPN), each carton deducted as a picker's scan deducts it.
+     * Nothing is taken when a line stands anywhere else: the task is left to a picker.
+     *
+     * @return whether every open line was taken
+     */
+    public boolean takeAllWhereTheyWait(PickJpaEntity pick, UUID by) {
+        List<PickLineJpaEntity> stored = pickLines.findByPickIdOrderBySequenceNoAscIdAsc(pick.getId());
+        PickList list = toList(pick, stored);
+        List<PickLine> open = list.lines().stream().filter(line -> line.status() == PickLineStatus.OPEN).toList();
+        if (open.isEmpty() || open.stream().anyMatch(line -> !isDispatchArea(line.locationCode()))) {
+            return false;
+        }
+        Instant now = clock.instant();
+        Set<UUID> taken = new java.util.HashSet<>();
+        for (PickLine planned : open) {
+            PickLine line = list.confirm(planned.id(), planned.lpn(), by, now).line();
+            consumption.consumeForPick(requireHold(line, "taken where it waits"), line.id(), by);
+            line.recordConsumed(now);
+            taken.add(line.id());
+        }
+        if (pick.getDispatchLocationCode() == null) {
+            pick.recordDispatchArea(open.getFirst().locationCode());
+            picks.save(pick);
+        }
+        writeBack(list, stored, taken);
+        log.info("Task {} of order {}: {} returned carton(s) taken where they wait in the dispatch area",
+                pick.getId(), pick.getOrderNumber(), taken.size());
+        return true;
     }
 
     @Override

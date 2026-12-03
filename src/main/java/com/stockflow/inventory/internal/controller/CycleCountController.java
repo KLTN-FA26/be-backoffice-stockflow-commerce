@@ -74,7 +74,7 @@ class CycleCountController {
     }
 
     @GetMapping
-    @Operation(summary = "Cycle counts, newest first, without their lines; by status, warehouse and assignee")
+    @Operation(summary = "Cycle counts, changed last first, without their lines; by status, warehouse and assignee")
     @RequiresPermission(resource = InventoryResources.CYCLE_COUNTS, action = Action.READ, scope = DataScope.WAREHOUSE)
     public ApiResponse<PageResponse<CycleCountSummaryResponse>> list(
             @RequestParam(required = false) String status,

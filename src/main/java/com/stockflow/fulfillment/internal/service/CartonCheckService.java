@@ -40,7 +40,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -175,12 +174,12 @@ class CartonCheckService implements CartonChecks {
                     pack.get("status").in(statuses));
             return cb.exists(waiting);
         });
-        // Oldest pick first: its cartons have waited longest at the dispatch area. Orders live in another module, so
+        // The pick touched last first (SORT-FIFO-0303; it was the oldest pick first). Orders live in another module, so
         // the candidates - picked, not completed, in the caller's warehouses: a bounded working set - are read whole,
         // asked about in one call, and paged here; an order out of reach is left out, one on hold is shown with its
         // reason (WF4-K2: the queue never hides it, only labelling and completing are refused).
         List<PickJpaEntity> candidates = picks.findAll(Specification.allOf(filters),
-                PageRequest.of(0, QUEUE_WORKING_SET, Sort.by(Sort.Direction.ASC, "pickedAt", "id"))).getContent();
+                PageRequest.of(0, QUEUE_WORKING_SET, com.stockflow.common.persistence.SortWhitelist.updatedFirst())).getContent();
         Map<UUID, OrderHoldState> states = orders.holdStates(candidates.stream().map(PickJpaEntity::getOrderId)
                 .toList()).stream().collect(Collectors.toMap(OrderHoldState::orderId, Function.identity()));
         Set<UUID> replacing = replacingPicks(candidates.stream().filter(pick -> states.get(pick.getOrderId()) != null
@@ -193,7 +192,7 @@ class CartonCheckService implements CartonChecks {
                         || states.get(pick.getOrderId()).status() == OrderStatus.ON_HOLD
                         || replacing.contains(pick.getId())))
                 .toList();
-        var pageable = Pages.of(page, size, Sort.by(Sort.Direction.ASC, "pickedAt", "id"));
+        var pageable = Pages.of(page, size, com.stockflow.common.persistence.SortWhitelist.updatedFirst());
         int from = (int) Math.min(pageable.getOffset(), shown.size());
         Page<PickJpaEntity> found = new PageImpl<>(shown.subList(from, Math.min(from + pageable.getPageSize(),
                 shown.size())), pageable, shown.size());
@@ -239,8 +238,41 @@ class CartonCheckService implements CartonChecks {
         if (check.start(actor.userId(), isManager(actor), clock.instant())) {
             log.info("Check of order {} started by {}", ctx.pick().getOrderNumber(), actor.userId());
         }
+        issueLabelsAtStart(ctx, check, actor);
         store.save(check, ctx.pack());
         return view(ctx, check);
+    }
+
+    /**
+     * Owner decision LC-MOBPHAT-0212: whoever starts the session - the web station or the mobile app - the server issues
+     * the version 1 shipping labels of every carton that has none, in the same transaction ({@link #label} with no
+     * carton named). The mobile app never prints; the web station prints afterwards. A second start finds every carton
+     * labelled and changes nothing.
+     *
+     * <p>Starting never fails for want of a label: an order on hold issues none yet (08 §6: "Chờ Sale gỡ rồi in nhãn");
+     * the station asks again with {@code carton-labels}, or starts again, once the hold is resolved.
+     * {@link CartonCheck#label} refuses before it changes anything, so a refused attempt leaves the session
+     * untouched.</p>
+     */
+    private void issueLabelsAtStart(Context ctx, CartonCheck check, CurrentUser actor) {
+        if (check.status() != PackStatus.IN_PROGRESS) {
+            return;   // a COMPLETED session answered as it is
+        }
+        try {
+            requireNotHeld(ctx);
+            List<CartonCheck.Carton> issued = check.label(null, specs(check.cartons()), measures.divisor(),
+                    actor.userId(), clock.instant());
+            if (!issued.isEmpty()) {
+                log.info("Order {}: {} shipping label(s) issued at the start", ctx.pick().getOrderNumber(),
+                        issued.size());
+            }
+        } catch (BusinessException notYet) {
+            if (notYet.errorCode() != ErrorCode.PACK_ORDER_ON_HOLD
+                    && notYet.errorCode() != ErrorCode.CARTON_SPEC_UNMEASURED) {
+                throw notYet;
+            }
+            log.info("Order {}: no shipping label at the start ({})", ctx.pick().getOrderNumber(), notYet.errorCode());
+        }
     }
 
     @Override

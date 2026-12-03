@@ -9,7 +9,6 @@ import com.stockflow.payment.internal.domain.CreditRequestStatus;
 import com.stockflow.payment.internal.domain.CreditRequests;
 import com.stockflow.payment.internal.entity.CreditRequestJpaEntity;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Repository;
 
@@ -85,7 +84,7 @@ class CreditRequestRepositoryAdapter implements CreditRequests {
             filters.add((root, query, cb) -> cb.equal(root.get("status"), status));
         }
         Specification<CreditRequestJpaEntity> where = Specification.allOf(filters);
-        var pageable = Pages.of(page, size, Sort.by(Sort.Order.desc("submittedAt"), Sort.Order.desc("id")));
+        var pageable = Pages.of(page, size, com.stockflow.common.persistence.SortWhitelist.updatedFirst());
         return Pages.toResponse(rows.findAll(where, pageable).map(CreditRequestRepositoryAdapter::toDomain));
     }
 

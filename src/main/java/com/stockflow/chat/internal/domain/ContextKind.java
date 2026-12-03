@@ -19,10 +19,15 @@ public enum ContextKind {
     CONTRACT,
     PRODUCTION_ORDER,
     /** An issued e-invoice. */
-    EINVOICE;
+    EINVOICE,
+    /**
+     * A catalogue variant (quy cách) - anyone's to ask about, like a product: the storefront shows one page per variant
+     * (kltn-docs 13 chốt lại 2026-12-02, 16 §3; owner decision Q12).
+     */
+    VARIANT;
 
     /** Whether the document belongs to one customer, who alone may talk about it (16 BR-02). */
     public boolean belongsToACustomer() {
-        return this != PRODUCT;
+        return this != PRODUCT && this != VARIANT;
     }
 }

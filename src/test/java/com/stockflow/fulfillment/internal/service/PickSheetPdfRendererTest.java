@@ -31,10 +31,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 class PickSheetPdfRendererTest {
 
     private static final float DPI = 300;
-    /** The first page's table head ends at 97 mm, the next pages' at 42 mm; rows are 30 mm. */
+    /** The first page's table head ends at 97 mm, the next pages' at 42 mm; rows are 35 mm. */
     private static final double FIRST_ROW_TOP_MM = 97;
     private static final double NEXT_ROW_TOP_MM = 42;
-    private static final double ROW_MM = 30;
+    private static final double ROW_MM = 35;
     /** The bin's merged cell: after the 14 mm margin and the 7 mm number column, 48 mm wide. */
     private static final double BIN_LEFT_MM = 21;
     private static final double BIN_WIDTH_MM = 48;
@@ -62,8 +62,8 @@ class PickSheetPdfRendererTest {
 
     /**
      * Walking order A, A, B, B, B, A, B, B, C: the route comes back to A (a top-up), and the sheet still has one stop
-     * for it. Regrouped: A 1 2 6 | B 3 4 5 7 8 | C 9 - six rows on the first page (A, then B cut after three), B's
-     * last two and C on the second.
+     * for it. Regrouped: A 1 2 6 | B 3 4 5 7 8 | C 9 - five rows on the first page (A, then B cut after two), B's
+     * last three and C on the second.
      */
     private static List<PickSheets.Carton> walk() {
         List<PickSheets.Carton> cartons = new ArrayList<>();
@@ -102,17 +102,17 @@ class PickSheetPdfRendererTest {
             scansTo(area(doc, 0, CARTON_LEFT_MM, FIRST_ROW_TOP_MM, CARTON_WIDTH_MM, ROW_MM), "LPN-20261201-000001");
             scansTo(area(doc, 0, CARTON_LEFT_MM, FIRST_ROW_TOP_MM + 2 * ROW_MM, CARTON_WIDTH_MM, ROW_MM),
                     "LPN-20261201-000006");
-            // Then B, cut by the page after three of its five cartons.
-            scansTo(area(doc, 0, BIN_LEFT_MM, FIRST_ROW_TOP_MM + 3 * ROW_MM, BIN_WIDTH_MM, 3 * ROW_MM),
+            // Then B, cut by the page after two of its five cartons.
+            scansTo(area(doc, 0, BIN_LEFT_MM, FIRST_ROW_TOP_MM + 3 * ROW_MM, BIN_WIDTH_MM, 2 * ROW_MM),
                     "HCM-A01-2-B");
             scansTo(area(doc, 0, CARTON_LEFT_MM, FIRST_ROW_TOP_MM + 3 * ROW_MM, CARTON_WIDTH_MM, ROW_MM),
                     "LPN-20261201-000003");
-            // Page 2: B again, its cell repeated for its last two cartons, then C.
-            scansTo(area(doc, 1, BIN_LEFT_MM, NEXT_ROW_TOP_MM, BIN_WIDTH_MM, 2 * ROW_MM), "HCM-A01-2-B");
-            scansTo(area(doc, 1, CARTON_LEFT_MM, NEXT_ROW_TOP_MM + ROW_MM, CARTON_WIDTH_MM, ROW_MM),
-                    "LPN-20261201-000008");
-            scansTo(area(doc, 1, BIN_LEFT_MM, NEXT_ROW_TOP_MM + 2 * ROW_MM, BIN_WIDTH_MM, ROW_MM), "HCM-A02-1-A");
+            // Page 2: B again, its cell repeated for its last three cartons, then C.
+            scansTo(area(doc, 1, BIN_LEFT_MM, NEXT_ROW_TOP_MM, BIN_WIDTH_MM, 3 * ROW_MM), "HCM-A01-2-B");
             scansTo(area(doc, 1, CARTON_LEFT_MM, NEXT_ROW_TOP_MM + 2 * ROW_MM, CARTON_WIDTH_MM, ROW_MM),
+                    "LPN-20261201-000008");
+            scansTo(area(doc, 1, BIN_LEFT_MM, NEXT_ROW_TOP_MM + 3 * ROW_MM, BIN_WIDTH_MM, ROW_MM), "HCM-A02-1-A");
+            scansTo(area(doc, 1, CARTON_LEFT_MM, NEXT_ROW_TOP_MM + 3 * ROW_MM, CARTON_WIDTH_MM, ROW_MM),
                     "LPN-20261201-000009");
         }
     }

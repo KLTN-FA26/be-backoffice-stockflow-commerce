@@ -18,6 +18,8 @@ public interface VariantJpaRepository extends BaseJpaRepository<VariantJpaEntity
 
     Optional<VariantJpaEntity> findBySku(String sku);
 
+    Optional<VariantJpaEntity> findBySlug(String slug);
+
     List<VariantJpaEntity> findBySkuIn(java.util.Collection<String> skus);
 
     /** {@code [sku, name]} of each variant among {@code skus}: a projection, so a label sheet loads no entity. */
@@ -43,6 +45,8 @@ public interface VariantJpaRepository extends BaseJpaRepository<VariantJpaEntity
     List<VariantJpaEntity> findByProductIdOrderByPositionAscIdAsc(UUID productId);
 
     boolean existsBySku(String sku);
+
+    boolean existsBySlug(String slug);
 
     boolean existsBySkuAndStatus(String sku, VariantStatus status);
 

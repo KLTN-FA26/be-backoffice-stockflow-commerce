@@ -20,6 +20,16 @@ public interface DeliveryFailureCases {
 
     Optional<DeliveryFailureCase> find(UUID id);
 
+    /**
+     * WF-05 redelivery (team decision 2026-12-03): the case was released on a trip of its own with every carton still in
+     * the dispatch area - picked where it waits, the order straight at the carton check. Written once, in the release's
+     * transaction ({@code ck_delivery_failure_case_straight_to_check}).
+     */
+    void releasedStraightToCheck(UUID caseId);
+
+    /** Of {@code caseIds}, the ones released straight to the carton check ({@link #releasedStraightToCheck}). */
+    java.util.Set<UUID> straightToCheck(Collection<UUID> caseIds);
+
     /** The case of a returned shipment, if its goods were received back. */
     Optional<DeliveryFailureCase> findByShipment(UUID shipmentId);
 

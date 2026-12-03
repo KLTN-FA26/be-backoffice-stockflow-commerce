@@ -72,13 +72,13 @@ public interface Shipments {
         }
     }
 
-    /** Newest first; every filter optional ({@code search}: shipment code). */
+    /** The one changed last first (SORT-COL-0303); every filter optional ({@code search}: shipment code). */
     PageResponse<ShipmentRow> list(UUID warehouseId, String status, UUID orderId, UUID carrierId, String search,
                                    int page, int size);
 
     /**
      * As {@link #list}, the oldest ready first with {@code oldestFirst}: a queue (waiting for dispatch, delivery failed)
-     * is worked from its head, which the newest-first page would cut when the queue is longer than a page.
+     * is worked from its head, which the changed-last-first page would cut when the queue is longer than a page.
      */
     PageResponse<ShipmentRow> list(UUID warehouseId, String status, UUID orderId, UUID carrierId, String search,
                                    int page, int size, boolean oldestFirst);

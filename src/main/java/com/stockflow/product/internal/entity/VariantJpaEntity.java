@@ -63,6 +63,27 @@ public class VariantJpaEntity extends BaseEntity {
     @Column(name = "description", columnDefinition = "text")
     private String description;
 
+    /** Storefront slug of the variant (kltn-docs 13 BR-09, Q15): born from the SKU, frozen once first published. */
+    @Column(name = "slug", nullable = false, length = 255)
+    private String slug;
+
+    @Column(name = "seo_title", length = 255)
+    private String seoTitle;
+
+    @Column(name = "seo_description", columnDefinition = "text")
+    private String seoDescription;
+
+    /** Marked to go on the storefront (13 BR-19); shown only while its product is PUBLISHED and it is ACTIVE. */
+    @Column(name = "published_at")
+    private Instant publishedAt;
+
+    @Column(name = "published_by", length = 100)
+    private String publishedBy;
+
+    /** Stamped by {@code tg_variants_preserve_slug} on the first marking and never moved: read only here. */
+    @Column(name = "first_published_at", insertable = false, updatable = false)
+    private Instant firstPublishedAt;
+
     protected VariantJpaEntity() {
     }
 
@@ -76,9 +97,22 @@ public class VariantJpaEntity extends BaseEntity {
         this.position = position;
         this.defaultVariant = defaultVariant;
         this.status = VariantStatus.DRAFT;
+        this.slug = defaultSlug(sku);
+    }
+
+    /**
+     * The slug a SKU gives, as a product's code gives its slug ({@code Slugs.of}): lower case, every run of other
+     * characters one hyphen, no hyphen at either end. {@code ck_variants_sku} makes it non-empty.
+     */
+    public static String defaultSlug(String sku) {
+        return sku.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
     }
 
     public void setDetails(String sku, String name, String attributeSignature, int position) {
+        // A slug still the one the old SKU gave, never on the storefront, follows a renamed SKU.
+        if (firstPublishedAt == null && this.sku != null && slug.equals(defaultSlug(this.sku))) {
+            this.slug = defaultSlug(sku);
+        }
         this.sku = sku;
         this.name = name;
         this.attributeSignature = attributeSignature;
@@ -96,6 +130,32 @@ public class VariantJpaEntity extends BaseEntity {
     public void moveTo(VariantStatus target, Instant now) {
         this.status = target;
         this.obsoletedAt = target == VariantStatus.OBSOLETE ? now : null;
+        if (target == VariantStatus.OBSOLETE) {
+            unpublish(); // ck_variants_obsolete_unpublished: a final variant never stays marked
+        }
+    }
+
+    /** Takes the slug the caller checked to be free (a SKU folding onto another's slug gets a suffix). */
+    public void useSlug(String slug) {
+        this.slug = slug;
+    }
+
+    /** Storefront content of the variant (kltn-docs 13 BR-18); the slug only until it has been on the storefront. */
+    public void editCommerce(String slug, String seoTitle, String seoDescription) {
+        this.slug = slug;
+        this.seoTitle = seoTitle;
+        this.seoDescription = seoDescription;
+    }
+
+    /** Marks the variant to go on the storefront (13 BR-19); the checklist is the caller's. */
+    public void publish(String by, Instant now) {
+        this.publishedAt = now;
+        this.publishedBy = by;
+    }
+
+    public void unpublish() {
+        this.publishedAt = null;
+        this.publishedBy = null;
     }
 
     public UUID getProductId() { return productId; }
@@ -108,4 +168,11 @@ public class VariantJpaEntity extends BaseEntity {
     public Instant getObsoletedAt() { return obsoletedAt; }
     public boolean isRotatable() { return rotatable; }
     public String getDescription() { return description; }
+    public String getSlug() { return slug; }
+    public String getSeoTitle() { return seoTitle; }
+    public String getSeoDescription() { return seoDescription; }
+    public Instant getPublishedAt() { return publishedAt; }
+    public String getPublishedBy() { return publishedBy; }
+    public Instant getFirstPublishedAt() { return firstPublishedAt; }
+    public boolean isPublished() { return publishedAt != null; }
 }

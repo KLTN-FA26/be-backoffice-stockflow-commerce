@@ -48,8 +48,9 @@ import static com.stockflow.common.label.LabelDrawing.wrap;
  * app asks for (the bin, then the carton's LPN; kltn-docs 07 BR-10) can be made from the paper.
  *
  * <p>Set as the LPN list's sibling ({@link CompanyPaper}): the same letterhead, colours, running head and footer. The
- * symbols keep white room between them - a QR beside its code, the barcode under both, inset from the cell's edges -
- * so a scanner aimed at one does not catch its neighbour. A bin cut by a page break repeats its cell on the next page,
+ * symbols keep white room between them - a QR beside its code, the barcode under both, inset from the cell's edges,
+ * and never closer than {@link #CLEAR} to any other symbol, in the row or the next - so a phone aimed at one does not
+ * catch its neighbour. A bin cut by a page break repeats its cell on the next page,
  * marked continued. Captions come from the message bundles ({@code label.pick-sheet.*}), so no Vietnamese lives in this
  * class. Knows nothing about persistence: the caller reads the task and renders after its transaction has ended.</p>
  */
@@ -92,7 +93,19 @@ public final class PickSheet {
     }
 
     private static final double H = CompanyPaper.H;
-    private static final double ROW = 30;
+    /**
+     * A carton's row. 35 mm rather than the 30 it was: a bin of one carton stacks its QR, its barcode and the white room
+     * between them in {@link #BIN_BODY}, and what is left is the padding above and below, so that the barcode of one
+     * bin and the QR of the next are never closer than a phone camera can tell apart.
+     */
+    static final double ROW = 35;
+    /**
+     * The least white room, in millimetres, between any two symbols' drawn boxes (each box already holds its own quiet
+     * zone): 10 modules of the widest Code 128 bar we print (0.375 mm) is 3.75 mm and 4 modules of a QR code's largest
+     * module (a version-1 symbol on the 22 mm side) is 3.03 mm, so 4 mm clears both, measured at the drawn size. A phone
+     * aimed at one symbol then has a clear margin before the next begins.
+     */
+    static final double CLEAR = 4;
     private static final double HEAD_ROW = 8;
     private static final double TOTAL_ROW = 8;
     private static final double SIGNATURES = 38;
@@ -100,7 +113,14 @@ public final class PickSheet {
     /** #, the bin (QR, code, barcode), the carton's QR, its LPN and barcode, the item, the count, the tick box. */
     private static final double[] COL = {7, 48, 30, 48, 31, 11, 7};
     /** What a bin cell's content needs; it is centred in a taller cell. */
-    private static final double BIN_BODY = 29;
+    static final double BIN_BODY = 28;
+    private static final double BIN_QR = 15;
+    private static final double BIN_BAR_TOP = BIN_QR + 6;
+    private static final double BIN_BAR_HEIGHT = 7;
+    private static final double CARTON_QR = 22;
+    private static final double CARTON_QR_TOP = 6;
+    private static final double CARTON_BAR_TOP = 16;
+    private static final double CARTON_BAR_HEIGHT = 11;
     private static final Locale VI = Locale.forLanguageTag("vi");
 
     private PickSheet() {
@@ -143,6 +163,65 @@ public final class PickSheet {
 
     /** One bin to stop at; {@code bin} null for the cartons without one. */
     record Stop(int number, String bin, List<Line> lines) {
+    }
+
+    /** A symbol's drawn box in millimetres from the page's top-left, its own quiet zone inside it. */
+    record Box(double left, double top, double width, double height) {
+
+        double right() {
+            return left + width;
+        }
+
+        double bottom() {
+            return top + height;
+        }
+
+        /** The white room between this box and {@code other}: 0 when they touch or overlap. */
+        double clearance(Box other) {
+            double across = Math.max(0, Math.max(other.left - right(), left - other.right()));
+            double down = Math.max(0, Math.max(other.top - bottom(), top - other.bottom()));
+            return Math.hypot(across, down);
+        }
+    }
+
+    /** The bin's QR, at the left of its content, which starts at {@code contentTop}. */
+    private static Box binQrBox(double cellLeft, double contentTop) {
+        return new Box(cellLeft + 2.5, contentTop, BIN_QR, BIN_QR);
+    }
+
+    /** The bin's barcode as drawn: the box is as wide as the bars and their quiet zones, centred in the cell. */
+    private static Box binBarBox(String code, double cellLeft, double contentTop) {
+        double width = LabelDrawing.barcodeWidthMm(code, COL[1] - 8);
+        return new Box(cellLeft + 4 + (COL[1] - 8 - width) / 2, contentTop + BIN_BAR_TOP, width, BIN_BAR_HEIGHT);
+    }
+
+    private static Box cartonQrBox(double cellLeft, double rowTop) {
+        return new Box(cellLeft + 4, rowTop + CARTON_QR_TOP, CARTON_QR, CARTON_QR);
+    }
+
+    private static Box cartonBarBox(String lpn, double cellLeft, double rowTop) {
+        double room = COL[3] - 6;
+        double width = LabelDrawing.barcodeWidthMm(lpn, room);
+        return new Box(cellLeft + 3 + (room - width) / 2, rowTop + CARTON_BAR_TOP, width, CARTON_BAR_HEIGHT);
+    }
+
+    /**
+     * Every symbol of one row as drawn, for a test to measure the white room between them: the bin's QR and barcode
+     * (none when {@code bin} is null) in a bin cell from {@code binCellTop}, {@code binCellHeight} tall, and the
+     * carton's QR and barcode in the row at {@code rowTop}. The drawing uses the same boxes.
+     */
+    static List<Box> symbols(String bin, String lpn, double rowTop, double binCellTop, double binCellHeight) {
+        List<Box> boxes = new ArrayList<>();
+        double cellLeft = M + COL[0];
+        if (bin != null) {
+            double contentTop = binCellTop + (binCellHeight - BIN_BODY) / 2;
+            boxes.add(binQrBox(cellLeft, contentTop));
+            boxes.add(binBarBox(bin, cellLeft, contentTop));
+        }
+        double cartonLeft = cellLeft + COL[1];
+        boxes.add(cartonQrBox(cartonLeft, rowTop));
+        boxes.add(cartonBarBox(lpn, cartonLeft + COL[2], rowTop));
+        return boxes;
     }
 
     private static final class Pen {
@@ -316,19 +395,20 @@ public final class PickSheet {
             }
             String code = stop.bin();
             color(out, Color.BLACK);
-            qr(out, page, code, left + 2.5, t + 1, 15);
+            Box binQr = binQrBox(left, t);
+            qr(out, page, code, binQr.left(), binQr.top(), BIN_QR);
             double textLeft = left + 20;
             double textWidth = width - 22;
             color(out, MUTED);
-            text(out, page, bold, 6.6f, caption("stop", stop.number()), textLeft, t + 5);
+            text(out, page, bold, 6.6f, caption("stop", stop.number()), textLeft, t + 4);
             color(out, INK);
             String drawn = fonts.drawable(code);
-            squeezedText(out, page, bold, fittingSize(bold, drawn, textWidth, 11, 7, 0.25f), drawn, textLeft, t + 10.3,
+            squeezedText(out, page, bold, fittingSize(bold, drawn, textWidth, 11, 7, 0.25f), drawn, textLeft, t + 9.3,
                     textWidth);
             color(out, MUTED);
-            text(out, page, regular, 6.8f, cut(regular, cartons, textWidth, 6.8f), textLeft, t + 14.3);
+            text(out, page, regular, 6.8f, cut(regular, cartons, textWidth, 6.8f), textLeft, t + 13.3);
             color(out, Color.BLACK);
-            centredBarcode(out, page, code, left + 4, t + 21, width - 8, 7);
+            centredBarcode(out, page, code, left + 4, t + BIN_BAR_TOP, width - 8, BIN_BAR_HEIGHT);
         }
 
         private void row(PDPageContentStream out, Line line, int number, double top) throws IOException {
@@ -338,15 +418,16 @@ public final class PickSheet {
             x += COL[0] + COL[1];
 
             color(out, Color.BLACK);
-            qr(out, page, line.lpn(), x + 4, top + 3, 22);
+            Box cartonQr = cartonQrBox(x, top);
+            qr(out, page, line.lpn(), cartonQr.left(), cartonQr.top(), CARTON_QR);
             x += COL[2];
 
             color(out, INK);
             double lpnWidth = COL[3] - 6;
             squeezedText(out, page, bold, fittingSize(bold, line.lpn(), lpnWidth, 11.5f, 8, 0.25f), line.lpn(),
-                    x + 3, top + 8, lpnWidth);
+                    x + 3, top + 11, lpnWidth);
             color(out, Color.BLACK);
-            centredBarcode(out, page, line.lpn(), x + 3, top + 13.5, lpnWidth, 11);
+            centredBarcode(out, page, line.lpn(), x + 3, top + CARTON_BAR_TOP, lpnWidth, CARTON_BAR_HEIGHT);
             x += COL[3];
 
             double itemWidth = COL[4] - 3;

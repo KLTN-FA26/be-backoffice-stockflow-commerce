@@ -150,7 +150,7 @@ class StockOperationsController {
     }
 
     @GetMapping("/adjustments")
-    @Operation(summary = "Stock adjustments, newest first; status=PENDING_APPROVAL is the approver's queue")
+    @Operation(summary = "Stock adjustments, changed last first; status=PENDING_APPROVAL is the approver's queue")
     @RequiresPermission(resource = InventoryResources.STOCK_ADJUSTMENTS, action = Action.READ)
     public ApiResponse<PageResponse<StockAdjustmentResponse>> adjustments(
             @RequestParam(required = false) StockAdjustmentStatus status,

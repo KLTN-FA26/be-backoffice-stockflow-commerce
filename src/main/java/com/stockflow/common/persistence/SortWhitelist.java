@@ -43,6 +43,10 @@ import java.util.Set;
  * }
  * </pre>
  *
+ * <p>A list over {@link AuditableEntity} rows whose default is "the one changed last first" - every list that is not a
+ * route, a timeline, a ledger or a catalogue (owner decision SORT-COL-0303) - says so with {@link #withDefaultUpdated()}
+ * instead of naming a property: {@code SortWhitelist.of("orderNumber", "status").withDefaultUpdated()}.</p>
+ *
  * <p>Accepted syntax is {@code property,direction} pairs separated by semicolons — for example
  * {@code status,asc;placedAt,desc}. The direction is optional and defaults to ascending.</p>
  *
@@ -50,12 +54,18 @@ import java.util.Set;
  */
 public final class SortWhitelist {
 
+    /** The name a client uses for "when the row last changed", on the wire and in {@code ?sort=}. */
+    public static final String LAST_MODIFIED = "lastModifiedAt";
+
     private final Set<String> allowed;
     private final Sort fallback;
+    /** True for a list over {@link AuditableEntity} rows whose default is newest-updated; see {@link #withDefaultUpdated}. */
+    private final boolean updatedDefault;
 
-    private SortWhitelist(Set<String> allowed, Sort fallback) {
+    private SortWhitelist(Set<String> allowed, Sort fallback, boolean updatedDefault) {
         this.allowed = allowed;
         this.fallback = fallback;
+        this.updatedDefault = updatedDefault;
     }
 
     /**
@@ -67,7 +77,7 @@ public final class SortWhitelist {
             throw new IllegalArgumentException("A sort whitelist needs at least one property");
         }
         Set<String> set = new LinkedHashSet<>(List.of(properties));
-        return new SortWhitelist(Set.copyOf(set), Sort.by(Sort.Direction.ASC, properties[0]));
+        return new SortWhitelist(Set.copyOf(set), Sort.by(Sort.Direction.ASC, properties[0]), false);
     }
 
     /**
@@ -79,7 +89,36 @@ public final class SortWhitelist {
      */
     public SortWhitelist withDefault(String property, Sort.Direction direction) {
         requireAllowed(property);
-        return new SortWhitelist(allowed, Sort.by(direction, property));
+        return new SortWhitelist(allowed, Sort.by(direction, property), false);
+    }
+
+    /**
+     * The order of a list that has no better one of its own: the rows touched last come first (owner decision
+     * SORT-COL-0303), {@code coalesce(last_modified_at, created_at) DESC, id DESC}.
+     *
+     * <p>Only for a list over {@link AuditableEntity} rows, whose {@code UPDATED_SORT} attribute is what is sorted by.
+     * {@code lastModifiedAt} becomes sortable by the client too and means the same expression, so a row that has
+     * never been modified does not jump to the top or the bottom of a sorted list (a bare nullable column would put it
+     * there). Every order this whitelist returns - the default, or what the client asked for - ends with {@code id}:
+     * two rows sharing a timestamp would otherwise change places between page 1 and page 2, which reads as an order
+     * missing from the list.</p>
+     *
+     * <p>Not for a list whose order is the point of it (a pick route, a timeline, a ledger): those keep
+     * {@link #withDefault}.</p>
+     */
+    public SortWhitelist withDefaultUpdated() {
+        Set<String> withUpdated = new LinkedHashSet<>(allowed);
+        withUpdated.add(LAST_MODIFIED);
+        return new SortWhitelist(Set.copyOf(withUpdated),
+                updatedFirst(), true);
+    }
+
+    /**
+     * The default order of a list that is not read through a whitelist (a list with no sort parameter, or one that
+     * builds its own {@code Pageable}): the same rows-touched-last-first order {@link #withDefaultUpdated} returns.
+     */
+    public static Sort updatedFirst() {
+        return Sort.by(Sort.Order.desc(AuditableEntity.UPDATED_SORT), Sort.Order.desc("id"));
     }
 
     /** @throws BusinessException (400) if the client asked for a property that is not allowed */
@@ -99,9 +138,16 @@ public final class SortWhitelist {
             Sort.Direction direction = parts.length > 1 && "desc".equalsIgnoreCase(parts[1].trim())
                     ? Sort.Direction.DESC
                     : Sort.Direction.ASC;
-            orders.add(new Sort.Order(direction, property));
+            orders.add(new Sort.Order(direction, updatedDefault && LAST_MODIFIED.equals(property)
+                    ? AuditableEntity.UPDATED_SORT : property));
         }
-        return orders.isEmpty() ? fallback : Sort.by(orders);
+        if (orders.isEmpty()) {
+            return fallback;
+        }
+        if (updatedDefault && orders.stream().noneMatch(order -> "id".equals(order.getProperty()))) {
+            orders.add(new Sort.Order(orders.getLast().getDirection(), "id"));
+        }
+        return Sort.by(orders);
     }
 
     public Set<String> allowedProperties() {

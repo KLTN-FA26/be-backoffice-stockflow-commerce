@@ -124,8 +124,11 @@ class ProductImageIntegrationTest {
         actAs(approver);
         media.publish(productId, variantId, List.of(variantImage.id()), approver);
         actAs(editor);
-        tx.executeWithoutResult(s -> jdbc.update(
-                "update product.products set status = 'PUBLISHED', published_at = now() where id = ?", productId));
+        tx.executeWithoutResult(s -> {
+            jdbc.update("update product.products set status = 'PUBLISHED', published_at = now() where id = ?", productId);
+            // Marked for the storefront (kltn-docs 13 BR-19): a card shows only a marked variant's image.
+            jdbc.update("update product.variants set published_at = now(), published_by = 'qa' where id = ?", variantId);
+        });
         String variantCard = publication.cards(Set.of(productId)).get(productId).primaryImageUrl();
         assertThat(variantCard).startsWith("https://cdn.example.test/");
 

@@ -104,7 +104,7 @@ class WaybillImportController {
     }
 
     @GetMapping
-    @Operation(summary = "Imports the caller made, and those with a line on a load of their warehouses; newest first")
+    @Operation(summary = "Imports the caller made, and those with a line on a load of their warehouses; changed last first")
     @RequiresPermission(resource = FulfillmentResources.WAYBILL_IMPORTS, action = Action.READ)
     public ApiResponse<PageResponse<WaybillImportResponse.Row>> list(@RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size, @AuthenticatedUser CurrentUser actor) {

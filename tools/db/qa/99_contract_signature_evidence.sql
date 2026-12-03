@@ -59,8 +59,8 @@ END $$;
 -- Fixtures of the script's own: a customer, their SKU in cartons of 50, a DRAFT order of 20 cartons and its contract.
 INSERT INTO customer.customer (id, full_name, email, status, version, created_at)
 VALUES (md5('qasg:customer')::uuid, 'QA signature evidence customer', 'qasg@example.com', 'ACTIVE', 0, NOW());
-INSERT INTO product.products (id, code, name, slug, status, kind, tax_class, version, created_at)
-VALUES (md5('qasg:product')::uuid, 'QASG', 'QA ly bang chung chu ky', 'qa-sg', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
+VALUES (md5('qasg:product')::uuid, 'QASG', 'QA ly bang chung chu ky', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qasg:blank')::uuid, md5('qasg:product')::uuid, 'QA-SG-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,

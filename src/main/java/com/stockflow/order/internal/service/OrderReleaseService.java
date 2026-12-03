@@ -314,6 +314,9 @@ class OrderReleaseService implements OrderReleases {
                     + "released to be delivered again once every delivery failure of the order is decided")
                     .formatted(order.orderNumber(), order.status()));
         }
+        // WF-05 redelivery (2026-12-03): a trip of its own whose cartons all still wait in the dispatch area skips
+        // picking - read before they are held, as a held carton no longer counts as waiting there.
+        boolean straightToCheck = failure.ownTrip() && shippingWarehouses.allReturnedAtDispatch(order, failure);
         // WF-05 redelivery (2026-12-02): its own cartons waiting in the dispatch area first - held and allocated here,
         // in one transaction - then what is still missing from the bins.
         shippingWarehouses.holdOwnReturnsForRelease(order, failure);
@@ -321,6 +324,41 @@ class OrderReleaseService implements OrderReleases {
         allocation.allocate(order, warehouseCode, shippingWarehouses.heldForRedelivery(order, failure));
         failure.release(releasedBy, now);
         deliveryFailures.save(failure);
+        if (straightToCheck) {
+            // Fulfillment opens the task with every carton taken where it waits: the order is at the carton check.
+            deliveryFailures.releasedStraightToCheck(failure.id());
+            events.publish(new com.stockflow.contracts.RedeliveryReadyForCheck(
+                    com.stockflow.common.id.Identifiers.newId(), order.id().value(), order.orderNumber().value(),
+                    failure.id(), warehouseId, releasedBy, now));
+        }
+    }
+
+    /**
+     * WF-05 redelivery (team decision 2026-12-03): what Sales' decision to deliver {@code caseId} again on a trip of its
+     * own releases at once - the warehouse and the deciding user - when the release would pass now and every carton
+     * still waits in the dispatch area (straight to the carton check). Empty otherwise: the warehouse manager releases
+     * it as before. Reads only.
+     */
+    @Transactional(readOnly = true)
+    public java.util.Optional<AtDecision> releasableAtDecision(UUID orderId, UUID caseId) {
+        Order order = repository.findById(new OrderId(orderId)).orElse(null);
+        DeliveryFailureCase failure = deliveryFailures.find(caseId).orElse(null);
+        if (order == null || failure == null || !failure.orderId().equals(orderId) || !failure.awaitingRelease()
+                || !failure.ownTrip() || failure.decidedBy() == null) {
+            return java.util.Optional.empty();
+        }
+        OrderReleases.ReleasePlan plan = plan(order);
+        ReleaseReadiness readiness = readinessOf(order);
+        if (!readiness.releasable() || !OrderReleases.ReleasePlan.REDELIVERY.equals(plan.kind())
+                || !plan.redeliveryCaseIds().contains(caseId)
+                || !shippingWarehouses.allReturnedAtDispatch(order, failure)) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.of(new AtDecision(failure.warehouseId(), failure.decidedBy()));
+    }
+
+    /** {@link #releasableAtDecision}: where the goods leave from and who decided. */
+    public record AtDecision(UUID warehouseId, UUID decidedBy) {
     }
 
     @Override

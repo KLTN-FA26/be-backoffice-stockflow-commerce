@@ -23,14 +23,24 @@ import java.util.UUID;
  */
 public interface Dispatching {
 
+    /** An order on a load: the orders of the shipments on its manifest. */
+    record LoadOrder(UUID orderId, String orderNumber) { }
+
     /**
      * @param loadPlanId the load's plan (SCRUM-392), with its code and the vehicle's seq; null only for a load of the
      *                   parcel shipping that was removed
+     * @param orders     the orders of the shipments on the load now (cancelled or taken-off shipments left out), each
+     *                   once, by order number; empty when the manifest is
      */
     record LoadRow(UUID loadId, String code, UUID warehouseId, String status, UUID carrierId, String carrierName,
                    String vehiclePlate, String driverName, int shipmentCount, int packageCount,
                    Instant loadingStartedAt, Instant dispatchedAt, long version, UUID loadPlanId, String loadPlanCode,
-                   Integer vehicleSeq, String waybillNo, String warehouseCode, String warehouseName) { }
+                   Integer vehicleSeq, String waybillNo, String warehouseCode, String warehouseName,
+                   List<LoadOrder> orders) {
+        public LoadRow {
+            orders = orders == null ? List.of() : List.copyOf(orders);
+        }
+    }
 
     /**
      * A parcel still to take off a vehicle (SCRUM-392: its order was cancelled; SCRUM-474: its vehicle was called off
@@ -215,8 +225,9 @@ public interface Dispatching {
                     String signatureRef, Boolean signed, String note) { }
 
     /**
-     * Loads of the caller's warehouses, newest first; filters optional ({@code search}: load code, plate or the load
-     * plan's code).
+     * Loads of the caller's warehouses, changed last first; filters optional ({@code search}: load code, plate, waybill
+     * number, the load plan's code, the number of an order on the load or the code of a shipment on it - the last two
+     * among the shipments on the manifest now, cancelled ones left out).
      *
      * @throws com.stockflow.common.error.BusinessException {@code UNSUPPORTED_PARAMETER} for an unknown status
      */

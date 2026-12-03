@@ -102,8 +102,8 @@ SELECT pg_temp.expect_ok('QT15 sent, then accepted at 500 for 2,000', $q$
     UPDATE ordering.quote_line SET accepted_quantity = 500, accepted_unit_price = 2000 WHERE id = md5('qa9:line')::uuid $q$);
 
 \echo '--- quote and order lines by carton of the customer''s own SKU (V20261108002000, 4B-2)'
-INSERT INTO product.products (id, code, name, slug, status, kind, version, created_at)
-VALUES (md5('qa9:c:product')::uuid, 'QAQC', 'QA ly', 'qa-qc', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, version, created_at)
+VALUES (md5('qa9:c:product')::uuid, 'QAQC', 'QA ly', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qa9:c:blank')::uuid, md5('qa9:c:product')::uuid, 'QA-QC-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,

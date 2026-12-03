@@ -58,7 +58,7 @@ SELECT pg_temp.expect_true('BU2 the triggers that made and renamed the base row 
     AND NOT EXISTS (SELECT 1 FROM pg_proc WHERE proname IN ('create_base_uom', 'follow_base_uom')));
 SELECT pg_temp.expect_true('BU3 every item still names the unit its pieces are counted in',
     NOT EXISTS (SELECT 1 FROM inventory.inventory_items WHERE unit_of_measure IS NULL));
-INSERT INTO product.products (id, code, name, slug) VALUES (md5('qa45:product')::uuid, 'QA45', 'QA 45', 'qa45');
+INSERT INTO product.products (id, code, name) VALUES (md5('qa45:product')::uuid, 'QA45', 'QA 45');
 -- Since V20270105000100 an item is a customer's SKU's, made when an order names it; a catalogue variant has none.
 INSERT INTO product.variants (id, product_id, sku, name, attribute_signature)
 VALUES (md5('qa45:variant')::uuid, md5('qa45:product')::uuid, 'QA45-BLANK', 'QA 45', '');

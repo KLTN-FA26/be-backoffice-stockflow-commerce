@@ -15,12 +15,12 @@ import java.util.UUID;
 public interface WaybillImportJpaRepository extends BaseJpaRepository<WaybillImportJpaEntity> {
 
     /**
-     * The imports a caller may see, newest first: those they made, and those with a line on a load of one of
+     * The imports a caller may see, touched last first: those they made, and those with a line on a load of one of
      * {@code warehouses}.
      */
     @Query(value = "select i from WaybillImportJpaEntity i where i.uploadedBy = :user or exists (select 1 from "
             + "WaybillImportRowJpaEntity r, DispatchLoadJpaEntity l where r.importId = i.id and l.id = r.loadId "
-            + "and l.warehouseId in :warehouses) order by i.uploadedAt desc, i.id desc",
+            + "and l.warehouseId in :warehouses) order by coalesce(i.lastModifiedAt, i.createdAt) desc, i.id desc",
             countQuery = "select count(i) from WaybillImportJpaEntity i where i.uploadedBy = :user or exists (select 1 "
                     + "from WaybillImportRowJpaEntity r, DispatchLoadJpaEntity l where r.importId = i.id and l.id = "
                     + "r.loadId and l.warehouseId in :warehouses)")

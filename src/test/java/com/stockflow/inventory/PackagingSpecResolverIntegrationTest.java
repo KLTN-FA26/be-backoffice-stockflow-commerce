@@ -59,8 +59,8 @@ class PackagingSpecResolverIntegrationTest {
         blank = new Sku(code + "-BLANK");
         itemId = tx.execute(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, code,
-                    "Packaging fixture", code.toLowerCase(Locale.ROOT));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, code,
+                    "Packaging fixture");
             StockedSkus.customerSkuOn(jdbc, product, code, "Packaging fixture");
             return jdbc.queryForObject("select id from inventory.inventory_items where sku=?", UUID.class, code);
         });
@@ -100,8 +100,8 @@ class PackagingSpecResolverIntegrationTest {
         String other = "PK-O" + UUID.randomUUID().toString().substring(0, 7).toUpperCase(Locale.ROOT);
         tx.executeWithoutResult(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, other,
-                    "Other", other.toLowerCase(Locale.ROOT));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, other,
+                    "Other");
             StockedSkus.customerSkuOn(jdbc, product, other, "Other");
         });
         assertThat(units.add(new Sku(other + "-BLANK"), pack("BOX", 10, "5")).active()).isTrue();

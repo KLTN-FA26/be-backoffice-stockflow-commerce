@@ -46,7 +46,7 @@ public class ProductTaxonomyService implements com.stockflow.product.api.Categor
     /** {@code ck_brands_code}, {@code ck_categories_code}. */
     private static final Pattern CODE = Pattern.compile("[A-Z0-9][A-Z0-9_-]{0,49}");
     private static final SortWhitelist BRAND_SORT = SortWhitelist.of("name", "code", "createdAt")
-            .withDefault("name", Sort.Direction.ASC);
+            .withDefaultUpdated();
     private static final SortWhitelist CATEGORY_SORT = SortWhitelist.of("path", "name", "code", "sortOrder", "createdAt")
             .withDefault("path", Sort.Direction.ASC);
 

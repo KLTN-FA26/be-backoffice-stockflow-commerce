@@ -491,7 +491,7 @@ class CustomizationTemplateIntegrationTest {
                 .andExpect(status().isOk());
         String slug = publish(productId, sku);
 
-        mvc.perform(get("/api/v1/catalog/products/" + slug + "/customization"))
+        mvc.perform(get("/api/v1/catalog/variants/" + slug + "/customization"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.productId").value(productId.toString()))
                 .andExpect(jsonPath("$.data.kind").value("CUSTOMIZABLE"))
@@ -499,14 +499,14 @@ class CustomizationTemplateIntegrationTest {
                 .andExpect(jsonPath("$.data.templates[0].sku").value(sku))
                 .andExpect(jsonPath("$.data.templates[0].code").value("CUP12-BODY"))
                 .andExpect(jsonPath("$.data.templates[0].printAreas[0].shape.type").value("annular-sector"));
-        // The studio names a design by the product's published title, the product page's own title.
-        String title = jdbc.queryForObject("SELECT published_title FROM catalog.product_listing WHERE product_id = ?",
-                String.class, productId);
+        // The studio names a design by the variant page's own title (kltn-docs 13 chốt lại 2026-12-02).
+        String title = data(mvc.perform(get("/api/v1/catalog/variants/" + slug)).andExpect(status().isOk()))
+                .get("title").asText();
         assertThat(title).isNotBlank();
-        mvc.perform(get("/api/v1/catalog/products/" + slug + "/customization"))
+        mvc.perform(get("/api/v1/catalog/variants/" + slug + "/customization"))
                 .andExpect(jsonPath("$.data.productTitle").value(title));
 
-        mvc.perform(get("/api/v1/catalog/products/no-such-product-" + UUID.randomUUID() + "/customization"))
+        mvc.perform(get("/api/v1/catalog/variants/no-such-product-" + UUID.randomUUID() + "/customization"))
                 .andExpect(status().isNotFound());
 
     }
@@ -522,7 +522,7 @@ class CustomizationTemplateIntegrationTest {
         activate(created.get("templateId").asText(), created.get("version").asLong())
                 .andExpect(status().isOk());
         String slug = publish(productId, sku);
-        JsonNode complete = data(mvc.perform(get("/api/v1/catalog/products/" + slug + "/customization"))
+        JsonNode complete = data(mvc.perform(get("/api/v1/catalog/variants/" + slug + "/customization"))
                 .andExpect(status().isOk())).get("templates").get(0).get("printAreas").get(0).get("shape");
         assertThat(complete.get("innerRadiusMm").asDouble()).isPositive();
 
@@ -530,18 +530,20 @@ class CustomizationTemplateIntegrationTest {
                 + "'{\"type\": \"annular-sector\"}'::jsonb WHERE template_id = ?::uuid",
                 created.get("templateId").asText()));
 
-        JsonNode stripped = data(mvc.perform(get("/api/v1/catalog/products/" + slug + "/customization"))
+        JsonNode stripped = data(mvc.perform(get("/api/v1/catalog/variants/" + slug + "/customization"))
                 .andExpect(status().isOk())).get("templates").get(0).get("printAreas").get(0).get("shape");
         assertThat(stripped).isEqualTo(complete);
     }
 
-    /** Publishes a product straight in the source, as the catalogue search tests do, and returns its listing's slug. */
+    /** Publishes a product straight in the source, as the catalogue search tests do, and returns the variant page's slug. */
     private String publish(UUID product, String variantSku) {
         tx.executeWithoutResult(s -> {
             jdbc.update("INSERT INTO product.product_categories (id, product_id, category_id, is_primary) "
                     + "VALUES (?, ?, md5('demo:wf02:category:LY_GIAY')::uuid, TRUE) ON CONFLICT DO NOTHING",
                     UUID.randomUUID(), product);
-            jdbc.update("UPDATE product.variants SET status = 'ACTIVE' WHERE product_id = ?", product);
+            // Marked for the storefront too (kltn-docs 13 BR-19): only a marked variant is shown.
+            jdbc.update("UPDATE product.variants SET status = 'ACTIVE', published_at = NOW(), published_by = 'qa'"
+                    + " WHERE product_id = ?", product);
             jdbc.update("""
                     INSERT INTO product.media (id, variant_id, url, is_published, published_at, published_by, created_by)
                     SELECT ?, v.id, 'https://example.test/cup.jpg', TRUE, NOW(), md5('demo:user:approver')::uuid,
@@ -550,11 +552,10 @@ class CustomizationTemplateIntegrationTest {
             jdbc.update("""
                     UPDATE product.products SET status = 'PUBLISHED', submitted_by = md5('demo:user:editor')::uuid,
                            submitted_at = NOW(), approved_by = md5('demo:user:approver')::uuid, approved_at = NOW(),
-                           published_at = NOW(), seo_title = 'SEO', seo_description = 'SEO description'
+                           published_at = NOW()
                     WHERE id = ?""", product);
         });
         projection.project(product);
-        return jdbc.queryForObject("SELECT slug FROM catalog.product_listing WHERE product_id = ?", String.class,
-                product);
+        return jdbc.queryForObject("SELECT slug FROM product.variants WHERE sku = ?", String.class, variantSku);
     }
 }

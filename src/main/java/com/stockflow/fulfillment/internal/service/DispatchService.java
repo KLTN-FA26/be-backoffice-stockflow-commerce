@@ -45,7 +45,6 @@ import com.stockflow.order.api.ShipmentHandover;
 import com.stockflow.warehouse.api.WarehouseService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -176,16 +175,19 @@ class DispatchService implements Dispatching {
         if (search != null && !search.isBlank()) {
             Specification<DispatchLoadJpaEntity> byCode = Specs.contains("code", search.trim());
             filters.add(byCode.or(Specs.contains("vehiclePlate", search.trim()))
-                    .or(Specs.contains("waybillNo", search.trim())).or(inPlanCode(search.trim())));
+                    .or(Specs.contains("waybillNo", search.trim())).or(inPlanCode(search.trim()))
+                    .or(onManifestShipment(search.trim(), false)).or(onManifestShipment(search.trim(), true)));
         }
         var found = loads.findAll(Specification.allOf(filters),
-                Pages.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt", "id")));
+                Pages.of(page, size, com.stockflow.common.persistence.SortWhitelist.updatedFirst()));
         Map<UUID, CarrierJpaEntity> carrierById = carriersOf(found.getContent().stream()
                 .map(DispatchLoadJpaEntity::getCarrierId).filter(Objects::nonNull).collect(Collectors.toSet()));
         Map<UUID, PlanVehicles.VehicleRef> vehicleOf = planVehicles.describe(found.getContent().stream()
                 .map(DispatchLoadJpaEntity::getLoadPlanVehicleId).filter(Objects::nonNull).collect(Collectors.toSet()));
         Map<UUID, com.stockflow.warehouse.api.WarehouseView> warehouseById = warehouses.findWarehouses(
                 found.getContent().stream().map(DispatchLoadJpaEntity::getWarehouseId).collect(Collectors.toSet()));
+        Map<UUID, List<Dispatching.LoadOrder>> ordersOf = ordersOnLoads(found.getContent().stream()
+                .map(DispatchLoadJpaEntity::getId).collect(Collectors.toSet()));
         return Pages.toResponse(found, row -> {
             PlanVehicles.VehicleRef vehicle = row.getLoadPlanVehicleId() == null ? null
                     : vehicleOf.get(row.getLoadPlanVehicleId());
@@ -197,8 +199,26 @@ class DispatchService implements Dispatching {
                     row.getLoadingStartedAt(), row.getDispatchedAt(), row.getVersion(),
                     vehicle == null ? null : vehicle.loadPlanId(), vehicle == null ? null : vehicle.loadPlanCode(),
                     vehicle == null ? null : vehicle.seq(), row.getWaybillNo(),
-                    warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name());
+                    warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),
+                    ordersOf.getOrDefault(row.getId(), List.of()));
         });
+    }
+
+    /**
+     * The orders on each of these loads, in one query: each order once per load, by order number then id so the list is
+     * the same on every call.
+     */
+    private Map<UUID, List<Dispatching.LoadOrder>> ordersOnLoads(Set<UUID> loadIds) {
+        if (loadIds.isEmpty()) {
+            return Map.of();
+        }
+        return members.findOrdersOnLoads(loadIds).stream()
+                .sorted(Comparator.comparing(DispatchLoadShipmentJpaRepository.LoadOrder::getOrderNumber,
+                                Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(DispatchLoadShipmentJpaRepository.LoadOrder::getOrderId))
+                .collect(Collectors.groupingBy(DispatchLoadShipmentJpaRepository.LoadOrder::getLoadId,
+                        Collectors.mapping(o -> new Dispatching.LoadOrder(o.getOrderId(), o.getOrderNumber()),
+                                Collectors.toList())));
     }
 
     @Override
@@ -1476,6 +1496,34 @@ class DispatchService implements Dispatching {
             sub.select(vehicle.get("id")).where(cb.equal(vehicle.get("loadPlanId"), plan.get("id")),
                     Specs.<LoadPlanJpaEntity>contains("code", term).toPredicate(plan, query, cb));
             return root.get("loadPlanVehicleId").in(sub);
+        };
+    }
+
+    /**
+     * The load has, on its manifest now (an active member whose shipment is not cancelled), a shipment whose code - or,
+     * with {@code byOrderNumber}, whose order's number - contains the term. One correlated subquery, no row per
+     * shipment. The order number is the one the order's pick carries (as on the manifest), so no other module's schema is
+     * touched.
+     */
+    private static Specification<DispatchLoadJpaEntity> onManifestShipment(String term, boolean byOrderNumber) {
+        return (root, query, cb) -> {
+            var sub = query.subquery(UUID.class);
+            var member = sub.from(DispatchLoadShipmentJpaEntity.class);
+            var shipment = sub.from(ShipmentJpaEntity.class);
+            var on = new ArrayList<jakarta.persistence.criteria.Predicate>();
+            on.add(cb.equal(member.get("loadId"), root.get("id")));
+            on.add(cb.isTrue(member.get("active")));
+            on.add(cb.equal(shipment.get("id"), member.get("shipmentId")));
+            on.add(cb.notEqual(shipment.get("status"), ShipmentStatus.CANCELLED));
+            if (byOrderNumber) {
+                var pick = sub.from(PickJpaEntity.class);
+                on.add(cb.equal(pick.get("orderId"), shipment.get("orderId")));
+                on.add(Specs.<PickJpaEntity>contains("orderNumber", term).toPredicate(pick, query, cb));
+            } else {
+                on.add(Specs.<ShipmentJpaEntity>contains("code", term).toPredicate(shipment, query, cb));
+            }
+            sub.select(member.get("id")).where(on.toArray(jakarta.persistence.criteria.Predicate[]::new));
+            return cb.exists(sub);
         };
     }
 

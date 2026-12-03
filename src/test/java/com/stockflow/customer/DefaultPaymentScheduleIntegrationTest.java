@@ -305,6 +305,12 @@ class DefaultPaymentScheduleIntegrationTest {
         return rows;
     }
 
+    /** The schedule last changed {@code days} days into 2090: later means higher in the queue. */
+    private void stamp(UUID customer, int days) {
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE customer.default_payment_schedule SET last_modified_at = "
+                + "'2090-01-01T00:00:00Z'::timestamptz + ? * interval '1 day' WHERE customer_id = ?", days, customer));
+    }
+
     private void setAt(UUID customer, String instant) {
         tx.executeWithoutResult(s -> jdbc.update("UPDATE customer.default_payment_schedule SET set_at = ?::timestamptz "
                 + "WHERE customer_id = ?", instant, customer));
@@ -390,10 +396,11 @@ class DefaultPaymentScheduleIntegrationTest {
     }
 
     @Test
-    @DisplayName("S-3: accounting's queue lists only the schedules awaiting approval, oldest setAt first, with the "
+    @DisplayName("S-3: accounting's queue lists only the schedules awaiting approval, the one changed last first "
+            + "(SORT-FIFO-0303: it was the oldest setAt first), with the "
             + "customer and its Sales owner by name; awaitingApproval=false lists the others; responsibleToMe keeps "
             + "the caller's customers")
-    void theQueueListsOnlyAwaitingSchedulesOldestFirst() throws Exception {
+    void theQueueListsOnlyAwaitingSchedulesChangedLastFirst() throws Exception {
         SalesOwners people = people();
         UUID owner = people.salesperson();
         UUID older = customerOnCredit();
@@ -408,20 +415,27 @@ class DefaultPaymentScheduleIntegrationTest {
         save(approved, user(), "ACCOUNTANT", ON_CREDIT).andExpect(status().isOk());
         save(onSigning, "SALES_STAFF", schedule(null, line("Ký", "100", "ON_SIGNING", 0))).andExpect(status().isOk());
         save(notMine, "SALES_STAFF", ON_CREDIT).andExpect(status().isOk());
-        // Older than anything else in the shared database, so they head the first page whatever other tests left.
+        // The queue is ordered by when each schedule was last changed (SORT-COL-0303), not by the day it was set: stamped
+        // in 2090 - the order they were saved in is "newer", "older", "approved", "onSigning", "notMine" - so they head
+        // the first page whatever other tests left. The set day is out of it: it is set the other way round.
         setAt(older, "2001-01-01T00:00:00Z");
         setAt(newer, "2001-01-02T00:00:00Z");
         setAt(notMine, "2001-01-03T00:00:00Z");
         setAt(approved, "2001-01-01T00:00:00Z");
         setAt(onSigning, "2001-01-02T00:00:00Z");
+        stamp(newer, 1);
+        stamp(older, 2);
+        stamp(approved, 3);
+        stamp(onSigning, 4);
+        stamp(notMine, 5);
         List<UUID> ours = List.of(older, newer, approved, onSigning, notMine);
         UUID accountant = user();
 
         List<JsonNode> rows = rowsOf(queue(accountant, "ACCOUNTANT", "?size=100"), ours);
-        assertThat(customerIds(rows)).containsExactly(older, newer, notMine);
+        assertThat(customerIds(rows)).containsExactly(notMine, older, newer);
         assertThat(data(queue(accountant, "ACCOUNTANT", "?size=100")).path("items"))
                 .allSatisfy(row -> assertThat(row.path("schedule").path("awaitingApproval").asBoolean()).isTrue());
-        JsonNode first = rows.get(0);
+        JsonNode first = rows.get(1);   // the owner's, changed after notMine's: notMine heads the queue
         assertThat(first.path("salesOwnerId").asText()).isEqualTo(owner.toString());
         assertThat(first.path("salesOwnerName").asText()).isEqualTo("test-" + owner);
         assertThat(first.path("customerName").asText()).isEqualTo("Cong ty Lich Thanh Toan");
@@ -430,7 +444,7 @@ class DefaultPaymentScheduleIntegrationTest {
         assertThat(first.path("schedule").path("paysAfterDelivery").asBoolean()).isTrue();
 
         assertThat(customerIds(rowsOf(queue(accountant, "ACCOUNTANT", "?awaitingApproval=false&size=100"), ours)))
-                .containsExactly(approved, onSigning);
+                .containsExactly(onSigning, approved);
         assertThat(customerIds(rowsOf(queue(owner, "SALES_STAFF", "?responsibleToMe=true&size=100"), ours)))
                 .as("the owner's own customers only").containsExactly(older, newer);
         queue(accountant, "ACCOUNTANT", "?responsibleToMe=true").andExpect(status().isOk())
@@ -465,10 +479,11 @@ class DefaultPaymentScheduleIntegrationTest {
 
         List<JsonNode> rows = rowsOf(queue(user(), "ACCOUNTANT", "?size=100"), List.of(ofTheGone, ofTheAway));
 
-        assertThat(customerIds(rows)).containsExactly(ofTheGone, ofTheAway);
-        assertThat(rows.get(0).path("salesOwnerId").asText(null)).as("an owner who left answers for nobody").isNull();
-        assertThat(rows.get(0).path("salesOwnerName").asText(null)).isNull();
-        assertThat(rows.get(1).path("salesOwnerId").asText()).as("the owner, though a cover acts today")
+        assertThat(customerIds(rows)).as("changed last first: the away owner's schedule was saved last")
+                .containsExactly(ofTheAway, ofTheGone);
+        assertThat(rows.get(1).path("salesOwnerId").asText(null)).as("an owner who left answers for nobody").isNull();
+        assertThat(rows.get(1).path("salesOwnerName").asText(null)).isNull();
+        assertThat(rows.get(0).path("salesOwnerId").asText()).as("the owner, though a cover acts today")
                 .isEqualTo(away.toString());
     }
 

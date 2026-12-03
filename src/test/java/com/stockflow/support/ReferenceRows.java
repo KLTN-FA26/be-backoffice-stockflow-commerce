@@ -128,11 +128,10 @@ public final class ReferenceRows {
         UUID variantId = Identifiers.newId();
         String code = "T" + productId.toString().replace("-", "").substring(20).toUpperCase();
         em.createNativeQuery("""
-                        INSERT INTO product.products (id, code, name, slug, status, version, created_at)
-                        VALUES (?1, ?2, 'Test product', ?3, 'DRAFT', 0, NOW())""")
+                        INSERT INTO product.products (id, code, name, status, version, created_at)
+                        VALUES (?1, ?2, 'Test product', 'DRAFT', 0, NOW())""")
                 .setParameter(1, productId)
                 .setParameter(2, code)
-                .setParameter(3, code.toLowerCase())
                 .executeUpdate();
         em.createNativeQuery("""
                         INSERT INTO product.variants (id, product_id, sku, name, status, is_default,

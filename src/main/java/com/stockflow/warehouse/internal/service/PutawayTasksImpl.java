@@ -4,7 +4,6 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.warehouse.api.NewPutawayTask;
-import com.stockflow.warehouse.api.PutawaySource;
 import com.stockflow.warehouse.api.PutawayTaskView;
 import com.stockflow.warehouse.api.PutawayTasks;
 import com.stockflow.warehouse.internal.domain.PutawayTask;
@@ -57,18 +56,6 @@ class PutawayTasksImpl implements PutawayTasks {
         PutawayTask task = locked(taskId);
         task.recordPutaway(units, leftBefore, targetLocationId);
         return toView(tasks.save(task));
-    }
-
-    @Override
-    public void cancelCarrierReturnOf(UUID stockPackageId) {
-        tasks.findOpenByStockPackage(stockPackageId)
-                .filter(task -> task.source() == PutawaySource.CARRIER_RETURN
-                        && task.status() == com.stockflow.warehouse.internal.domain.PutawayStatus.PENDING)
-                .ifPresent(task -> {
-                    if (task.cancel()) {
-                        tasks.save(task);
-                    }
-                });
     }
 
     @Override

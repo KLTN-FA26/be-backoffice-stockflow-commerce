@@ -48,17 +48,11 @@ class InventoryItemHttpIntegrationTest {
     private UUID item(String sku, String barcode) {
         return tx.execute(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                    "Item fixture", slugOf(sku));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku, "Item fixture");
             StockedSkus.customerSkuOn(jdbc, product, sku, "Item fixture");
             jdbc.update("update inventory.inventory_items set barcode=? where sku=?", barcode, sku);
             return jdbc.queryForObject("select id from inventory.inventory_items where sku=?", UUID.class, sku);
         });
-    }
-
-    /** ck_products_slug: lowercase runs of [a-z0-9] separated by single hyphens. */
-    private static String slugOf(String sku) {
-        return sku.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
     }
 
     private long versionOf(UUID id) {
@@ -232,20 +226,36 @@ class InventoryItemHttpIntegrationTest {
     }
 
     @Test
-    void listPagesInSkuOrder() throws Exception {
+    void listPagesInTheOrderAsked() throws Exception {
         String prefix = "HTTP-PG-" + suffix;
         item(prefix + "-B", null);
         item(prefix + "-A", null);
         item(prefix + "-C", null);
-        mvc.perform(get(BASE).param("q", prefix).param("size", "2"))
+        // A picker asks for the SKU order (SORT-DM-0303: it is no longer the list's default).
+        mvc.perform(get(BASE).param("q", prefix).param("size", "2").param("sort", "sku,asc"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalElements").value(3))
                 .andExpect(jsonPath("$.data.items.length()").value(2))
                 .andExpect(jsonPath("$.data.items[0].sku").value(prefix + "-A"))
                 .andExpect(jsonPath("$.data.items[1].sku").value(prefix + "-B"));
-        mvc.perform(get(BASE).param("q", prefix).param("size", "2").param("page", "1"))
+        mvc.perform(get(BASE).param("q", prefix).param("size", "2").param("page", "1").param("sort", "sku,asc"))
                 .andExpect(jsonPath("$.data.items.length()").value(1))
                 .andExpect(jsonPath("$.data.items[0].sku").value(prefix + "-C"));
+    }
+
+    /** SORT-DM-0303: with no sort asked for, the item changed last is first - here the one made last. */
+    @Test
+    void listDefaultsToTheItemChangedLastFirst() throws Exception {
+        String prefix = "HTTP-DF-" + suffix;
+        item(prefix + "-B", null);
+        item(prefix + "-A", null);
+        item(prefix + "-C", null);
+        mvc.perform(get(BASE).param("q", prefix).param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].sku").value(prefix + "-C"))
+                .andExpect(jsonPath("$.data.items[1].sku").value(prefix + "-A"));
+        mvc.perform(get(BASE).param("q", prefix).param("size", "2").param("page", "1"))
+                .andExpect(jsonPath("$.data.items[0].sku").value(prefix + "-B"));
     }
 
     /** The product-side routes were deleted outright (spec D4): no alias, no redirect. */

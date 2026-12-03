@@ -756,7 +756,7 @@ Những gì trợ lý thêm vào `api` của module khác và **còn lại sau �
 | `fulfillment` | `OrderPickingQueries` + `OrderPicking` | bọc `PickLists.lines`, nên quy tắc thấy task là một chỗ |
 | `fulfillment` (P8) | `ShipmentQueries` + `ShipmentSummary` | bọc `Shipments.list`, chính list của màn chuyến giao; dòng được chép từng trường |
 | `procurement` (29/10) | `GoodsReceiptQueries` + `GoodsReceiptSummary` | bọc `GoodsReceipts.list`, chính list của màn phiếu nhập; từ đợt dọn có `receiptType`, mã lệnh sản xuất và nhà sản xuất; ứng dụng không khởi động nếu danh sách trạng thái của api lệch với enum của domain |
-| `catalog` | `CatalogSearch` + `CatalogMatch` | bọc `CatalogSearchService`, trang đầu, xếp theo độ liên quan |
+| `catalog` | `CatalogSearch` + `CatalogMatch` | bọc `CatalogVariantService.search` (tìm theo quy cách), trang đầu, xếp theo độ liên quan |
 | `reporting` | `ReportingService.salesBySku` + `SkuSales` | thêm cho `proposeReorder`; tool đó đã bỏ, method vẫn còn trong `api` và không tool nào gọi (gỡ hay giữ là việc của người phụ trách reporting) |
 | `chat` (27/11) | `ChatTranscripts` + `ChatTranscript` | tin nhắn gần nhất và ngữ cảnh của một hội thoại, cho bản nháp trả lời và tóm tắt (hợp đồng FE §1.2, §1.3); kiểm quyền như màn chat của nhân viên (`chat-conversations:READ`, từ chối tài khoản cổng khách), phía khách thì lọc ghi chú nội bộ ngay trong câu truy vấn |
 | `order` (27/11) | `DeliverySchedules` | lịch giao của đơn đúng như khách thấy trên cổng (khung giao, trạng thái đợt), cho bản nháp trả lời khách |

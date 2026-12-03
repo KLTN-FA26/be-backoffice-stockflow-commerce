@@ -35,7 +35,6 @@ import com.stockflow.product.internal.repository.ProductCommerceRepository;
 import com.stockflow.product.internal.repository.ProductSearchCriteria;
 import com.stockflow.product.internal.repository.ProductSearchRepository;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -78,7 +77,7 @@ class ProductServiceImpl implements ProductService {
 
     private static final SortWhitelist SORT =
             SortWhitelist.of("name", "code", "createdAt", "lastModifiedAt", "status")
-                    .withDefault("lastModifiedAt", Sort.Direction.DESC);
+                    .withDefaultUpdated();
 
     private final ProductRepository products;
     private final ProductSearchRepository search;
@@ -139,6 +138,12 @@ class ProductServiceImpl implements ProductService {
     @Transactional(readOnly = true)
     public java.util.Map<String, String> variantNamesOf(java.util.Collection<String> skus) {
         return products.variantNamesOf(skus);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<String, String> variantSlugsOf(java.util.Collection<String> skus) {
+        return products.variantSlugsOf(skus);
     }
 
     /**

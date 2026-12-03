@@ -2833,6 +2833,182 @@ class FtlDispatchIntegrationTest {
         assertThat(loadsPage("&search=%25").path("totalElements").asInt()).isZero();
     }
 
+    /**
+     * A second shipment of the order of {@code like}, READY_TO_DISPATCH and added to {@code loadId}'s manifest (the
+     * database refuses a member that is not ready), with a code of its own. Returns its id and code.
+     */
+    private Object[] extraShipmentOnto(UUID like, String loadId, String codeSuffix) {
+        UUID id = Identifiers.newId();
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO fulfillment.shipment (id, pack_id, order_id, status, version, created_at, code, request_id,
+                        warehouse_id, package_count, partial, ready_at, whole_order_handover)
+                    SELECT ?, NULL, order_id, 'READY_TO_DISPATCH', 0, NOW(), code || ?, NULL, warehouse_id, package_count,
+                        FALSE, ready_at, whole_order_handover
+                    FROM fulfillment.shipment WHERE id = ?""", id, codeSuffix, like);
+            jdbc.update("""
+                    INSERT INTO fulfillment.dispatch_load_shipment (id, load_id, shipment_id, active, added_at, added_by,
+                        version, created_at)
+                    VALUES (gen_random_uuid(), ?::uuid, ?, TRUE, NOW(), ?, 0, NOW())""", loadId, id, dispatcher);
+        });
+        return new Object[] {id, jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,
+                id)};
+    }
+
+    private void cancelShipmentRow(UUID shipment) {
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.shipment SET status = 'CANCELLED', cancelled_at = "
+                + "NOW(), cancel_reason = 'test' WHERE id = ?", shipment));
+    }
+
+    private void takeOffTheLoad(UUID shipment, String loadId) {
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.dispatch_load_shipment SET active = FALSE, "
+                + "removed_at = NOW(), removed_by = ? WHERE shipment_id = ? AND load_id = ?::uuid", dispatcher, shipment,
+                loadId));
+    }
+
+    private static List<Map<String, String>> orderRefs(JsonNode orders) {
+        List<Map<String, String>> out = new ArrayList<>();
+        orders.forEach(o -> out.add(Map.of("orderId", o.path("orderId").asText(), "orderNumber",
+                o.path("orderNumber").asText())));
+        return out;
+    }
+
+    private static Map<String, String> ref(OrderSummary order) {
+        return Map.of("orderId", order.orderId().toString(), "orderNumber", order.orderNumber());
+    }
+
+    private JsonNode loadRow(String loadId, String code) throws Exception {
+        JsonNode rows = loadsPage("&search=" + code).path("items");
+        for (JsonNode row : rows) {
+            if (row.path("loadId").asText().equals(loadId)) {
+                return row;
+            }
+        }
+        throw new AssertionError("load " + loadId + " is not in the list for " + code);
+    }
+
+    @Test
+    @DisplayName("GET loads / GET loads/{id} carry orders[{orderId, orderNumber}]: one load of three orders lists each "
+            + "once by order number even when an order has two shipments on it; a shipment taken off the load and a "
+            + "cancelled one leave their order out; a load with no shipment has none; the detail gives the same list")
+    void listCarriesTheOrdersOnEachLoad() throws Exception {
+        OrderSummary a = ftlOrder(2);
+        OrderSummary b = ftlOrder(1);
+        OrderSummary c = ftlOrder(1);
+        UUID sa = packed(a, true)[0];
+        UUID sb = packed(b, true)[0];
+        UUID sc = packed(c, true)[0];
+        JsonNode plan = confirmed(List.of(sa, sb), truck5t);
+        assertThat(plan.path("vehicles")).hasSize(1);
+        String v1 = loadOf(plan, 1);
+        String code = load(v1).path("code").asText();
+        String empty = historyLoad("51D-910.10");
+        String emptyCode = jdbc.queryForObject("SELECT code FROM fulfillment.dispatch_load WHERE id = ?::uuid",
+                String.class, empty);
+        List<Map<String, String>> byNumber = new ArrayList<>(List.of(ref(a), ref(b)));
+        byNumber.sort(java.util.Comparator.comparing(m -> m.get("orderNumber")));
+
+        assertThat(orderRefs(loadRow(v1, code).path("orders"))).as("two orders, one shipment each")
+                .containsExactlyElementsOf(byNumber);
+
+        // The order of A rides on a second shipment too: still one entry. A third order's shipment on the manifest, but
+        // cancelled: its order is not on the load.
+        extraShipmentOnto(sa, v1, "-X");
+        Object[] doomed = extraShipmentOnto(sc, v1, "-X");
+        cancelShipmentRow((UUID) doomed[0]);
+        assertThat(orderRefs(loadRow(v1, code).path("orders"))).as("A once (two shipments), C not (cancelled)")
+                .containsExactlyElementsOf(byNumber);
+        assertThat(orderRefs(load(v1).path("orders"))).as("the detail lists the same orders")
+                .containsExactlyElementsOf(byNumber);
+
+        takeOffTheLoad(sb, v1);
+        assertThat(orderRefs(loadRow(v1, code).path("orders"))).as("B's only shipment was taken off")
+                .containsExactly(ref(a));
+        assertThat(orderRefs(load(v1).path("orders"))).containsExactly(ref(a));
+        assertThat(loadRow(empty, emptyCode).path("orders")).as("no shipment, no orders - an empty list").isEmpty();
+        assertThat(loadRow(empty, emptyCode).has("orders")).isTrue();
+    }
+
+    @Test
+    @DisplayName("GET loads?search also matches the number of an order on the load and the code of a shipment on it "
+            + "(case-insensitive, partial, like the load code): the load of that order only, with status and paging "
+            + "right; a shipment taken off the load, a cancelled one and an unknown number match nothing")
+    void listSearchesByOrderNumberAndShipmentCode() throws Exception {
+        OrderSummary a = ftlOrder(1);
+        OrderSummary b = ftlOrder(1);
+        OrderSummary c = ftlOrder(1);
+        UUID sa = packed(a, true)[0];
+        UUID sb = packed(b, true)[0];
+        UUID sc = packed(c, true)[0];
+        String la = loadOf(confirmed(List.of(sa), truck5t), 1);
+        String lb = loadOf(confirmed(List.of(sb), truck5t), 1);
+        String codeA = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class, sa);
+        String codeB = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class, sb);
+
+        assertThat(loadsPage("&search=" + a.orderNumber()).path("items").findValuesAsText("loadId"))
+                .containsExactly(la);
+        assertThat(loadsPage("&search=" + b.orderNumber().toLowerCase()).path("items").findValuesAsText("loadId"))
+                .containsExactly(lb);
+        assertThat(loadsPage("&search=" + b.orderNumber().substring(2, b.orderNumber().length() - 1))
+                .path("items").findValuesAsText("loadId")).as("a middle part of the number").contains(lb);
+        assertThat(loadsPage("&search=" + codeA).path("items").findValuesAsText("loadId")).containsExactly(la);
+        assertThat(loadsPage("&search=" + codeB.toLowerCase()).path("items").findValuesAsText("loadId"))
+                .containsExactly(lb);
+        JsonNode paged = loadsPage("&search=" + a.orderNumber() + "&size=1&page=0&status=PLANNED");
+        assertThat(paged.path("totalElements").asInt()).isEqualTo(1);
+        assertThat(paged.path("items").get(0).path("orders")).hasSize(1);
+        assertThat(loadsPage("&search=" + a.orderNumber() + "&status=DISPATCHED").path("totalElements").asInt())
+                .isZero();
+        assertThat(loadsPage("&search=NO-SUCH-ORDER-9").path("totalElements").asInt()).isZero();
+        assertThat(loadsPage("&search=%25").path("totalElements").asInt()).as("% is literal").isZero();
+        // The existing matches still hold next to the new ones.
+        assertThat(loadsPage("&search=" + load(la).path("code").asText()).path("items").findValuesAsText("loadId"))
+                .containsExactly(la);
+
+        // A shipment on the manifest but cancelled, and one taken off, are not on the load.
+        Object[] cancelled = extraShipmentOnto(sc, la, "-Y");
+        cancelShipmentRow((UUID) cancelled[0]);
+        assertThat(loadsPage("&search=" + c.orderNumber()).path("totalElements").asInt())
+                .as("the cancelled shipment's order").isZero();
+        assertThat(loadsPage("&search=" + cancelled[1]).path("totalElements").asInt()).as("its code").isZero();
+        takeOffTheLoad(sb, lb);
+        assertThat(loadsPage("&search=" + b.orderNumber()).path("totalElements").asInt()).isZero();
+        assertThat(loadsPage("&search=" + codeB).path("totalElements").asInt()).isZero();
+    }
+
+    @Test
+    @DisplayName("GET loads: the orders of a page come from one query, so the statements are the same for a page of one "
+            + "load and a page of two loads that each carry orders (no N+1)")
+    void ordersOfAPageAreOneQuery() throws Exception {
+        UUID sa = packed(ftlOrder(1), true)[0];
+        UUID sb = packed(ftlOrder(1), true)[0];
+        String la = loadOf(confirmed(List.of(sa), truck5t), 1);
+        String lb = loadOf(confirmed(List.of(sb), truck5t), 1);
+        extraShipmentOnto(sa, la, "-Z");
+        book(la, ghn, "51Q-100.01");
+        book(lb, ghn, "51Q-100.02");
+        // Both loads and no other match this plate prefix. The listeners the fixtures set off finish first: Hibernate's
+        // statistics count every thread.
+        Await.until("fixture listeners done", ASYNC, () -> jdbc.queryForObject(
+                "SELECT count(*) FROM event_publication WHERE completion_date IS NULL", Long.class) == 0);
+        assertThat(loadsPage("&search=51Q-100&size=2").path("items")).hasSize(2)
+                .allSatisfy(row -> assertThat(row.path("orders")).isNotEmpty());
+        org.hibernate.stat.Statistics statistics = entityManager.getEntityManagerFactory()
+                .unwrap(org.hibernate.SessionFactory.class).getStatistics();
+        statistics.setStatisticsEnabled(true);
+        try {
+            statistics.clear();
+            assertThat(loadsPage("&search=51Q-100&size=1").path("items")).hasSize(1);
+            long one = statistics.getPrepareStatementCount();
+            statistics.clear();
+            assertThat(loadsPage("&search=51Q-100&size=2").path("items")).hasSize(2);
+            long two = statistics.getPrepareStatementCount();
+            assertThat(two).as("statements for 2 loads as for 1").isEqualTo(one);
+        } finally {
+            statistics.setStatisticsEnabled(false);
+        }
+    }
+
     @Test
     @DisplayName("V20261022001400 / V20261108000400: a load still open is a plan's vehicle (one of no plan is refused); "
             + "a plan's vehicle is booked before it loads; a vehicle with a parcel left to unload does not turn "
@@ -2973,19 +3149,22 @@ class FtlDispatchIntegrationTest {
     }
 
     /**
-     * 20 §4.8, 05 BR-14: the cartons that came back are put away on a bin - released from quarantine when they came back
-     * LOST / DAMAGED, else from the dispatch area they came back to, through their CARRIER_RETURN task (WF-05
-     * redelivery, team decision 2026-12-02).
+     * The cartons that came back end on a bin, along the one route left for them since nothing of a carrier's return is
+     * put away from the dispatch area (team decision 2026-12-03): into quarantine - a carton still at the dispatch area
+     * quarantined by the warehouse manager, one that came back LOST / DAMAGED is there already - then released from
+     * quarantine and put away (20 §4.8, 05 BR-14). The case then holds them from the bins, as before.
      */
     private void releasedFromQuarantine(UUID shipment) {
         var quarantine = context.getBean(com.stockflow.inventory.internal.service.CartonQuarantineService.class);
         var putaway = context.getBean(com.stockflow.inventory.internal.service.PutawayService.class);
         WithCurrentUser.run(confirmedOrders().sales(), DataScope.ALL, () -> {
             for (String lpn : lpnsOf(shipment)) {
-                List<UUID> fromDispatch = jdbc.queryForList("SELECT t.id FROM warehouse.putaway_task t JOIN "
-                        + "inventory.stock_package p ON p.id = t.stock_package_id WHERE p.lpn = ? "
-                        + "AND t.status = 'PENDING' AND t.source = 'CARRIER_RETURN'", UUID.class, lpn);
-                UUID task = fromDispatch.isEmpty() ? quarantine.release(lpn, coordinator) : fromDispatch.getFirst();
+                String status = jdbc.queryForObject("SELECT stock_status FROM inventory.stock_package WHERE lpn = ?",
+                        String.class, lpn);
+                if (!"QUARANTINE".equals(status)) {
+                    quarantine.quarantine(lpn, "HCM-QC01", "Damaged on the way back", coordinator);
+                }
+                UUID task = quarantine.release(lpn, coordinator);
                 String bin = putaway.get(task).suggestions().stream().map(s -> s.locationCode()).findFirst()
                         .orElse("HCM-A01-1-A");
                 putaway.confirm(task, bin, lpn, coordinator);
@@ -3988,6 +4167,11 @@ class FtlDispatchIntegrationTest {
                 + "WHERE id = ?", caseId)).containsEntry("failure_reason", "OTHER")
                 .containsEntry("decided_cause", "REFUSED");
         assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.RETURNED);
+        // WF-05 2026-12-03: delivered to nobody now - what waited at the dispatch area went into quarantine.
+        for (String lpn : lpnsOf(shipment)) {
+            assertThat(jdbc.queryForMap("SELECT location_code, stock_status FROM inventory.stock_package WHERE lpn = ?",
+                    lpn)).containsEntry("location_code", "HCM-QC01").containsEntry("stock_status", "QUARANTINE");
+        }
     }
 
     @Test

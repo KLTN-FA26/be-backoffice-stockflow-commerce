@@ -172,6 +172,37 @@ class ChatHttpIntegrationTest {
     }
 
     @Test
+    @DisplayName("16, 13 BR-19 (Q12): from a variant's page a customer talks about that variant, only while it is on the storefront")
+    void aCustomerTalksAboutAVariantOnTheStorefront() throws Exception {
+        UUID variant = jdbc.queryForObject("SELECT id FROM product.variants WHERE sku = 'LY-GIAY-DEMO-12OZ'", UUID.class);
+        String body = "{\"contextKind\":\"VARIANT\",\"contextId\":\"" + variant + "\"}";
+        String opened = body(http.asCustomer(alice.account(), post(MINE).contentType(MediaType.APPLICATION_JSON)
+                .content(body)).andExpect(status().is2xxSuccessful()));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation_context WHERE variant_id = ? "
+                + "AND kind = 'VARIANT'", Long.class, variant)).isPositive();
+        // Staff see which variant it is, by SKU, and can open its page: /products/{productId}/variants/{refId}.
+        UUID product = jdbc.queryForObject("SELECT product_id FROM product.variants WHERE id = ?", UUID.class, variant);
+        String conversation = json.readTree(opened).path("data").path("id").asText();
+        perform(Role.SALES_MANAGER, manager, get(STAFF + "/" + conversation))
+                .andExpect(jsonPath("$.data.contexts[0].kind").value("VARIANT"))
+                .andExpect(jsonPath("$.data.contexts[0].refId").value(variant.toString()))
+                .andExpect(jsonPath("$.data.contexts[0].productId").value(product.toString()))
+                .andExpect(jsonPath("$.data.contexts[0].sku").value("LY-GIAY-DEMO-12OZ"));
+
+        // Taken off the storefront: no new conversation about it.
+        tx.executeWithoutResult(s -> jdbc.update(
+                "UPDATE product.variants SET published_at = NULL, published_by = NULL WHERE id = ?", variant));
+        try {
+            http.asCustomer(bob.account(), post(MINE).contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.errorCode").value("CHAT_CONTEXT_NOT_FOUND"));
+        } finally {
+            tx.executeWithoutResult(s -> jdbc.update(
+                    "UPDATE product.variants SET published_at = NOW(), published_by = 'qa' WHERE id = ?", variant));
+        }
+    }
+
+    @Test
     @DisplayName("a retried send with the same client id is one message; the same id for something else is refused")
     void aRetriedSendIsOneMessage() throws Exception {
         UUID conversation = openAsCustomer(alice, null, null);

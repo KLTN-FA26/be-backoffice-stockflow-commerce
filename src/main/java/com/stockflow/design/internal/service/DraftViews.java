@@ -98,6 +98,8 @@ class DraftViews {
         List<String> skus = drafts.stream().map(DesignDraftJpaEntity::getSku).filter(Objects::nonNull).distinct()
                 .toList();
         Map<String, String> variantNames = skus.isEmpty() ? Map.of() : products.variantNamesOf(skus);
+        // The variant's storefront page, where the studio links back to (kltn-docs 13 chốt lại 2026-12-02).
+        Map<String, String> variantSlugs = skus.isEmpty() ? Map.of() : products.variantSlugsOf(skus);
         Map<UUID, String> previews = previewLinks(drafts);
         Map<UUID, String> customerSkuOf = customerSkusOf(drafts);
         Set<UUID> customerIds = drafts.stream().map(DesignDraftJpaEntity::getCustomerId).filter(Objects::nonNull)
@@ -120,14 +122,14 @@ class DraftViews {
         return drafts.stream().map(d -> {
             Optional<ProductSummary> product = productsById.get(d.getProductId());
             DesignProjectJpaEntity project = d.getProjectId() == null ? null : projectsById.get(d.getProjectId());
-            return view(d, product.map(ProductSummary::slug).orElse(null),
-                    product.map(ProductSummary::name).orElse(null), saved.get(d.getId()),
+            return view(d, product.map(ProductSummary::name).orElse(null), saved.get(d.getId()),
                     d.getCurrentArtifactId() == null ? null : previews.get(d.getCurrentArtifactId()),
                     variantName(d.getSku(), variantNames), customerSkuOf.get(d.getId()),
                     d.getCustomerId() == null ? null : customerNames.get(d.getCustomerId()),
                     d.getSku() == null ? null : perCarton.get(d.getSku()), project,
                     d.getReviewedBy() == null ? null : reviewerNames.get(d.getReviewedBy()),
-                    d.getTemplateId() == null ? null : printColors.get(d.getTemplateId()).orElse(null));
+                    d.getTemplateId() == null ? null : printColors.get(d.getTemplateId()).orElse(null),
+                    d.getSku() == null ? null : variantSlugs.get(d.getSku()));
         }).toList();
     }
 
@@ -217,20 +219,20 @@ class DraftViews {
      * When the design last changed: the row itself, or its layout, whichever is later. Saving a layout moves the
      * design's version without rewriting its row, so the row's own timestamp alone would not show it.
      */
-    private static DesignWorkflowService.DraftView view(DesignDraftJpaEntity d, String slug, String productName,
+    private static DesignWorkflowService.DraftView view(DesignDraftJpaEntity d, String productName,
                                                         Instant layoutSaved, String previewUrl, String variantName,
                                                         String customerSku, String customerName,
                                                         Integer unitsPerCarton, DesignProjectJpaEntity project,
-                                                        String reviewedByName, String printColor) {
+                                                        String reviewedByName, String printColor, String variantSlug) {
         Instant rowChanged = d.getLastModifiedAt() != null ? d.getLastModifiedAt() : d.getCreatedAt();
         Instant updatedAt = layoutSaved != null && (rowChanged == null || layoutSaved.isAfter(rowChanged))
                 ? layoutSaved : rowChanged;
         return new DesignWorkflowService.DraftView(d.getId(), d.getCustomerId(), d.getProductId(), d.getOwnerUserId(),
                 d.getName(), d.getSpec(), d.getStatus().name(), d.getCurrentArtifactId(), d.getReviewedBy(),
-                d.getReviewNotes(), d.getVersion(), d.getParentSnapshotId(), slug, d.getSku(), d.getTemplateCode(),
+                d.getReviewNotes(), d.getVersion(), d.getParentSnapshotId(), d.getSku(), d.getTemplateCode(),
                 d.getReviewRequestedAt(), d.getReviewedAt(), updatedAt, d.getProjectId(), previewUrl, variantName,
                 productName, customerSku, customerName, unitsPerCarton,
                 project == null ? null : project.getName(), project == null ? null : project.getStatus().name(),
-                reviewedByName, printColor);
+                reviewedByName, printColor, variantSlug);
     }
 }

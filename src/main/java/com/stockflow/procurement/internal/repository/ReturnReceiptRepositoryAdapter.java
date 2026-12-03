@@ -85,10 +85,15 @@ class ReturnReceiptRepositoryAdapter implements ReturnReceiptRepository, ReturnR
         for (ReturnReceipt.Carton carton : receipt.cartons()) {
             ReturnReceiptCartonJpaEntity row = rows.get(carton.id());
             if (row == null) {
-                entity.addCarton(new ReturnReceiptCartonJpaEntity(carton.id(), carton.stockPackageId(), carton.lpn(),
-                        carton.sku(), carton.lotNumber(), carton.quantity(), carton.condition(), carton.scannedBy(),
-                        carton.countedQuantity(), carton.countedBy()));
+                ReturnReceiptCartonJpaEntity added = new ReturnReceiptCartonJpaEntity(carton.id(),
+                        carton.stockPackageId(), carton.lpn(), carton.sku(), carton.lotNumber(), carton.quantity(),
+                        carton.condition(), carton.scannedBy(), carton.countedQuantity(), carton.countedBy());
+                added.quarantineIn(carton.quarantineLocationId());
+                entity.addCarton(added);
             } else {
+                if (!java.util.Objects.equals(row.getQuarantineLocationId(), carton.quarantineLocationId())) {
+                    row.quarantineIn(carton.quarantineLocationId());
+                }
                 if (!java.util.Objects.equals(row.getConditionNote(), carton.condition())) {
                     row.noteCondition(carton.condition());
                 }
@@ -217,7 +222,7 @@ class ReturnReceiptRepositoryAdapter implements ReturnReceiptRepository, ReturnR
                 .sorted(java.util.Comparator.comparing(ReturnReceiptCartonJpaEntity::getId))
                 .map(c -> new ReturnReceipt.Carton(c.getId(), c.getStockPackageId(), c.getLpn(), c.getSku(),
                         c.getLotNumber(), c.getQuantity(), c.getConditionNote(), c.getScannedBy(), c.getScannedAt(),
-                        c.getCountedQty(), c.getCountedBy()))
+                        c.getCountedQty(), c.getCountedBy(), c.getQuarantineLocationId()))
                 .toList();
         List<ReturnReceipt.LooseLine> loose = e.getLooseLines().stream()
                 .sorted(java.util.Comparator.comparing(ReturnReceiptLooseLineJpaEntity::getId))

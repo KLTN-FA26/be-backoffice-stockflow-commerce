@@ -21,27 +21,27 @@ interface PaymentScheduleJpaRepository extends BaseJpaRepository<PaymentSchedule
      */
     String AWAITING = "(s.approvedBy is null and exists (select i.seq from PaymentScheduleJpaEntity a "
             + "join a.installments i where a.id = s.id and i.milestone = :after))";
-    String OLDEST_FIRST = " order by s.setAt asc, s.id asc";
+    String NEWEST_FIRST = " order by coalesce(s.lastModifiedAt, s.createdAt) desc, s.id desc";
 
     Optional<PaymentScheduleJpaEntity> findByCustomerId(UUID customerId);
 
-    @Query(value = "select s.id from PaymentScheduleJpaEntity s where " + AWAITING + OLDEST_FIRST,
+    @Query(value = "select s.id from PaymentScheduleJpaEntity s where " + AWAITING + NEWEST_FIRST,
             countQuery = "select count(s) from PaymentScheduleJpaEntity s where " + AWAITING)
     Page<UUID> findAwaitingIds(@Param("after") PaymentMilestone after, Pageable pageable);
 
     @Query(value = "select s.id from PaymentScheduleJpaEntity s where s.customerId in :customerIds and " + AWAITING
-            + OLDEST_FIRST,
+            + NEWEST_FIRST,
             countQuery = "select count(s) from PaymentScheduleJpaEntity s where s.customerId in :customerIds and "
                     + AWAITING)
     Page<UUID> findAwaitingIdsOf(@Param("after") PaymentMilestone after,
                                  @Param("customerIds") Collection<UUID> customerIds, Pageable pageable);
 
-    @Query(value = "select s.id from PaymentScheduleJpaEntity s where not " + AWAITING + OLDEST_FIRST,
+    @Query(value = "select s.id from PaymentScheduleJpaEntity s where not " + AWAITING + NEWEST_FIRST,
             countQuery = "select count(s) from PaymentScheduleJpaEntity s where not " + AWAITING)
     Page<UUID> findSettledIds(@Param("after") PaymentMilestone after, Pageable pageable);
 
     @Query(value = "select s.id from PaymentScheduleJpaEntity s where s.customerId in :customerIds and not "
-            + AWAITING + OLDEST_FIRST,
+            + AWAITING + NEWEST_FIRST,
             countQuery = "select count(s) from PaymentScheduleJpaEntity s where s.customerId in :customerIds and not "
                     + AWAITING)
     Page<UUID> findSettledIdsOf(@Param("after") PaymentMilestone after,

@@ -57,8 +57,8 @@ class InventoryItemSecurityIntegrationTest {
         String sku = "SEC-IT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         itemId = tx.execute(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                    "Security fixture", sku.toLowerCase(Locale.ROOT));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                    "Security fixture");
             StockedSkus.customerSkuOn(jdbc, product, sku, "Security fixture");
             return jdbc.queryForObject("select id from inventory.inventory_items where sku=?", UUID.class, sku);
         });

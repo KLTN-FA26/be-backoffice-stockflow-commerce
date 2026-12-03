@@ -55,6 +55,10 @@ public class ConversationContextJpaEntity extends BaseEntity {
     @Column(name = "einvoice_id", updatable = false)
     private UUID einvoiceId;
 
+    /** A catalogue variant ({@code product.variants.id}) a context of kind VARIANT names (V20270220110300). */
+    @Column(name = "variant_id", updatable = false)
+    private UUID variantId;
+
     @Column(name = "is_primary", nullable = false, updatable = false)
     private boolean primary;
 
@@ -85,6 +89,7 @@ public class ConversationContextJpaEntity extends BaseEntity {
             case CONTRACT -> this.contractId = reference;
             case PRODUCTION_ORDER -> this.productionOrderId = reference;
             case EINVOICE -> this.einvoiceId = reference;
+            case VARIANT -> this.variantId = reference;
         }
     }
 
@@ -100,6 +105,7 @@ public class ConversationContextJpaEntity extends BaseEntity {
             case CONTRACT -> contractId;
             case PRODUCTION_ORDER -> productionOrderId;
             case EINVOICE -> einvoiceId;
+            case VARIANT -> variantId;
         };
     }
 

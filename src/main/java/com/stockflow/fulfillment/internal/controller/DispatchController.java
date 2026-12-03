@@ -60,9 +60,11 @@ class DispatchController {
     }
 
     @GetMapping
-    @Operation(summary = "Loads of the caller's warehouses, newest first; status PLANNED, VEHICLE_BOOKED, LOADING, "
-            + "DISPATCHED, CANCELLED (400 UNSUPPORTED_PARAMETER otherwise); search in load code, plate or the load "
-            + "plan's code")
+    @Operation(summary = "Loads of the caller's warehouses, changed last first; status PLANNED, VEHICLE_BOOKED, LOADING, "
+            + "DISPATCHED, CANCELLED (400 UNSUPPORTED_PARAMETER otherwise); search (case-insensitive, partial) in load "
+            + "code, plate, waybill number, the load plan's code, the number of an order on the load or the code of a "
+            + "shipment on it; each row lists its orders: orders[{orderId, orderNumber}], each order once, by order "
+            + "number, from the shipments on the load now (taken off or cancelled ones left out)")
     @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
     public ApiResponse<PageResponse<LoadRowResponse>> list(@RequestParam(required = false) UUID warehouseId,
             @RequestParam(required = false) String status, @RequestParam(required = false) UUID carrierId,
@@ -73,7 +75,8 @@ class DispatchController {
     }
 
     @GetMapping("/{loadId}")
-    @Operation(summary = "A load with its manifest: shipments, parcels, which are on the vehicle; 404 LOAD_NOT_FOUND")
+    @Operation(summary = "A load with its manifest: shipments, parcels, which are on the vehicle, and its orders "
+            + "(orders[{orderId, orderNumber}], as in the list); 404 LOAD_NOT_FOUND")
     @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
     public ApiResponse<LoadResponse> get(@PathVariable UUID loadId) {
         return ApiResponse.ok(mapper.toResponse(dispatching.get(loadId)));

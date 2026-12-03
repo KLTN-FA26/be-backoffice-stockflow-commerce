@@ -50,7 +50,7 @@ import java.util.UUID;
 @Transactional
 class InventoryItemsImpl implements InventoryItems {
     private static final SortWhitelist SORT = SortWhitelist.of(InventoryItemSearch.SORTABLE.toArray(String[]::new))
-            .withDefault("sku", Sort.Direction.ASC);
+            .withDefaultUpdated();
 
     private final InventoryPolicyRepository policies;
     private final InventoryItemSearch search;

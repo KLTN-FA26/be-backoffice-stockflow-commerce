@@ -85,7 +85,6 @@ class PickConsumptionService implements PickConsumption, StockConsumption {
     private final com.stockflow.inventory.internal.domain.CycleCountRepository cycleCounts;
     private final StockPackageRepository stockPackages;
     private final CartonPlacement placement;
-    private com.stockflow.warehouse.api.PutawayTasks putawayTasks;
 
     PickConsumptionService(StockMovementLog ledger, InventoryEventPublisher events,
                            LocationDirectory locations, InventoryPolicyRepository policies,
@@ -299,7 +298,6 @@ class PickConsumptionService implements PickConsumption, StockConsumption {
         LocationId from = carton.location();
         carton.moveTo(target);
         stockPackages.save(carton);
-        carrierReturnTaken(carton);
         ledger.append(new StockMovement(Identifiers.newId(), StockMovement.MovementType.MOVE, carton.sku(),
                 carton.lotNumber(), from, target, carton.stockStatus(), carton.stockStatus(),
                 StockMovement.ReferenceType.PICK_LINE, command.pickLineId(), null, command.actorId(), clock.instant(),
@@ -535,29 +533,11 @@ class PickConsumptionService implements PickConsumption, StockConsumption {
         LocationId from = carton.location();
         carton.consumeReservation(ReservationId.of(reservationId), now);
         stockPackages.save(carton);
-        carrierReturnTaken(carton);
         events.publishEventsOf(carton);
         ledger.append(new StockMovement(Identifiers.newId(), StockMovement.MovementType.PICK, carton.sku(),
                 carton.lotNumber(), from, null, status, referenceType,
                 referenceId, null, actorId, now, carton.id()).ofLot(carton.lotId())
                 .forOrder(hold.orderId()));
-    }
-
-    /**
-     * WF-05 redelivery (2026-12-02): a returned carton picked for its order's redelivery straight from the dispatch area
-     * leaves its optional {@code CARRIER_RETURN} putaway with it - the task is cancelled. Nothing for any other carton,
-     * nor in a context without the warehouse's tasks.
-     */
-    private void carrierReturnTaken(StockPackage carton) {
-        if (putawayTasks != null) {
-            putawayTasks.cancelCarrierReturnOf(carton.id().value());
-        }
-    }
-
-    /** Injected by setter: the constructor is the one the module's tests build. */
-    @org.springframework.beans.factory.annotation.Autowired
-    void putawayTasks(com.stockflow.warehouse.api.PutawayTasks putawayTasks) {
-        this.putawayTasks = putawayTasks;
     }
 
     /**
