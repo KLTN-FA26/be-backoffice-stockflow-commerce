@@ -65,4 +65,44 @@ class CatalogManagementController {
         service.unpublish(productId);
         return ApiResponse.ok(null);
     }
+
+    /* ── A variant's storefront content and publication (kltn-docs 13 BR-18, BR-19; plan 2026-12-02 Q17) ───── */
+
+    @GetMapping("/variants/{variantId}/ecommerce")
+    @RequiresPermission(resource = "product-products", action = Action.READ)
+    public ApiResponse<VariantListingResponse> variant(@PathVariable UUID productId, @PathVariable UUID variantId) {
+        return ApiResponse.ok(variantResponse(service.variant(productId, variantId)));
+    }
+
+    @PutMapping("/variants/{variantId}/ecommerce")
+    @RequiresPermission(resource = CatalogListingsResourceDeclaration.CODE, action = Action.UPDATE)
+    public ApiResponse<VariantListingResponse> editVariant(@PathVariable UUID productId, @PathVariable UUID variantId,
+                                                           @Valid @RequestBody EditVariantListingRequest r) {
+        return ApiResponse.ok(variantResponse(service.editVariant(productId, variantId, r.version(), r.slug(),
+                r.seoTitle(), r.seoDescription())));
+    }
+
+    @PostMapping("/variants/{variantId}/publication")
+    @RequiresPermission(resource = "product-products", action = Action.APPROVE)
+    public ApiResponse<VariantListingResponse> publishVariant(@PathVariable UUID productId,
+                                                              @PathVariable UUID variantId) {
+        return ApiResponse.ok(variantResponse(service.publishVariant(productId, variantId)));
+    }
+
+    @PostMapping("/variants/{variantId}/unpublication")
+    @RequiresPermission(resource = "product-products", action = Action.APPROVE)
+    public ApiResponse<VariantListingResponse> unpublishVariant(@PathVariable UUID productId,
+                                                                @PathVariable UUID variantId) {
+        return ApiResponse.ok(variantResponse(service.unpublishVariant(productId, variantId)));
+    }
+
+    private static VariantListingResponse variantResponse(com.stockflow.product.api.VariantCommerce v) {
+        boolean published = v.publishedAt() != null;
+        return new VariantListingResponse(v.productId(), v.variantId(), v.sku(), v.name(), v.status(),
+                v.productStatus().name(), v.slug(), v.seoTitle(), v.seoDescription(), published, v.publishedAt(),
+                v.publishedBy(),
+                published && "ACTIVE".equals(v.status())
+                        && v.productStatus() == com.stockflow.product.api.ProductStatus.PUBLISHED,
+                v.firstPublishedAt() != null, v.version());
+    }
 }

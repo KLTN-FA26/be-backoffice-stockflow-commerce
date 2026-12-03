@@ -185,7 +185,7 @@ public class ProductVariantService {
     public VariantView createDefault(UUID productId, String sku, String name) {
         var variant = new VariantJpaEntity(Identifiers.newId(), productId, sku, name,
                 VariantSignature.defaultSignature().value(), 0, true);
-        return view(variants.saveAndFlush(variant), List.of());
+        return view(variants.saveAndFlush(withFreeSlug(variant)), List.of());
     }
 
     /** Called by product approval, inside its transaction: what was drafted with the product goes on sale with it. */
@@ -562,6 +562,84 @@ public class ProductVariantService {
     }
 
     /** The product, locked: two concurrent variant edits of one product serialise on it. */
+    /* ── Storefront content and publication of a variant (kltn-docs 13 BR-18, BR-19, Q13-Q17) ─────────────── */
+
+    private static final java.util.regex.Pattern SLUG = java.util.regex.Pattern.compile("^[a-z0-9]+(-[a-z0-9]+)*$");
+    private static final int MAX_SEO_TITLE = 255;
+
+    @Transactional(readOnly = true)
+    public VariantJpaEntity commerceOf(UUID productId, UUID variantId) {
+        requireProduct(productId);
+        return requireVariant(productId, variantId);
+    }
+
+    /**
+     * Slug and SEO, read at {@code version}. The slug comes normalised by the catalogue; a slug that has been on the
+     * storefront never changes (BR-09, also {@code tg_variants_preserve_slug}); one another variant holds is taken.
+     */
+    @Auditable(action = AuditAction.UPDATE, resourceType = "product-variant", resourceId = "#variantId")
+    public VariantJpaEntity editCommerce(UUID productId, UUID variantId, long version, String slug, String seoTitle,
+                                         String seoDescription) {
+        requireChangeable(productId);
+        VariantJpaEntity variant = requireVariant(productId, variantId);
+        if (variant.getVersion() != version) {
+            throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK);
+        }
+        if (slug == null || slug.length() > 255 || !SLUG.matcher(slug).matches()
+                || (seoTitle != null && seoTitle.length() > MAX_SEO_TITLE)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "slug must be lower-case words joined by hyphens");
+        }
+        if (!slug.equals(variant.getSlug())) {
+            if (variant.getFirstPublishedAt() != null) {
+                throw new BusinessException(ErrorCode.CONFLICT, "A slug that has been on the storefront cannot change");
+            }
+            if (variants.existsBySlug(slug)) {
+                throw new BusinessException(ErrorCode.CATALOG_SLUG_EXISTS);
+            }
+        }
+        variant.editCommerce(slug, blankToNull(seoTitle), blankToNull(seoDescription));
+        return variants.saveAndFlush(variant);
+    }
+
+    /**
+     * Marks the variant to go on the storefront (BR-19). Its product approved or published - not necessarily
+     * published (Q13: the product's publication needs a marked variant) - and the variant ACTIVE; the caller checked
+     * the variant has a published image of its own. No print template needed (Q14). Already marked: unchanged.
+     */
+    @Auditable(action = AuditAction.TRANSITION, resourceType = "product-variant", resourceId = "#variantId")
+    public VariantJpaEntity publishVariant(UUID productId, UUID variantId, String by) {
+        Product product = requireChangeable(productId);
+        if (product.status() != ProductStatus.APPROVED && product.status() != ProductStatus.PUBLISHED) {
+            throw new BusinessException(ErrorCode.PRODUCT_NOT_APPROVED);
+        }
+        VariantJpaEntity variant = requireVariant(productId, variantId);
+        if (variant.getStatus() != VariantStatus.ACTIVE) {
+            throw new BusinessException(ErrorCode.INVALID_VARIANT_TRANSITION,
+                    "Only an ACTIVE variant goes on the storefront");
+        }
+        if (variant.isPublished()) {
+            return variant;
+        }
+        variant.publish(by, clock.instant());
+        return variants.saveAndFlush(variant);
+    }
+
+    /** Takes the variant off the storefront; its designs, customers' SKUs, quotes and orders go on (BR-19). */
+    @Auditable(action = AuditAction.TRANSITION, resourceType = "product-variant", resourceId = "#variantId")
+    public VariantJpaEntity unpublishVariant(UUID productId, UUID variantId) {
+        requireProduct(productId);
+        VariantJpaEntity variant = requireVariant(productId, variantId);
+        if (!variant.isPublished()) {
+            return variant;
+        }
+        variant.unpublish();
+        return variants.saveAndFlush(variant);
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.strip();
+    }
+
     public Product requireChangeable(UUID productId) {
         Product product = products.findForUpdate(new ProductId(productId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND, "No product with id " + productId));
@@ -626,10 +704,21 @@ public class ProductVariantService {
      * error the checks would have given, not as a constraint error at commit. Every new row goes
      * through here, which is what puts each one in the history: an add and a generation alike.
      */
+    /**
+     * The SKU's slug, or - when another variant's SKU folds to the same slug - that slug with the last 8 hex digits of
+     * the id, as a product's slug (ProductRepositoryAdapter.slugFor, kltn-docs 13 BR-09, Q15).
+     */
+    private VariantJpaEntity withFreeSlug(VariantJpaEntity variant) {
+        if (variants.existsBySlug(variant.getSlug())) {
+            variant.useSlug(variant.getSlug() + "-" + variant.getId().toString().replace("-", "").substring(24));
+        }
+        return variant;
+    }
+
     private VariantJpaEntity insert(VariantJpaEntity variant, List<AxisOption> combination) {
         VariantJpaEntity saved;
         try {
-            saved = variants.saveAndFlush(variant);
+            saved = variants.saveAndFlush(withFreeSlug(variant));
             insertOptions(saved.getId(), combination);
         } catch (DataIntegrityViolationException e) {
             throw translate(e);
