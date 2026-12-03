@@ -81,7 +81,6 @@ class OrderBlockers {
 
     /** The error codes of the handover check ({@code Order.requireHandoverAllowed}) that a blocker names itself. */
     static final String BALANCE_NOT_PAID = "ORDER_BALANCE_NOT_PAID";
-    static final String WINDOW_NOT_OPEN = "DELIVERY_BATCH_WINDOW_NOT_OPEN";
 
     /** Not handed over whole yet: an order that can still be held up on its way to the customer. */
     static final Set<OrderStatus> LIVE = EnumSet.of(OrderStatus.DRAFT, OrderStatus.PENDING_CONTRACT,
@@ -262,7 +261,6 @@ class OrderBlockers {
                         case BALANCE_NOT_PAID -> Blocker.of("INSTALLMENT_DUE")
                                 .amountDue(seesInstallments ? block.amountDue() : null,
                                         seesInstallments ? block.currency() : null);
-                        case WINDOW_NOT_OPEN -> Blocker.of("DELIVERY_WINDOW_NOT_OPEN").windowStart(block.windowStart());
                         default -> Blocker.of("HANDOVER_REFUSED").refusalCode(code);
                     };
                     reasons.add(blocker.batchSeq(block.batchSeq()));
@@ -412,12 +410,6 @@ class OrderBlockers {
 
         Blocker batchSeq(Integer seq) {
             return new Blocker(code, holdReason, amountDue, currency, seq, windowStart, refusalCode, sku, cartons,
-                    heldCartons, shortCartons, productionOrderCode, productionOrderStatus, needByDate,
-                    expectedCompletionDate, receivedCartons, pickTaskStatus, signBy);
-        }
-
-        Blocker windowStart(LocalDate start) {
-            return new Blocker(code, holdReason, amountDue, currency, batchSeq, start, refusalCode, sku, cartons,
                     heldCartons, shortCartons, productionOrderCode, productionOrderStatus, needByDate,
                     expectedCompletionDate, receivedCartons, pickTaskStatus, signBy);
         }

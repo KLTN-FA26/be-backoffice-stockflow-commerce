@@ -150,8 +150,6 @@ class PermissionMatrixTest {
             Map.entry("GET /oauth2/jwks", "public: the signing keys the resource server validates tokens with (permitAll)"),
             Map.entry("POST /api/v1/notifications/webhooks/resend",
                     "public: Resend's delivery reports; the Svix signature is the authorisation (permitAll for POST, SCRUM-352)"),
-            Map.entry("POST /api/v1/fulfillment/carrier-webhooks/{carrierCode}",
-                    "public: carriers' webhooks; the carrier's configured header or HMAC signature is the authorisation (permitAll for POST, 3-5)"),
             Map.entry("POST /api/v1/bank-transactions/webhooks/{provider}",
                     "public: the bank feed's webhook (SePay); its HMAC signature or API key is the authorisation (permitAll for POST, credit plan part C)"),
             Map.entry("GET /api/v1/public/products/{productId}/gallery", "public: published product images (permitAll)"),
@@ -217,6 +215,8 @@ class PermissionMatrixTest {
             Map.entry("GET /api/v1/fulfillment/packing-queue", "fulfillment-packages:READ"),
             Map.entry("GET /api/v1/fulfillment/tasks/{taskId}/packing-session", "fulfillment-packages:READ"),
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/packing-start", "fulfillment-packing:UPDATE"),
+            // 08 BR-12: the warehouse manager hands an in-progress check to another worker
+            Map.entry("PUT /api/v1/fulfillment/tasks/{taskId}/packing-assignment", "fulfillment-packing-assignment:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/packing-completion", "fulfillment-packing:UPDATE"),
             // 4C-6: the carton check and labelling station - the packing station's resources, five new endpoints; 4C-7
             // removed the repack station's (open / kit / scan / seal / reopen / void a parcel, the label of a parcel)
@@ -227,15 +227,6 @@ class PermissionMatrixTest {
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/shipping-labels", "fulfillment-packing:READ"),
             Map.entry("POST /api/v1/fulfillment/carriers", "fulfillment-carriers:UPDATE"),
             Map.entry("PUT /api/v1/fulfillment/carriers/{carrierId}", "fulfillment-carriers:UPDATE"),
-            // WF-05 fix plan item 6: an unsigned webhook's credential replaced without a moment when none holds.
-            Map.entry("POST /api/v1/fulfillment/carriers/{carrierId}/webhook-credential-rotation",
-                    "fulfillment-carriers:UPDATE"),
-            // 3-1 (V20261108001300): an API_BOOKING carrier's service codes, read as the catalogue is, kept as it is.
-            Map.entry("GET /api/v1/fulfillment/carriers/{carrierId}/service-codes", "fulfillment-shipments:READ"),
-            Map.entry("PUT /api/v1/fulfillment/carriers/{carrierId}/service-codes", "fulfillment-carriers:UPDATE"),
-            Map.entry("GET /api/v1/fulfillment/carriers/{carrierId}/services", "fulfillment-carriers:UPDATE"),
-            Map.entry("GET /api/v1/fulfillment/carriers/{carrierId}/pickup-points", "fulfillment-shipments:READ"),
-            Map.entry("PUT /api/v1/fulfillment/carriers/{carrierId}/pickup-points", "fulfillment-carriers:UPDATE"),
             // SCRUM-287 PR B (V20261022000700): born permission-guarded; listed so the guards cannot drift.
             Map.entry("GET /api/v1/fulfillment/vehicle-types", "fulfillment-vehicle-types:READ"),
             Map.entry("GET /api/v1/fulfillment/vehicle-types/{vehicleTypeId}", "fulfillment-vehicle-types:READ"),
@@ -264,6 +255,8 @@ class PermissionMatrixTest {
             // SCRUM-287 PR EST (V20261022001200): born permission-guarded; listed so the guards cannot drift.
             Map.entry("POST /api/v1/fulfillment/load-estimates", "fulfillment-load-estimates:CREATE"),
             Map.entry("POST /api/v1/fulfillment/load-estimates/trial", "fulfillment-load-estimates:CREATE"),
+            Map.entry("POST /api/v1/fulfillment/loads/{loadId}/tracking-milestones",
+                    "fulfillment-tracking-milestones:UPDATE"),
             Map.entry("GET /api/v1/fulfillment/load-estimates/{estimateId}", "fulfillment-load-estimates:READ"),
             Map.entry("GET /api/v1/fulfillment/load-estimates", "fulfillment-load-estimates:READ"),
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/scans", "fulfillment-dispatch:UPDATE"),
@@ -284,19 +277,6 @@ class PermissionMatrixTest {
             Map.entry("POST /api/v1/fulfillment/waybill-imports", "fulfillment-waybill-imports:CREATE"),
             Map.entry("GET /api/v1/fulfillment/waybill-imports", "fulfillment-waybill-imports:READ"),
             Map.entry("GET /api/v1/fulfillment/waybill-imports/{importId}", "fulfillment-waybill-imports:READ"),
-            // WF-05 fix plan item 5 (V20261122000100): delivery outcomes applied from a file.
-            Map.entry("GET /api/v1/fulfillment/delivery-outcome-imports/template",
-                    "fulfillment-delivery-outcome-imports:READ"),
-            Map.entry("POST /api/v1/fulfillment/delivery-outcome-imports/preview",
-                    "fulfillment-delivery-outcome-imports:CREATE"),
-            Map.entry("POST /api/v1/fulfillment/delivery-outcome-imports",
-                    "fulfillment-delivery-outcome-imports:CREATE"),
-            Map.entry("GET /api/v1/fulfillment/delivery-outcome-imports", "fulfillment-delivery-outcome-imports:READ"),
-            Map.entry("GET /api/v1/fulfillment/delivery-outcome-imports/{importId}",
-                    "fulfillment-delivery-outcome-imports:READ"),
-            Map.entry("GET /api/v1/fulfillment/carrier-events", "fulfillment-carrier-events:READ"),
-            Map.entry("GET /api/v1/fulfillment/carrier-events/{eventId}", "fulfillment-carrier-events:READ"),
-            Map.entry("POST /api/v1/fulfillment/carrier-events/{eventId}/resolution", "fulfillment-carrier-events:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/shipments/{shipmentId}/delivery-outcome-correction",
                     "fulfillment-delivery-corrections:UPDATE"),
             // 09B G12 (09 edge "hoàn hàng khi còn Handed Over"): the warehouse manager corrects the failure reason.
@@ -391,14 +371,9 @@ class PermissionMatrixTest {
                     Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-waybill-imports:CREATE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
                     Role.SYSTEM_ADMIN)),
-            // 3-5, kltn-docs 09 §4.5 step 8: the warehouse manager reads and resolves the carriers' error list.
-            // WF-05 fix plan item 5: the warehouse manager applies a carrier's list of delivery outcomes.
-            Map.entry("fulfillment-delivery-outcome-imports:READ", Set.of(Role.WAREHOUSE_MANAGER,
-                    Role.SYSTEM_ADMIN)),
-            Map.entry("fulfillment-delivery-outcome-imports:CREATE", Set.of(Role.WAREHOUSE_MANAGER,
-                    Role.SYSTEM_ADMIN)),
-            Map.entry("fulfillment-carrier-events:READ", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
-            Map.entry("fulfillment-carrier-events:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
+            // Decision 2026-12-02 (no carrier integration): the warehouse manager types the milestones a carrier
+            // tells them about by phone or message.
+            Map.entry("fulfillment-tracking-milestones:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // 3-6, kltn-docs 09 §4.3 step 5: the warehouse manager corrects an outcome the carrier reported wrongly.
             Map.entry("fulfillment-delivery-corrections:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // RTM-RTDCANCEL, kltn-docs 09 §5.1 "Cancelled": the warehouse manager cancels a shipment before dispatch.
@@ -597,6 +572,15 @@ class PermissionMatrixTest {
                     Role.SYSTEM_ADMIN)),
             Map.entry("chat-supervision:UPDATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("chat-canned-responses:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            // CHAT-HOP-DONG D4 (V20270210000300): an internal question is asked of, and answered by, Sales, the Sales
+            // Manager, the administrator, the accountant, the warehouse manager and production coordination - on the
+            // question's own page, reading no conversation. No customer, no warehouse staff.
+            Map.entry("chat-internal-requests:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.SYSTEM_ADMIN, Role.ACCOUNTANT, Role.WAREHOUSE_MANAGER, Role.PRODUCTION_COORDINATOR)),
+            Map.entry("chat-internal-requests:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.SYSTEM_ADMIN, Role.ACCOUNTANT, Role.WAREHOUSE_MANAGER, Role.PRODUCTION_COORDINATOR)),
+            Map.entry("chat-internal-requests:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.SYSTEM_ADMIN, Role.ACCOUNTANT, Role.WAREHOUSE_MANAGER, Role.PRODUCTION_COORDINATOR)),
             // The warehouse manager reads the orders of their warehouses only (V20261115000200, 5-7 review M1).
             // The Sales Manager reads orders and quotes, never writes them (V20261227000100, WF-02 QĐ14).
             Map.entry("sales-orders:READ", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
@@ -1137,13 +1121,9 @@ class PermissionMatrixTest {
                 // WF-05 review F6.1: what came back with no case yet is cancelled under the same permission.
                 Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/cancellation",
                         "sales-order-cancellations:UPDATE"),
-                // Redelivery spec PR 2: delivering again, and the fee suggestion it may name (it writes a row).
+                // Redelivery spec PR 2: delivering again.
                 Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery",
                         "sales-order-holds:UPDATE"),
-                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-fee-suggestions",
-                        "sales-order-holds:UPDATE"),
-                Map.entry("GET /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-fee-suggestions",
-                        "sales-orders:READ"),
                 // Owner decision 1: withdrawing a decision not released puts the order back on its hold.
                 Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-withdrawal",
                         "sales-order-holds:UPDATE"),
@@ -1207,8 +1187,7 @@ class PermissionMatrixTest {
      * 2026-11-14 plan, BE2: each report reads with its own resource's READ and exports with its EXPORT; the receipts'
      * total reads as the list does and their file is {@code payment-receipts:EXPORT}. The stock summary keeps the
      * default scope (ALL), which is what narrows a WAREHOUSE-scoped manager to their warehouses. The customer holds
-     * none of them; a salesperson reads receivables but does not export them, nor the freight P&L (VC-15, O-17: the
-     * Sales Manager's, the accountant's and the administrator's); the warehouse manager reads stock, not debts.
+     * none of them; a salesperson reads receivables but does not export them; the warehouse manager reads stock, not debts.
      */
     @Test
     void theReportEndpointsNeedTheirPermissions() {
@@ -1219,7 +1198,6 @@ class PermissionMatrixTest {
                 "GET /api/v1/reports/receivables/export", "reporting-receivables:EXPORT",
                 "GET /api/v1/reports/stock-summary", "reporting-stock-summary:READ",
                 "GET /api/v1/reports/stock-summary/export", "reporting-stock-summary:EXPORT",
-                "GET /api/v1/reports/freight-pnl", "reporting-freight-pnl:READ",
                 "GET /api/v1/payment-receipts", "payment-receipts:READ",
                 "GET /api/v1/payment-receipts/summary", "payment-receipts:READ",
                 "GET /api/v1/payment-receipts/export", "payment-receipts:EXPORT");
@@ -1236,7 +1214,6 @@ class PermissionMatrixTest {
                 .contains(PermissionCode.parse("reporting-receivables:READ"))
                 .doesNotContain(PermissionCode.parse("reporting-receivables:EXPORT"),
                         PermissionCode.parse("reporting-stock-summary:READ"),
-                        PermissionCode.parse("reporting-freight-pnl:READ"),
                         PermissionCode.parse("payment-receipts:EXPORT"));
         assertThat(roles.resolve(List.of(Role.WAREHOUSE_MANAGER.authority())).permissions())
                 .contains(PermissionCode.parse("reporting-stock-summary:READ"),

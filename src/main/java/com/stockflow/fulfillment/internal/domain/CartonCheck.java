@@ -72,6 +72,19 @@ public final class CartonCheck {
         SHIPMENT_CANCELLED
     }
 
+    /** Why a label was printed again (LC-REPRINT): the optional answer of the worker who prints it. */
+    public enum ReprintReason { TORN, LOST, UNREADABLE, SPEC_CHANGED, OTHER }
+
+    /** Which print of a label a history row records. */
+    public enum PrintKind { FIRST, REPRINT }
+
+    /** One print of a carton's label, for the store to keep as history ({@code fulfillment.package_label_print}). */
+    public record LabelPrint(UUID packageId, String labelCode, int labelVersion, PrintKind kind, ReprintReason reason,
+                             UUID printedBy, Instant printedAt) { }
+
+    /** What {@link #verifyLabel} did: the carton, and whether it was verified against this label already. */
+    public record LabelScan(Carton carton, boolean repeated) { }
+
     /**
      * A carton the task picked, as the session learns it: the pick line, the LPN it took and what the carton holds.
      *
@@ -136,6 +149,7 @@ public final class CartonCheck {
     private final List<Carton> cartons;
     private int lastPackageNo;
     private final Set<UUID> changed = new LinkedHashSet<>();
+    private final List<LabelPrint> prints = new ArrayList<>();
     private boolean sessionChanged;
 
     /**
@@ -213,6 +227,31 @@ public final class CartonCheck {
     }
 
     /**
+     * A warehouse manager hands the session to another worker (08 BR-12): the new worker becomes who started it, so
+     * from now on only they (and a manager) work it (BR-06). The cartons, the shipments and the status stay as they
+     * are, and so does when the session started.
+     *
+     * @return who held it before
+     * @throws BusinessException {@code PACK_STATE_CONFLICT} unless IN_PROGRESS, or when the worker already holds it
+     */
+    public UUID reassign(UUID to) {
+        Objects.requireNonNull(to, "to");
+        if (status != PackStatus.IN_PROGRESS) {
+            throw new BusinessException(ErrorCode.PACK_STATE_CONFLICT,
+                    "Only a check in progress can be handed over; the check of order %s is %s"
+                            .formatted(orderNumber, status));
+        }
+        if (to.equals(startedBy)) {
+            throw new BusinessException(ErrorCode.PACK_STATE_CONFLICT,
+                    "The check of order %s is already held by that worker".formatted(orderNumber));
+        }
+        UUID before = startedBy;
+        startedBy = to;
+        sessionChanged = true;
+        return before;
+    }
+
+    /**
      * Only while IN_PROGRESS, and only by the worker who started it or a warehouse manager (08 BR-06).
      *
      * @throws BusinessException {@code PACK_STATE_CONFLICT}; {@code PACKING_TAKEN}
@@ -224,6 +263,19 @@ public final class CartonCheck {
                     : "The check of order %s is %s".formatted(orderNumber, status));
         }
         requireOwner(actor, manager);
+    }
+
+    /**
+     * A station scan (an LPN, or a label's code): as {@link #requireWorkable}, but a COMPLETED session answers
+     * {@code PACKING_SESSION_COMPLETED} - a carton whose label was printed again after the check needs no station
+     * confirmation, loading verifies the latest label.
+     */
+    public void requireScannable(UUID actor, boolean manager) {
+        if (status == PackStatus.COMPLETED) {
+            throw new BusinessException(ErrorCode.PACKING_SESSION_COMPLETED,
+                    "The check of order %s is completed: scan the new label when loading".formatted(orderNumber));
+        }
+        requireWorkable(actor, manager);
     }
 
     /**
@@ -255,7 +307,15 @@ public final class CartonCheck {
      *         removed
      */
     public Scan check(String lpn, UUID actor, Instant now) {
-        Carton carton = requireCarton(lpn);
+        Carton carton = carton(lpn).orElse(null);
+        if (carton == null) {
+            if (isLabelCodeOfSession(lpn)) {
+                throw new BusinessException(ErrorCode.LABEL_SCANNED_AS_LPN,
+                        "%s is the code of a shipping label: the first field takes the carton's LPN".formatted(
+                                lpn == null ? "" : lpn.trim()));
+            }
+            carton = requireCarton(lpn);
+        }
         if (carton.status == PackageStatus.CHECKED || carton.status == PackageStatus.LABELED) {
             return new Scan(carton, true);
         }
@@ -269,49 +329,43 @@ public final class CartonCheck {
         return new Scan(carton, false);
     }
 
+    /** Whether the scanned text is the code of a label of this session (with or without its version). */
+    private boolean isLabelCodeOfSession(String scanned) {
+        String code = ShippingLabelCode.parse(scanned).labelCode();
+        return cartons.stream().anyMatch(c -> c.labelCode.equalsIgnoreCase(code));
+    }
+
     /**
-     * Shipping labels for the cartons named, or every CHECKED carton when none is (08 §4.3 steps 5-6): each gets the
-     * size, full weight and may-rotate flag of the carton it was received in, its volumetric weight, and label version
-     * 1; it is LABELED. A
-     * carton labelled already is left as it is. All or nothing: any SKU without a measured spec stops every label.
-     * Retry-safe: asking again for the cartons named labels nothing more; asking for "every CHECKED one" again, once
-     * none is CHECKED and one is labelled, is the same call repeated after it worked - it labels nothing and says so by
-     * an empty answer, not by an error that would tell the worker their labels failed.
+     * Issues the shipping labels of the cartons named, or of every carton that has none (08 §4.3; owner decision
+     * LC-IN-0212: when the check session starts): each gets the size, full weight and may-rotate flag of the carton it
+     * was received in, its volumetric weight, and label version 1. The carton's status does not change - it is LABELED
+     * only when its LPN and its label's code are both scanned ({@link #verifyLabel}) - and nothing is locked: the order
+     * locks when the first carton is LABELED (owner decision LC-Q2). A carton that has a label is left as it is, so asking
+     * again labels nothing more and answers by an empty list. All or nothing: any SKU without a measured spec stops
+     * every label.
      *
      * @param specs   the carton spec of each carton, by LPN (the carton it was received in); missing or not measured
      *                means no spec
      * @param divisor the volumetric divisor (08 BR-09, 6000 by default)
      * @return the cartons labelled now; none on a retry
-     * @throws BusinessException {@code CARTON_NOT_IN_TASK}; {@code CARTON_NOT_CHECKED} for a carton not scanned yet, or
-     *         nothing checked to label and nothing labelled; {@code PACK_STATE_CONFLICT} for one removed;
+     * @throws BusinessException {@code CARTON_NOT_IN_TASK}; {@code PACK_STATE_CONFLICT} for one removed;
      *         {@code CARTON_SPEC_UNMEASURED} naming the SKUs
      */
     public List<Carton> label(Collection<String> lpns, Map<String, Spec> specs, int divisor, UUID actor,
                               Instant now) {
         List<Carton> chosen;
         if (lpns == null || lpns.isEmpty()) {
-            chosen = cartons.stream().filter(c -> c.status == PackageStatus.CHECKED).toList();
-            if (chosen.isEmpty() && cartons.stream().anyMatch(c -> c.status == PackageStatus.LABELED)) {
-                return List.of();
-            }
-            if (chosen.isEmpty()) {
-                throw new BusinessException(ErrorCode.CARTON_NOT_CHECKED,
-                        "No checked carton of order %s is waiting for a label".formatted(orderNumber));
-            }
+            chosen = cartons.stream().filter(c -> c.labelVersion == 0 && c.status != PackageStatus.REMOVED).toList();
         } else {
             Map<UUID, Carton> named = new LinkedHashMap<>();
             for (String lpn : lpns) {
                 Carton carton = requireCarton(lpn);
-                if (carton.status == PackageStatus.TO_CHECK) {
-                    throw new BusinessException(ErrorCode.CARTON_NOT_CHECKED,
-                            "Scan carton %s first: only a checked carton is labelled".formatted(carton.lpn));
-                }
                 if (carton.status == PackageStatus.REMOVED) {
                     throw removed(carton);
                 }
                 named.put(carton.id, carton);
             }
-            chosen = named.values().stream().filter(c -> c.status == PackageStatus.CHECKED).toList();
+            chosen = named.values().stream().filter(c -> c.labelVersion == 0).toList();
         }
         Set<String> unmeasured = new TreeSet<>();
         chosen.forEach(c -> {
@@ -328,18 +382,88 @@ public final class CartonCheck {
         }
         for (Carton carton : chosen) {
             carton.measure(specs.get(carton.lpn), divisor);
-            carton.status = PackageStatus.LABELED;
             carton.labelVersion = 1;
             carton.labeledAt = now;
             carton.labeledBy = Objects.requireNonNull(actor, "actor");
             changed.add(carton.id);
+            prints.add(new LabelPrint(carton.id, carton.labelCode, 1, PrintKind.FIRST, null, actor, now));
         }
         return chosen;
     }
 
     /**
-     * A label torn or lost is printed again (08 §4.3 step 7, BR-08): the carton's label version goes up, so the old
-     * label is void. Its size and weight follow the carton spec as it is now unless a load plan or a vehicle holds it
+     * The second scan of the check (owner decisions LC-KHOP-0212, LC-Q1, 2026-12-02): the code on a carton's shipping
+     * label, after its LPN. It must be the code of the label of THAT carton - the carton whose LPN is given - at its
+     * latest version; a carton whose LPN was not scanned yet is refused ({@code LPN_NOT_SCANNED_FIRST}). Then the carton is LABELED, "checked", and
+     * the version scanned is recorded. The same label again answers as it is.
+     *
+     * <p>Refused, in this order: {@code CARTON_NOT_IN_TASK}; {@code PACK_STATE_CONFLICT} for a removed carton;
+     * {@code LABEL_NOT_PRINTED}; {@code LPN_NOT_SCANNED_FIRST} for a carton still TO_CHECK; {@code LPN_SCANNED_AS_LABEL} for the LPN of a carton of the session;
+     * {@code LABEL_NOT_IN_SESSION} for a code that is no label of the session (or a version never printed);
+     * {@code LABEL_CARTON_REMOVED}; {@code LABEL_VOIDED} for an older version, with {@code currentVersion};
+     * {@code LABEL_NOT_FOR_CARTON} for the label of another carton, with its {@code lpn}; {@code LABEL_REPRINT_NEEDED}
+     * for a carton labelled the old way. A code without {@code -V<n>} is read as the latest version (LC-Q5).</p>
+     */
+    public LabelScan verifyLabel(String lpn, String scanned, UUID actor, Instant now) {
+        Carton carton = requireCarton(lpn);
+        if (carton.status == PackageStatus.REMOVED) {
+            throw removed(carton);
+        }
+        if (carton.labelVersion == 0) {
+            throw new BusinessException(ErrorCode.LABEL_NOT_PRINTED,
+                    "Carton %s has no shipping label yet: print the labels first".formatted(carton.lpn));
+        }
+        if (carton.status == PackageStatus.TO_CHECK) {
+            // LC-LPN-FIRST (owner decision, 2026-12-02): the carton's LPN is scanned first, in this session; the label
+            // scan no longer checks the carton by itself.
+            throw new BusinessException(ErrorCode.LPN_NOT_SCANNED_FIRST,
+                    "Scan the LPN of carton %s first, then its shipping label".formatted(carton.lpn));
+        }
+        String text = scanned == null ? "" : scanned.trim();
+        if (cartons.stream().anyMatch(c -> c.lpn.equalsIgnoreCase(text))) {
+            throw new BusinessException(ErrorCode.LPN_SCANNED_AS_LABEL,
+                    "%s is a carton's LPN: the second field takes the code of the shipping label".formatted(text));
+        }
+        ShippingLabelCode.Parsed code = ShippingLabelCode.parse(text);
+        Carton owner = cartons.stream().filter(c -> c.labelCode.equalsIgnoreCase(code.labelCode()) && c.labelVersion > 0)
+                .findFirst().orElseThrow(() -> new BusinessException(ErrorCode.LABEL_NOT_IN_SESSION,
+                        "%s is not a shipping label of order %s".formatted(text, orderNumber)));
+        if (owner.status == PackageStatus.REMOVED) {
+            throw new BusinessException(ErrorCode.LABEL_CARTON_REMOVED,
+                    "The carton of label %s was removed from order %s".formatted(text, orderNumber));
+        }
+        if (code.version() != null && code.version() > owner.labelVersion) {
+            throw new BusinessException(ErrorCode.LABEL_NOT_IN_SESSION,
+                    "%s is not a shipping label printed for order %s".formatted(text, orderNumber));
+        }
+        if (code.version() != null && code.version() < owner.labelVersion) {
+            throw new BusinessException(ErrorCode.LABEL_VOIDED, ("Label %s was replaced by version %d: use the newest "
+                    + "label and peel the old one off").formatted(text, owner.labelVersion), List.of(),
+                    Map.of("currentVersion", owner.labelVersion));
+        }
+        if (owner != carton) {
+            throw new BusinessException(ErrorCode.LABEL_NOT_FOR_CARTON,
+                    "Label %s belongs to carton %s, not to %s".formatted(text, owner.lpn, carton.lpn), List.of(),
+                    Map.of("lpn", owner.lpn, "expectedLabelCode", carton.labelBarcode()));
+        }
+        if (carton.legacyLabel) {
+            throw new BusinessException(ErrorCode.LABEL_REPRINT_NEEDED,
+                    "Carton %s was labelled the old way: print its label again first".formatted(carton.lpn));
+        }
+        if (carton.labelVerified()) {
+            return new LabelScan(carton, true);
+        }
+        carton.status = PackageStatus.LABELED;
+        carton.labelVerifiedVersion = carton.labelVersion;
+        carton.labelVerifiedAt = now;
+        carton.labelVerifiedBy = Objects.requireNonNull(actor, "actor");
+        changed.add(carton.id);
+        return new LabelScan(carton, false);
+    }
+
+    /**
+     * A label torn or lost is printed again (08 §4.3 step 7, BR-08), for any carton that has a label and is not removed:
+     * its label version goes up, so the old label is void, and the carton must be scanned against the new one again. Its size and weight follow the carton spec as it is now unless a load plan or a vehicle holds it
      * (08 edge case: a spec corrected after the check applies when the label is printed again or the vehicle is
      * planned). A carton of a shipment waiting for dispatch is planned later, so it takes the corrected size; a planned
      * one keeps what its layout was computed from, which the database also refuses to change under the plan.
@@ -351,13 +475,24 @@ public final class CartonCheck {
      * @param planned     a load plan or a vehicle holds the carton: its measures stay
      * @param fromVersion the version on the label being replaced; when the carton is past it already the reprint was
      *                    done (a retry) and nothing changes. Null: always a new version
-     * @throws BusinessException {@code CARTON_NOT_IN_TASK}; {@code CARTON_NOT_CHECKED} unless it is LABELED
+     * @param reason      why, when the worker says (kept in the print history)
+     * @throws BusinessException {@code CARTON_NOT_IN_TASK}; {@code LABEL_NOT_PRINTED} for a carton with no label;
+     *         {@code PACK_STATE_CONFLICT} for one removed
      */
     public Carton reprint(String lpn, Spec spec, int divisor, boolean planned, Integer fromVersion) {
+        return reprint(lpn, null, spec, divisor, planned, fromVersion, null, Instant.EPOCH);
+    }
+
+    /** As the full call, for a reprint whose reason and printer the caller does not name (tests of the carton's rules). */
+    public Carton reprint(String lpn, ReprintReason reason, Spec spec, int divisor, boolean planned,
+                          Integer fromVersion, UUID actor, Instant now) {
         Carton carton = requireCarton(lpn);
-        if (carton.status != PackageStatus.LABELED) {
-            throw new BusinessException(ErrorCode.CARTON_NOT_CHECKED, ("Carton %s is %s: only a labelled carton's "
-                    + "label is printed again").formatted(carton.lpn, carton.status));
+        if (carton.status == PackageStatus.REMOVED) {
+            throw removed(carton);
+        }
+        if (carton.labelVersion == 0) {
+            throw new BusinessException(ErrorCode.LABEL_NOT_PRINTED,
+                    "Carton %s has no shipping label yet: print the labels first".formatted(carton.lpn));
         }
         if (fromVersion != null && carton.labelVersion > fromVersion) {
             return carton;
@@ -366,7 +501,10 @@ public final class CartonCheck {
             carton.measure(spec, divisor);
         }
         carton.labelVersion++;
+        carton.legacyLabel = false;
         changed.add(carton.id);
+        prints.add(new LabelPrint(carton.id, carton.labelCode, carton.labelVersion, PrintKind.REPRINT, reason, actor,
+                now));
         return carton;
     }
 
@@ -417,6 +555,15 @@ public final class CartonCheck {
                     + "remove: %s").formatted(open.size(), open.stream().map(Carton::lpn)
                     .collect(Collectors.joining(", "))), open.stream()
                     .map(c -> new FieldError("cartons[" + c.lpn + "]", c.status.name(), "NotLabeled")).toList());
+        }
+        List<Carton> unscanned = cartons.stream().filter(c -> c.status == PackageStatus.LABELED && c.shipmentId == null
+                && !c.labelVerified()).toList();
+        if (!unscanned.isEmpty()) {
+            // A label printed again (or a carton labelled the old way) is scanned against its carton again (08 BR-08).
+            throw new BusinessException(ErrorCode.PACKING_INCOMPLETE, ("%d carton(s) with a new label to scan again: %s")
+                    .formatted(unscanned.size(), unscanned.stream().map(Carton::lpn).collect(Collectors.joining(", "))),
+                    unscanned.stream().map(c -> new FieldError("cartons[" + c.lpn + "]", c.status.name(),
+                            "LabelNotRescanned")).toList());
         }
         List<Carton> toShip = cartons.stream()
                 .filter(c -> c.status == PackageStatus.LABELED && c.shipmentId == null).toList();
@@ -623,6 +770,11 @@ public final class CartonCheck {
         return Collections.unmodifiableList(cartons);
     }
 
+    /** The label prints made since the session was loaded, for the store to keep as history. */
+    public List<LabelPrint> printsMade() {
+        return List.copyOf(prints);
+    }
+
     /** The cartons changed or added since the session was loaded, for the store to write. */
     public List<Carton> changedCartons() {
         return cartons.stream().filter(c -> changed.contains(c.id)).toList();
@@ -635,6 +787,7 @@ public final class CartonCheck {
     public void saved() {
         cartons.forEach(carton -> carton.stored = true);
         changed.clear();
+        prints.clear();
         sessionChanged = false;
     }
 
@@ -689,6 +842,10 @@ public final class CartonCheck {
         private Instant labeledAt;
         private UUID labeledBy;
         private int labelVersion;
+        private Integer labelVerifiedVersion;
+        private Instant labelVerifiedAt;
+        private UUID labelVerifiedBy;
+        private boolean legacyLabel;
         private BigDecimal lengthCm;
         private BigDecimal widthCm;
         private BigDecimal heightCm;
@@ -724,9 +881,26 @@ public final class CartonCheck {
                       BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm, BigDecimal weightKg,
                       BigDecimal dimWeightKg, boolean rotatable, UUID shipmentId, Instant removedAt, UUID removedBy,
                       RemovalReason removalReason, String removalNote) {
+            this(id, packageNo, labelCode, picked, status, checkedAt, checkedBy, labeledAt, labeledBy, labelVersion,
+                    null, null, null, false, lengthCm, widthCm, heightCm, weightKg, dimWeightKg, rotatable, shipmentId,
+                    removedAt, removedBy, removalReason, removalNote);
+        }
+
+        /** Rehydration of a stored carton, with what the label's scan recorded (LC-IN-0212). */
+        @SuppressWarnings("java:S107")
+        public Carton(UUID id, int packageNo, String labelCode, PickedCarton picked, PackageStatus status,
+                      Instant checkedAt, UUID checkedBy, Instant labeledAt, UUID labeledBy, int labelVersion,
+                      Integer labelVerifiedVersion, Instant labelVerifiedAt, UUID labelVerifiedBy, boolean legacyLabel,
+                      BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm, BigDecimal weightKg,
+                      BigDecimal dimWeightKg, boolean rotatable, UUID shipmentId, Instant removedAt, UUID removedBy,
+                      RemovalReason removalReason, String removalNote) {
             this.id = Objects.requireNonNull(id, "id");
             this.packageNo = packageNo;
             this.labelCode = Objects.requireNonNull(labelCode, "labelCode");
+            this.labelVerifiedVersion = labelVerifiedVersion;
+            this.labelVerifiedAt = labelVerifiedAt;
+            this.labelVerifiedBy = labelVerifiedBy;
+            this.legacyLabel = legacyLabel;
             this.pickLineId = picked.pickLineId();
             this.lpn = picked.lpn().toUpperCase(Locale.ROOT);
             this.orderLineId = picked.orderLineId();
@@ -792,6 +966,17 @@ public final class CartonCheck {
         public Instant labeledAt() { return labeledAt; }
         public UUID labeledBy() { return labeledBy; }
         public int labelVersion() { return labelVersion; }
+        public Integer labelVerifiedVersion() { return labelVerifiedVersion; }
+        public Instant labelVerifiedAt() { return labelVerifiedAt; }
+        public UUID labelVerifiedBy() { return labelVerifiedBy; }
+        /** Labelled the old way, not handed over yet: its label is printed again before it is scanned or loaded. */
+        public boolean legacyLabel() { return legacyLabel; }
+        /** The barcode its label carries ({@code <label code>-V<version>}); null while it has no label. */
+        public String labelBarcode() { return ShippingLabelCode.barcode(labelCode, labelVersion).orElse(null); }
+        /** The label it has now was scanned against it (08 BR-08). */
+        public boolean labelVerified() {
+            return labelVersion > 0 && labelVerifiedVersion != null && labelVerifiedVersion == labelVersion;
+        }
         public BigDecimal lengthCm() { return lengthCm; }
         public BigDecimal widthCm() { return widthCm; }
         public BigDecimal heightCm() { return heightCm; }

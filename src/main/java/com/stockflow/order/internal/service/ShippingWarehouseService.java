@@ -403,6 +403,9 @@ public class ShippingWarehouseService {
         }
         holdWhatIsAvailable(order, warehouse.code());
         orders.save(order);
+        // Flow audit L5 / L7: after the commit, a batch still short goes to the Production Coordinators and one held in
+        // full to the warehouse managers (BatchStockNotices) - every choice, since what the batches lack is known now.
+        events.publishEvent(new OrderStockHeld(orderId));
         if (changed && previous != null && !previous.equals(warehouse.id())) {
             events.publishEvent(new OrderShippingWarehouseChanged(orderId, order.orderNumber().value(), previous,
                     warehouse.id(), by, at));
@@ -887,6 +890,8 @@ public class ShippingWarehouseService {
         boolean more = holdWhatIsAvailable(order, code);
         if (more) {
             orders.save(order);
+            // Flow audit L7: the goods put away may have filled a batch - its warehouse managers are told after commit.
+            events.publishEvent(new OrderStockHeld(orderId));
         }
         return more;
     }
@@ -1219,6 +1224,15 @@ public class ShippingWarehouseService {
         boolean held = coverageOf(order, null).batches().stream().filter(batch -> batch.seq() == first.seq())
                 .findFirst().map(BatchCoverage::fullyHeld).orElse(false);
         return java.util.Optional.of(new NextBatch(first.id(), first.seq(), held));
+    }
+
+    /**
+     * Flow audit L1: the warehouse Sales chose for the order, named; empty until chosen (or for an unknown order). Not
+     * the warehouse it was released from, which the order names itself.
+     */
+    @Transactional(readOnly = true)
+    public java.util.Optional<WarehouseDirectory.Warehouse> chosenWarehouse(UUID orderId) {
+        return orders.findById(new OrderId(orderId)).map(Order::shippingWarehouseId).flatMap(warehouses::find);
     }
 
     /**

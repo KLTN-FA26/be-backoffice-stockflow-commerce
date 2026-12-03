@@ -73,7 +73,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestPropertySource(properties = {"stockflow.security.enabled=true", "stockflow.catalog.projection-retry-ms=3600000",
         "stockflow.fulfillment.packing.dim-divisor=6000", "stockflow.fulfillment.load-planning.solver-budget=PT2S",
         "stockflow.fulfillment.load-planning.solver-wall-limit=PT2S", "stockflow.test.context=redelivery",
-        "stockflow.upload-inspection.enabled=false", "stockflow.fulfillment.carrier-booking-sweep-interval=PT24H"})
+        "stockflow.upload-inspection.enabled=false"})
 class RedeliveryIntegrationTest {
 
     private static final Duration ASYNC = Duration.ofSeconds(20);
@@ -85,7 +85,6 @@ class RedeliveryIntegrationTest {
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
-    @MockitoBean com.stockflow.fulfillment.internal.service.CarrierBookingGateway carrierGateway;
     @Autowired OrderService orders;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
@@ -120,7 +119,7 @@ class RedeliveryIntegrationTest {
 
     @Test
     @DisplayName("R2a end to end: batch 1 comes back (customer absent); the fee is required, above 0 only for a cause of "
-            + "the customer's; a suggestion is stored; Sales decide OWN_TRIP for 500,000 - nothing charged yet; the "
+            + "the customer's; Sales decide OWN_TRIP for 500,000 - nothing charged yet; the "
             + "release frees the returned cartons alone and batch 2 waits (DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT); a "
             + "second pick, the carton check and a vehicle hand it over: the case REDELIVERED, the FAILED_TRIP_FEE item "
             + "opened for the fee with its VAT, batch 1's BEFORE_DELIVERY reached once; delivered, batch 1's "
@@ -148,32 +147,23 @@ class RedeliveryIntegrationTest {
         assertThat(open.path("nextBatch").path("id").asText()).isEqualTo(batches.get(1).toString());
         assertThat(open.path("nextBatch").path("seq").asInt()).isEqualTo(2);
 
-        // r2: a suggestion, stored; never a rule.
-        JsonNode suggestion = data(sales(body(post(failures(orderId) + "/" + caseId + "/redelivery-fee-suggestions"),
-                "{\"mode\":\"OWN_TRIP\"}")).andExpect(status().isOk()));
-        assertThat(suggestion.path("source").asText()).isEqualTo("VEHICLE_RENTAL_ESTIMATE");
-        assertThat(suggestion.path("withReturnedGoods").path("cartons").asLong()).isEqualTo(2);
-        assertThat(absent(suggestion.path("amount")) == !absent(suggestion.path("notPricedBecause")))
-                .as("an amount, or why there is none").isTrue();
-        String suggestionId = suggestion.path("suggestionId").asText();
-        assertThat(data(sales(get(failures(orderId) + "/" + caseId + "/redelivery-fee-suggestions"))
-                .andExpect(status().isOk())).findValuesAsText("suggestionId")).containsExactly(suggestionId);
+        // The fee suggestion went with the carrier integration (decision 2026-12-02): Sales type the fee.
+        sales(body(post(failures(orderId) + "/" + caseId + "/redelivery-fee-suggestions"), "{\"mode\":\"OWN_TRIP\"}"))
+                .andExpect(status().isNotFound());
+        sales(get(failures(orderId) + "/" + caseId + "/redelivery-fee-suggestions")).andExpect(status().isNotFound());
 
         String redelivery = failures(orderId) + "/" + caseId + "/redelivery";
         // G10: a fee above 0 needs a cause of the customer's; the fee is required.
-        sales(body(post(redelivery), redeliver("OWN_TRIP", null, "OTHER", "500000", null)))
+        sales(body(post(redelivery), redeliver("OWN_TRIP", null, "OTHER", "500000")))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.fieldErrors[0].field").value("redeliveryFee"));
-        sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", null, null)))
+        sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", null)))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
-        sales(body(post(redelivery), redeliver("WITH_NEXT_BATCH", batches.get(1), "REFUSED", "500000", suggestionId)))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.fieldErrors[0].field").value("feeSuggestionId"));
-        oc(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "500000", null)))
+        oc(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "500000")))
                 .andExpect(status().isForbidden());
         assertThat(caseRow(caseId)).containsEntry("status", "OPEN");
 
-        JsonNode decided = data(sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "500000",
-                suggestionId))).andExpect(status().isOk()));
+        JsonNode decided = data(sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "500000")))
+                .andExpect(status().isOk()));
         assertThat(decided.path("status").asText()).isEqualTo("REDELIVERY");
         assertThat(decided.path("decidedCause").asText()).isEqualTo("REFUSED");
         assertThat(decided.path("failureReason").asText()).as("the carrier's word").isEqualTo("CUSTOMER_ABSENT");
@@ -185,13 +175,13 @@ class RedeliveryIntegrationTest {
                 .divide(BigDecimal.valueOf(100), 0, java.math.RoundingMode.HALF_UP));
         BigDecimal gross = new BigDecimal("500000").add(tax);
         assertThat(decided.path("redeliveryFeeTotal").decimalValue()).isEqualByComparingTo(gross);
-        assertThat(decided.path("feeSuggestionId").asText()).isEqualTo(suggestionId);
-        assertThat(decided.path("feeSuggestionSource").asText()).isEqualTo("VEHICLE_RENTAL_ESTIMATE");
+        assertThat(decided.has("feeSuggestionId")).as("no suggestion any more").isFalse();
+        assertThat(decided.has("feeSuggestionSource")).isFalse();
         assertThat(absent(decided.path("failedTripFee"))).as("A7: nothing charged at the decision").isTrue();
         assertThat(decided.path("orderStatus").asText()).isEqualTo("PARTIALLY_FULFILLED");
         assertThat(feeItems(orderId)).isEmpty();
         assertThat(openHolds(orderId)).isEmpty();
-        sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "0", null)))
+        sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "0")))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_INVALID_TRANSITION"));
         refusedBySql("UPDATE ordering.delivery_failure_case SET redelivery_fee_net = 1 WHERE id = ?", caseId);
@@ -277,10 +267,10 @@ class RedeliveryIntegrationTest {
         Await.until("the goods that came back held for their order again", ASYNC, () -> heldForCase(caseId) == 4);
 
         String redelivery = failures(orderId) + "/" + caseId + "/redelivery";
-        sales(body(post(redelivery), redeliver("WITH_NEXT_BATCH", batches.get(0), "WRONG_ADDRESS", "300000", null)))
+        sales(body(post(redelivery), redeliver("WITH_NEXT_BATCH", batches.get(0), "WRONG_ADDRESS", "300000")))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("DELIVERY_BATCH_NOT_NEXT"));
         JsonNode decided = data(sales(body(post(redelivery), redeliver("WITH_NEXT_BATCH", batches.get(1),
-                "WRONG_ADDRESS", "300000", null))).andExpect(status().isOk()));
+                "WRONG_ADDRESS", "300000"))).andExpect(status().isOk()));
         assertThat(decided.path("redeliveryMode").asText()).isEqualTo("WITH_NEXT_BATCH");
         assertThat(decided.path("travelsWithBatchSeq").asInt()).isEqualTo(2);
         BigDecimal gross = decided.path("redeliveryFeeTotal").decimalValue();
@@ -362,7 +352,7 @@ class RedeliveryIntegrationTest {
         releasedFromQuarantine(first[0]);
         Await.until("the goods that came back held for their order again", ASYNC, () -> heldForCase(caseId) == 4);
         sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"), redeliver("WITH_NEXT_BATCH",
-                batches.get(1), "WRONG_ADDRESS", "300000", null))).andExpect(status().isOk());
+                batches.get(1), "WRONG_ADDRESS", "300000"))).andExpect(status().isOk());
         LocalDate today = LocalDate.now(ConfirmedOrders.VIETNAM);
         UUID consent = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
         WithCurrentUser.call(confirmedOrders.sales(), DataScope.ALL, () -> context.getBean(DeliveryBatchService.class)
@@ -416,7 +406,7 @@ class RedeliveryIntegrationTest {
                 .isAfter(java.time.Instant.now());
 
         JsonNode again = data(sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"),
-                redeliver("OWN_TRIP", null, "WRONG_ADDRESS", "450000", null))).andExpect(status().isOk()));
+                redeliver("OWN_TRIP", null, "WRONG_ADDRESS", "450000"))).andExpect(status().isOk()));
         assertThat(again.path("redeliveryMode").asText()).isEqualTo("OWN_TRIP");
         assertThat(again.path("redeliveryFeeNet").decimalValue()).isEqualByComparingTo("450000");
 
@@ -446,7 +436,7 @@ class RedeliveryIntegrationTest {
         releasedFromQuarantine(first[0]);
         Await.until("the goods that came back held for their order again", ASYNC, () -> heldForCase(caseId) == 4);
         sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"), redeliver("WITH_NEXT_BATCH",
-                batches.get(1), "WRONG_ADDRESS", "0", null))).andExpect(status().isOk());
+                batches.get(1), "WRONG_ADDRESS", "0"))).andExpect(status().isOk());
         LocalDate today = LocalDate.now(ConfirmedOrders.VIETNAM);
         UUID consent = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
         WithCurrentUser.call(confirmedOrders.sales(), DataScope.ALL, () -> context.getBean(DeliveryBatchService.class)
@@ -531,7 +521,7 @@ class RedeliveryIntegrationTest {
         releasedFromQuarantine(first[0]);
         Await.until("the goods that came back held for their order again", ASYNC, () -> heldForCase(caseId) == 4);
         sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"), redeliver("WITH_NEXT_BATCH",
-                batches.get(1), "WRONG_ADDRESS", "0", null))).andExpect(status().isOk());
+                batches.get(1), "WRONG_ADDRESS", "0"))).andExpect(status().isOk());
         LocalDate today = LocalDate.now(ConfirmedOrders.VIETNAM);
         UUID consent = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
         WithCurrentUser.call(confirmedOrders.sales(), DataScope.ALL, () -> context.getBean(DeliveryBatchService.class)
@@ -831,7 +821,7 @@ class RedeliveryIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("ORDER_DELIVERY_FAILURE_USE_DECISION"));
 
         sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"),
-                redeliver("OWN_TRIP", null, "OTHER", "0", null))).andExpect(status().isOk());
+                redeliver("OWN_TRIP", null, "OTHER", "0"))).andExpect(status().isOk());
         assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERY").containsEntry("decided_cause", "OTHER");
         release(orderId);
         sales(body(post(withdrawal), "{\"note\":\"Too late\"}")).andExpect(status().isConflict())
@@ -862,13 +852,13 @@ class RedeliveryIntegrationTest {
         assertThat(open.path("decisionOptions").toString()).doesNotContain("WITH_NEXT_BATCH");
         String redelivery = failures(orderId) + "/" + caseId + "/redelivery";
 
-        sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "100000", null)))
+        sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "100000")))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT"));
-        sales(body(post(redelivery), redeliver("WITH_NEXT_BATCH", UUID.randomUUID(), "REFUSED", "0", null)))
+        sales(body(post(redelivery), redeliver("WITH_NEXT_BATCH", UUID.randomUUID(), "REFUSED", "0")))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_NO_NEXT_BATCH"));
-        JsonNode decided = data(sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "0", null)))
+        JsonNode decided = data(sales(body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "0")))
                 .andExpect(status().isOk()));
         assertThat(decided.path("redeliveryFeeNet").decimalValue()).isEqualByComparingTo("0");
         assertThat(decided.path("redeliveryFeeTax").decimalValue()).isEqualByComparingTo("0");
@@ -886,8 +876,8 @@ class RedeliveryIntegrationTest {
         UUID twiceCase = returnedAndOpen(twice, "REFUSED");
         String redelivery = failures(twice.orderId()) + "/" + twiceCase + "/redelivery";
         List<Integer> statuses = atOnce(
-                body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "100000", null)),
-                body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "200000", null)));
+                body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "100000")),
+                body(post(redelivery), redeliver("OWN_TRIP", null, "REFUSED", "200000")));
         assertThat(statuses).containsExactlyInAnyOrder(200, 409);
         assertThat(caseRow(twiceCase)).containsEntry("status", "REDELIVERY");
 
@@ -895,7 +885,7 @@ class RedeliveryIntegrationTest {
         UUID racedCase = returnedAndOpen(raced, "REFUSED");
         String path = failures(raced.orderId()) + "/" + racedCase;
         List<Integer> both = atOnce(
-                body(post(path + "/redelivery"), redeliver("OWN_TRIP", null, "REFUSED", "100000", null)),
+                body(post(path + "/redelivery"), redeliver("OWN_TRIP", null, "REFUSED", "100000")),
                 body(post(path + "/cancellation"), "{\"note\":\"Customer cancels\",\"cause\":\"REFUSED\",\"basis\":\"AGREED\"}"));
         assertThat(both.get(1)).as("the termination always goes through: from OPEN, or withdrawing").isEqualTo(200);
         assertThat(caseRow(racedCase)).containsEntry("status", "CANCELLED");
@@ -1075,7 +1065,7 @@ class RedeliveryIntegrationTest {
 
     @Test
     @DisplayName("PR 1's case opens at the carrier's report: while the goods are on their way only a termination is "
-            + "offered, a redelivery and a fee suggestion are 409 DELIVERY_FAILURE_GOODS_NOT_RECEIVED; received, a hold "
+            + "offered, a redelivery is 409 DELIVERY_FAILURE_GOODS_NOT_RECEIVED; received, a hold "
             + "Sales raised meanwhile is suspended, and the redelivery holds the order for it again instead of letting "
             + "it go - released only once that hold is resolved")
     void aRedeliveryWaitsForTheReceiptAndRestoresTheHoldsItSuspended() throws Exception {
@@ -1089,13 +1079,8 @@ class RedeliveryIntegrationTest {
         assertThat(onTheWay.path("awaitingReceipt").asBoolean()).isTrue();
         assertThat(onTheWay.path("decisionOptions").toString()).isEqualTo("[\"TERMINATE\"]");
         sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"),
-                redeliver("OWN_TRIP", null, "CUSTOMER_ABSENT", "0", null))).andExpect(status().isConflict())
+                redeliver("OWN_TRIP", null, "CUSTOMER_ABSENT", "0"))).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_GOODS_NOT_RECEIVED"));
-        sales(body(post(failures(orderId) + "/" + caseId + "/redelivery-fee-suggestions"), "{\"mode\":\"OWN_TRIP\"}"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_GOODS_NOT_RECEIVED"));
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.delivery_failure_fee_suggestion WHERE case_id = ?",
-                Long.class, caseId)).isZero();
 
         assertThat(receivedBack(first[0])).isEqualTo(caseId);
         releasedFromQuarantine(first[0]);
@@ -1105,7 +1090,7 @@ class RedeliveryIntegrationTest {
         assertThat(openHolds(orderId)).containsExactlyInAnyOrder("DELIVERY_FAILED", "OTHER");
 
         sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"),
-                redeliver("OWN_TRIP", null, "CUSTOMER_ABSENT", "0", null))).andExpect(status().isOk());
+                redeliver("OWN_TRIP", null, "CUSTOMER_ABSENT", "0"))).andExpect(status().isOk());
         OrderSummary held = orders.findById(orderId).orElseThrow();
         assertThat(held.status()).as("the suspended hold holds it again").isEqualTo(OrderStatus.ON_HOLD);
         assertThat(held.lifecycle().holdReason()).isEqualTo(com.stockflow.order.api.HoldReason.OTHER);
@@ -1138,7 +1123,7 @@ class RedeliveryIntegrationTest {
         releasedFromQuarantine(trip[0]);
         Await.until("the goods held for the second case", ASYNC, () -> heldForCase(secondCase) == 4);
         sales(body(post(failures(orderId) + "/" + secondCase + "/redelivery"),
-                redeliver("OWN_TRIP", null, "REFUSED", "0", null))).andExpect(status().isOk());
+                redeliver("OWN_TRIP", null, "REFUSED", "0"))).andExpect(status().isOk());
         UUID[] again = handedOver(release(orderId), ghn);
         oc(body(post(BASE + "/shipments/" + again[0] + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
                 .andExpect(status().isOk());
@@ -1241,7 +1226,7 @@ class RedeliveryIntegrationTest {
     private UUID decidedOwnTrip(OrderSummary order, String fee) throws Exception {
         UUID caseId = returnedAndOpen(order, "REFUSED");
         sales(body(post(failures(order.orderId()) + "/" + caseId + "/redelivery"),
-                redeliver("OWN_TRIP", null, "REFUSED", fee, null))).andExpect(status().isOk());
+                redeliver("OWN_TRIP", null, "REFUSED", fee))).andExpect(status().isOk());
         return caseId;
     }
 
@@ -1255,10 +1240,9 @@ class RedeliveryIntegrationTest {
         return node.isMissingNode() || node.isNull();
     }
 
-    private static String redeliver(String mode, UUID travelsWith, String cause, String fee, String suggestion) {
+    private static String redeliver(String mode, UUID travelsWith, String cause, String fee) {
         return "{\"mode\":\"" + mode + "\"" + (travelsWith == null ? "" : ",\"travelsWithBatchId\":\"" + travelsWith
                 + "\"") + ",\"cause\":\"" + cause + "\"" + (fee == null ? "" : ",\"redeliveryFee\":" + fee)
-                + (suggestion == null ? "" : ",\"feeSuggestionId\":\"" + suggestion + "\"")
                 + ",\"note\":\"Customer agreed to a new delivery\"}";
     }
 

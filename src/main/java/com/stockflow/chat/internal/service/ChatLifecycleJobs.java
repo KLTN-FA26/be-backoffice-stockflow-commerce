@@ -13,7 +13,7 @@ import java.util.function.Predicate;
 /**
  * The chat's timed jobs (kltn-docs 16 §5, BR-09), each on one instance at a time ({@code @SchedulerLock}) and each in
  * bounded batches: the SLA alerts (a late first answer, a conversation not resolved by its target), auto-close of
- * silent conversations, and closing after the reopen window.
+ * silent conversations, closing after the reopen window, and waking the agents' reminders (CHAT-HOP-DONG D8).
  * Every conversation is its own transaction ({@link ChatLifecycle}): one that fails is logged and left for the next
  * run, the others go on.
  */
@@ -49,6 +49,13 @@ class ChatLifecycleJobs {
     @SchedulerLock(name = "chat.closeAfterReopenWindow", lockAtMostFor = "PT5M", lockAtLeastFor = "PT10S")
     public void closeAfterReopenWindow() {
         run("closed", lifecycle.pastReopenWindow(), lifecycle::close);
+    }
+
+    /** D8: reminders due wake on the SLA interval (a minute), each conversation its own transaction. */
+    @Scheduled(fixedDelayString = "${stockflow.chat.sla-job-interval:PT1M}")
+    @SchedulerLock(name = "chat.wakeSnoozed", lockAtMostFor = "PT5M", lockAtLeastFor = "PT10S")
+    public void wakeSnoozed() {
+        run("woken from a snooze", lifecycle.snoozeDue(), lifecycle::wakeSnoozed);
     }
 
     private static void run(String what, List<UUID> conversations, Predicate<UUID> step) {

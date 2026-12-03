@@ -221,11 +221,6 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 // 4B-3 (14 BR-21): the rate fixed on the accepted quote line; the tax is the line's total at it.
                 orderLine.withTax(line.taxRate());
             }
-            if (line.freightBudgetPerCarton() != null) {
-                // VC-11: the shipping budget of one carton as the quote was sent, so a booking can weigh the price of
-                // a vehicle against the share of the goods on it.
-                orderLine.withFreightBudgetPerCarton(line.freightBudgetPerCarton());
-            }
             orderLine.withRequestedDeliveryDate(line.requestedDeliveryDate());
             if (line.designSnapshotId() != null) {
                 orderLine.recordDesignChecksum(designs.verifySnapshotForSku(line.designSnapshotId(), command.customerId(), line.sku().code()).checksum());
@@ -336,6 +331,18 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     }
 
     @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void recordLoadingStarted(UUID orderId) {
+        Order order = lockOrder(orderId);
+        if (order.recordLoadingStarted(clock.instant())) {
+            repository.save(order);
+            // 17 §4.6 step 28: a cancellation request still waiting can no longer be granted.
+            closeUndecidableCancellationRequest(order);
+            log.info("Order {}: first carton on a truck, the order is locked", order.orderNumber());
+        }
+    }
+
+    @Override
     public void recordPacked(UUID orderId) {
         Order order = lockOrder(orderId);
         if (order.recordPacked(clock.instant())) {
@@ -403,7 +410,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         log.info("Cancellation of order {} requested ({})", order.orderNumber(), code);
         // 17 §4.8 step 28: Sales are told, not left to find it on the requests page.
         events.publish(new com.stockflow.contracts.OrderCancellationRequested(request.id(), order.id().value(),
-                order.orderNumber().value(), String.valueOf(code), request.requestedAt()));
+                order.orderNumber().value(), String.valueOf(code), request.requestedAt(), order.customerId()));
         return new CancellationOutcome(CancellationOutcome.Result.REQUESTED, request.id(), toSummary(order));
     }
 
@@ -549,7 +556,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         var criteria = new OrderSearchRepository.Criteria(query.search(), query.statuses(), query.customerId(),
                 query.placedFrom() == null ? null : query.placedFrom().atStartOfDay(BUSINESS_ZONE).toInstant(),
                 query.placedTo() == null ? null : query.placedTo().plusDays(1).atStartOfDay(BUSINESS_ZONE).toInstant(),
-                query.warehouseIds(), query.feeBearer());
+                query.warehouseIds(), query.feeBearer(), query.customerIds(), query.awaitingShippingWarehouse());
         return Pages.toResponse(search.search(criteria, Pages.of(query.page(), query.size(), LIST_SORT.parse(query.sort()))));
     }
 
@@ -774,6 +781,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             // when this trip's outcome is known (recordShipmentDelivered; DeliveryFailureService at its return receipt).
             failure.redelivered(handover.shipmentId(), handover.handedOverBy(), handover.handedOverAt());
             deliveryFailures.save(failure);
+            deliveryFailureChanged(failure, order);
             log.info("Order {}: the goods of receipt {} were handed over again on shipment {}", order.orderNumber(),
                     failure.receiptNumber(), handover.shipmentId());
             // Round 3: this case's goods were an earlier trip's - its decision is carried out now, final for that fee.
@@ -826,8 +834,9 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 blocks.add(new com.stockflow.order.api.HandoverBlock(orderId, order.orderNumber().value(),
                         reasons.get(0), reasons, due == null ? java.math.BigDecimal.ZERO : due,
                         order.total().currency().getCurrencyCode(),
-                        batch.map(com.stockflow.order.internal.domain.BatchInFlight::seq).orElse(null),
-                        batch.map(com.stockflow.order.internal.domain.BatchInFlight::windowStart).orElse(null)));
+                        batch.map(com.stockflow.order.internal.domain.BatchInFlight::seq).orElse(null), null,
+                        order.status() == com.stockflow.order.api.OrderStatus.ON_HOLD && order.holdReason() != null
+                                ? order.holdReason().name() : null));
             }
         }
         return blocks;
@@ -1280,11 +1289,22 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
         com.stockflow.order.internal.domain.OrderShipment shipment = order.shipments().stream()
                 .filter(s -> s.id().equals(shipmentId)).findFirst().orElseThrow();
-        deliveryFailures.save(com.stockflow.order.internal.domain.DeliveryFailureCase.openAtReport(Identifiers.newId(),
-                order.id().value(), shipmentId, shipment.deliveryBatchId(), warehouse,
-                shipment.failureReason() == null ? com.stockflow.order.api.DeliveryFailureReason.OTHER
-                        : shipment.failureReason(), shipment.failureNote(), shipment.quantities(),
-                at.truncatedTo(java.time.temporal.ChronoUnit.MICROS)));
+        deliveryFailureChanged(deliveryFailures.save(com.stockflow.order.internal.domain.DeliveryFailureCase
+                .openAtReport(Identifiers.newId(), order.id().value(), shipmentId, shipment.deliveryBatchId(),
+                        warehouse, shipment.failureReason() == null
+                                ? com.stockflow.order.api.DeliveryFailureReason.OTHER : shipment.failureReason(),
+                        shipment.failureNote(), shipment.quantities(),
+                        at.truncatedTo(java.time.temporal.ChronoUnit.MICROS))), order);
+    }
+
+    /**
+     * A delivery-failure case was opened or moved here (CHAT-HOP-DONG D11.3, F14): said inside this transaction, after
+     * the order's lock, as {@code DeliveryFailureService} says its own moves.
+     */
+    private void deliveryFailureChanged(com.stockflow.order.internal.domain.DeliveryFailureCase failure, Order order) {
+        events.publish(new com.stockflow.contracts.DeliveryFailureCaseChanged(Identifiers.newId(), failure.id(),
+                order.id().value(), order.orderNumber().value(), order.customerId(), failure.status().name(),
+                clock.instant()));
     }
 
     /**
@@ -1415,6 +1435,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
         for (com.stockflow.order.internal.domain.DeliveryFailureCase failure : missed) {
             missedRideWithdrawal.withdraw(failure, at);
+            deliveryFailureChanged(failure, order);
             log.warn("Order {}: delivery batch left without the goods of return receipt {} riding with it; the decision "
                     + "to deliver them again is withdrawn for Sales to decide again", order.orderNumber(),
                     failure.receiptNumber());
@@ -1598,10 +1619,8 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                     .anyMatch(c -> c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN);
             if (!caseOpen) {
                 String heldFor = order.holdNote();
-                // A carrier's report (a webhook) names no user; ck_order_hold_resolution wants a resolver.
-                UUID liftedBy = by != null ? by : CarrierReportUser.ID;
-                order.liftUndoneDeliveryFailure(FAILURE_UNDONE_NOTE, liftedBy, at);
-                resolveHoldRow(order, heldFor, FAILURE_UNDONE_NOTE, liftedBy, at, false);
+                order.liftUndoneDeliveryFailure(FAILURE_UNDONE_NOTE, by, at);
+                resolveHoldRow(order, heldFor, FAILURE_UNDONE_NOTE, by, at, false);
                 restoreSuspended(order, at);
                 log.info("Order {}: its failed delivery was undone; the DELIVERY_FAILED hold is lifted, order {}",
                         order.orderNumber(), order.status());
@@ -1889,7 +1908,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         } else if (!status.canTransitionTo(OrderStatus.CANCELLED)) {
             why = "Closed: the order is %s and can no longer be cancelled; ask for a return instead.".formatted(status);
         } else if (order.packedForGood()) {
-            why = "Closed: a carton of the order is labelled for shipping, so it can no longer be cancelled; ask for a "
+            why = "Closed: a carton of the order is on a truck, so it can no longer be cancelled; ask for a "
                     + "return instead.";
         } else {
             return;
@@ -1897,9 +1916,25 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         cancellationRequests.findPending(order.id().value()).ifPresent(request -> {
             request.expire(why, clock.instant());
             cancellationRequests.save(request);
+            cancellationDecided(request, order);
             log.info("Order {}: cancellation request {} closed as EXPIRED ({})", order.orderNumber(), request.id(),
                     status);
         });
+    }
+
+    /**
+     * A cancellation request was decided - approved, rejected or expired - (CHAT-HOP-DONG D11.1, F13): said inside this
+     * transaction, so whoever follows the request (the chat's card) learns of it after the commit.
+     */
+    void cancellationDecided(CancellationRequest request, Order order) {
+        events.publish(new com.stockflow.contracts.OrderCancellationRequestDecided(request.id(), order.id().value(),
+                order.orderNumber().value(), order.customerId(), request.status().name(), request.decidedBy(),
+                request.decidedAt()));
+    }
+
+    /** {@link #cancellationDecided(CancellationRequest, Order)} of a request whose order the caller did not load. */
+    void cancellationDecided(CancellationRequest request) {
+        repository.findById(new OrderId(request.orderId())).ifPresent(order -> cancellationDecided(request, order));
     }
 
     /** A fee line's id from the request and what it is for: a retried placement writes the same row. */
@@ -1970,7 +2005,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         return new OrderSummary.Lifecycle(order.holdReason(), order.statusBeforeHold(), order.holdNote(),
                 order.packedAt(), order.shippedAt(), order.deliveredAt(), order.deliveryFailureReason(), order.completedAt(),
                 order.closedAt(), order.billable(), order.amountDueBeforeHandover(), progress, shipments, order.allowPartialShipment(), order.goodsLeftAt(),
-                order.firstLabeledAt());
+                order.firstLabeledAt(), order.loadingStartedAt());
     }
 
     private static CheckoutCustomer.CheckoutAddress agreedAddress(PlaceOrderCommand.AgreedAddress agreed) {

@@ -21,6 +21,12 @@ public interface IssuedEInvoices {
     Optional<IssuedEInvoice> find(UUID einvoiceId);
 
     /**
+     * The customer's issued e-invoices whose code contains {@code q} (case ignored; all for a blank one), the newest
+     * first, at most {@code limit}: the chat's "attach a document" picker (CHAT-HOP-DONG D12.6).
+     */
+    java.util.List<IssuedEInvoice> recentEInvoices(UUID customerId, String q, int limit);
+
+    /**
      * An issued invoice as the chat's invoice card shows it (kltn-docs 16 §4.6 step 15: number, symbol, date, total with
      * tax, the XML and PDF to download - through {@code GET /api/v1/einvoices/me/{id}/files/{XML|PDF}}).
      *

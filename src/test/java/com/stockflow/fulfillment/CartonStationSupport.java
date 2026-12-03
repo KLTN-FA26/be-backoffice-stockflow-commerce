@@ -16,7 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * What an integration test does at the carton check station (team plan 4C-6, kltn-docs 08 §4) to turn a picked task into
- * a shipment READY_TO_DISPATCH: start the check, scan the LPN of every carton the task picked, label them and complete.
+ * a shipment READY_TO_DISPATCH: start the check, issue the labels, scan the LPN and then the label of every carton the task picked, and complete.
  * It replaces the repack station's "open a package, scan the SKU, seal it" that every dispatch test used before.
  *
  * <p>A label is refused for a carton whose spec declares no size (08 BR-07). The demo cups' cartons are measured
@@ -104,18 +104,42 @@ final class CartonStationSupport {
                 .contentType("application/json").content(body));
     }
 
-    /** Starts the check and scans every picked carton of the task: all of them are CHECKED. */
+    /**
+     * Starts the check, issues the shipping labels (LC-IN-0212: right after the start, no body) and scans the LPN of
+     * every picked carton: all of them are CHECKED, their labels printed and not yet scanned ({@link #labelAll}).
+     */
     static void startAndScanAll(Worker worker, JdbcTemplate jdbc, UUID task) throws Exception {
         post(worker, BASE + "/tasks/" + task + "/packing-start", null).andExpect(status().isOk());
+        post(worker, BASE + "/tasks/" + task + "/carton-labels", null).andExpect(status().isOk());
         for (String lpn : pickedLpns(jdbc, task)) {
             post(worker, BASE + "/tasks/" + task + "/carton-checks", "{\"lpn\":\"" + lpn + "\"}")
                     .andExpect(status().isOk());
         }
     }
 
-    /** Labels every CHECKED carton of the task. */
-    static void labelAll(Worker worker, UUID task) throws Exception {
+    /**
+     * The second scan of every carton the task picked and still holds (LC-KHOP-0212): its LPN, then the code on its
+     * label ({@code <label code>-V<version>}); the carton is LABELED. Removed cartons are skipped.
+     */
+    static void labelAll(Worker worker, JdbcTemplate jdbc, UUID task) throws Exception {
+        // Labels are issued at the start; a carton added since (a replacement) gets its own now, a repeat changes nothing.
         post(worker, BASE + "/tasks/" + task + "/carton-labels", null).andExpect(status().isOk());
+        for (java.util.Map<String, Object> carton : jdbc.queryForList("SELECT p.lpn, p.label_code || '-V' || p.label_version AS barcode "
+                + "FROM fulfillment.package p JOIN fulfillment.pack k ON k.id = p.pack_id WHERE k.pick_id = ? "
+                + "AND p.status IN ('CHECKED', 'LABELED') AND p.label_version > 0 ORDER BY p.package_no", task)) {
+            String lpn = (String) carton.get("lpn");
+            post(worker, BASE + "/tasks/" + task + "/carton-checks", "{\"lpn\":\"" + lpn + "\"}")
+                    .andExpect(status().isOk());
+            post(worker, BASE + "/tasks/" + task + "/carton-label-scans", "{\"lpn\":\"" + lpn + "\",\"labelCode\":\""
+                    + carton.get("barcode") + "\"}").andExpect(status().isOk());
+        }
+    }
+
+    /** What the label of the task's carton carries: {@code <label code>-V<version>}. */
+    static String labelBarcode(JdbcTemplate jdbc, UUID task, String lpn) {
+        return jdbc.queryForObject("SELECT p.label_code || '-V' || p.label_version FROM fulfillment.package p "
+                + "JOIN fulfillment.pack k ON k.id = p.pack_id WHERE k.pick_id = ? AND p.lpn = ? AND p.label_version > 0",
+                String.class, task, lpn);
     }
 
     /**
@@ -125,7 +149,7 @@ final class CartonStationSupport {
     static JsonNode complete(Worker worker, JdbcTemplate jdbc, ObjectMapper json, UUID task, String completionBody)
             throws Exception {
         startAndScanAll(worker, jdbc, task);
-        labelAll(worker, task);
+        labelAll(worker, jdbc, task);
         return completeOnly(worker, json, task, completionBody);
     }
 

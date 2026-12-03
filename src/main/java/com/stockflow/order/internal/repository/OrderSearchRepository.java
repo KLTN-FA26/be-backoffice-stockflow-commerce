@@ -27,7 +27,15 @@ public interface OrderSearchRepository {
      */
     record Criteria(String search, List<OrderStatus> statuses, UUID customerId,
                     Instant placedFrom, Instant placedBefore, java.util.Set<UUID> warehouseIds,
-                    com.stockflow.order.api.CancellationFeeBearer feeBearer) {
+                    com.stockflow.order.api.CancellationFeeBearer feeBearer, java.util.Set<UUID> customerIds,
+                    boolean awaitingShippingWarehouse) {
+
+        /** Without the Sales filters (flow audit L4): every customer, any warehouse choice. */
+        public Criteria(String search, List<OrderStatus> statuses, UUID customerId, Instant placedFrom,
+                        Instant placedBefore, java.util.Set<UUID> warehouseIds,
+                        com.stockflow.order.api.CancellationFeeBearer feeBearer) {
+            this(search, statuses, customerId, placedFrom, placedBefore, warehouseIds, feeBearer, null, false);
+        }
 
         /** No fee-bearer filter. */
         public Criteria(String search, List<OrderStatus> statuses, UUID customerId, Instant placedFrom,

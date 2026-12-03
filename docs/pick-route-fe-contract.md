@@ -7,8 +7,16 @@ A pick task now tells the picker where its cartons are and how to walk there, th
 
 ```
 GET /api/v1/fulfillment/tasks/{taskId}/route        permission fulfillment pick lists READ (same as /pick-lines)
+    ?lineIds=<uuid>,<uuid>,...    optional: only these lines (the cartons chosen for this walk)
+    &cartons=<n>                  optional: only the nearest n cartons, n >= 1 (else 400 VALIDATION_FAILED)
 -> 200 data: [ {sequence, locationCode, x, y, path: [{x, y}, ...], lineIds: [uuid, ...]}, ... ]
 ```
+
+- **Choosing the cartons of a walk:** a task holds every carton of its delivery batch; the picker need not walk to all
+  of them at once. Send the `lineId`s (from `GET …/pick-lines`; show the LPN, send the id) of the cartons chosen,
+  and/or `cartons=n` for the nearest n of them. Both given: the nearest n among the chosen. An id that is no longer an
+  OPEN line (picked since) is skipped, so keep sending the same selection after each scan. Nothing is stored: the
+  screen keeps the selection.
 
 - **Stops are the bins of the OPEN lines**, one stop per bin however many cartons are there; `lineIds` names the
   pick lines (from `GET …/pick-lines`) to show at that stop.

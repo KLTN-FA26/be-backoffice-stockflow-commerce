@@ -70,25 +70,10 @@ public final class DeliveryFailureCaseRequests {
                     message = "redeliveryFee is in whole dong")
             java.math.BigDecimal redeliveryFee,
 
-            @Schema(description = "The fee suggestion Sales looked at (POST .../redelivery-fee-suggestions), of the same "
-                    + "mode and batch; null when none was asked", nullable = true)
-            java.util.UUID feeSuggestionId,
-
             @Schema(example = "Khách hẹn nhận lại thứ Sáu")
             @NotBlank(message = "note is required")
             @Size(max = 1000, message = "note is at most 1000 characters")
             String note
-    ) {
-    }
-
-    /** Ask what to charge for delivering again (redelivery spec §3.9). */
-    @Schema(name = "RedeliveryFeeSuggestionRequest", description = "Ask the system to suggest a redelivery fee")
-    public record FeeSuggestion(
-            @Schema(allowableValues = {"OWN_TRIP", "WITH_NEXT_BATCH"})
-            @jakarta.validation.constraints.NotNull(message = "mode is required")
-            com.stockflow.order.internal.domain.RedeliveryMode mode,
-            @Schema(description = "WITH_NEXT_BATCH only: the case's nextBatch.id", nullable = true)
-            java.util.UUID travelsWithBatchId
     ) {
     }
 

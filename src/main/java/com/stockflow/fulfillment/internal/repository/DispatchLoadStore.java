@@ -50,7 +50,7 @@ public class DispatchLoadStore {
                 .toList();
         List<DispatchLoad.Loaded> onVehicle = parcels.findByLoadIdOrderByLoadedAtAscIdAsc(header.getId()).stream()
                 .map(r -> new DispatchLoad.Loaded(r.getPackageId(), r.getShipmentId(), r.getScanId(), r.getLoadedAt(),
-                        r.getLoadedBy(), r.isActive(), r.getRemovedAt(), r.getRemovedBy()))
+                        r.getLoadedBy(), r.isActive(), r.getRemovedAt(), r.getRemovedBy(), r.getScannedLabelVersion()))
                 .toList();
         List<DispatchLoad.Unload> toUnload = unloads.findByLoadIdOrderByRequestedAtAscIdAsc(header.getId()).stream()
                 .map(r -> new DispatchLoad.Unload(r.getPackageId(), r.getShipmentId(), r.getReason(), r.getRequestedAt(),
@@ -105,13 +105,15 @@ public class DispatchLoadStore {
         List<DispatchLoadPackageJpaEntity> parcelsOn = new ArrayList<>();
         for (DispatchLoad.Loaded l : s.loaded()) {
             DispatchLoadPackageJpaEntity row = vehicle.get(l.packageId());
-            if (row != null && row.isActive() == l.active() && row.getScanId().equals(l.scanId())) {
+            if (row != null && row.isActive() == l.active() && row.getScanId().equals(l.scanId())
+                    && java.util.Objects.equals(row.getScannedLabelVersion(), l.scannedLabelVersion())) {
                 continue;
             }
             if (row == null) {
                 row = new DispatchLoadPackageJpaEntity(Identifiers.newId(), s.id(), l.packageId(), l.shipmentId());
             }
             row.apply(l.scanId(), l.loadedAt(), l.loadedBy(), l.active(), l.removedAt(), l.removedBy());
+            row.scannedLabelVersion(l.scannedLabelVersion());
             (l.active() ? parcelsOn : parcelsOff).add(row);
         }
         List<DispatchLoadShipmentJpaEntity> shipmentsOff = new ArrayList<>();

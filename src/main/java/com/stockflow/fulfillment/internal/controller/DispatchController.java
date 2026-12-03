@@ -19,16 +19,13 @@ import com.stockflow.fulfillment.internal.controller.dto.LoadResponse;
 import com.stockflow.fulfillment.internal.controller.dto.LoadRowResponse;
 import com.stockflow.fulfillment.internal.controller.dto.LoadScanRequest;
 import com.stockflow.fulfillment.internal.controller.dto.ManifestResponse;
+import com.stockflow.fulfillment.internal.controller.dto.TrackingMilestoneRequest;
 import com.stockflow.fulfillment.internal.controller.dto.UnloadOverrideRequest;
 import com.stockflow.fulfillment.internal.controller.dto.UnloadRequest;
 import com.stockflow.fulfillment.internal.service.Dispatching;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
-import com.stockflow.fulfillment.internal.controller.dto.CarrierEstimateResponse;
-import com.stockflow.fulfillment.internal.service.CarrierEstimatePreview;
-import com.stockflow.fulfillment.internal.controller.dto.FreightBudgetResponse;
-import com.stockflow.fulfillment.internal.service.FreightOverrunReviews;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -39,9 +36,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.math.BigDecimal;
-import java.time.Instant;
-import java.util.List;
 import java.util.UUID;
 
 /**
@@ -58,18 +52,10 @@ import java.util.UUID;
 class DispatchController {
 
     private final Dispatching dispatching;
-    private final com.stockflow.fulfillment.internal.service.Bookings bookings;
     private final DispatchWebMapper mapper;
-    private final CarrierEstimatePreview estimatePreview;
-    private final FreightOverrunReviews freight;
 
-    DispatchController(Dispatching dispatching, com.stockflow.fulfillment.internal.service.Bookings bookings,
-                       DispatchWebMapper mapper,
-                       CarrierEstimatePreview estimatePreview, FreightOverrunReviews freight) {
-        this.estimatePreview = estimatePreview;
-        this.freight = freight;
+    DispatchController(Dispatching dispatching, DispatchWebMapper mapper) {
         this.dispatching = dispatching;
-        this.bookings = bookings;
         this.mapper = mapper;
     }
 
@@ -122,10 +108,9 @@ class DispatchController {
     }
 
     @PutMapping("/{loadId}/driver")
-    @Operation(summary = "Record the driver's name (and phone) on a booked or loading vehicle, whatever its carrier - for "
-            + "a load booked through a carrier's API, whose waybill number cannot be typed and whose webhook may never "
-            + "send the driver. The driver only, never the waybill number; the carrier's webhook may replace it. 409 "
-            + "INVALID_LOAD_TRANSITION (no carrier booked, cancelled, or the vehicle left)")
+    @Operation(summary = "Record the driver's name (and phone) on a booked or loading vehicle, when the carrier names the "
+            + "driver after the booking. The driver only, never the waybill number. 409 INVALID_LOAD_TRANSITION (no "
+            + "carrier booked, cancelled, or the vehicle left)")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.UPDATE, resourceType = "dispatch-load", resourceId = "#loadId",
             details = "{driverName: #request.driverName()}")
@@ -140,9 +125,10 @@ class DispatchController {
             + "parcel placed on it is scanned; a shipment is HANDED_OVER at its last vehicle, the order "
             + "PARTIALLY_FULFILLED / SHIPPED, the plan DISPATCHED with the last vehicle. 400 HANDOVER_NOT_SIGNED; 409 "
             + "LOAD_EMPTY, LOAD_NOT_FULLY_LOADED, LOAD_UNLOAD_PENDING, LOAD_WAYBILL_MISSING, LOAD_DRIVER_MISSING "
-            + "(the driver's name is on the load before the signature: booked, from the carrier's webhook, or "
-            + "PUT /loads/{id}/driver), OPTIMISTIC_LOCK, ORDER_BALANCE_NOT_PAID, "
-            + "ORDER_INVALID_TRANSITION (on hold); again: answered as it is")
+            + "(the driver's name is on the load before the signature: typed with the booking or "
+            + "PUT /loads/{id}/driver), OPTIMISTIC_LOCK, ORDER_BALANCE_NOT_PAID / LOAD_HANDOVER_BLOCKED (an unpaid "
+            + "installment before delivery blocks the signature), ORDER_INVALID_TRANSITION (on hold); a delivery "
+            + "window not open yet is no condition and no warning; again: answered as it is")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "dispatch-load", resourceId = "#loadId")
     public ApiResponse<LoadResponse> handOver(@PathVariable UUID loadId, @Valid @RequestBody HandoverRequest request,
@@ -155,74 +141,43 @@ class DispatchController {
     // ---- a load plan's vehicle (SCRUM-392; 09 §4.2 step 5) --------------------------------------------------------
 
     @PostMapping("/{loadId}/booking")
-    @Operation(summary = "A confirmed load plan's vehicle booked with a carrier (outside the system): PLANNED -> "
-            + "VEHICLE_BOOKED; again before loading replaces the booking. 404 CARRIER_NOT_FOUND; 409 "
+    @Operation(summary = "A confirmed load plan's vehicle booked with a carrier outside the system and declared here: "
+            + "PLANNED -> VEHICLE_BOOKED; again before loading replaces the booking. agreedPrice, the price agreed with "
+            + "the carrier in whole VND excluding VAT, is required (400 VALIDATION_FAILED). 404 CARRIER_NOT_FOUND; 409 "
             + "INVALID_LOAD_TRANSITION (loading started), INVALID_LOAD_PLAN_TRANSITION (plan not CONFIRMED), "
-            + "CARRIER_INACTIVE, WAYBILL_DUPLICATE (the waybill number, if given). An API_BOOKING carrier (3-4) is booked "
-            + "through its API: give pickupAt and the stops' order, not the plate, driver or number - 422 "
-            + "CARRIER_PICKUP_NOT_CONFIGURED, CARRIER_SERVICE_NOT_CONFIGURED, CARRIER_STOP_OUT_OF_AREA, "
-            + "CARRIER_BOOKING_FAILED (the carrier's reason); 409 CARRIER_BOOKING_IN_PROGRESS; 502 when it does not "
-            + "answer. The price (VC-11): agreedPrice, whole VND excluding VAT, is required for a carrier booked by "
-            + "hand (400 VALIDATION_FAILED) and refused for an API carrier, whose estimate of the planned vehicle at "
-            + "booking time is taken. It is recorded with the trip's budget; at or above the budget plus the threshold "
-            + "409 FREIGHT_OVERRUN_APPROVAL_REQUIRED (fieldErrors/details: price, budget, overrunPercent, "
-            + "thresholdPercent) until an approval of this load, carrier and budget covers it (VC-12); 409 "
-            + "FREIGHT_PRICE_UNAVAILABLE when the API carrier gave no price for a trip with a budget")
+            + "CARRIER_INACTIVE, WAYBILL_DUPLICATE (the waybill number, if given)")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "dispatch-load", resourceId = "#loadId")
     public ApiResponse<LoadResponse> book(@PathVariable UUID loadId, @Valid @RequestBody BookingRequest request,
                                           @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(mapper.toResponse(bookings.book(loadId, new com.stockflow.fulfillment.internal.service
-                .Bookings.Request(request.carrierId(), request.vehiclePlate(), request.driverName(),
-                request.driverPhone(), request.waybillNo(), request.pickupAt(), request.stopShipmentIds(),
+        return ApiResponse.ok(mapper.toResponse(dispatching.book(loadId, new Dispatching.Booking(request.carrierId(),
+                request.vehiclePlate(), request.driverName(), request.driverPhone(), request.waybillNo(),
                 request.agreedPrice()), actor)));
     }
 
-    @GetMapping("/{loadId}/freight-budget")
-    @Operation(summary = "F3: the trip's budget (VC-11) - the per-carton budgets of the cartons on the vehicle, FULL, "
-            + "PARTIAL (cartons without one count 0) or NONE (no budget: the price is not checked) - the threshold, the "
-            + "price from which the Sales Manager must approve, the orders on it, and its overrun reviews: the one "
-            + "waiting, the approved ones usable now (same budget) and the last rejection. 404 LOAD_NOT_FOUND")
-    @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
-    public ApiResponse<FreightBudgetResponse> freightBudget(@PathVariable UUID loadId) {
-        return ApiResponse.ok(mapper.toResponse(freight.budget(loadId)));
-    }
-
-    @GetMapping("/{loadId}/carrier-estimate")
-    @Operation(summary = "The booking dialog's price table (kltn-docs 09 BR-30): an API_BOOKING carrier's reference price "
-            + "for every vehicle type mapped in the pickup's province, for the points the booking would send and the "
-            + "pickup time (ISO instant; none: now). The planned vehicle type's row is flagged - it is the one booked. "
-            + "Writes nothing but the carrier's call log. Never an error for the carrier: a refusal, no answer, a carrier "
-            + "booked outside the system or what would make the booking fail is available=false with the reason. Each "
-            + "row has priceExclVat (totalPrice - vatFee: what a booking now records, VC-11) and needsApproval (at or "
-            + "above the trip's budget plus the threshold, VC-12); freight is the trip's budget (as GET "
-            + ".../freight-budget). 404 for an unknown load or carrier")
-    @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
-    public ApiResponse<CarrierEstimateResponse> carrierEstimate(@PathVariable UUID loadId,
-            @RequestParam UUID carrierId, @RequestParam(required = false) Instant pickupAt,
-            @RequestParam(required = false) List<UUID> stopShipmentIds) {
-        CarrierEstimatePreview.Preview preview = estimatePreview.preview(loadId, carrierId, pickupAt, stopShipmentIds);
-        FreightOverrunReviews.BudgetView budget = freight.budget(loadId);
-        return ApiResponse.ok(new CarrierEstimateResponse(preview.takenAt(), preview.available(), preview.reasonCode(),
-                preview.reason(), preview.plannedVehicleTypeId(), preview.rows().stream().map(r -> {
-                    BigDecimal exclVat = r.totalPrice() == null ? null
-                            : r.totalPrice().subtract(r.vatFee() == null ? BigDecimal.ZERO : r.vatFee());
-                    return new CarrierEstimateResponse.Row(r.vehicleTypeId(), r.vehicleTypeCode(), r.vehicleTypeName(),
-                            r.serviceCode(), r.planned(), r.totalPrice(), r.distanceFee(), r.requestFee(), r.stopFee(),
-                            r.vatFee(), r.discount(), r.distance(), r.duration(), r.refusalCode(), r.refusal(),
-                            r.refusalDetail(), exclVat, exclVat != null && budget.needsApproval(exclVat));
-                }).toList(), mapper.toResponse(budget)));
-    }
-
     @PostMapping("/{loadId}/booking-cancellation")
-    @Operation(summary = "The booking fell through before loading: back to PLANNED with the reason, to book again. "
-            + "An order at an API_BOOKING carrier is cancelled there first: 409 CARRIER_CANCEL_REFUSED when the carrier "
-            + "will not (the driver picked up). 409 INVALID_LOAD_TRANSITION once loading started")
+    @Operation(summary = "The booking fell through before loading: back to PLANNED with the reason, to book again (the "
+            + "booking made with the carrier is cancelled with it outside the system). 409 INVALID_LOAD_TRANSITION "
+            + "once loading started")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "dispatch-load", resourceId = "#loadId")
     public ApiResponse<LoadResponse> cancelBooking(@PathVariable UUID loadId,
             @Valid @RequestBody CancelLoadRequest request, @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(mapper.toResponse(bookings.cancelBooking(loadId, request.reason(), actor)));
+        return ApiResponse.ok(mapper.toResponse(dispatching.cancelBooking(loadId, request.reason(), actor)));
+    }
+
+    @PostMapping("/{loadId}/tracking-milestones")
+    @Operation(summary = "09 §4.5 (decision 2026-12-02): a milestone of the journey the carrier told the warehouse about "
+            + "- PICKED_UP or IN_TRANSIT - at the time it gave, on a vehicle that left. Each once per load, never "
+            + "changed; it moves no shipment or order. 400 VALIDATION_FAILED (unknown milestone, reportedAt before the "
+            + "vehicle left or in the future); 404 LOAD_NOT_FOUND; 409 TRACKING_MILESTONE_LOAD_NOT_DISPATCHED, "
+            + "TRACKING_MILESTONE_ALREADY_RECORDED")
+    @RequiresPermission(resource = FulfillmentResources.TRACKING_MILESTONES, action = Action.UPDATE)
+    @Auditable(action = AuditAction.UPDATE, resourceType = "dispatch-load", resourceId = "#loadId")
+    public ApiResponse<LoadResponse> recordTrackingMilestone(@PathVariable UUID loadId,
+            @Valid @RequestBody TrackingMilestoneRequest request, @AuthenticatedUser CurrentUser actor) {
+        return ApiResponse.ok(mapper.toResponse(dispatching.recordTrackingMilestone(loadId,
+                new Dispatching.TrackingMilestoneEntry(request.milestone(), request.reportedAt()), actor)));
     }
 
     @PostMapping("/{loadId}/loading-start")

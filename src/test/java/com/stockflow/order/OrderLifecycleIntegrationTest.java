@@ -509,7 +509,7 @@ class OrderLifecycleIntegrationTest {
     @DisplayName("WF4-PF-STATUS / WF4-PF-NEXT with a delivery schedule (17 §4.5, BR-29): batch 1 completed in part - "
             + "PARTIALLY_FULFILLED; batch 2 not released while batch 1 is not all handed over; batch 1's rest packed and "
             + "handed over - PARTIALLY_FULFILLED throughout; batch 2 released and packed in full - still "
-            + "PARTIALLY_FULFILLED; handed over in its window - SHIPPED")
+            + "PARTIALLY_FULFILLED; handed over before its window opens, which blocks nothing - SHIPPED")
     void completedInPartWithADeliverySchedule() {
         CustomerSkuRows.Issued pairs = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 2);
         CustomerSkuRows.stock(jdbc, tx, pairs.sku(), 8);
@@ -541,19 +541,12 @@ class OrderLifecycleIntegrationTest {
         assertThat(jdbc.queryForList("SELECT DISTINCT delivery_batch_id FROM ordering.order_shipment WHERE order_id = ?",
                 UUID.class, orderId)).containsExactly(batches.get(0));
 
-        // Batch 2: released while PARTIALLY_FULFILLED, packed in full, handed over once its window is open.
+        // Batch 2: released while PARTIALLY_FULFILLED, packed in full, handed over before its window opens - the start
+        // of the window is no handover condition: no refusal, no warning (owner decision 02/12/2026 evening).
         assertThat(releaseNext(orderId).status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
         assertThat(orders.markPacked(orderId, staff).status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
         UUID s3 = UUID.randomUUID();
-        assertThat(code(catchThrowable(() -> orders.recordHandover(orderId, handover(order, s3, 4)))))
-                .isEqualTo(ErrorCode.DELIVERY_BATCH_WINDOW_NOT_OPEN);
-        java.time.LocalDate today = java.time.LocalDate.now(ConfirmedOrders.VIETNAM);
-        UUID consent = com.stockflow.support.ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
-        WithCurrentUser.call(confirmedOrders.sales(), DataScope.ALL, () -> context.getBean(
-                com.stockflow.order.internal.service.DeliveryBatchService.class).changeWindow(confirmedOrders.sales(),
-                orderId, batches.get(1), new com.stockflow.order.internal.service.DeliveryBatchService.WindowChange(today,
-                        today.plusDays(2), com.stockflow.order.internal.domain.WindowChangeReason.CUSTOMER_REQUEST,
-                        "Khách nhận sớm", null, consent)));
+        assertThat(orders.handoverBlocks(List.of(orderId), java.time.Instant.now())).isEmpty();
         assertThat(orders.recordHandover(orderId, handover(order, s3, 4)).status()).isEqualTo(OrderStatus.SHIPPED);
         assertThat(jdbc.queryForObject("SELECT delivery_batch_id FROM ordering.order_shipment WHERE id = ?", UUID.class,
                 s3)).isEqualTo(batches.get(1));
@@ -598,10 +591,19 @@ class OrderLifecycleIntegrationTest {
                 () -> WithCurrentUser.call(TestUsers.admin(), DataScope.ALL, () -> orders.cancel(packRace.orderId(),
                         new com.stockflow.order.api.CancelOrderCommand(CancellationReasonCode.OUT_OF_STOCK, null, null,
                                 staff))));
-        assertThat(packOrCancel).filteredOn(OrderSummary.class::isInstance).hasSize(1);
-        assertThat(packOrCancel).filteredOn(BusinessException.class::isInstance).singleElement()
-                .satisfies(e -> assertThat(code((Throwable) e)).isIn(ErrorCode.ORDER_CANCELLED,
-                        ErrorCode.ORDER_NOT_CANCELLABLE));
+        // LC-HUY: PACKED -> CANCELLED is an edge now (a packed order no truck has loaded is cancelled), so the row lock may
+        // serialise them as pack, then cancel - both succeed and the order ends CANCELLED - or as cancel, then pack - the
+        // pack is refused. Never pack winning last over a cancellation.
+        List<Object> done = packOrCancel.stream().filter(OrderSummary.class::isInstance).toList();
+        List<Object> refused = packOrCancel.stream().filter(BusinessException.class::isInstance).toList();
+        assertThat(done.size() + refused.size()).isEqualTo(2);
+        if (refused.isEmpty()) {
+            assertThat(statusOf(packRace)).as("packed first, then cancelled").isEqualTo(OrderStatus.CANCELLED);
+        } else {
+            assertThat(refused).singleElement()
+                    .satisfies(e -> assertThat(code((Throwable) e)).isIn(ErrorCode.ORDER_CANCELLED,
+                            ErrorCode.ORDER_NOT_CANCELLABLE));
+        }
         assertThat(statusOf(packRace)).isIn(OrderStatus.PACKED, OrderStatus.CANCELLED);
 
         OrderSummary handoverRace = picking(2);

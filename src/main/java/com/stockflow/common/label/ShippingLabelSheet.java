@@ -52,14 +52,20 @@ public final class ShippingLabelSheet {
     static final String DIM_WEIGHT = caption("dim-weight") + "  %s kg";
     static final String SIZE = caption("size") + "  %s x %s x %s cm";
     static final String DO_NOT_ROTATE = caption("do-not-rotate");
+    /** The LPN, as a small line of text only; "LPN" is the same word in both languages. */
+    static final String LPN_LINE = "LPN: %s";
 
     /**
      * One carton's label. {@code lpn} is [A-Z0-9-], what both symbols carry; every other text is free and made drawable
      * here. Measures are in cm and kg as the carton row stores them.
      *
+     * @param labelBarcode  {@code <labelCode>-V<labelVersion>}: what the QR code and the Code 128 barcode carry, and the
+     *                      big text under the barcode - the code loading and the handover scan (owner decision LC-MA)
+     * @param lpn           printed small, as text only, with no barcode of its own: the label is scanned, not the LPN
      * @param labelVersion 1 for the first print, up by one per reprint
      */
-    public record ShippingLabel(String orderNumber, String lpn, String labelCode, int labelVersion, String sku,
+    public record ShippingLabel(String orderNumber, String lpn, String labelCode, String labelBarcode, int labelVersion,
+                                String sku,
                                 int quantity, BigDecimal weightKg, BigDecimal dimWeightKg, BigDecimal lengthCm,
                                 BigDecimal widthCm, BigDecimal heightCm, boolean rotatable, String recipientName,
                                 String recipientPhone, String deliveryAddress, String senderName,
@@ -122,7 +128,7 @@ public final class ShippingLabelSheet {
         void draw(ShippingLabel label) throws IOException {
             // The order and which print this is, beside the QR code of the LPN.
             double textWidth = width - QR_SIDE_MM - 2;
-            LabelDrawing.qr(out, cell, label.lpn(), left + width - QR_SIDE_MM, y, QR_SIDE_MM);
+            LabelDrawing.qr(out, cell, label.labelBarcode(), left + width - QR_SIDE_MM, y, QR_SIDE_MM);
             line(regular, 7, ORDER, textWidth);
             fitted(bold, 15, 9, label.orderNumber(), textWidth);
             line(regular, 7, LABEL_VERSION.formatted(label.labelCode(), label.labelVersion()), textWidth);
@@ -151,12 +157,17 @@ public final class ShippingLabelSheet {
                 box(DO_NOT_ROTATE);
             }
 
-            // The LPN across the bottom: what every later scan reads.
+            // The LPN, small, with no barcode: it is only for the eye (owner decision LC-MA).
+            y += 1;
+            line(regular, 7, LPN_LINE.formatted(label.lpn()), width);
+
+            // The label's code across the bottom: what loading and the handover scan, and the full code in big letters
+            // under it, for the person who must type it when the barcode is damaged.
             double barTop = PAGE_HEIGHT_MM - PADDING_MM - BARCODE_HEIGHT_MM - 6;
-            LabelDrawing.barcode(out, cell, label.lpn(), left, barTop, width, BARCODE_HEIGHT_MM);
-            float size = LabelDrawing.fittingSize(bold, label.lpn(), width, 12, 7, 0.5f);
-            double textWidth2 = LabelDrawing.widthMm(bold, label.lpn(), size);
-            LabelDrawing.text(out, cell, bold, size, label.lpn(), left + (width - textWidth2) / 2,
+            LabelDrawing.barcode(out, cell, label.labelBarcode(), left, barTop, width, BARCODE_HEIGHT_MM);
+            float size = LabelDrawing.fittingSize(bold, label.labelBarcode(), width, 14, 7, 0.5f);
+            double textWidth2 = LabelDrawing.widthMm(bold, label.labelBarcode(), size);
+            LabelDrawing.text(out, cell, bold, size, label.labelBarcode(), left + (width - textWidth2) / 2,
                     PAGE_HEIGHT_MM - PADDING_MM - 1);
         }
 

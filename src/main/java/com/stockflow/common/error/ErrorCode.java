@@ -182,6 +182,23 @@ public enum ErrorCode {
      * hand the conversation over, which makes them a reader.
      */
     CHAT_MENTION_NOT_READER("Someone you mentioned cannot read this conversation; hand it over to them instead", 409),
+    /**
+     * The customer already has the most open general conversations allowed (CHAT-HOP-DONG D2,
+     * {@code stockflow.chat.max-open-general-per-customer}); {@code details.openConversationIds} names them.
+     */
+    CHAT_TOO_MANY_OPEN_CONVERSATIONS("You already have the most open conversations allowed; continue one of them", 409),
+    /** Two conversations that cannot be merged (D7): the localized reason says why. */
+    CHAT_MERGE_NOT_ALLOWED("These conversations cannot be merged", 409),
+    /** An internal question already answered or withdrawn (D4): it does not change any more. */
+    CHAT_INTERNAL_REQUEST_CLOSED("This internal question was already answered or withdrawn", 409),
+    /** "Waiting on another team" names nobody (D4): ask a colleague first. */
+    CHAT_INTERNAL_REQUEST_REQUIRED("Ask a colleague first: say whom the conversation waits for", 409),
+    /** The person asked does not answer internal questions ({@code chat-internal-requests:UPDATE}, D4). */
+    CHAT_CONSULTEE_NOT_AVAILABLE("This person does not answer internal questions", 409),
+    /** An escalation names no active chat supervisor (D6). */
+    CHAT_ESCALATION_TARGET_INVALID("Escalate to an active chat supervisor", 409),
+    /** Only the assigned agent snoozes their own open conversation (D8). */
+    CHAT_SNOOZE_NOT_ALLOWED("Only the agent in charge snoozes an open conversation", 409),
     /** The inventory item already has a unit with this code (its base unit included). */
     UOM_CONVERSION_DUPLICATE("This SKU already has a unit of measure with this code", 409),
     /** 01 BR-03: one active carton per SKU ({@code uk_uom_conversions_one_carton}); the other is retired first. */
@@ -393,6 +410,11 @@ public enum ErrorCode {
     PRODUCTION_ORDER_NOT_ALLOWED("A production order is drawn up for a confirmed order of a contract", 409),
     /** 4A-2 (17 BR-05): the delivery batch lacks nothing - held, or on its way. */
     PRODUCTION_ORDER_NOTHING_SHORT("The delivery batch lacks nothing to produce", 409),
+    /**
+     * Flow audit L6 (17 §4.3 step 6): production delivers to the order's shipping warehouse, which Sales have not chosen
+     * yet - the coordinator waits for Sales, who are told.
+     */
+    PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE("Waiting for Sales to choose the order's shipping warehouse", 409),
     /** 4A-2: a line makes no more than its delivery batch lacks. */
     PRODUCTION_ORDER_EXCEEDS_SHORTAGE("A line makes more cartons than the delivery batch lacks", 409),
     /** SCRUM-839 (17 §4.13, BR-31): a replacement names posted DAMAGED write-offs of the lot of the one it replaces. */
@@ -465,8 +487,6 @@ public enum ErrorCode {
     DELIVERY_BATCH_NOT_NEXT("This is not the order's next delivery batch to release", 409),
     /** 4B-8 (17 BR-29): every delivery batch of the order is released already - there is nothing left to release. */
     DELIVERY_BATCH_ALL_RELEASED("Every delivery batch of this order is released already", 409),
-    /** 4B-8 (09 BR-04, 17 BR-29): a batch's goods leave from the first day of its delivery window. */
-    DELIVERY_BATCH_WINDOW_NOT_OPEN("This delivery batch's window has not opened yet", 409),
     /** 4B-8 (17 BR-28): a window moves only while no carton of the batch was handed over. */
     DELIVERY_BATCH_WINDOW_LOCKED("Goods of this delivery batch were handed over; its window no longer moves", 409),
     /**
@@ -486,6 +506,11 @@ public enum ErrorCode {
     CHAT_MESSAGE_NOT_FOUND("Message not found", 404),
     /** A saved reply that does not exist, is archived, or is another agent's own. */
     CHAT_CANNED_RESPONSE_NOT_FOUND("Saved reply not found", 404),
+    /**
+     * An internal question that does not exist, or that the caller neither asked, was asked, nor supervises
+     * (CHAT-HOP-DONG D4): one answer for both.
+     */
+    CHAT_INTERNAL_REQUEST_NOT_FOUND("Internal question not found", 404),
     /** WF-05 E2 (kltn-docs 21 §5.1): the e-invoice's status does not allow this - an issued invoice above all, which is never cancelled or changed (TT 91 Điều 10). */
     EINVOICE_INVALID_TRANSITION("The e-invoice's status does not allow this", 409),
     /** WF-05 E2 (21 BR-03): only a draft e-invoice is corrected. */
@@ -982,6 +1007,8 @@ public enum ErrorCode {
     /** G4-5: another packer took this order at the packing table; a warehouse manager may step in. */
     PACKING_TAKEN("Another packer is packing this order", 409),
     PACK_STATE_CONFLICT("Packing cannot do that in its current status", 409),
+    /** A station scan on a COMPLETED check session: a reprinted carton is verified by loading, not by the station. */
+    PACKING_SESSION_COMPLETED("The check is completed: scan the new label when loading", 409),
     /**
      * WF4-K2 (owner decision P5, 2026-11-25): the order is on hold, so its cartons are not labelled and the check is not
      * completed until Sales resolves the hold with a note. The details carry {@code holdReason}; starting the session,
@@ -1007,6 +1034,28 @@ public enum ErrorCode {
      * the check cannot complete until the warehouse manager completes it on the item.
      */
     CARTON_SPEC_UNMEASURED("The SKU's carton spec has no size or weight: no shipping label can print", 422),
+    /**
+     * Shipping labels with a code of their own (owner decisions LC-*-0212; kltn-docs 08 §4, 09 §4.2). The codes below are
+     * what the check station's second scan (the label's code, after the carton's LPN) and the loading scan answer; the
+     * client shows a short sentence for each and keeps the scanned field.
+     */
+    LABEL_SCANNED_AS_LPN("This is a shipping label; the first field takes the carton's LPN", 409),
+    LPN_SCANNED_AS_LABEL("This is a carton's LPN; the second field takes the shipping label's code", 409),
+    LABEL_NOT_IN_SESSION("This label does not belong to this order", 409),
+    /** {@code details.currentVersion}: the version to use now. */
+    LABEL_VOIDED("This label was replaced by a newer one; use the newest and peel the old one off", 409),
+    /** {@code details.lpn}: the carton the label was printed for. */
+    LABEL_NOT_FOR_CARTON("This label belongs to another carton", 409),
+    LABEL_CARTON_REMOVED("The carton of this label was removed from the order", 409),
+    LABEL_NOT_PRINTED("This carton has no shipping label yet; print it first", 409),
+    /** The second field was scanned for a carton whose LPN the first field did not take in this session (LC-LPN-FIRST). */
+    LPN_NOT_SCANNED_FIRST("Scan the carton's LPN first", 409),
+    /** LC-HUY / LC-SAUXEP: from the first carton of the order scanned onto a truck it is not cancelled and its address does not change. */
+    ORDER_ALREADY_LOADING("The order is on a truck; it can no longer be cancelled and its address cannot change", 409),
+    LOAD_SCAN_NEEDS_SHIPPING_LABEL("This is a carton's LPN; scan the code on its shipping label to load it", 409),
+    LABEL_REPRINT_NEEDED("This carton needs its shipping label printed again", 409),
+    /** {@code details.labelCodes}: the label codes (with version) still to scan on the vehicle. */
+    HANDOVER_LABEL_RESCAN_NEEDED("Cartons whose label was printed again are not scanned on the vehicle yet", 409),
     /** Docs 09 §5: the shipment's status does not allow the step. */
     SHIPMENT_STATE_CONFLICT("The shipment cannot do that in its current status", 409),
     /** Docs 09 §4.3 step 2: the delivery time a manager records is when the carrier delivered, so never in the future. */
@@ -1023,8 +1072,6 @@ public enum ErrorCode {
     HANDOVER_NOT_SIGNED("Both sides must sign the manifest", 400),
     CARRIER_CODE_EXISTS("Carrier code already exists", 409),
     CARRIER_INACTIVE("This carrier is no longer in use", 409),
-    /** 3-1: service codes are kept only for a carrier the system books with through its API (kltn-docs 09 §4.1). */
-    CARRIER_NOT_API_BOOKING("This carrier is not booked through an API", 409),
     /** SCRUM-287 load planning: the vehicle-type catalogue (kltn-docs 09 §3). */
     VEHICLE_TYPE_NOT_FOUND("Vehicle type not found", 404),
     VEHICLE_TYPE_CODE_EXISTS("Vehicle type code already exists", 409),
@@ -1057,6 +1104,12 @@ public enum ErrorCode {
     /** VC-1, VC-2: the fee line is the sum of the lines' surcharges per carton, so it is never typed beside them. */
     QUOTE_SHIPPING_FEE_DERIVED("The shipping fee is the sum of the per-carton surcharges of the lines; it is not typed",
             400),
+    /**
+     * F3 (owner decision 2026-12-03): a price per carton is stored as the price of one piece, so it divides by the
+     * carton's pieces; the two nearest prices that do are in the details.
+     */
+    QUOTE_CARTON_PRICE_NOT_DIVISIBLE("The price of a carton does not divide by its pieces; choose a price that does",
+            400),
     /** VC-2: every carton line carries its surcharge (0 allowed) before the quote is sent. */
     QUOTE_SHIPPING_SURCHARGE_MISSING("Every line needs its shipping surcharge per carton (0 is allowed) before sending",
             422),
@@ -1075,17 +1128,6 @@ public enum ErrorCode {
     /** VC-8: a quote sent before it had an address names the order's shipping address by hand; no default is taken. */
     QUOTE_CONVERSION_ADDRESS_REQUIRED("This quote has no delivery address: choose the customer's shipping address for "
             + "the order", 422),
-    /** VC-11, O-7: an API carrier's price for the planned vehicle is what the trip budget is checked against. */
-    FREIGHT_PRICE_UNAVAILABLE("The carrier gave no price for the planned vehicle just now; try again in a moment", 409),
-    /** VC-12: a price at or above the trip budget plus the threshold waits for the Sales Manager. */
-    FREIGHT_OVERRUN_APPROVAL_REQUIRED("The price is over the trip's budget by the threshold or more: the Sales Manager "
-            + "must approve it", 409),
-    FREIGHT_OVERRUN_NOT_NEEDED("This price is under the approval threshold: book the vehicle directly", 409),
-    FREIGHT_OVERRUN_REVIEW_PENDING("A request for this trip is already waiting for approval", 409),
-    FREIGHT_OVERRUN_REVIEW_NOT_PENDING("The request is no longer waiting for a decision", 409),
-    /** VC-12: four eyes - whoever asked does not decide. */
-    FREIGHT_OVERRUN_REVIEW_SELF("Someone other than whoever asked approves or rejects the request", 403),
-    FREIGHT_OVERRUN_REVIEW_NOT_FOUND("Freight overrun request not found", 404),
     /** VC-13: with the switch off a load plan carries one customer's goods to one address. */
     LOAD_PLAN_CONSOLIDATION_OFF("Orders are not combined on a vehicle now: a plan carries the goods of one customer to "
             + "one address", 409),
@@ -1133,30 +1175,14 @@ public enum ErrorCode {
     LOAD_EMPTY("Nothing is on this load's manifest", 409),
     /** 3-2 (kltn-docs 09 BR-23): the driver signs only once the load carries the carrier's waybill number. */
     LOAD_WAYBILL_MISSING("Record the carrier's waybill number before the handover", 409),
+    /** 09 §4.5 (decision 2026-12-02): a milestone of the journey is typed once the vehicle has left. */
+    TRACKING_MILESTONE_LOAD_NOT_DISPATCHED("A milestone of the journey is recorded once the vehicle has left", 409),
+    /** 09 §4.5: each milestone is recorded once per load, append-only. */
+    TRACKING_MILESTONE_ALREADY_RECORDED("This milestone is already recorded for this vehicle", 409),
     /** WF4-DRIVER (owner decision 12/11; 09 §4.2 step 8): the driver signs only once the load carries the driver's name. */
     LOAD_DRIVER_MISSING("Record the driver's name before the handover", 409),
     /** 3-2 (09 BR-23, E19): a waybill number is unique within its carrier among loads not cancelled. */
     WAYBILL_DUPLICATE("Another load of this carrier has this waybill number", 409),
-    /** 3-2 (09 §4.4 (4)): an API_BOOKING carrier's number comes from its booking API, never typed or imported. */
-    WAYBILL_FROM_CARRIER_API("This carrier's waybill number comes from its booking", 409),
-    /** 3-2 (09 BR-29): an API_BOOKING carrier is booked through its API, never by hand. */
-    CARRIER_BOOKS_THROUGH_API("This carrier is booked through its API", 409),
-    /** 3-4 (09 BR-29): the carrier's API refused the order; the message carries the carrier's reason. */
-    CARRIER_BOOKING_FAILED("The carrier refused the booking", 422),
-    /** 3-4: the carrier has no pickup point at the load's warehouse. */
-    CARRIER_PICKUP_NOT_CONFIGURED("The carrier has no pickup point at this warehouse", 422),
-    /** 3-4: no service code for the load's vehicle type in the pickup's province. */
-    CARRIER_SERVICE_NOT_CONFIGURED("The carrier has no service for this vehicle type here", 422),
-    /** 3-4 (09 E24): a drop-off lies outside the province the carrier picks up in. */
-    CARRIER_STOP_OUT_OF_AREA("A drop-off lies outside the carrier's service area", 422),
-    /** 3-4: the load is being booked, or is booked, with a carrier's API already. */
-    CARRIER_BOOKING_IN_PROGRESS("This load is already being booked with the carrier", 409),
-    /** 3-4 (09 BR-29): the carrier would not cancel the order (the driver picked up): settle it with the carrier. */
-    CARRIER_CANCEL_REFUSED("The carrier did not cancel the order", 409),
-    /** 3-5 (09 §4.5): no such call to a carrier's webhook. */
-    CARRIER_EVENT_NOT_FOUND("Carrier event not found", 404),
-    /** 3-5 (09 §4.5 step 8): only an open error-list event is resolved, once, and not while it is being handled. */
-    CARRIER_EVENT_NOT_RESOLVABLE("This carrier event cannot be resolved", 409),
     /**
      * 3-6 (09 §4.3 step 5, E17): a delivery is corrected while its order is not completed, and only one that billed
      * nothing (a billed delivery's receivable is taken back by the instalments, not here).
@@ -1176,11 +1202,6 @@ public enum ErrorCode {
     /** 3-3 (09 §4.4): the file is not the system's template table; the message says why. */
     WAYBILL_IMPORT_INVALID_FILE("This file cannot be read as the waybill import template", 400),
     WAYBILL_IMPORT_NOT_FOUND("Waybill import not found", 404),
-    /** WF-05 fix plan item 5: the file is not the delivery-outcome template's table; the message says why. */
-    DELIVERY_OUTCOME_IMPORT_INVALID_FILE("This file cannot be read as the delivery outcome template", 400),
-    DELIVERY_OUTCOME_IMPORT_NOT_FOUND("Delivery outcome import not found", 404),
-    /** WF-05 fix plan item 6: promoting or dropping a second webhook credential a carrier does not have. */
-    CARRIER_CREDENTIAL_ROTATION_NOT_STARTED("This carrier has no second webhook credential", 409),
     LOAD_SCAN_ID_CONFLICT("This scan id was already used for another package or load", 409),
     /** SCRUM-392: parcels of a cancelled order are still on the vehicle; unload them before it is handed over. */
     LOAD_UNLOAD_PENDING("Parcels of a cancelled order are still on this vehicle; unload them first", 409),

@@ -295,6 +295,25 @@ class CycleCountHttpSecurityIntegrationTest {
     }
 
     @Test
+    @DisplayName("the list narrows to the counts assigned to one user (a counter's own counts)")
+    void listFiltersByAssignee() throws Exception {
+        UUID clerk = staff("WAREHOUSE_STAFF", WAREHOUSE_HCM);
+        CycleCountView count = plannedFor(clerk);
+        UUID colleague = staff("WAREHOUSE_STAFF", WAREHOUSE_HCM);
+
+        mvc.asRole(Role.WAREHOUSE_STAFF, clerk, get(BASE).param("warehouseId", WAREHOUSE_HCM.toString())
+                        .param("assignedUserId", clerk.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(count.id().toString()))
+                .andExpect(jsonPath("$.data.items[0].assignedUserId").value(clerk.toString()));
+        mvc.asRole(Role.WAREHOUSE_STAFF, colleague, get(BASE).param("warehouseId", WAREHOUSE_HCM.toString())
+                        .param("assignedUserId", colleague.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(0));
+    }
+
+    @Test
     @DisplayName("the warehouse staff assignee counts and submits through HTTP, blind (was 403 before the UPDATE grant)")
     void warehouseStaffAssigneeCountsAndSubmits() throws Exception {
         UUID clerk = staff("WAREHOUSE_STAFF", WAREHOUSE_HCM);

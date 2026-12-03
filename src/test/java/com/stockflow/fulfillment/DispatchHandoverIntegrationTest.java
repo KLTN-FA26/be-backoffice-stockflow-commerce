@@ -977,9 +977,9 @@ class DispatchHandoverIntegrationTest {
         UUID shipment = ship(pickedTask(order(Plan.PAID_ON_SIGNING, 2, 1_000_000)), false, 2);
         String loadId = plannedVehicle(shipment);
         String booking = BASE + "/loads/" + loadId + "/booking";
-        dispatch(body(post(booking), "{\"carrierId\":\"" + aha.path("carrierId").asText() + "\"}"))
+        dispatch(body(post(booking), "{\"agreedPrice\":1500000,\"carrierId\":\"" + aha.path("carrierId").asText() + "\"}"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CARRIER_INACTIVE"));
-        dispatch(body(post(booking), "{\"carrierId\":\"" + UUID.randomUUID() + "\"}"))
+        dispatch(body(post(booking), "{\"agreedPrice\":1500000,\"carrierId\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("CARRIER_NOT_FOUND"));
         as(dispatcherElsewhere, "WAREHOUSE_STAFF", body(post(booking), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn + "\"}"))
                 .andExpect(status().isForbidden());

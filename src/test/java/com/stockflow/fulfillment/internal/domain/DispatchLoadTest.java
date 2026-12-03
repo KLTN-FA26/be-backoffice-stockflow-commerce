@@ -133,50 +133,6 @@ class DispatchLoadTest {
     }
 
     @Test
-    @DisplayName("3-5: a carrier's driver goes on a booked or loading vehicle and comes off it; once the vehicle left "
-            + "only the same driver changes nothing; with no vehicle booked, a driver is not expected")
-    void theCarriersDriver() {
-        DispatchLoad load = vehicle();
-        assertThat(code(() -> load.carrierAssignedDriver("Tài", "0900"))).isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
-        assertThat(code(load::carrierReleasedDriver)).isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
-        load.book(GHN, null, null, null, "AHA-1", DISPATCHER, NOW);
-        assertThat(load.carrierReleasedDriver()).isFalse();
-        assertThat(load.carrierAssignedDriver(" Tài ", "0900")).isTrue();
-        assertThat(load.snapshot().driverName()).isEqualTo("Tài");
-        assertThat(load.carrierAssignedDriver("Tài", "0900")).isFalse();
-        assertThat(load.carrierReleasedDriver()).isTrue();
-        assertThat(load.snapshot().driverName()).isNull();
-        assertThat(load.snapshot().driverPhone()).isNull();
-        assertThat(load.snapshot().waybillNo()).isEqualTo("AHA-1");
-
-        DispatchLoad left = loading();
-        assertThat(left.carrierAssignedDriver("Hùng", "0911")).isTrue();
-    }
-
-    @Test
-    @DisplayName("WF4-DRIVER: a driver event writes only what the carrier sends - a phone-only event keeps the typed "
-            + "name and updates the phone, a name-only event keeps the phone, an empty one changes nothing; only a "
-            + "release takes the driver off")
-    void theCarriersDriverWritesOnlyWhatItSends() {
-        DispatchLoad load = vehicle();
-        load.book(GHN, null, null, null, "AHA-2", DISPATCHER, NOW);
-        assertThat(load.recordDriver("Tài xế gõ tay", "0900")).isTrue();
-
-        assertThat(load.carrierAssignedDriver(null, "0911")).isTrue();
-        assertThat(load.snapshot().driverName()).isEqualTo("Tài xế gõ tay");
-        assertThat(load.snapshot().driverPhone()).isEqualTo("0911");
-        assertThat(load.carrierAssignedDriver(" ", "0911")).isFalse();
-        assertThat(load.carrierAssignedDriver(null, null)).isFalse();
-        assertThat(load.carrierAssignedDriver("Lâm", null)).isTrue();
-        assertThat(load.snapshot().driverName()).isEqualTo("Lâm");
-        assertThat(load.snapshot().driverPhone()).isEqualTo("0911");
-
-        assertThat(load.carrierReleasedDriver()).isTrue();
-        assertThat(load.snapshot().driverName()).isNull();
-        assertThat(load.snapshot().driverPhone()).isNull();
-    }
-
-    @Test
     @DisplayName("waybill number (09 §4.4, BR-23, BR-24): booked with it or recorded after, kept while the carrier stays, "
             + "gone with the booking, required to leave, corrected after leaving only with a reason")
     void theWaybillNumber() {
@@ -255,11 +211,6 @@ class DispatchLoadTest {
                 .isEqualTo(ErrorCode.LOAD_DRIVER_MISSING);
         assertThat(load.status()).isEqualTo(LoadStatus.LOADING);
         assertThat(load.snapshot().driverName()).isNull();
-        // A driver the carrier gave back comes off the load, and the signature waits for another.
-        assertThat(load.carrierAssignedDriver("Tài", "0900")).isTrue();
-        assertThat(load.carrierReleasedDriver()).isTrue();
-        assertThat(code(() -> load.handOver(SIGNED, parcels, Map.of(), DISPATCHER, NOW)))
-                .isEqualTo(ErrorCode.LOAD_DRIVER_MISSING);
 
         assertThat(load.recordDriver(" Tài xế Hùng ", null)).isTrue();
         assertThat(load.handOver(SIGNED, parcels, Map.of(), DISPATCHER, NOW)).containsExactly(s1);
@@ -270,7 +221,7 @@ class DispatchLoadTest {
     @Test
     @DisplayName("WF4-DRIVER: the driver is typed on a booked or loading vehicle (name required, phone kept when left "
             + "out, same values: no change, the waybill number untouched); with no vehicle booked, cancelled or once "
-            + "it left, it is refused; the carrier's webhook may replace what is typed")
+            + "it left, it is refused")
     void theDriverByHand() {
         DispatchLoad load = vehicle();
         assertThat(code(() -> load.recordDriver("Tài", null))).isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
@@ -286,8 +237,6 @@ class DispatchLoadTest {
         assertThat(load.snapshot().driverPhone()).isEqualTo("0900");
         assertThat(load.snapshot().waybillNo()).isEqualTo("AHA-1");
 
-        assertThat(load.carrierAssignedDriver("Lâm", "0911")).isTrue();
-        assertThat(load.snapshot().driverName()).isEqualTo("Lâm");
         load.startLoading(DISPATCHER, NOW);
         assertThat(load.recordDriver("Tài", null)).isTrue();
 
@@ -612,5 +561,28 @@ class DispatchLoadTest {
         booked.startLoading(DISPATCHER, NOW);
         assertThat(code(() -> booked.dropFromPlan(UnloadReasonCode.KHAC, "x", DISPATCHER, NOW)))
                 .as("a vehicle being loaded is cancelled under control").isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
+    }
+
+    @Test
+    @DisplayName("handover: a carton on the vehicle scanned at an older label version blocks it, naming the label codes "
+            + "(HANDOVER_LABEL_RESCAN_NEEDED); scanning the new version on the vehicle clears it")
+    void handoverNeedsTheLatestLabelScanned() {
+        DispatchLoad load = loading();
+        UUID shipment = UUID.randomUUID();
+        UUID parcel = UUID.randomUUID();
+        load.addShipment(ready(shipment), DISPATCHER, NOW);
+        DispatchLoad.ShipmentFacts facts = new DispatchLoad.ShipmentFacts(shipment, "S-1", HCM,
+                ShipmentStatus.READY_TO_DISPATCH, null);
+        DispatchLoad.Placement here = new DispatchLoad.Placement(true, "LP-1", 1, null);
+        UUID scan = UUID.randomUUID();
+        assertThat(load.scan(scan, new DispatchLoad.ParcelFacts(parcel, "SO-1-C1", PackageStatus.LABELED, facts, null,
+                here, 1, 1), DISPATCHER, NOW)).isTrue();
+        Map<UUID, Set<UUID>> parcels = Map.of(shipment, Set.of(parcel));
+        Map<UUID, String> labels = Map.of(parcel, "SO-1-C1");
+        assertThat(code(() -> load.handOver(SIGNED, parcels, labels, Map.of(parcel, 2), DISPATCHER, NOW)))
+                .isEqualTo(ErrorCode.HANDOVER_LABEL_RESCAN_NEEDED);
+        assertThat(load.scan(UUID.randomUUID(), new DispatchLoad.ParcelFacts(parcel, "SO-1-C1", PackageStatus.LABELED,
+                facts, null, here, 2, 2), DISPATCHER, NOW)).as("a newer label scanned on the vehicle").isTrue();
+        assertThat(load.activeParcels()).singleElement().extracting(DispatchLoad.Loaded::scannedLabelVersion).isEqualTo(2);
     }
 }

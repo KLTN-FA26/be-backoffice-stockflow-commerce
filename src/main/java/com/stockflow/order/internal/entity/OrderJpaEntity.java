@@ -165,6 +165,10 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     @Column(name = "first_labeled_at")
     private Instant firstLabeledAt;
 
+    /** V20270207000600 (LC-HUY): when the first carton of the order was scanned onto a truck - its lock. */
+    @Column(name = "loading_started_at")
+    private Instant loadingStartedAt;
+
     @Column(name = "warehouse_id")
     private UUID warehouseId;
 
@@ -344,6 +348,12 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     }
 
     public Instant getFirstLabeledAt() { return firstLabeledAt; }
+
+    public void applyLoadingStarted(Instant loadingStarted) {
+        this.loadingStartedAt = loadingStarted;
+    }
+
+    public Instant getLoadingStartedAt() { return loadingStartedAt; }
 
     public void applyClosedAmount(java.math.BigDecimal closed) {
         this.closedAmount = closed == null ? java.math.BigDecimal.ZERO : closed;

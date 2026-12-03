@@ -2,7 +2,6 @@ package com.stockflow.fulfillment;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.stockflow.common.id.Identifiers;
 import com.stockflow.order.api.OrderSummary;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
@@ -12,7 +11,6 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -22,8 +20,6 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -36,10 +32,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The world of the shipping budget's booking side (VC-11, VC-12, VC-13): orders of the demo customer released at HCM,
- * picked by LPN and checked into shipments, a load plan confirmed on one 1.25 t truck, per-carton budgets set on the
- * order lines as a quote sent after the change gives them, and the seeded AHAMOVE carrier on the fake gateway. The three
- * test classes that extend it carry the same configuration, so they share one context and one database.
+ * The world of a load-plan test: orders of the demo customer released at HCM, picked by LPN and checked into
+ * shipments, and a load plan confirmed on one 1.25 t truck. (It once also held the trip budget and the Ahamove fake of
+ * the shipping-budget tests; both went with the carrier integration, decision 2026-12-02.)
  */
 abstract class FreightBookingSupport {
 
@@ -47,7 +42,6 @@ abstract class FreightBookingSupport {
     static final String BASE = "/api/v1/fulfillment";
     static final String PLANS = BASE + "/load-plans";
     static final String LOADS = BASE + "/loads";
-    static final String REVIEWS = BASE + "/freight-overrun-reviews";
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
@@ -61,13 +55,7 @@ abstract class FreightBookingSupport {
     UUID picker;
     UUID dispatcher;
     UUID otherDispatcher;
-    UUID salesManager;
-    UUID otherManager;
-    UUID salesStaff;
-    UUID admin;
     UUID truck;
-    UUID manual;
-    UUID ahamove;
     private ConfirmedOrders confirmedOrders;
     private CustomerSkuRows.Issued cup;
 
@@ -77,14 +65,7 @@ abstract class FreightBookingSupport {
         picker = staff("WAREHOUSE_STAFF", HCM);
         dispatcher = staff("WAREHOUSE_STAFF", HCM);
         otherDispatcher = staff("WAREHOUSE_STAFF", HCM);
-        salesManager = staff("SALES_MANAGER");
-        otherManager = staff("SALES_MANAGER");
-        salesStaff = staff("SALES_STAFF");
-        admin = staff("SYSTEM_ADMIN");
         truck = jdbc.queryForObject("SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-1T25'", UUID.class);
-        manual = tx.execute(s -> ReferenceRows.truckCarrier(entityManager, "Xe tải Ngân Sách"));
-        ahamove = seededAhamove();
-        threshold("10.00");
         consolidation(false);
     }
 
@@ -124,10 +105,6 @@ abstract class FreightBookingSupport {
         return as(coordinator, "WAREHOUSE_MANAGER", request);
     }
 
-    ResultActions manager(MockHttpServletRequestBuilder request) throws Exception {
-        return as(salesManager, "SALES_MANAGER", request);
-    }
-
     JsonNode data(ResultActions result) throws Exception {
         return json.readTree(result.andReturn().getResponse().getContentAsString()).path("data");
     }
@@ -145,12 +122,6 @@ abstract class FreightBookingSupport {
     }
 
     // ---- settings --------------------------------------------------------------------------------------------------
-
-    void threshold(String percent) {
-        tx.executeWithoutResult(s -> jdbc.update(
-                "UPDATE ordering.freight_budget_setting SET overrun_threshold_percent = ?::numeric WHERE id = 1",
-                percent));
-    }
 
     void consolidation(boolean allowed) {
         tx.executeWithoutResult(s -> jdbc.update(
@@ -174,7 +145,7 @@ abstract class FreightBookingSupport {
         return confirmedOrders.release(confirmedOrders.pay(signed).orderId(), HCM, coordinator);
     }
 
-    /** The order's address, as Sales agreed it: in Hồ Chí Minh (province 79, where the seeded pickup point is). */
+    /** The order's address, as Sales agreed it: in Hồ Chí Minh (province 79). */
     void deliverTo(UUID orderId, String line1) {
         tx.executeWithoutResult(s -> {
             jdbc.execute("SET LOCAL session_replication_role = replica");
@@ -183,15 +154,6 @@ abstract class FreightBookingSupport {
                     shipping_line1 = ?, shipping_line2 = NULL, shipping_ward_code = '26740', shipping_ward_name = 'Bến Nghé',
                     shipping_province_code = '79', shipping_province_name = 'Hồ Chí Minh', shipping_country_code = 'VN'
                  WHERE id = ?""", line1, orderId);
-        });
-    }
-
-    /** VC-11: the order's lines budgeted per carton, as a quote sent after the change gives them at conversion. */
-    void budget(UUID orderId, String perCarton) {
-        tx.executeWithoutResult(s -> {
-            jdbc.execute("SET LOCAL session_replication_role = replica");
-            jdbc.update("UPDATE ordering.order_line SET freight_budget_per_carton = ?::numeric WHERE order_id = ?",
-                    perCarton, orderId);
         });
     }
 
@@ -232,71 +194,8 @@ abstract class FreightBookingSupport {
         return plan.path("vehicles").get(0).path("load").path("loadId").asText();
     }
 
-    /** A load whose cartons carry {@code perCarton} each: {@code cartons} cartons, so a budget of their product. */
-    String budgetedLoad(int cartons, String perCarton) throws Exception {
-        OrderSummary order = order(cartons);
-        budget(order.orderId(), perCarton);
-        return plannedLoad(packed(order));
-    }
-
     JsonNode load(String loadId) throws Exception {
         return data(dispatch(get(LOADS + "/" + loadId)).andExpect(status().isOk()));
-    }
-
-    ResultActions bookByHand(String loadId, String agreedPrice) throws Exception {
-        return dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + manual + "\""
-                + (agreedPrice == null ? "" : ",\"agreedPrice\":" + agreedPrice) + ",\"vehiclePlate\":\"51C-777.77\"}"));
-    }
-
-    ResultActions bookAtAhamove(String loadId) throws Exception {
-        return dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + ahamove + "\"}"));
-    }
-
-    ResultActions cancelBooking(String loadId) throws Exception {
-        return dispatch(body(post(LOADS + "/" + loadId + "/booking-cancellation"), "{\"reason\":\"Xe không tới\"}"));
-    }
-
-    ResultActions ask(String loadId, UUID carrier, String agreedPrice, String note) throws Exception {
-        return dispatch(body(post(LOADS + "/" + loadId + "/freight-overrun-reviews"), "{\"requestId\":\""
-                + UUID.randomUUID() + "\",\"carrierId\":\"" + carrier + "\""
-                + (agreedPrice == null ? "" : ",\"agreedPrice\":" + agreedPrice)
-                + ",\"note\":\"" + note + "\"}"));
-    }
-
-    JsonNode approve(JsonNode review) throws Exception {
-        return data(manager(body(post(REVIEWS + "/" + review.path("id").asText() + "/approval"),
-                "{\"version\":" + review.path("version").asLong() + "}")).andExpect(status().isOk()));
-    }
-
-    Map<String, Object> bookedPrice(String loadId) {
-        return jdbc.queryForMap("SELECT status, booked_price, booked_price_vat, booked_price_source, freight_budget, "
-                + "freight_budget_status, overrun_threshold_percent, overrun_review_id FROM fulfillment.dispatch_load "
-                + "WHERE id = ?::uuid", loadId);
-    }
-
-    static BigDecimal number(Object value) {
-        return value == null ? null : new BigDecimal(value.toString());
-    }
-
-    /** The tools seed's AHAMOVE (MANUAL), then the fake Ahamove demo seed over it, as FakeAhamoveIntegrationTest. */
-    private UUID seededAhamove() {
-        String script;
-        try {
-            script = new String(new ClassPathResource("db/demo-fake/V20261203000400__demo_fake_ahamove.sql")
-                    .getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        } catch (java.io.IOException unreadable) {
-            throw new IllegalStateException(unreadable);
-        }
-        return tx.execute(s -> {
-            jdbc.update("""
-                    INSERT INTO fulfillment.carrier (id, code, name, contact_name, contact_phone, status,
-                                                     connection_type, version, created_at, created_by)
-                    VALUES (?, 'AHAMOVE', 'Ahamove', 'Ahamove Partner Support', '1900545411', 'ACTIVE', 'MANUAL', 0,
-                            NOW(), 'seed')
-                    ON CONFLICT (code) DO NOTHING""", Identifiers.newId());
-            jdbc.execute(script);
-            return jdbc.queryForObject("SELECT id FROM fulfillment.carrier WHERE code = 'AHAMOVE'", UUID.class);
-        });
     }
 
     List<String> labels(String loadId) throws Exception {

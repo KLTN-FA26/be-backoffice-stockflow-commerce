@@ -77,8 +77,7 @@ class RedeliveryFromDispatchTest {
                         new DeliveryFailureCase.Carton("LPN-A", cups.sku().code(), "L1", perCarton, null),
                         new DeliveryFailureCase.Carton("LPN-B", cups.sku().code(), "L1", perCarton, null)), NOW);
         failure.redeliver(new DeliveryFailureCase.Redelivery(RedeliveryMode.OWN_TRIP, null, BigDecimal.ZERO,
-                BigDecimal.TEN, BigDecimal.ZERO, null, null), DeliveryFailureReason.CUSTOMER_ABSENT, "deliver",
-                STAFF, NOW);
+                BigDecimal.TEN, BigDecimal.ZERO), DeliveryFailureReason.CUSTOMER_ABSENT, "deliver", STAFF, NOW);
         when(cases.ofOrder(order.id().value())).thenReturn(List.of(failure));
         return failure;
     }

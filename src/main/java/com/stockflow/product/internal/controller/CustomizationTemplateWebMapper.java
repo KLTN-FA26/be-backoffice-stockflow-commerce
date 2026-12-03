@@ -62,7 +62,8 @@ class CustomizationTemplateWebMapper {
                     required(m.bottomDiameterMm(), "bottomDiameterMm"), required(m.heightMm(), "heightMm"),
                     orZero(m.rimMm()), orZero(m.bandTopOffsetMm()), orZero(m.bandBottomOffsetMm()), m.material());
             case BagModel.KIND -> new BagModel(required(m.widthMm(), "widthMm"), required(m.gussetMm(), "gussetMm"),
-                    required(m.heightMm(), "heightMm"), orZero(m.topFoldMm()), m.handle(), m.material());
+                    required(m.heightMm(), "heightMm"), orZero(m.topFoldMm()), orZero(m.bottomMarginMm()),
+                    m.material());
             default -> throw PrintConfigRules.invalid("model.kind", "OneOf",
                     "The model kind is parametric-cup or parametric-bag");
         };
@@ -74,7 +75,7 @@ class CustomizationTemplateWebMapper {
                     cup.bottomDiameterMm(), cup.heightMm(), cup.rimMm(), cup.bandTopOffsetMm(),
                     cup.bandBottomOffsetMm(), null, null, null, null, cup.material());
             case BagModel bag -> new CustomizationTemplateResponse.Model(bag.kind(), null, null, bag.heightMm(), null,
-                    null, null, bag.widthMm(), bag.gussetMm(), bag.topFoldMm(), bag.handle(), bag.material());
+                    null, null, bag.widthMm(), bag.gussetMm(), bag.topFoldMm(), bag.bottomMarginMm(), bag.material());
         };
     }
 

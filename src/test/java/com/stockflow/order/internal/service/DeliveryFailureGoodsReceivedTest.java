@@ -54,12 +54,13 @@ class DeliveryFailureGoodsReceivedTest {
     private final DeliveryFailureCases cases = mock(DeliveryFailureCases.class);
     private final OrderServiceImpl orderService = mock(OrderServiceImpl.class);
     private final PaymentService payments = mock(PaymentService.class);
+    private final org.springframework.context.ApplicationEventPublisher publisher =
+            mock(org.springframework.context.ApplicationEventPublisher.class);
     private final DeliveryFailureService service = new DeliveryFailureService(orders, cases, orderService,
             mock(ShippingWarehouseService.class), payments, mock(OrderEventPublisher.class),
-            mock(org.springframework.context.ApplicationEventPublisher.class), mock(SettlementCandidates.class),
+            publisher, mock(SettlementCandidates.class),
             new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
             mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.domain.TaxRates.class),
-            mock(com.stockflow.order.internal.repository.DeliveryFailureFeeSuggestionJpaRepository.class),
             Clock.fixed(CLOCK, ZoneOffset.UTC));
 
     {
@@ -293,7 +294,6 @@ class DeliveryFailureGoodsReceivedTest {
                 mock(org.springframework.context.ApplicationEventPublisher.class), held,
                 new FailedDeliveryReplyDays(mock(com.stockflow.order.internal.domain.SalesContractRepository.class), new ContractProperties(2, 5, 6, 8)),
                 mock(DeliveryBatchService.class), mock(com.stockflow.order.internal.domain.TaxRates.class),
-                mock(com.stockflow.order.internal.repository.DeliveryFailureFeeSuggestionJpaRepository.class),
                 Clock.fixed(CLOCK, ZoneOffset.UTC));
         Order order = partlyReturned();
         order.closeReturnedShipment(S2, day(3), day(3), STAFF);
@@ -352,6 +352,16 @@ class DeliveryFailureGoodsReceivedTest {
         assertThat(order.heldForDeliveryFailure()).isTrue();
         assertThat(order.owesUnitsOf(S2)).isTrue();
         assertThat(order.lines().get(1).cancelledQuantity()).isZero();
+        // CHAT-HOP-DONG D11.3 (F14): the case opened is said, for the chat's card - ids and the status only.
+        org.mockito.ArgumentCaptor<Object> said = org.mockito.ArgumentCaptor.forClass(Object.class);
+        verify(publisher, org.mockito.Mockito.atLeastOnce()).publishEvent(said.capture());
+        assertThat(said.getAllValues()).filteredOn(com.stockflow.contracts.DeliveryFailureCaseChanged.class::isInstance)
+                .singleElement().satisfies(event -> {
+                    var changed = (com.stockflow.contracts.DeliveryFailureCaseChanged) event;
+                    assertThat(changed.caseId()).isEqualTo(failure.id());
+                    assertThat(changed.status()).isEqualTo("OPEN");
+                    assertThat(changed.customerId()).isEqualTo(order.customerId());
+                });
     }
 
     @Test
@@ -660,7 +670,7 @@ class DeliveryFailureGoodsReceivedTest {
         Order order = partlyReturned(DeliveryFailureReason.REFUSED);
         DeliveryFailureCase failure = receivedWhileWaiting(order);
         failure.redeliver(new DeliveryFailureCase.Redelivery(com.stockflow.order.internal.domain.RedeliveryMode.OWN_TRIP,
-                null, java.math.BigDecimal.ZERO, java.math.BigDecimal.TEN, java.math.BigDecimal.ZERO, null, null),
+                null, java.math.BigDecimal.ZERO, java.math.BigDecimal.TEN, java.math.BigDecimal.ZERO),
                 DeliveryFailureReason.OTHER, "Kho giao nhầm địa chỉ", STAFF, day(5));
 
         service.cancelUndelivered(order.id().value(), failure.id(), new DeliveryFailureService.Cancel("Khách huỷ",

@@ -78,7 +78,7 @@ class FreightBudgetSettingIntegrationTest {
     void defaultsBack() {
         // In a transaction: the pool does not auto-commit (CLAUDE.md §5), so a bare update would be rolled back.
         tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.freight_budget_setting SET contingency_percent = 10,"
-                + " overrun_threshold_percent = 10, updated_by = NULL WHERE id = 1"));
+                + " updated_by = NULL WHERE id = 1"));
     }
 
     @Test
@@ -87,10 +87,10 @@ class FreightBudgetSettingIntegrationTest {
         long version = version();
         as(Role.SALES_STAFF, sales, get(PATH), null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.contingencyPercent").value(10.0))
-                .andExpect(jsonPath("$.data.overrunThresholdPercent").value(10.0))
+                .andExpect(jsonPath("$.data.overrunThresholdPercent").doesNotExist())
                 .andExpect(jsonPath("$.data.version").value(version));
         as(Role.SALES_STAFF, sales, get(PATH + "/changes"), null).andExpect(status().isOk());
-        as(Role.SALES_STAFF, sales, put(PATH), body(version, "12", "10", null)).andExpect(status().isForbidden());
+        as(Role.SALES_STAFF, sales, put(PATH), body(version, "12", null)).andExpect(status().isForbidden());
         as(Role.WAREHOUSE_STAFF, staff.staff("WAREHOUSE_STAFF"), get(PATH), null).andExpect(status().isForbidden());
         assertThat(version()).isEqualTo(version);
     }
@@ -102,9 +102,9 @@ class FreightBudgetSettingIntegrationTest {
         long logged = logRows();
 
         JsonNode saved = data(as(Role.SALES_MANAGER, manager, put(PATH),
-                body(version, "12.5", "15", "Ahamove raised its prices")).andExpect(status().isOk()));
+                body(version, "12.5", "Ahamove raised its prices")).andExpect(status().isOk()));
         assertThat(saved.at("/contingencyPercent").decimalValue()).isEqualByComparingTo("12.5");
-        assertThat(saved.at("/overrunThresholdPercent").decimalValue()).isEqualByComparingTo("15");
+        assertThat(saved.at("/overrunThresholdPercent").isMissingNode()).isTrue();
         assertThat(saved.at("/version").asLong()).isEqualTo(version + 1);
         assertThat(saved.at("/updatedAt").isNull()).isFalse();
         assertThat(saved.at("/updatedByName").asText()).isNotBlank();
@@ -119,12 +119,11 @@ class FreightBudgetSettingIntegrationTest {
         assertThat(newest.at("/changedByName").asText()).isNotBlank();
         assertThat(newest.at("/contingencyBefore").decimalValue()).isEqualByComparingTo("10");
         assertThat(newest.at("/contingencyAfter").decimalValue()).isEqualByComparingTo("12.5");
-        assertThat(newest.at("/thresholdBefore").decimalValue()).isEqualByComparingTo("10");
-        assertThat(newest.at("/thresholdAfter").decimalValue()).isEqualByComparingTo("15");
+        assertThat(newest.at("/thresholdBefore").isMissingNode()).isTrue();
         assertThat(newest.at("/note").asText()).isEqualTo("Ahamove raised its prices");
 
         // The same values again: 200, nothing written, the version unmoved.
-        as(Role.SALES_MANAGER, manager, put(PATH), body(version + 1, "12.50", "15.0", "again"))
+        as(Role.SALES_MANAGER, manager, put(PATH), body(version + 1, "12.50", "again"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.version").value(version + 1));
         assertThat(logRows()).isEqualTo(logged + 1);
         assertThat(version()).isEqualTo(version + 1);
@@ -134,8 +133,8 @@ class FreightBudgetSettingIntegrationTest {
     @DisplayName("S2: a version read before someone else's save is 409 OPTIMISTIC_LOCK and changes nothing")
     void staleVersion() throws Exception {
         long version = version();
-        as(Role.SALES_MANAGER, manager, put(PATH), body(version, "11", "10", null)).andExpect(status().isOk());
-        as(Role.SALES_MANAGER, manager, put(PATH), body(version, "13", "10", null))
+        as(Role.SALES_MANAGER, manager, put(PATH), body(version, "11", null)).andExpect(status().isOk());
+        as(Role.SALES_MANAGER, manager, put(PATH), body(version, "13", null))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("OPTIMISTIC_LOCK"));
         assertThat(published.current().contingencyPercent()).isEqualByComparingTo("11");
@@ -146,13 +145,13 @@ class FreightBudgetSettingIntegrationTest {
     void bounds() throws Exception {
         long version = version();
         long logged = logRows();
-        for (Map<String, Object> bad : List.of(body(version, "100.01", "10", null), body(version, "-1", "10", null),
-                body(version, "10", "101", null), body(version, "10.125", "10", null),
-                body(null, "12", "10", null), body(version, "12", "10", "x".repeat(501)))) {
+        for (Map<String, Object> bad : List.of(body(version, "100.01", null), body(version, "-1", null),
+                body(version, "10.125", null),
+                body(null, "12", null), body(version, "12", "x".repeat(501)))) {
             as(Role.SALES_MANAGER, manager, put(PATH), bad).andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
         }
-        as(Role.SALES_MANAGER, manager, put(PATH), body(version, "0", "100", null)).andExpect(status().isOk());
+        as(Role.SALES_MANAGER, manager, put(PATH), body(version, "0", null)).andExpect(status().isOk());
         assertThat(logRows()).isEqualTo(logged + 1);
     }
 
@@ -166,7 +165,7 @@ class FreightBudgetSettingIntegrationTest {
         CountDownLatch release = new CountDownLatch(1);
 
         CompletableFuture<Object> first = CompletableFuture.supplyAsync(() -> outcome(() -> tx.execute(s -> {
-            FreightBudgetSettingService.View view = service.update(version, new BigDecimal("11"), BigDecimal.TEN,
+            FreightBudgetSettingService.View view = service.update(version, new BigDecimal("11"),
                     "first", manager);
             firstHoldsTheRow.countDown();
             await(release);
@@ -174,7 +173,7 @@ class FreightBudgetSettingIntegrationTest {
         })));
         assertThat(firstHoldsTheRow.await(30, TimeUnit.SECONDS)).isTrue();
         CompletableFuture<Object> second = CompletableFuture.supplyAsync(() -> outcome(() ->
-                service.update(version, new BigDecimal("13"), BigDecimal.TEN, "second", other)));
+                service.update(version, new BigDecimal("13"), "second", other)));
         release.countDown();
 
         List<Object> outcomes = new ArrayList<>(List.of(first.get(60, TimeUnit.SECONDS),
@@ -212,11 +211,10 @@ class FreightBudgetSettingIntegrationTest {
         return jdbc.queryForObject("SELECT count(*) FROM ordering.freight_budget_setting_change", Long.class);
     }
 
-    private static Map<String, Object> body(Long version, String contingency, String threshold, String note) {
+    private static Map<String, Object> body(Long version, String contingency, String note) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("version", version);
         body.put("contingencyPercent", new BigDecimal(contingency));
-        body.put("overrunThresholdPercent", new BigDecimal(threshold));
         body.put("note", note);
         return body;
     }

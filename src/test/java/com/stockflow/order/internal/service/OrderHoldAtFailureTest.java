@@ -230,6 +230,8 @@ class OrderHoldAtFailureTest {
         {
             when(paymentService.installmentStanding(any())).thenAnswer(call ->
                     com.stockflow.payment.api.InstallmentStanding.none(call.getArgument(0)));
+            // As the adapter: the case saved is the case kept (OrderServiceImpl tells the chat of it, D11.3).
+            when(cases.save(any())).thenAnswer(call -> call.getArgument(0));
         }
 
         private Order loaded(Order order) {
@@ -310,27 +312,6 @@ class OrderHoldAtFailureTest {
             OrderSummary summary = service.recordShipmentDelivered(order.id().value(), S2, day(2), STAFF);
 
             assertThat(summary.status()).isEqualTo(OrderStatus.DELIVERED);
-        }
-
-        @Test
-        @DisplayName("failed and then delivered by the carrier's own reports (webhooks, no user): the hold is lifted, "
-                + "its row resolved by the carrier report's system user (ck_order_hold_resolution wants a resolver)")
-        void aCarrierReportLiftsTheHoldAsItsSystemUser() {
-            Order order = loaded(bothHandedOver());
-            service.recordShipmentDelivered(order.id().value(), S1, day(1), null);
-            service.recordShipmentDeliveryFailed(order.id().value(), S2, DeliveryFailureReason.OTHER,
-                    "the carrier's report: x", day(1), null);
-            ArgumentCaptor<OrderHoldJpaEntity> raised = ArgumentCaptor.forClass(OrderHoldJpaEntity.class);
-            verify(holds).save(raised.capture());
-            when(holds.findByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(order.id().value()))
-                    .thenReturn(List.of(raised.getValue()));
-            when(cases.ofOrder(order.id().value())).thenReturn(List.of());
-
-            OrderSummary summary = service.recordShipmentDelivered(order.id().value(), S2, day(2), null);
-
-            assertThat(summary.status()).isEqualTo(OrderStatus.DELIVERED);
-            assertThat(raised.getValue().getResolvedAt()).isNotNull();
-            assertThat(raised.getValue().getResolvedBy()).isEqualTo(CarrierReportUser.ID);
         }
     }
 }

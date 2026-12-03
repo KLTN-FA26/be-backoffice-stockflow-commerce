@@ -138,8 +138,7 @@ public interface OrderService {
 
     /**
      * As {@link #recordShipmentDelivered(UUID, UUID, UUID)}, at the time the carrier gives (09 §4.5, E25: the delivery's
-     * own time, which an after-delivery instalment counts from). {@code by} is null when the carrier's webhook reported
-     * it.
+     * own time, which an after-delivery instalment counts from), as the warehouse manager typed it.
      */
     OrderSummary recordShipmentDelivered(UUID orderId, UUID shipmentId, java.time.Instant at, UUID by);
 
@@ -190,7 +189,7 @@ public interface OrderService {
     /** The whole order came back (RTO through the returns receipt): DELIVERY_FAILED → RETURNED; without shipments. */
     OrderSummary recordReturnedToOrigin(UUID orderId, UUID by);
 
-    /** As {@link #recordDelivery(UUID, UUID)}, at the time the carrier gives ({@code by} null: its webhook, E25). */
+    /** As {@link #recordDelivery(UUID, UUID)}, at the time the carrier gave, as the warehouse manager typed it (E25). */
     OrderSummary recordDelivery(UUID orderId, java.time.Instant at, UUID by);
 
     /** As {@link #recordDeliveryFailure(UUID, DeliveryFailureReason, String, UUID)}, at {@code at}. */
@@ -260,6 +259,14 @@ public interface OrderService {
      *         {@code PACK_STATE_CONFLICT} while the order is on hold or in a status the station does not label in
      */
     void recordFirstLabel(UUID orderId);
+
+    /**
+     * The first carton of the order was scanned onto a truck (LC-HUY / LC-SAUXEP): from now the order is not cancelled and
+     * its delivery address does not change. In the caller's transaction, under the order's row lock; idempotent.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code ORDER_CANCELLED}, {@code NOT_FOUND}
+     */
+    void recordLoadingStarted(UUID orderId);
 
     /**
      * The order's status read under its row lock, in the caller's transaction: what fulfillment checks before it

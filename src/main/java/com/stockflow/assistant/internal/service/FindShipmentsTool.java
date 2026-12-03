@@ -34,9 +34,8 @@ import java.util.UUID;
  * {@value #CARRIER_LENGTH} characters, a load code and four instants) is about 550 characters, so
  * {@value #MAX_ROWS} rows stay under the result limit.</p>
  *
- * <p><b>No tracking number, on purpose.</b> The list carries none: a carrier booked through its API (Ahamove) keeps its
- * own order on the load, not on the shipment row; the description says so, rather than let a model make one up from
- * the shipment code. Every order ships as a full truckload through a load plan since the rescope, with nothing
+ * <p><b>No tracking number, on purpose.</b> The list carries none: the carrier's waybill number is on the load, not on
+ * the shipment row; the description says so, rather than let a model make one up from the shipment code. Every order ships as a full truckload through a load plan since the rescope, with nothing
  * collected on delivery (V20261108000400), so a row has no delivery mode and no COD amount. A failure reason stays on
  * a shipment delivered or returned after a retry, so the description says what it means then. The staff note beside
  * it is on the shipment's detail, not here.</p>

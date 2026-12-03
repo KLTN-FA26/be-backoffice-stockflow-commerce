@@ -27,11 +27,12 @@ class CartonCheckWebMapper {
                         c.packageNo(), c.labelCode(), c.lpn(), c.pickLineId(), c.orderLineId(), c.sku(),
                         c.lotNumber(), c.quantity(), c.status(), c.checkedAt(), c.labeledAt(), c.labelVersion(),
                         c.lengthCm(), c.widthCm(), c.heightCm(), c.weightKg(), c.dimWeightKg(), c.rotatable(),
-                        c.shipmentId(), c.removalReason(), c.removalNote())).toList(),
+                        c.shipmentId(), c.removalReason(), c.removalNote(), c.labelBarcode(), c.labelVerified(),
+                        c.labelVerifiedAt(), c.needsReprint())).toList(),
                 session.shipments().stream().map(s -> new CartonCheckSessionResponse.Shipment(s.shipmentId(),
                         s.code(), s.status(), s.packageCount(), s.partial(), s.partialNote(), s.readyAt())).toList(),
                 session.paymentDue() == null ? null : new CartonCheckSessionResponse.PaymentDue(
                         session.paymentDue().amount(), session.paymentDue().currency()),
-                session.skusWithoutCartonSpec(), session.holdReason());
+                session.skusWithoutCartonSpec(), session.holdReason(), session.labelsToPrint(), session.labelMatch());
     }
 }

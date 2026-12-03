@@ -27,11 +27,6 @@ errors:
     rules: ["17 BR-29"]
     nextSteps:
       - "Release đợt giao sớm nhất chưa release của đơn trước; đợt sau chỉ release khi đợt trước đã bàn giao."
-  DELIVERY_BATCH_WINDOW_NOT_OPEN:
-    rules: ["09 BR-04", "17 BR-29", "17 BR-28"]
-    nextSteps:
-      - "Chờ tới ngày bắt đầu cửa sổ giao của đợt giao."
-      - "Nếu khách đồng ý nhận sớm, Sale dời cửa sổ giao của đợt (chỉ khi đợt chưa có thùng nào bàn giao)."
   LOAD_HANDOVER_BLOCKED:
     rules: ["09 BR-18", "09 BR-04", "15 BR-08"]
     nextSteps:

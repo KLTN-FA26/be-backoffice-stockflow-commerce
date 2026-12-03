@@ -335,6 +335,123 @@ class OrderReleaseService implements OrderReleases {
         return new ReleaseWarnings(credit, plan(order));
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public ReleaseReadiness readiness(UUID orderId) {
+        Order order = repository.findById(new OrderId(orderId))
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order " + orderId));
+        return readinessOf(order);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, ReleaseReadiness> readinessOfCandidates(java.util.Collection<UUID> warehouseIds,
+                                                                       int candidates) {
+        java.util.Map<UUID, ReleaseReadiness> found = new java.util.LinkedHashMap<>();
+        for (UUID id : repository.releaseCandidates(warehouseIds, candidates)) {
+            repository.findById(new OrderId(id)).ifPresent(order -> found.put(id, readinessOf(order)));
+        }
+        return found;
+    }
+
+    /**
+     * The checks {@link #release} makes, in its order, answered rather than thrown: the order's status, its shipping
+     * warehouse, what the release would let go and what would refuse it ({@link #plan}), a legacy print line, and
+     * whether the batch (or the whole order, without a schedule) is held in full - counted as the order's coverage
+     * screen counts it, so the page and the button never disagree. Reads only; nothing a proxy could mark for rollback
+     * is thrown here (the coverage is asked of an order of a signed contract only).
+     */
+    ReleaseReadiness readinessOf(Order order) {
+        com.stockflow.order.api.OrderStatus status = order.status();
+        switch (status) {
+            case DRAFT, PENDING_CONTRACT, PENDING_PAYMENT -> {
+                return ReleaseReadiness.blocked(ReleaseReadiness.NOT_CONFIRMED);
+            }
+            case ON_HOLD -> {
+                // WF-05 redelivery (team decision 2026-12-02): a failed delivery holds the order at once. The release
+                // refuses with its first two guards before the hold (redelivery in flight, decision pending), so this
+                // answers them first too - the page and the button never disagree.
+                String guard = plan(order).blockedBy();
+                return ReleaseReadiness.blocked(ErrorCode.DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT.name().equals(guard)
+                        || ErrorCode.DELIVERY_FAILURE_DECISION_PENDING.name().equals(guard)
+                        ? guard : ReleaseReadiness.ON_HOLD);
+            }
+            case CONFIRMED, AWAITING_STOCK, READY_TO_FULFILL, PICKING, PACKED, PARTIALLY_FULFILLED -> {
+                // the release's own routing decides below
+            }
+            default -> {
+                return ReleaseReadiness.blocked(ReleaseReadiness.STATUS_NOT_RELEASABLE);
+            }
+        }
+        if (order.paidByContract() && order.shippingWarehouseId() == null) {
+            return ReleaseReadiness.blocked(ReleaseReadiness.NO_SHIPPING_WAREHOUSE);
+        }
+        OrderReleases.ReleasePlan plan = plan(order);
+        java.util.function.Function<String, ReleaseReadiness> refused = reason -> new ReleaseReadiness(false, reason,
+                plan.kind(), plan.deliveryBatchId(), plan.batchSeq(), null, null, plan.warehouseId());
+        if (plan.blockedBy() != null) {
+            return refused.apply(plan.blockedBy());
+        }
+        boolean redelivery = OrderReleases.ReleasePlan.REDELIVERY.equals(plan.kind())
+                || OrderReleases.ReleasePlan.REDELIVERY_WITH_NEXT_BATCH.equals(plan.kind());
+        if (!redelivery && order.hasPrintLines()) {
+            return refused.apply(ErrorCode.ORDER_PRINT_GOODS_NOT_RECEIVED.name());
+        }
+        if (OrderReleases.ReleasePlan.ORDER.equals(plan.kind()) && order.releasedAt() != null) {
+            // An order without a schedule goes to the warehouse once, whole: nothing is left to release.
+            return refused.apply(ErrorCode.DELIVERY_BATCH_ALL_RELEASED.name());
+        }
+        if (!statusAllows(order, plan)) {
+            return refused.apply(ErrorCode.ORDER_INVALID_TRANSITION.name());
+        }
+        if (OrderReleases.ReleasePlan.REDELIVERY.equals(plan.kind()) || !order.paidByContract()) {
+            // A redelivery holds its returned goods as it is released; an order placed before contracts reserved its
+            // stock when it was placed.
+            return new ReleaseReadiness(true, null, plan.kind(), plan.deliveryBatchId(), plan.batchSeq(), null, null,
+                    plan.warehouseId());
+        }
+        ShippingWarehouseService.Coverage coverage = shippingWarehouses.coverage(order.id().value());
+        int needed;
+        int held;
+        boolean full;
+        if (plan.batchSeq() != null) {
+            ShippingWarehouseService.BatchCoverage batch = coverage.batches().stream()
+                    .filter(b -> b.seq() == plan.batchSeq()).findFirst().orElse(null);
+            needed = batch == null ? 0 : batch.lines().stream()
+                    .mapToInt(ShippingWarehouseService.LineCoverage::cartons).sum();
+            held = batch == null ? 0 : batch.lines().stream()
+                    .mapToInt(l -> Math.min(l.cartons(), l.heldCartons())).sum();
+            full = batch != null && batch.fullyHeld();
+        } else {
+            needed = coverage.lines().stream().mapToInt(ShippingWarehouseService.LineCoverage::cartons).sum();
+            held = coverage.lines().stream().mapToInt(l -> Math.min(l.cartons(), l.heldCartons())).sum();
+            full = coverage.fullyHeld();
+        }
+        return new ReleaseReadiness(full, full ? null : ErrorCode.ORDER_STOCK_NOT_HELD.name(), plan.kind(),
+                plan.deliveryBatchId(), plan.batchSeq(), needed, held, plan.warehouseId());
+    }
+
+    /**
+     * The status the release asks for, by what it lets go ({@code Order.release}, {@code Order.releaseLaterBatch},
+     * {@link #applyRedeliveryRelease}): a first release from CONFIRMED - AWAITING_STOCK for an order of a contract, or
+     * PARTIALLY_FULFILLED for one picked before its release - a later batch or goods delivered again from
+     * PARTIALLY_FULFILLED.
+     */
+    private static boolean statusAllows(Order order, OrderReleases.ReleasePlan plan) {
+        com.stockflow.order.api.OrderStatus status = order.status();
+        if (!OrderReleases.ReleasePlan.BATCH.equals(plan.kind()) && !OrderReleases.ReleasePlan.ORDER.equals(plan.kind())) {
+            return status == com.stockflow.order.api.OrderStatus.PARTIALLY_FULFILLED;
+        }
+        boolean first = order.releasedAt() == null || (plan.batchSeq() != null && plan.batchSeq() == 1);
+        if (!first) {
+            return status == com.stockflow.order.api.OrderStatus.PARTIALLY_FULFILLED;
+        }
+        return status == com.stockflow.order.api.OrderStatus.CONFIRMED
+                || (status == com.stockflow.order.api.OrderStatus.AWAITING_STOCK && order.paidByContract())
+                || (status == com.stockflow.order.api.OrderStatus.PARTIALLY_FULFILLED && order.prePicked()
+                && order.paidByContract());
+    }
+
     /**
      * Review A2: what {@link #release} would release now, and what would refuse it - the same routing, read without
      * throwing (a refusal thrown through the batch service's proxy would mark this read-only transaction for rollback).

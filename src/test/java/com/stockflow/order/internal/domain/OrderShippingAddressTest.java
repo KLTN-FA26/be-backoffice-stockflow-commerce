@@ -89,14 +89,27 @@ class OrderShippingAddressTest {
     }
 
     @Test
-    @DisplayName("08 BR-04: once a carton is labelled the address no longer changes - ORDER_ADDRESS_LOCKED, the old one kept")
-    void lockedByTheFirstLabel() {
+    @DisplayName("LC-SAUXEP: the address changes until the first carton is on a truck, then ORDER_ALREADY_LOADING, the old one kept")
+    void lockedByLoading() {
         Order order = picking();
         order.recordFirstLabel(NOW);
+        assertThat(order.changeShippingAddress(CORRECTED)).as("a label locks nothing").isTrue();
+        assertThat(order.pullDomainEvents()).as("fulfillment is told, to print the labels again")
+                .anyMatch(e -> e instanceof com.stockflow.order.internal.domain.OrderEvent.ShippingAddressChanged);
 
-        assertThat(code(catchThrowable(() -> order.changeShippingAddress(CORRECTED))))
-                .isEqualTo(ErrorCode.ORDER_ADDRESS_LOCKED);
-        assertThat(order.shippingAddress()).isEqualTo(FIRST);
+        order.recordLoadingStarted(NOW);
+        assertThat(code(catchThrowable(() -> order.changeShippingAddress(FIRST))))
+                .isEqualTo(ErrorCode.ORDER_ALREADY_LOADING);
+        assertThat(order.shippingAddress()).isEqualTo(CORRECTED);
+    }
+
+    @Test
+    @DisplayName("LC-SAUXEP: a packed order not loaded yet changes its address")
+    void packedOrderChangesAddress() {
+        Order order = picking();
+        order.markPacked(NOW, STAFF);
+        assertThat(order.changeShippingAddress(CORRECTED)).isTrue();
+        assertThat(order.shippingAddress()).isEqualTo(CORRECTED);
     }
 
     @Test

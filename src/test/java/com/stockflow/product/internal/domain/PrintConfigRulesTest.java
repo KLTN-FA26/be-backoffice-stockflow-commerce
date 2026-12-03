@@ -27,7 +27,7 @@ class PrintConfigRulesTest {
 
     private static final CupModel CUP_12OZ = new CupModel(90, 60, 110, 3, 6, 8, "paper-white");
     private static final CupModel CUP_8OZ = new CupModel(80, 56, 92, 3, 6, 8, "kraft");
-    private static final BagModel BAG_M = new BagModel(260, 120, 320, 40, "twisted", "kraft-brown");
+    private static final BagModel BAG_M = new BagModel(260, 120, 320, 40, 0, "kraft-brown");
     private static final List<PrintConfigRules.AreaSpec> WALL =
             List.of(new PrintConfigRules.AreaSpec("BODY", "Thân ly"));
     private static final List<PrintConfigRules.AreaSpec> SIDES = List.of(
@@ -78,6 +78,14 @@ class PrintConfigRulesTest {
     }
 
     @Test
+    void aBagsBottomMarginIsTakenOffItsSidesToo() {
+        // kltn-docs 01 §4.10 (2026-12-03): the band along the base is unprinted, measured on the file like the top fold
+        List<PrintArea> sides = PrintConfigRules.areas(new BagModel(260, 120, 320, 40, 15, "kraft-brown"), SIDES);
+
+        assertThat(sides).extracting(PrintArea::heightMm).containsOnly(265d);
+    }
+
+    @Test
     void anAreaTheModelDoesNotHaveOrAMissingOneIsRefused() {
         refused(() -> PrintConfigRules.areas(CUP_12OZ, SIDES), "one print area, BODY");
         refused(() -> PrintConfigRules.areas(BAG_M, SIDES.subList(0, 3)), "four print areas");
@@ -94,10 +102,12 @@ class PrintConfigRulesTest {
         refused(() -> PrintConfigRules.areas(new CupModel(0, 60, 110, 3, 6, 8, "kraft"), WALL), "top diameter");
         refused(() -> PrintConfigRules.areas(new CupModel(Double.NaN, 60, 110, 3, 6, 8, "kraft"), WALL),
                 "top diameter");
-        refused(() -> PrintConfigRules.areas(new BagModel(260, 120, 40, 40, "twisted", "kraft-brown"), SIDES),
+        refused(() -> PrintConfigRules.areas(new BagModel(260, 120, 40, 40, 0, "kraft-brown"), SIDES),
                 "top fold");
-        refused(() -> PrintConfigRules.areas(new BagModel(260, 120, 320, 40, "rope", "kraft-brown"), SIDES),
-                "handle");
+        refused(() -> PrintConfigRules.areas(new BagModel(260, 120, 320, 40, -1, "kraft-brown"), SIDES),
+                "bottom margin");
+        refused(() -> PrintConfigRules.areas(new BagModel(260, 120, 100, 40, 60, "kraft-brown"), SIDES),
+                "no height to print");
     }
 
     @Test
@@ -144,10 +154,10 @@ class PrintConfigRulesTest {
         refusedAt(() -> PrintConfigRules.areas(new CupModel(90, 60, 110, 3, 6, 8, "glass"), WALL), "model.material");
         refusedAt(() -> PrintConfigRules.areas(new CupModel(90, 60, 10, 3, 10, 10, "kraft"), WALL),
                 "model.bandTopOffsetMm", "model.bandBottomOffsetMm");
-        refusedAt(() -> PrintConfigRules.areas(new BagModel(260, 120, 40, 40, "twisted", "kraft-brown"), SIDES),
-                "model.topFoldMm");
-        refusedAt(() -> PrintConfigRules.areas(new BagModel(260, 120, 320, 40, "rope", "kraft-brown"), SIDES),
-                "model.handle");
+        refusedAt(() -> PrintConfigRules.areas(new BagModel(260, 120, 40, 40, 0, "kraft-brown"), SIDES),
+                "model.topFoldMm", "model.bottomMarginMm");
+        refusedAt(() -> PrintConfigRules.areas(new BagModel(260, 120, 320, 40, -1, "kraft-brown"), SIDES),
+                "model.bottomMarginMm");
         refusedAt(() -> PrintConfigRules.areas(BAG_M, SIDES.subList(0, 3)), "printAreas");
         // RIGHT is the fourth entry of the request: its index, not the model's order, names it.
         refusedAt(() -> PrintConfigRules.areas(BAG_M, List.of(SIDES.get(0), SIDES.get(1), SIDES.get(2),

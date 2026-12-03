@@ -43,7 +43,6 @@ public final class PrintConfigRules {
     /** kltn-docs 01 §4.10: paper, kraft, PET and PP (PP added 2026-12-02); the code is read from the {@code .glb}. */
     public static final Set<String> CUP_MATERIALS = Set.of("paper-white", "kraft", "pet-clear", "pp");
     public static final Set<String> BAG_MATERIALS = Set.of("kraft-brown", "kraft-white");
-    public static final Set<String> BAG_HANDLES = Set.of("twisted", "flat", "none");
     /** A design asset is at most a design render's size; no template may allow more. */
     public static final int MAX_FILE_SIZE_MB = 50;
     /** The print resolution a template defaults to (open question B34). */
@@ -172,7 +171,7 @@ public final class PrintConfigRules {
     private static List<PrintArea> bagAreas(BagModel bag, Map<String, AreaSpec> byCode) {
         requireBag(bag);
         requireCodes(byCode, BAG_SIDES, "A bag has four print areas: FRONT, BACK, LEFT and RIGHT");
-        double printable = mm(bag.heightMm() - bag.topFoldMm());
+        double printable = mm(bag.heightMm() - bag.topFoldMm() - bag.bottomMarginMm());
         List<PrintArea> areas = new ArrayList<>(4);
         for (String code : BAG_SIDES) {
             AreaSpec side = byCode.get(code);
@@ -217,11 +216,11 @@ public final class PrintConfigRules {
         requirePositive(bag.gussetMm(), "model.gussetMm", "gusset");
         requirePositive(bag.heightMm(), "model.heightMm", "height");
         requireNonNegative(bag.topFoldMm(), "model.topFoldMm", "top fold");
-        if (bag.topFoldMm() >= bag.heightMm()) {
-            throw invalid("model.topFoldMm", "TopFoldTooLong", "A bag's top fold must be shorter than the bag");
-        }
-        if (bag.handle() == null || !BAG_HANDLES.contains(bag.handle())) {
-            throw invalid("model.handle", ONE_OF, "A bag's handle is twisted, flat or none");
+        requireNonNegative(bag.bottomMarginMm(), "model.bottomMarginMm", "bottom margin");
+        // kltn-docs 01 §4.10 (2026-12-03): both unprinted bands are measured on the file, and must leave a side to print.
+        if (bag.topFoldMm() + bag.bottomMarginMm() >= bag.heightMm()) {
+            throw invalidTogether("NoPrintedHeight", "A bag's top fold and bottom margin leave no height to print on",
+                    "model.topFoldMm", "model.bottomMarginMm");
         }
         if (bag.material() == null || !BAG_MATERIALS.contains(bag.material())) {
             throw invalid("model.material", ONE_OF, "A bag's material is kraft-brown or kraft-white");

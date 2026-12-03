@@ -10,8 +10,9 @@ import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.persistence.Specs;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.WarehouseScope;
-import com.stockflow.fulfillment.internal.domain.CarrierConnectionType;
 import com.stockflow.fulfillment.internal.domain.DispatchLoad;
+import com.stockflow.fulfillment.internal.domain.PackageStatus;
+import com.stockflow.fulfillment.internal.domain.ShippingLabelCode;
 import com.stockflow.fulfillment.internal.domain.LoadPlan;
 import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.domain.Shipment;
@@ -28,7 +29,6 @@ import com.stockflow.fulfillment.internal.entity.PackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PickJpaEntity;
 import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
-import com.stockflow.fulfillment.internal.repository.CarrierEventJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
@@ -78,9 +78,7 @@ import java.util.stream.Stream;
 
 /**
  * See {@link Dispatching}. Lock order, as everywhere in fulfillment's dispatch: the load row, then the shipments' rows
- * (id order), then the orders' rows (taken by {@code OrderService}). A booking by hand checks its price (VC-12) under
- * the plan vehicle's and the load's locks and reads the trip budget and the freight overrun reviews without a lock of
- * its own ({@link FreightOverrunReviews}): a review is locked only by its decision, which locks nothing else. The order cancellation listener reaches a load only
+ * (id order), then the orders' rows (taken by {@code OrderService}). The order cancellation listener reaches a load only
  * after the pick and before the shipment, and an order with a completed package is never cancelled (decision
  * 2026-10-17), so the two never cross.
  */
@@ -111,8 +109,7 @@ class DispatchService implements Dispatching {
     private final LeftBehindParcels leftBehind;
     private final Waybills waybills;
     private final com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository waybillChanges;
-    private final com.stockflow.fulfillment.internal.repository.CarrierBookingJpaRepository carrierBookings;
-    private final CarrierEventJpaRepository carrierEvents;
+    private final com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository milestones;
     private final VehicleRelayout relayouts;
     private final TransactionOperations tx;
     private final Clock clock;
@@ -128,8 +125,7 @@ class DispatchService implements Dispatching {
                     IdentityService identities, PlanVehicles planVehicles, LeftBehindParcels leftBehind,
                     Waybills waybills,
                     com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository waybillChanges,
-                    com.stockflow.fulfillment.internal.repository.CarrierBookingJpaRepository carrierBookings,
-                    CarrierEventJpaRepository carrierEvents,
+                    com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository milestones,
                     VehicleRelayout relayouts, TransactionOperations tx, Clock clock) {
         this.loads = loads;
         this.members = members;
@@ -151,8 +147,7 @@ class DispatchService implements Dispatching {
         this.leftBehind = leftBehind;
         this.waybills = waybills;
         this.waybillChanges = waybillChanges;
-        this.carrierBookings = carrierBookings;
-        this.carrierEvents = carrierEvents;
+        this.milestones = milestones;
         this.relayouts = relayouts;
         this.tx = tx;
         this.clock = clock;
@@ -250,8 +245,10 @@ class DispatchService implements Dispatching {
         Optional<DispatchLoadPackageJpaEntity> recorded = loaded.findByScanId(scanId);
         if (recorded.isPresent()) {
             // A scan id is answered first: the same scan again gets the answer it got, whatever happened since.
+            String scannedLabelCode = ShippingLabelCode.parse(code).labelCode();
             boolean same = recorded.get().getLoadId().equals(loadId) && packages.findById(
                     recorded.get().getPackageId()).map(p -> p.getLabelCode().equalsIgnoreCase(code)
+                            || p.getLabelCode().equalsIgnoreCase(scannedLabelCode)
                             || code.equalsIgnoreCase(p.getLpn())).orElse(false);
             if (!same) {
                 throw new BusinessException(ErrorCode.LOAD_SCAN_ID_CONFLICT,
@@ -260,6 +257,8 @@ class DispatchService implements Dispatching {
             return detail(header, load);
         }
         PackageJpaEntity parcel = parcelScannedForLoading(code);
+        // The version of the label the loader scanned: the one in the code, else the latest (owner decision LC-Q5).
+        Integer scannedVersion = parcel.getLabelVersion() > 0 ? parcel.getLabelVersion() : null;
         // BR-SEC-002: a parcel of a warehouse the caller is not assigned to is answered as unknown, before a refusal
         // below names its shipment, its status or the load it is on - whether or not it is in a shipment yet, so the
         // warehouse is its task's, which every parcel has.
@@ -271,8 +270,10 @@ class DispatchService implements Dispatching {
             }
         }
         DispatchLoad.ShipmentFacts shipment = null;
+        UUID orderOfParcel = null;
         if (parcel.getShipmentId() != null) {
             ShipmentJpaEntity row = shipments.findById(parcel.getShipmentId()).orElseThrow();
+            orderOfParcel = row.getOrderId();
             shipment = facts(row, otherLoads(Set.of(row.getId()), loadId).get(row.getId()));
         }
         String parcelElsewhere = loaded.findByPackageIdAndActiveTrue(parcel.getId())
@@ -294,8 +295,14 @@ class DispatchService implements Dispatching {
         DispatchLoad.Placement placement = header.getLoadPlanVehicleId() == null ? null
                 : planVehicles.placement(planVehicles.read(header), parcel.getId());
         if (load.scan(scanId, new DispatchLoad.ParcelFacts(parcel.getId(), parcel.getLabelCode(), parcel.getStatus(),
-                shipment, parcelElsewhere, placement), actor.userId(), clock.instant())) {
+                shipment, parcelElsewhere, placement, parcel.getLabelVersion(), scannedVersion), actor.userId(),
+                clock.instant())) {
             header = store.save(load, header);
+            // LC-HUY / LC-SAUXEP: from the first carton of an order on a truck it is not cancelled and its address
+            // does not change. Under the order's row lock, in this transaction; idempotent.
+            if (orderOfParcel != null) {
+                orders.recordLoadingStarted(orderOfParcel);
+            }
         }
         return detail(header, load);
     }
@@ -371,6 +378,7 @@ class DispatchService implements Dispatching {
     /**
      * The parcel a loader scanned: a repack parcel by its label code, or a shipping carton by its LPN - the code its
      * shipping label prints (team plan 4C-6, kltn-docs 08 §4.3 step 6) - the newest labelled carton of that LPN.
+     * Unloading uses it as it always has (owner decision: unloading is not changed by the label codes).
      */
     private PackageJpaEntity parcelScanned(String code) {
         String upper = code.toUpperCase(Locale.ROOT);
@@ -380,26 +388,68 @@ class DispatchService implements Dispatching {
                 .orElseThrow(() -> new BusinessException(ErrorCode.PACKAGE_NOT_FOUND, "No package labelled " + code));
     }
 
+    /**
+     * The parcel a loader scanned (owner decisions LC-MA, LC-REPRINT-XE, LC-Q5): a shipping carton by the code on its
+     * shipping label, {@code <label code>-V<version>} - without the version it means the latest. Refused: the LPN, which
+     * says to scan the label ({@code LOAD_SCAN_NEEDS_SHIPPING_LABEL}); the label of a carton removed
+     * ({@code LABEL_CARTON_REMOVED}); a carton labelled the old way ({@code LABEL_REPRINT_NEEDED}); an older version
+     * ({@code LABEL_VOIDED}, naming the current one). A repack parcel is still found by its label code, as before.
+     */
     private PackageJpaEntity parcelScannedForLoading(String code) {
-        try {
-            return parcelScanned(code);
-        } catch (BusinessException missing) {
-            if (missing.errorCode() != ErrorCode.PACKAGE_NOT_FOUND) {
-                throw missing;
+        ShippingLabelCode.Parsed parsed = ShippingLabelCode.parse(code);
+        PackageJpaEntity byLabel = packages.findByLabelCode(parsed.labelCode()).orElse(null);
+        if (byLabel != null) {
+            if (!byLabel.isCarton()) {
+                return byLabel;
             }
-            PackageJpaEntity unlabelled = packages.findUnlabeledByLpn(code.toUpperCase(Locale.ROOT)).stream()
-                    .findFirst().orElseThrow(() -> missing);
-            // Keep the same warehouse boundary as a labelled parcel before disclosing its state.
-            if (WarehouseScope.restriction().isPresent()) {
-                UUID warehouse = picks.warehouseOfPack(unlabelled.getPackId()).orElse(null);
-                if (warehouse == null || !WarehouseScope.restriction().orElseThrow().ids().contains(warehouse)) {
-                    throw missing;
-                }
+            requireScope(byLabel, code);
+            if (byLabel.getStatus() == PackageStatus.REMOVED) {
+                throw new BusinessException(ErrorCode.LABEL_CARTON_REMOVED,
+                        "The carton of label %s was removed from its order".formatted(code));
             }
-            throw new BusinessException(ErrorCode.PACKAGE_NOT_READY,
-                    "Carton %s is %s; finish Carton Check and print its label before loading"
-                            .formatted(code, unlabelled.getStatus()), List.of(),
-                    Map.of("packageStatus", unlabelled.getStatus().name()));
+            if (byLabel.isLegacyLabel()) {
+                throw new BusinessException(ErrorCode.LABEL_REPRINT_NEEDED,
+                        "Carton %s was labelled the old way: print its label again first".formatted(byLabel.getLpn()));
+            }
+            if (parsed.version() != null && parsed.version() > byLabel.getLabelVersion()) {
+                throw new BusinessException(ErrorCode.PACKAGE_NOT_FOUND, "No package labelled " + code);
+            }
+            if (parsed.version() != null && parsed.version() < byLabel.getLabelVersion()) {
+                throw new BusinessException(ErrorCode.LABEL_VOIDED, ("Label %s was replaced by version %d: scan the "
+                        + "newest label").formatted(code, byLabel.getLabelVersion()), List.of(),
+                        Map.of("currentVersion", byLabel.getLabelVersion()));
+            }
+            if (byLabel.getLabelVersion() == 0) {
+                throw new BusinessException(ErrorCode.LABEL_NOT_PRINTED,
+                        "Carton %s has no shipping label yet".formatted(byLabel.getLpn()));
+            }
+            return byLabel;
+        }
+        String upper = code.toUpperCase(Locale.ROOT);
+        PackageJpaEntity byLpn = packages.findLabeledByLpn(upper).stream().findFirst().orElse(null);
+        if (byLpn != null) {
+            requireScope(byLpn, code);
+            throw byLpn.isLegacyLabel()
+                    ? new BusinessException(ErrorCode.LABEL_REPRINT_NEEDED,
+                            "Carton %s was labelled the old way: print its label again first".formatted(upper))
+                    : new BusinessException(ErrorCode.LOAD_SCAN_NEEDS_SHIPPING_LABEL,
+                            "%s is a carton's LPN: scan the code on its shipping label".formatted(upper));
+        }
+        PackageJpaEntity unlabelled = packages.findUnlabeledByLpn(upper).stream().findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.PACKAGE_NOT_FOUND, "No package labelled " + code));
+        requireScope(unlabelled, code);
+        throw new BusinessException(ErrorCode.PACKAGE_NOT_READY,
+                "Carton %s is %s; finish Carton Check before loading".formatted(code, unlabelled.getStatus()),
+                List.of(), Map.of("packageStatus", unlabelled.getStatus().name()));
+    }
+
+    /** The same warehouse boundary for every refusal that names a parcel: one of another warehouse is unknown. */
+    private void requireScope(PackageJpaEntity parcel, String code) {
+        if (WarehouseScope.restriction().isPresent()) {
+            UUID where = picks.warehouseOfPack(parcel.getPackId()).orElse(null);
+            if (where == null || !WarehouseScope.restriction().orElseThrow().ids().contains(where)) {
+                throw new BusinessException(ErrorCode.PACKAGE_NOT_FOUND, "No package labelled " + code);
+            }
         }
     }
 
@@ -445,14 +495,6 @@ class DispatchService implements Dispatching {
         return new Locked(header, store.load(header), plan);
     }
 
-    /** VC-11, VC-12: setter-injected, as {@link #ridingTogether}, so the constructor every test builds is unchanged. */
-    @org.springframework.beans.factory.annotation.Autowired
-    void freightOverrunReviews(FreightOverrunReviews freight) {
-        this.freight = freight;
-    }
-
-    private FreightOverrunReviews freight;
-
     @Override
     public LoadDetail book(UUID loadId, Booking booking, CurrentUser actor) {
         Locked locked = lockForChange(loadId);
@@ -467,25 +509,13 @@ class DispatchService implements Dispatching {
             throw new BusinessException(ErrorCode.CARRIER_INACTIVE,
                     "Carrier %s is no longer in use".formatted(carrier.getCode()));
         }
-        if (CarrierConnectionType.API_BOOKING.name().equals(carrier.getConnectionType())) {
-            // 09 BR-29: the system creates the carrier's order itself; a booking typed in would leave the load without
-            // the number only that order gives, and the signature would wait for it forever.
-            throw new BusinessException(ErrorCode.CARRIER_BOOKS_THROUGH_API, ("Carrier %s is booked through its API, "
-                    + "not by hand").formatted(carrier.getCode()));
-        }
-        if (carrierBookings.findLive(loadId).isPresent()) {
-            // Rebooked by hand, the order at the API carrier would be held there with no load to cancel it for.
-            throw new BusinessException(ErrorCode.CARRIER_BOOKING_IN_PROGRESS, ("Load %s is being booked or is booked "
-                    + "through a carrier's API: cancel that booking first").formatted(load.code()));
-        }
         String given = booking.waybillNo() == null || booking.waybillNo().isBlank() ? null : booking.waybillNo();
         DispatchLoadJpaEntity header = locked.header();
         String before = load.waybillNo();
         Instant now = clock.instant();
         load.requireBookable(carrier.getId());
-        // VC-11, VC-12: under the load's locks, the agreed price against the trip's budget; a re-book replaces both.
-        DispatchLoad.BookedPrice price = freight.priceForBooking(load.id(), load.code(), carrier.getId(),
-                FreightOverrunReviews.Price.agreed(agreedPrice(booking.agreedPrice())), now);
+        // VC-11: the price agreed with the carrier, recorded on the load; a re-book replaces it.
+        DispatchLoad.BookedPrice price = new DispatchLoad.BookedPrice(agreedPrice(booking.agreedPrice()), now);
         if (load.book(carrier.getId(), booking.vehiclePlate(), booking.driverName(), booking.driverPhone(),
                 given, actor.userId(), now, price)) {
             waybills.requireUnique(carrier.getId(), load.waybillNo(), load.id());
@@ -499,13 +529,13 @@ class DispatchService implements Dispatching {
     }
 
     /**
-     * O-8: the price agreed with a carrier booked by hand, whole VND excluding VAT - required (VC-11: a booking records
+     * O-8: the price agreed with the carrier, whole VND excluding VAT - required (VC-11: a booking records
      * what it costs), 4 decimals as the column.
      */
     private static BigDecimal agreedPrice(BigDecimal agreed) {
         if (agreed == null || agreed.signum() < 0 || agreed.stripTrailingZeros().scale() > 0) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A carrier booked by hand needs the price agreed "
-                    + "with it, whole VND excluding VAT", List.of(FieldError.localized("agreedPrice",
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A booking needs the price agreed with the "
+                    + "carrier, whole VND excluding VAT", List.of(FieldError.localized("agreedPrice",
                     "required: the price agreed with the carrier, whole VND excluding VAT", null,
                     "refusal.freight.agreedPriceRequired"))).localized("refusal.freight.agreedPriceRequired");
         }
@@ -517,21 +547,6 @@ class DispatchService implements Dispatching {
         Locked locked = lockForChange(loadId);
         DispatchLoad load = locked.load();
         DispatchLoadJpaEntity header = locked.header();
-        var live = carrierBookings.findLive(loadId).orElse(null);
-        if (live != null && com.stockflow.fulfillment.internal.entity.CarrierBookingJpaEntity.UNCONFIRMED
-                .equals(live.getStatus())) {
-            if (reason == null || reason.isBlank()) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Cancelling a booking says why");
-            }
-            live.released(reason.strip());
-            carrierBookings.saveAndFlush(live);
-            log.info("Load {}: unconfirmed carrier booking released ({})", load.code(), reason.strip());
-            return detail(header, load);
-        }
-        if (live != null) {
-            // Booked or being booked through the carrier's API meanwhile: its order is cancelled there first.
-            throw CarrierBookingService.inProgress(load.code(), live);
-        }
         String before = load.waybillNo();
         Instant now = clock.instant();
         if (load.cancelBooking(reason, actor.userId(), now)) {
@@ -544,123 +559,10 @@ class DispatchService implements Dispatching {
     }
 
     @Override
-    public LoadDetail cancelCarrierBooking(UUID loadId, UUID bookingId, String reason, CurrentUser actor) {
-        Locked locked = lockForChange(loadId);
-        DispatchLoad load = locked.load();
-        DispatchLoadJpaEntity header = locked.header();
-        // First read of the booking in this transaction: the lock returns the row as it is now.
-        var booking = carrierBookings.lockById(bookingId).orElse(null);
-        if (booking == null || !com.stockflow.fulfillment.internal.entity.CarrierBookingJpaEntity.BOOKED
-                .equals(booking.getStatus())) {
-            return detail(header, load);
-        }
-        Instant now = clock.instant();
-        booking.cancelled(reason, now);
-        carrierBookings.saveAndFlush(booking);
-        if (load.status() == LoadStatus.VEHICLE_BOOKED) {
-            String before = load.waybillNo();
-            load.cancelBooking(reason, actor.userId(), now);
-            header = store.save(load, header);
-            waybills.record(load.id(), before, null, WaybillSource.API, actor.userId(), now,
-                    "Booking cancelled at the carrier: " + reason);
-            log.info("Load {}: booking cancelled with its carrier order {} ({})", load.code(),
-                    booking.getCarrierOrderId(), reason);
-        } else {
-            log.warn("Load {}: carrier order {} cancelled while the load is {}", load.code(),
-                    booking.getCarrierOrderId(), load.status());
-        }
-        return detail(header, load);
-    }
-
-    // ------------------------------------------------------------------ what a carrier's webhook reported (3-5)
-
-    @Override
-    public boolean carrierWaybill(UUID loadId, String waybill, String plate, String driver, String phone) {
-        Locked locked = lockForChange(loadId);
-        DispatchLoad load = locked.load();
-        String before = load.waybillNo();
-        if (load.status() == LoadStatus.DISPATCHED) {
-            String given = waybill == null ? null : waybill.strip();
-            if (Objects.equals(before, given)) {
-                return false;
-            }
-            // 09 §4.5 step 7: a load that left with another number goes to the error list, never corrected silently.
-            throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION, ("Load %s left with waybill number %s; the "
-                    + "carrier now reports %s").formatted(load.code(), before, given));
-        }
-        if (!load.recordWaybill(waybill, plate, driver, phone, null)) {
-            return false;
-        }
-        waybills.requireUnique(load.carrierId(), load.waybillNo(), load.id());
-        Instant now = clock.instant();
-        DispatchLoadJpaEntity current = locked.header();
-        waybills.saving(() -> store.save(load, current));
-        waybills.record(load.id(), before, load.waybillNo(), WaybillSource.WEBHOOK, null, now, null);
-        log.info("Load {}: waybill {} from the carrier's webhook", load.code(), load.waybillNo());
-        return true;
-    }
-
-    @Override
-    public boolean carrierDriverAssigned(UUID loadId, String driver, String phone) {
-        Locked locked = lockForChange(loadId);
-        DispatchLoad load = locked.load();
-        if (!load.carrierAssignedDriver(driver, phone)) {
-            return false;
-        }
-        store.save(load, locked.header());
-        log.info("Load {}: a driver took the carrier's order", load.code());
-        return true;
-    }
-
-    @Override
-    public boolean carrierDriverReleased(UUID loadId) {
-        Locked locked = lockForChange(loadId);
-        DispatchLoad load = locked.load();
-        if (!load.carrierReleasedDriver()) {
-            return false;
-        }
-        store.save(load, locked.header());
-        log.info("Load {}: the driver gave the carrier's order back", load.code());
-        return true;
-    }
-
-    @Override
-    public CarrierCancel carrierOrderCancelled(UUID loadId, UUID bookingId, Instant at) {
-        Locked locked = lockForChange(loadId);
-        DispatchLoad load = locked.load();
-        // First read of the booking in this transaction: the lock returns the row as it is now.
-        var booking = carrierBookings.lockById(bookingId).orElse(null);
-        if (booking == null || !com.stockflow.fulfillment.internal.entity.CarrierBookingJpaEntity.BOOKED
-                .equals(booking.getStatus())) {
-            return CarrierCancel.NOT_HELD;
-        }
-        if (load.status() != LoadStatus.VEHICLE_BOOKED && load.status() != LoadStatus.LOADING) {
-            throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION, ("Load %s is %s: its carrier reports order "
-                    + "%s cancelled - settle it with the carrier").formatted(load.code(), load.status(),
-                    booking.getCarrierOrderId()));
-        }
-        String reason = "The carrier cancelled order " + booking.getCarrierOrderId();
-        booking.cancelled(reason, at);
-        carrierBookings.saveAndFlush(booking);
-        // 09 §4.5 (RTM-LOADCANCEL, RTM-LOADCANCEL2 19/11): back to PLANNED with the same layout; parcels already on the
-        // truck are to be scanned off back to the dispatch area before the vehicle is booked again.
-        int onBoard = load.activeParcels().size();
-        String before = load.waybillNo();
-        load.carrierCancelledBooking(reason, at);
-        store.save(load, locked.header());
-        waybills.record(load.id(), before, null, WaybillSource.WEBHOOK, null, at, reason);
-        log.info("Load {}: its carrier cancelled order {}; back to PLANNED{}", load.code(), booking.getCarrierOrderId(),
-                onBoard == 0 ? "" : ", " + onBoard + " parcel(s) to scan off");
-        return CarrierCancel.UNBOOKED;
-    }
-
-    @Override
     public LoadDetail recordWaybill(UUID loadId, WaybillEntry entry, CurrentUser actor) {
         Locked locked = lockForChange(loadId);
         DispatchLoad load = locked.load();
         load.requireWaybillRecordable();
-        waybills.requireTypeable(carriers.findById(load.carrierId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.CARRIER_NOT_FOUND)));
         if (load.status() == LoadStatus.DISPATCHED) {
             // BR-24: after the vehicle left only the warehouse manager corrects it - a permission, never a role.
             actor.require(FulfillmentPermissions.WAYBILL_CORRECTIONS, com.stockflow.common.security.Action.UPDATE);
@@ -694,40 +596,21 @@ class DispatchService implements Dispatching {
     }
 
     @Override
-    public LoadDetail applyCarrierBooking(UUID loadId, UUID carrierId, UUID bookingId, String orderId,
-                                          String trackingLink, DispatchLoad.BookedPrice price, CurrentUser actor) {
+    public LoadDetail recordTrackingMilestone(UUID loadId, TrackingMilestoneEntry entry, CurrentUser actor) {
         Locked locked = lockForChange(loadId);
         DispatchLoad load = locked.load();
-        if (locked.plan() == null || load.status() != LoadStatus.PLANNED) {
-            throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION, ("Load %s is %s now: it was booked or "
-                    + "called off while the carrier took the order").formatted(load.code(), load.status()));
-        }
-        PlanVehicles.requireConfirmed(locked.plan());
-        // First read of the claim in this transaction: the lock returns the row as it is now. A claim made unconfirmed
-        // by a call slower than ABANDONED_AFTER is still this order's.
-        var booking = carrierBookings.lockById(bookingId)
-                .filter(b -> com.stockflow.fulfillment.internal.entity.CarrierBookingJpaEntity.REQUESTED
-                        .equals(b.getStatus()) || com.stockflow.fulfillment.internal.entity.CarrierBookingJpaEntity
-                        .UNCONFIRMED.equals(b.getStatus()))
-                .orElseThrow(() -> new BusinessException(ErrorCode.CONFLICT,
-                        "The booking of load %s was given up meanwhile".formatted(load.code())));
-        Set<String> claimed = booking.getStops().stream().map(s -> String.valueOf(s.get("shipmentId")))
-                .collect(Collectors.toSet());
-        Set<String> manifest = load.activeShipments().stream().map(UUID::toString).collect(Collectors.toSet());
-        if (!claimed.equals(manifest)) {
-            // 09 BR-29: the order's drop-offs are the load's shipments; a load whose shipments changed meanwhile does
-            // not take an order made for others.
-            throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION, ("The shipments of load %s changed while "
-                    + "the carrier took the order").formatted(load.code()));
-        }
+        DispatchLoadJpaEntity header = locked.header();
+        String milestone = TrackingMilestones.milestone(entry.milestone());
         Instant now = clock.instant();
-        load.book(carrierId, null, null, null, orderId, actor.userId(), now, price);
-        waybills.requireUnique(carrierId, load.waybillNo(), load.id());
-        DispatchLoadJpaEntity current = locked.header();
-        DispatchLoadJpaEntity header = waybills.saving(() -> store.save(load, current));
-        waybills.record(load.id(), null, load.waybillNo(), WaybillSource.API, actor.userId(), now, null);
-        booking.booked(orderId, trackingLink, now);
-        carrierBookings.saveAndFlush(booking);
+        TrackingMilestones.requireRecordable(load.code(), header.getStatus(), header.getDispatchedAt(),
+                entry.reportedAt(), now);
+        if (milestones.existsByLoadIdAndMilestone(loadId, milestone)) {
+            throw new BusinessException(ErrorCode.TRACKING_MILESTONE_ALREADY_RECORDED, ("Load %s has its %s milestone "
+                    + "already; a milestone is recorded once").formatted(load.code(), milestone));
+        }
+        milestones.saveAndFlush(new com.stockflow.fulfillment.internal.entity.TrackingMilestoneJpaEntity(
+                Identifiers.newId(), loadId, milestone, entry.reportedAt(), actor.userId(), now));
+        log.info("Load {}: milestone {} recorded by hand", load.code(), milestone);
         return detail(header, load);
     }
 
@@ -1101,26 +984,6 @@ class DispatchService implements Dispatching {
      * in this transaction, PACK-PARTIAL). Once every vehicle has left, the plan is DISPATCHED.
      */
     /**
-     * A load riding on a carrier's order (its waybill number is that order's id) leaves only while the carrier still
-     * holds the order: one cancelled while loading started (a cancel racing the loading, the carrier calling it off)
-     * would send a truck nobody booked (09 BR-29).
-     */
-    private void requireCarrierOrder(DispatchLoad load) {
-        if (load.waybillNo() == null) {
-            return;
-        }
-        carrierBookings.findByLoads(List.of(load.id())).stream()
-                .filter(b -> load.waybillNo().equals(b.getCarrierOrderId())).findFirst()
-                .filter(b -> !com.stockflow.fulfillment.internal.entity.CarrierBookingJpaEntity.BOOKED
-                        .equals(b.getStatus()))
-                .ifPresent(gone -> {
-                    throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION, ("Load %s rides on carrier order "
-                            + "%s, which is %s: it cannot leave on it - unload it with a controlled cancel")
-                            .formatted(load.code(), gone.getCarrierOrderId(), gone.getStatus()));
-                });
-    }
-
-    /**
      * 4B-8 (09 BR-18): the vehicle is signed over whole or not at all - while any order on it may not let its goods
      * leave (an installment before delivery of its batch unpaid, its batch's window not open, a hold), the handover is
      * refused before anything is recorded, listing every such order with why and what it owes ({@code details.orders}).
@@ -1151,9 +1014,30 @@ class DispatchService implements Dispatching {
             return row;
         }).toList();
         throw new BusinessException(ErrorCode.LOAD_HANDOVER_BLOCKED, "The vehicle cannot be handed over: "
-                + blocks.stream().map(b -> "%s (%s, %s %s due)".formatted(b.orderNumber(), b.reasonCode(),
-                        b.amountDue().stripTrailingZeros().toPlainString(), b.currency()))
-                .collect(Collectors.joining(", ")), List.of(), Map.of("orders", listed));
+                + blocks.stream().map(DispatchService::describeBlock)
+                        .collect(Collectors.joining(", ")), List.of(), Map.of("orders", listed));
+    }
+
+    /** One order of the refusal message: the amount only when installments are the reason, else why it is held. */
+    static String describeBlock(com.stockflow.order.api.HandoverBlock b) {
+        if (b.reasonCodes().contains("ORDER_BALANCE_NOT_PAID")) {
+            return "%s (ORDER_BALANCE_NOT_PAID, %s %s due)".formatted(b.orderNumber(),
+                    b.amountDue().stripTrailingZeros().toPlainString(), b.currency());
+        }
+        if (b.holdReason() != null) {
+            String why = switch (com.stockflow.order.api.HoldReason.valueOf(b.holdReason())) {
+                case CREDIT -> "hạn mức công nợ";
+                case PAYMENT -> "thanh toán";
+                case ADDRESS -> "địa chỉ giao";
+                case INVENTORY -> "tồn kho";
+                case CUSTOMER -> "chờ khách xác nhận";
+                case FRAUD -> "nghi gian lận";
+                case DELIVERY_FAILED -> "giao hàng không thành công";
+                case OTHER -> "lý do khác";
+            };
+            return "%s (Đơn đang bị treo: %s)".formatted(b.orderNumber(), why);
+        }
+        return "%s (%s)".formatted(b.orderNumber(), b.reasonCode());
     }
 
     private LoadDetail handOverVehicle(Locked locked, Handover request, CurrentUser actor) {
@@ -1171,7 +1055,6 @@ class DispatchService implements Dispatching {
         if (load.status() == LoadStatus.LOADING) {
             PlanVehicles.requireConfirmed(ctx);
         }
-        requireCarrierOrder(load);
         Instant now = clock.instant();
         UUID by = actor.userId();
         LoadPlan plan = ctx.plan();
@@ -1209,9 +1092,12 @@ class DispatchService implements Dispatching {
                 PackageJpaEntity::getShipmentId, Collectors.mapping(PackageJpaEntity::getId, Collectors.toSet())));
         Map<UUID, String> labels = here.stream().collect(Collectors.toMap(PackageJpaEntity::getId,
                 PackageJpaEntity::getLabelCode));
+        // LC-REPRINT-XE: the label version each carton has now, to see that every carton on the vehicle was scanned at it.
+        Map<UUID, Integer> labelVersions = here.stream().filter(PackageJpaEntity::isCarton)
+                .collect(Collectors.toMap(PackageJpaEntity::getId, PackageJpaEntity::getLabelVersion));
         load.handOver(new DispatchLoad.Handover(request.carrierRepresentative(), request.vehiclePlate(),
                 request.driverPhone(), request.signatureRef(), Boolean.TRUE.equals(request.signed()), request.note()),
-                parcelsByShipment, labels, by, now);
+                parcelsByShipment, labels, labelVersions, by, now);
 
         Map<UUID, List<ShipmentHandover.Line>> unitsInPlan = unitsInPlan(plan, rows);
         // LP-3: which shipments have now left with every vehicle carrying them.
@@ -1494,9 +1380,14 @@ class DispatchService implements Dispatching {
             ShipmentJpaEntity row = rows.get(member.shipmentId());
             List<LoadParcel> own = parcels.getOrDefault(member.shipmentId(), List.of()).stream().map(p -> {
                 DispatchLoad.Loaded l = onVehicle.get(p.getId());
+                String barcode = p.getLabelVersion() > 0
+                        ? ShippingLabelCode.format(p.getLabelCode(), p.getLabelVersion()) : null;
+                boolean rescan = l != null && p.getLabelVersion() > 0
+                        && !Objects.equals(l.scannedLabelVersion(), p.getLabelVersion());
                 return new LoadParcel(p.getId(), p.getLabelCode(), p.getLpn(), p.getWeightKg(), l != null,
                         l == null ? null : l.loadedAt(), l == null ? null : l.loadedBy(),
-                        l == null || l.loadedBy() == null ? null : names.get(l.loadedBy()));
+                        l == null || l.loadedBy() == null ? null : names.get(l.loadedBy()), barcode, rescan,
+                        p.isLegacyLabel());
             }).toList();
             expected += own.size();
             lines.add(new LoadShipment(row.getId(), row.getCode(), row.getOrderId(),
@@ -1524,22 +1415,28 @@ class DispatchService implements Dispatching {
                 pendingUnloads(load), load.status() == LoadStatus.CANCELLED && header.getBookedAt() != null,
                 header.getCancelReasonCode() == null ? null : header.getCancelReasonCode().name(),
                 replacement == null ? null : replacement.getId(), replacement == null ? null : replacement.getCode(),
-                header.getWaybillNo(), carrier == null ? null : carrier.getConnectionType(),
-                carrierBookings.findByLoads(List.of(header.getId())).stream().findFirst()
-                        .map(b -> new CarrierBookingView(b.getStatus(), b.getCarrierOrderId(), b.getTrackingLink(),
-                                b.getRequestedAt(), b.getBookedAt(), b.getLastError())).orElse(null),
-                List.of(), names.get(header.getLoadingStartedBy()), names.get(header.getBookedBy()),
-                warehouse == null ? null : warehouse.prefix(),
-                (header.getStatus() == LoadStatus.VEHICLE_BOOKED || header.getStatus() == LoadStatus.LOADING)
-                        && header.getDriverName() == null && carrier != null
-                        && "API_BOOKING".equals(carrier.getConnectionType())
-                        ? carrierEvents.lastDriverReleasedAt(header.getId()) : null, bookedPrice(load));
+                header.getWaybillNo(), List.of(), names.get(header.getLoadingStartedBy()),
+                names.get(header.getBookedBy()), warehouse == null ? null : warehouse.prefix(), bookedPrice(load),
+                trackingMilestones(header.getId()));
     }
 
     private static BookedPriceView bookedPrice(DispatchLoad load) {
         DispatchLoad.BookedPrice p = load.bookedPrice();
-        return p == null ? null : new BookedPriceView(p.price(), p.vat(), p.source().name(), p.at(), p.freightBudget(),
-                p.budgetStatus().name(), p.thresholdPercent(), p.overrunReviewId());
+        return p == null ? null : new BookedPriceView(p.price(), p.at());
+    }
+
+    /** 09 §4.5: the milestones the warehouse manager recorded for the vehicle, oldest first, with who typed them. */
+    private List<TrackingMilestoneView> trackingMilestones(UUID loadId) {
+        var rows = milestones.findByLoadIdOrderByCarrierReportedAtAsc(loadId);
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> people = rows.stream().map(r -> r.getRecordedBy()).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<UUID, String> names = people.isEmpty() ? Map.of() : identities.displayNames(people);
+        return rows.stream().map(r -> new TrackingMilestoneView(r.getMilestone(), r.getCarrierReportedAt(),
+                r.getRecordedAt(), r.getRecordedBy(), r.getRecordedBy() == null ? null : names.get(r.getRecordedBy())))
+                .toList();
     }
 
     /**

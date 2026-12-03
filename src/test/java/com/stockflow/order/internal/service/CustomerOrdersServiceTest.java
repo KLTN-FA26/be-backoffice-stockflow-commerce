@@ -263,19 +263,18 @@ class CustomerOrdersServiceTest {
         }
 
         @Test
-        @DisplayName("once a package is complete (goods packed for good) the customer can only return, not cancel or ask")
+        @DisplayName("LC-HUY: a package complete (packed, not loaded) can still be cancelled: the customer may ask")
         void actionsAfterPacking() {
             Order order = OrderFixtures.released();
             order.markPacked(NOW, OrderFixtures.STAFF);
             order(order);
 
             assertThat(service.myOrder(order.customerId(), order.id().value()).allowedActions())
-                    .isEqualTo(new CustomerOrders.AllowedActions(false, false));
+                    .isEqualTo(new CustomerOrders.AllowedActions(false, true));
         }
 
         @Test
-        @DisplayName("once a carton is labelled (4C-6, 08 BR-04) the order is locked although nothing is packed yet: the "
-                + "portal offers no cancellation request the order would refuse (review L4)")
+        @DisplayName("LC-KHOP-0212: a labelled carton no longer locks the order: the portal still offers the cancellation request")
         void actionsAfterTheFirstLabel() {
             Order order = OrderFixtures.released();
             order.recordFirstLabel(NOW);
@@ -283,8 +282,20 @@ class CustomerOrdersServiceTest {
 
             OrderSummary summary = OrderFixtures.summaryOf(order);
             assertThat(summary.lifecycle().packedAt()).isNull();
-            assertThat(summary.lifecycle().firstLabeledAt()).isEqualTo(NOW);
-            assertThat(summary.lifecycle().packedForGood()).isTrue();
+            assertThat(summary.lifecycle().packedForGood()).isFalse();
+            assertThat(service.myOrder(order.customerId(), order.id().value()).allowedActions())
+                    .isEqualTo(new CustomerOrders.AllowedActions(false, true));
+        }
+
+        @Test
+        @DisplayName("LC-HUY: once the first carton is on a truck the customer can only return: no cancel, no request")
+        void actionsAfterLoadingStarted() {
+            Order order = OrderFixtures.released();
+            order.markPacked(NOW, OrderFixtures.STAFF);
+            order.recordLoadingStarted(NOW);
+            order(order);
+
+            assertThat(OrderFixtures.summaryOf(order).lifecycle().packedForGood()).isTrue();
             assertThat(service.myOrder(order.customerId(), order.id().value()).allowedActions())
                     .isEqualTo(new CustomerOrders.AllowedActions(false, false));
         }

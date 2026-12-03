@@ -24,12 +24,12 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * The vehicle budget parameters (HOP-DONG-API §3.2 S1-S3): the contingency a quote's budget adds to the price of its
- * vehicles (VC-4) and the threshold over a trip's budget from which a booking waits for the Sales Manager (VC-12).
+ * vehicles (VC-4).
  * VC-14 separates who keeps them from who uses them: the Sales Manager (and the System Admin) change them, Sales read
  * them; the grants say so, so a matrix edit widens the rule without a code change. Staff only.
  */
 @RestController
-@Tag(name = "Freight settings", description = "The contingency and the overrun threshold of the vehicle budget")
+@Tag(name = "Freight settings", description = "The contingency of the vehicle budget")
 @PermissionResource(code = OrderResources.FREIGHT_BUDGET_SETTINGS, group = "Sales", label = "Freight budget settings",
         route = "/admin/freight-settings", apiPath = "/api/v1/freight-settings",
         actions = {Action.READ, Action.UPDATE})
@@ -42,8 +42,8 @@ class FreightBudgetSettingController {
     }
 
     @GetMapping("/api/v1/freight-settings/budget")
-    @Operation(summary = "S1: the contingency (VC-4) and the overrun threshold (VC-12) in force, with their version and "
-            + "who changed them last")
+    @Operation(summary = "S1: the contingency (VC-4) in force, with its version and "
+            + "who changed it last")
     @RequiresPermission(resource = OrderResources.FREIGHT_BUDGET_SETTINGS, action = Action.READ)
     public ApiResponse<FreightBudgetSettingResponse> budget(@AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
@@ -51,7 +51,7 @@ class FreightBudgetSettingController {
     }
 
     @PutMapping("/api/v1/freight-settings/budget")
-    @Operation(summary = "S2: change them (VC-14). The version read is required; each change that moves a value is "
+    @Operation(summary = "S2: change it (VC-14). The version read is required; each change that moves a value is "
             + "logged with the note; a save that changes nothing writes nothing and answers 200 unchanged. Applies to "
             + "estimates and bookings made afterwards, which snapshot the values they use. 400 VALIDATION_FAILED (outside "
             + "0..100, more than 2 decimals), 409 OPTIMISTIC_LOCK")
@@ -60,7 +60,7 @@ class FreightBudgetSettingController {
             @Valid @RequestBody FreightBudgetSettingRequests.Update request, @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(response(settings.update(request.version(), request.contingencyPercent(),
-                request.overrunThresholdPercent(), request.note(), user.userId())));
+                request.note(), user.userId())));
     }
 
     @GetMapping("/api/v1/freight-settings/budget/changes")
@@ -73,11 +73,11 @@ class FreightBudgetSettingController {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(Pages.toResponse(settings.changes(page, size), c -> new FreightBudgetSettingChangeResponse(
                 c.id(), c.changedAt(), c.changedById(), c.changedByName(), c.contingencyBefore(), c.contingencyAfter(),
-                c.thresholdBefore(), c.thresholdAfter(), c.note())));
+                c.note())));
     }
 
     private static FreightBudgetSettingResponse response(FreightBudgetSettingService.View view) {
-        return new FreightBudgetSettingResponse(view.contingencyPercent(), view.overrunThresholdPercent(),
+        return new FreightBudgetSettingResponse(view.contingencyPercent(),
                 view.version(), view.updatedAt(), view.updatedByName());
     }
 }

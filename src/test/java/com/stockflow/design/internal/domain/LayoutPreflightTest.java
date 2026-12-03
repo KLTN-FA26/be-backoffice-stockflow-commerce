@@ -34,7 +34,7 @@ class LayoutPreflightTest {
 
     /** A bag face: 200 x 300 mm. */
     private static PrintConfig bag() {
-        return template(new BagModel(200, 80, 300, 40, "twisted", "kraft-brown"),
+        return template(new BagModel(200, 80, 300, 40, 0, "kraft-brown"),
                 List.of(new PrintArea("FRONT", "Mặt trước", 0, 0, 200, 300, new PrintAreaShape.Rect(), "front")),
                 null);
     }

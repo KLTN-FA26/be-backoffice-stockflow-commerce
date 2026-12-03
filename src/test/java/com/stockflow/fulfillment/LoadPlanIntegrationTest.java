@@ -588,9 +588,7 @@ class LoadPlanIntegrationTest {
         // booking's price goes with the booking, as on every path back (VC-11, ck_dispatch_load_price_planned).
         tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.dispatch_load SET status = 'PLANNED', "
                 + "loading_started_at = NULL, loading_started_by = NULL, carrier_id = NULL, booked_at = NULL, "
-                + "booked_by = NULL, waybill_no = NULL, booked_price = NULL, booked_price_vat = NULL, "
-                + "booked_price_source = NULL, booked_price_at = NULL, freight_budget = NULL, "
-                + "freight_budget_status = NULL, overrun_threshold_percent = NULL, overrun_review_id = NULL "
+                + "booked_by = NULL, waybill_no = NULL, booked_price = NULL, booked_price_at = NULL "
                 + "WHERE id = ?", loadId));
         plan = step(plan, "/cancellation", reason(plan, "customer will collect"));
         assertThat(plan.path("status").asText()).isEqualTo("CANCELLED");

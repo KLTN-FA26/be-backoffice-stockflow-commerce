@@ -12,11 +12,9 @@ public final class FreightBudgetSettingResponses {
     private FreightBudgetSettingResponses() {
     }
 
-    @Schema(name = "FreightBudgetSettingResponse", description = "The contingency (VC-4) and the overrun threshold "
-            + "(VC-12) in force")
+    @Schema(name = "FreightBudgetSettingResponse", description = "The contingency (VC-4) in force")
     public record FreightBudgetSettingResponse(
             BigDecimal contingencyPercent,
-            BigDecimal overrunThresholdPercent,
             long version,
             @Schema(description = "When they last changed; null while they are the defaults", nullable = true)
             Instant updatedAt,
@@ -32,8 +30,6 @@ public final class FreightBudgetSettingResponses {
             String changedByName,
             BigDecimal contingencyBefore,
             BigDecimal contingencyAfter,
-            BigDecimal thresholdBefore,
-            BigDecimal thresholdAfter,
             @Schema(nullable = true) String note) {
     }
 }

@@ -75,10 +75,12 @@ class FulfillmentController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) UUID warehouseId,
             @RequestParam(required = false) UUID assignedUserId,
+            @RequestParam(required = false) UUID orderId,
+            @RequestParam(required = false) String search,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size) {
         return ApiResponse.ok(fulfillment
-                .listTasks(actor, new FulfillmentTaskQuery(status, warehouseId, assignedUserId, page,
+                .listTasks(actor, new FulfillmentTaskQuery(status, warehouseId, assignedUserId, orderId, search, page,
                         size == null ? Pages.DEFAULT_PAGE_SIZE : size))
                 .map(mapper::toResponse));
     }
@@ -190,13 +192,16 @@ class FulfillmentController {
     /**
      * Where the task's open lines are on the warehouse map, in walking order: nearest first from the bin of the last
      * carton taken, each with the line to walk to it (putaway's route, issue #410). Advice only: any line may still
-     * be picked in any order. Same readers as the pick list.
+     * be picked in any order. Same readers as the pick list. {@code lineIds} keeps the walk to the cartons the picker
+     * chose for it, {@code cartons} to the nearest that many; with neither, every open line.
      */
     @GetMapping("/tasks/{taskId}/route")
     @RequiresPermission(resource = FulfillmentResources.PICK_LISTS, action = Action.READ)
     public ApiResponse<List<com.stockflow.fulfillment.internal.controller.dto.PickRouteStopResponse>> pickRoute(
-            @PathVariable UUID taskId, @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(pickLists.route(taskId, actor).stream().map(mapper::toResponse).toList());
+            @PathVariable UUID taskId, @RequestParam(required = false) List<UUID> lineIds,
+            @RequestParam(required = false) Integer cartons, @AuthenticatedUser CurrentUser actor) {
+        return ApiResponse.ok(pickLists.route(taskId, lineIds, cartons, actor).stream().map(mapper::toResponse)
+                .toList());
     }
 
     /**

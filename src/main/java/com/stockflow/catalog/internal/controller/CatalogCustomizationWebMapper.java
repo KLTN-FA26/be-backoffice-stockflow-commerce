@@ -39,7 +39,7 @@ class CatalogCustomizationWebMapper {
                     cup.bottomDiameterMm(), cup.heightMm(), cup.rimMm(), cup.bandTopOffsetMm(),
                     cup.bandBottomOffsetMm(), null, null, null, null, cup.material());
             case BagModel bag -> new CatalogCustomizationResponse.Model(bag.kind(), null, null, bag.heightMm(), null,
-                    null, null, bag.widthMm(), bag.gussetMm(), bag.topFoldMm(), bag.handle(), bag.material());
+                    null, null, bag.widthMm(), bag.gussetMm(), bag.topFoldMm(), bag.bottomMarginMm(), bag.material());
         };
     }
 

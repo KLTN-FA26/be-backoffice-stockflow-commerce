@@ -49,8 +49,8 @@ class QuoteShippingEstimateController {
 
     @PostMapping("/api/v1/quote-shipping-estimates/budget")
     @Operation(summary = "Q3: the shipping budget of an offer (VC-3, VC-4, VC-5, VC-10): each planned batch's vehicles "
-            + "priced from the carrier's estimate (Ahamove, within one province, a mapped vehicle type, a pickup point "
-            + "at the origin warehouse) or the rental price, the budget = cost excl. VAT x (1 + contingency), each line's "
+            + "priced from the vehicle type's rental price (no carrier is asked since 2026-12-02), "
+            + "the budget = cost excl. VAT x (1 + contingency), each line's "
             + "share by volume and a suggested surcharge per carton. With quoteId stored as the quote's budget "
             + "estimate (a send needs one made for exactly its offer). Never 422 for what cannot be priced: status "
             + "NOT_PRICED. Staff only, and only who may act for the customer (14 BR-25); 400 VALIDATION_FAILED (no "
@@ -139,9 +139,7 @@ class QuoteShippingEstimateController {
                 x.chosen() == null ? null : new QuoteShippingEstimateResponses.ChosenVehicle(x.chosen().vehicleTypeId(),
                         x.chosen().code(), x.chosen().name(), x.chosen().vehicles(),
                         x.chosen().lastVehicleFillPercent()),
-                options(x.options()), x.priceSource(), x.carrierPriceMissing(), x.carrierCode(),
-                x.carrierEnvironment(), x.carrierRefusalCode(), x.serviceCode(), x.unitPriceInclVat(), x.unitVat(), x.unitPriceExclVat(),
-                x.costExclVat())).toList();
+                options(x.options()), x.priceSource(), x.unitPriceExclVat(), x.costExclVat())).toList();
     }
 
     private static List<QuoteShippingEstimateResponses.BudgetLine> budgetLines(

@@ -12,7 +12,7 @@ import java.util.UUID;
  * One change of a load's waybill number (table {@code fulfillment.waybill_change}; kltn-docs 09 §4.4, BR-24: "mọi lần
  * đổi lưu lịch sử - mã cũ → mới, nguồn, người, thời điểm, lý do"). Append-only, here (every column insert-only) and by
  * trigger. {@code newWaybillNo} is null when a cancelled booking took the number with it; {@code changedBy} is null
- * for a webhook, which is nobody.
+ * only on the WEBHOOK rows the carrier integration wrote before 2026-12-02.
  */
 @Entity
 @Table(name = "waybill_change", schema = "fulfillment")

@@ -276,16 +276,6 @@ class QuoteFreightIntegrationTest {
         OrderSummary order = orders.findById(converted.convertedOrder().orderId()).orElseThrow();
         assertThat(order.shippingAddress().line1()).as("the snapshot, not the edited book entry").isEqualTo("12 Le Loi");
         assertThat(order.shippingAddress().recipientName()).isEqualTo("Nguyen Van A");
-        BigDecimal quoted = jdbc.queryForObject("SELECT freight_budget_per_carton FROM ordering.quote_line "
-                + "WHERE quote_id = ?", BigDecimal.class, accepted.id());
-        BigDecimal ordered = jdbc.queryForObject("SELECT freight_budget_per_carton FROM ordering.order_line "
-                + "WHERE order_id = ?", BigDecimal.class, order.orderId());
-        if (quoted == null) {
-            assertThat(ordered).isNull();
-        } else {
-            assertThat(ordered).isEqualByComparingTo(quoted);
-        }
-
         // The book entry deleted afterwards: the quote keeps its snapshot, its id cleared.
         customers.deleteAddress(customerId, addressId, sales.userId(), true);
         Quotes.QuoteView kept = quotes.get(sales, accepted.id());

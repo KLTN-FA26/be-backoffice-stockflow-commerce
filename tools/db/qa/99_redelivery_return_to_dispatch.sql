@@ -1,5 +1,5 @@
 -- =============================================================================
--- Adversarial checks: WF-05 redelivery, team decision 2026-12-02 (V20270207000100-400). A carrier's return for a
+-- Adversarial checks: WF-05 redelivery, team decision 2026-12-02 (V20270211000100-400). A carrier's return for a
 -- reason Sales decide goes back, AVAILABLE, to the dispatch area each carton left from - recorded once on its pick
 -- task - and waits there for an optional CARRIER_RETURN putaway; quarantine stays for every other return. Needs the
 -- demo seed. Rolled back at the end.

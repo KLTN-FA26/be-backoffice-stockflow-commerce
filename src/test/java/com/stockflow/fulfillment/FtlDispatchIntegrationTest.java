@@ -86,17 +86,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "stockflow.fulfillment.packing.dim-divisor=6000", "stockflow.fulfillment.load-planning.solver-budget=PT2S",
         "stockflow.fulfillment.load-planning.solver-wall-limit=PT2S",
         "stockflow.test.context=ftl-dispatch",
-        // WF-05 item 6: the callbacks here carry Ahamove's documented sample times, fixed years apart from the day the
-        // suite runs, so the time window is wide; a callback dated 2001 is still outside it. The allow-list holds the
-        // address MockMvc calls from, and a block.
-        "stockflow.fulfillment.ahamove.webhook.max-age=P3650D",
-        "stockflow.fulfillment.ahamove.webhook.max-future=P3650D",
-        "stockflow.fulfillment.ahamove.webhook.allowed-ips=127.0.0.1,10.20.0.0/16",
         // 3-2: waybill files are scanned as every upload is; no ClamAV runs in tests.
-        "stockflow.upload-inspection.enabled=false",
-        // bookingThroughTheCarriersApi calls the booking sweeper by hand; a scheduled run firing around it would settle
-        // the booking first or hold the sweeper's lock, and the call under test would see nothing to do.
-        "stockflow.fulfillment.carrier-booking-sweep-interval=PT24H"})
+        "stockflow.upload-inspection.enabled=false"})
 class FtlDispatchIntegrationTest {
 
     private static final Duration ASYNC = Duration.ofSeconds(15);
@@ -109,9 +100,6 @@ class FtlDispatchIntegrationTest {
     @Autowired MockMvc mvc;
     private CartonStationSupport.Parts parts;
     @MockitoBean JwtDecoder decoder;
-    /** 3-4: the carrier's API, faked - no test calls Ahamove. */
-    @MockitoBean com.stockflow.fulfillment.internal.service.CarrierBookingGateway carrierGateway;
-    @Autowired com.stockflow.fulfillment.internal.service.CarrierBookingSweeper bookingSweeper;
     @Autowired OrderService orders;
     @Autowired CustomerService customers;
     @Autowired JdbcTemplate jdbc;
@@ -586,7 +574,7 @@ class FtlDispatchIntegrationTest {
         String number = "WB-" + loadId;
         waybill(dispatcher, "WAREHOUSE_STAFF", loadId, number, null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.waybillNo").value(number))
-                .andExpect(jsonPath("$.data.carrierConnectionType").value("MANUAL"));
+                .andExpect(jsonPath("$.data.carrierConnectionType").doesNotExist());
         // The number is there; the driver's name is not: refused (WF4-DRIVER) until typed with the number.
         handOver(loadId).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_DRIVER_MISSING"));
@@ -624,7 +612,7 @@ class FtlDispatchIntegrationTest {
 
     @Test
     @DisplayName("3-2: a number given at booking is recorded; a cancelled booking takes it with it (the history keeps "
-            + "it) and frees it; an API_BOOKING carrier's number is never typed; waybill files are kept with a live "
+            + "it) and frees it; waybill files are kept with a live "
             + "load and not with a cancelled one")
     void waybillWithTheBooking() throws Exception {
         UUID shipment = packed(ftlOrder(1), false)[0];
@@ -644,25 +632,6 @@ class FtlDispatchIntegrationTest {
                 + "\",\"waybillNo\":\" \"}")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.waybillNo").doesNotExist());
         assertThat(book(loadId, ghn, "51C-888.88").path("waybillNo").asText()).isEqualTo(number);
-
-        // A carrier booked through its API gives the number itself (09 BR-29, 3-4): nobody types it.
-        UUID aha = Identifiers.newId();
-        tx.executeWithoutResult(s -> jdbc.update("""
-                INSERT INTO fulfillment.carrier (id, code, name, status, connection_type, webhook_enabled,
-                    api_environment, api_account, api_key_sealed, webhook_auth_header, webhook_auth_value_sealed)
-                VALUES (?, ?, 'Ahamove', 'ACTIVE', 'API_BOOKING', TRUE, 'STAGING', '84908000000',
-                        'v1:AAAAAAAAAAAAAAAAAAAAAAAA', 'apikey', 'v1:BBBBBBBBBBBBBBBBBBBBBBBB')""",
-                aha, "AHA" + aha.toString().substring(28).toUpperCase()));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + aha
-                + "\",\"waybillNo\":\"AHA-TYPED\"}")).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
-        // A load the carrier's API booked (3-4) - set here by hand - takes no typed number either.
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.dispatch_load SET carrier_id = ? WHERE id = "
-                + "?::uuid", aha, loadId));
-        waybill(dispatcher, "WAREHOUSE_STAFF", loadId, "AHA-TYPED", null).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("WAYBILL_FROM_CARRIER_API"));
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.dispatch_load SET carrier_id = ? WHERE id = "
-                + "?::uuid", ghn, loadId));
 
         // The carrier's waybill file, kept with the load and fetched by a short-lived link.
         var file = new org.springframework.mock.web.MockMultipartFile("file", "van-don.pdf", "application/pdf",
@@ -943,378 +912,12 @@ class FtlDispatchIntegrationTest {
                         "file", "van-don.xlsx", xlsxType, xlsx))).andExpect(status().isForbidden());
     }
 
-    // ---- booking through the carrier's API (3-4; 09 §4.2 step 6, BR-29, E24) -------------------
-
-    /** An API_BOOKING carrier with a service code for 5 t trucks and a pickup point at HCM, both in province 79. */
-    private UUID apiCarrier(UUID manager) throws Exception {
-        String code = "AHA" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        UUID carrier = UUID.fromString(data(as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/carriers"),
-                "{\"code\":\"" + code + "\",\"name\":\"Ahamove\",\"connection\":{\"connectionType\":\"API_BOOKING\","
-                        + "\"webhookAuthHeader\":\"apikey\",\"webhookAuthValue\":\"webhook-credential-0123456789\","
-                        + "\"apiEnvironment\":\"STAGING\",\"apiAccount\":\"84908000000\",\"apiKey\":\"aha-key-0123456789\"}}"))
-                .andExpect(status().isCreated())).path("carrierId").asText());
-        as(manager, "WAREHOUSE_MANAGER", body(put(BASE + "/carriers/" + carrier + "/service-codes"),
-                "{\"codes\":[{\"vehicleTypeId\":\"" + truck5t + "\",\"provinceCode\":\"79\","
-                        + "\"carrierCityCode\":\"SGN\",\"serviceCode\":\"SGN-TRUCK-2000\"}]}"))
-                .andExpect(status().isOk());
-        as(manager, "WAREHOUSE_MANAGER", body(put(BASE + "/carriers/" + carrier + "/pickup-points"),
-                "{\"pickupPoints\":[{\"warehouseId\":\"" + HCM + "\",\"provinceCode\":\"79\","
-                        + "\"address\":\"1 Lê Lợi, Bến Nghé, Quận 1, Hồ Chí Minh\",\"contactName\":\"Kho HCM\","
-                        + "\"contactPhone\":\"0909000111\"}]}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].provinceCode").value("79"));
-        return carrier;
-    }
-
-    /** The shipment's order delivered to {@code province}. */
-    private void deliverTo(UUID shipment, String province) {
-        // A labelled order's delivery address is locked (17 BR-16, tg_order_label_lock). This test is about carriers by
-        // province, so the fixture writes the address with the row triggers off for its own transaction.
-        tx.executeWithoutResult(s -> {
-            jdbc.execute("SET LOCAL session_replication_role = replica");
-            jdbc.update("""
-                UPDATE ordering.customer_order SET shipping_recipient_name = 'Lan', shipping_phone = '0912345678',
-                    shipping_line1 = '2 Hai Bà Trưng', shipping_ward_code = '26740', shipping_ward_name = 'Bến Nghé',
-                    shipping_province_code = ?,
-                    shipping_province_name = 'Hồ Chí Minh', shipping_country_code = 'VN'
-                 WHERE id = (SELECT order_id FROM fulfillment.shipment WHERE id = ?)""", province, shipment);
-        });
-    }
-
-    @Test
-    @DisplayName("3-4: an API_BOOKING carrier is booked through its API with no transaction open - the warehouse the "
-            + "pickup, each shipment a drop-off - and its order id becomes the waybill number; a refusal leaves the "
-            + "load PLANNED; a cancel cancels the order there first; a load called off has its order cancelled by "
-            + "the sweep")
-    void bookingThroughTheCarriersApi() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        UUID aha = apiCarrier(manager);
-        UUID shipment = packed(ftlOrder(1), false)[0];
-        JsonNode plan = confirmed(List.of(shipment), truck5t);
-        String loadId = loadOf(plan, 1);
-        String loadCode = load(loadId).path("code").asText();
-        String shipmentCode = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,
-                shipment);
-        String book = "{\"carrierId\":\"" + aha + "\",\"pickupAt\":\"2026-11-20T01:00:00Z\",\"stopShipmentIds\":[\""
-                + shipment + "\"]}";
-
-        // A drop-off outside the province the carrier picks up in (E24): refused before any call.
-        deliverTo(shipment, "01");
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), book)).andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.errorCode").value("CARRIER_STOP_OUT_OF_AREA"));
-        deliverTo(shipment, "79");
-        // The plate, driver and number are the carrier's to give.
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + aha
-                + "\",\"waybillNo\":\"AHA-TYPED\"}")).andExpect(status().isBadRequest());
-
-        // The carrier refuses: the load stays PLANNED, the booking says why.
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenThrow(new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.CarrierCallFailed(true, "SERVICE_NOT_VALID_AT_PICKUP",
-                "406 SERVICE_NOT_VALID_AT_PICKUP: not served at the pickup"));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), book)).andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.errorCode").value("CARRIER_BOOKING_FAILED"))
-                // S17-2: a code the bundles know is answered as what to do and who does it, not as the carrier's words.
-                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.allOf(
-                        org.hamcrest.Matchers.containsString("Quản lý kho"),
-                        org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("SERVICE_NOT_VALID")))))
-                .andExpect(jsonPath("$.fieldErrors[0].field").value("carrier"))
-                .andExpect(jsonPath("$.fieldErrors[0].code").value("SERVICE_NOT_VALID_AT_PICKUP"))
-                .andExpect(jsonPath("$.fieldErrors[0].message").value(org.hamcrest.Matchers.allOf(
-                        org.hamcrest.Matchers.containsString("Quản lý kho"),
-                        org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("SERVICE_NOT_VALID")))));
-        assertThat(load(loadId).path("status").asText()).isEqualTo("PLANNED");
-        assertThat(load(loadId).path("carrierBooking").path("status").asText()).isEqualTo("FAILED");
-        // What the load shows is the advice; what is stored, for the record, is the carrier's refusal as it came.
-        assertThat(load(loadId).path("carrierBooking").path("lastError").asText())
-                .contains("Quản lý kho").doesNotContain("SERVICE_NOT_VALID_AT_PICKUP");
-        assertThat(jdbc.queryForObject("SELECT last_error FROM fulfillment.carrier_booking WHERE load_id = ?::uuid",
-                String.class, loadId)).contains("SERVICE_NOT_VALID_AT_PICKUP");
-        // A code the bundles do not know keeps the carrier's own words, as before.
-        org.mockito.Mockito.reset(carrierGateway);
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenThrow(new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.CarrierCallFailed(true, "BRAND_NEW_CODE", "400 BRAND_NEW_CODE: something new"));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), book)).andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.fieldErrors[0].message").value("400 BRAND_NEW_CODE: something new"));
-        assertThat(load(loadId).path("carrierBooking").path("lastError").asText())
-                .isEqualTo("400 BRAND_NEW_CODE: something new");
-
-        // The carrier takes it: asked with nothing open, the order id is the waybill number.
-        java.util.concurrent.atomic.AtomicReference<Boolean> inTransaction = new java.util.concurrent.atomic
-                .AtomicReference<>();
-        java.util.concurrent.atomic.AtomicReference<com.stockflow.fulfillment.internal.service.CarrierBookingGateway
-                .Order> sent = new java.util.concurrent.atomic.AtomicReference<>();
-        org.mockito.Mockito.reset(carrierGateway);
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenAnswer(call -> {
-                    inTransaction.set(org.springframework.transaction.support.TransactionSynchronizationManager
-                            .isActualTransactionActive());
-                    sent.set(call.getArgument(1));
-                    return new com.stockflow.fulfillment.internal.service.CarrierBookingGateway.Placed("AHA-24ABCD",
-                            "https://expressstg.ahamove.com/s/24ABCD");
-                });
-        JsonNode booked = data(dispatch(body(post(LOADS + "/" + loadId + "/booking"), book))
-                .andExpect(status().isOk()));
-        assertThat(inTransaction.get()).isFalse();
-        assertThat(booked.path("status").asText()).isEqualTo("VEHICLE_BOOKED");
-        assertThat(booked.path("waybillNo").asText()).isEqualTo("AHA-24ABCD");
-        assertThat(booked.path("carrierBooking").path("status").asText()).isEqualTo("BOOKED");
-        assertThat(booked.path("carrierBooking").path("trackingLink").asText()).contains("24ABCD");
-        assertThat(sent.get().serviceCode()).isEqualTo("SGN-TRUCK-2000");
-        assertThat(sent.get().remarks()).isEqualTo(loadCode);
-        assertThat(sent.get().pickupAt()).isEqualTo(Instant.parse("2026-11-20T01:00:00Z"));
-        assertThat(sent.get().route()).hasSize(2);
-        assertThat(sent.get().route().get(0).address()).startsWith("1 Lê Lợi");
-        assertThat(sent.get().route().get(1).trackingNumber()).isEqualTo(shipmentCode);
-        assertThat(sent.get().route().get(1).address()).contains("2 Hai Bà Trưng").contains("Bến Nghé");
-        JsonNode history = data(dispatch(get(LOADS + "/" + loadId + "/waybill-history")).andExpect(status().isOk()));
-        assertThat(history.get(history.size() - 1).path("source").asText()).isEqualTo("API");
-        // Booked through the API, it is not booked again, nor given a typed number.
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), book)).andExpect(status().isConflict());
-        waybill(dispatcher, "WAREHOUSE_STAFF", loadId, "AHA-TYPED", null).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("WAYBILL_FROM_CARRIER_API"));
-        // Nor rebooked by hand with another carrier: the order there would be held for no load.
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn
-                + "\",\"vehiclePlate\":\"51C-999.99\",\"waybillNo\":\"WB-OVER\"}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CARRIER_BOOKING_IN_PROGRESS"));
-        assertThat(load(loadId).path("waybillNo").asText()).isEqualTo("AHA-24ABCD");
-
-        // Cancelled: the carrier first. Refused (the driver picked up, the order is under way): nothing changes here.
-        org.mockito.Mockito.when(carrierGateway.orderStatus(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.eq("AHA-24ABCD"))).thenReturn(java.util.Optional.of("IN PROCESS"));
-        org.mockito.Mockito.doThrow(new com.stockflow.fulfillment.internal.service.CarrierBookingGateway
-                .CarrierCallFailed(true, "INVALID_ORDER_STATUS", "406 INVALID_ORDER_STATUS"))
-                .when(carrierGateway).cancel(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(
-                        "AHA-24ABCD"));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking-cancellation"), "{\"reason\":\"đổi giờ\"}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CARRIER_CANCEL_REFUSED"));
-        assertThat(load(loadId).path("status").asText()).isEqualTo("VEHICLE_BOOKED");
-        org.mockito.Mockito.doNothing().when(carrierGateway).cancel(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any());
-        JsonNode cancelled = data(dispatch(body(post(LOADS + "/" + loadId + "/booking-cancellation"),
-                "{\"reason\":\"đổi giờ\"}")).andExpect(status().isOk()));
-        assertThat(cancelled.path("status").asText()).isEqualTo("PLANNED");
-        assertThat(cancelled.has("waybillNo") && !cancelled.path("waybillNo").isNull()).isFalse();
-        assertThat(cancelled.path("carrierBooking").path("status").asText()).isEqualTo("CANCELLED");
-
-        // Booked again, then the plan reopened: the load is called off and the sweep cancels the order there.
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenReturn(new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.Placed("AHA-24ABCE", null));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), book)).andExpect(status().isOk());
-        JsonNode now = data(dispatch(get(PLANS + "/" + plan.path("loadPlanId").asText())).andExpect(status().isOk()));
-        step(now, "/reopening", "{\"expectedVersion\":" + now.path("version").asLong() + ",\"reason\":\"đổi xe\"}");
-        org.mockito.Mockito.clearInvocations(carrierGateway);
-        bookingSweeper.settle();
-        org.mockito.Mockito.verify(carrierGateway).cancel(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.eq("AHA-24ABCE"));
-        assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.carrier_booking WHERE carrier_order_id = "
-                + "'AHA-24ABCE'", String.class)).isEqualTo("CANCELLED");
-    }
-
-    @Test
-    @DisplayName("3-4: a call that does not come back may have made an order - the claim holds the load (UNCONFIRMED), "
-            + "no second order is made until a dispatcher releases it; a cancel refused for an order the carrier "
-            + "dropped already still cancels")
-    void aCallThatDoesNotComeBack() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        UUID aha = apiCarrier(manager);
-        UUID shipment = packed(ftlOrder(1), false)[0];
-        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
-        String loadCode = load(loadId).path("code").asText();
-        deliverTo(shipment, "79");
-        String book = "{\"carrierId\":\"" + aha + "\"}";
-
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenThrow(new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.CarrierCallFailed(false, null, "Ahamove did not answer"));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), book)).andExpect(status().isBadGateway())
-                .andExpect(jsonPath("$.errorCode").value("EXTERNAL_SERVICE_ERROR"));
-        JsonNode held = load(loadId);
-        assertThat(held.path("status").asText()).isEqualTo("PLANNED");
-        assertThat(held.path("carrierBooking").path("status").asText()).isEqualTo("UNCONFIRMED");
-        assertThat(held.path("carrierBooking").path("lastError").asText()).contains(loadCode);
-
-        org.mockito.Mockito.reset(carrierGateway);
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenReturn(new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.Placed("AHA-2", null));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), book)).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CARRIER_BOOKING_IN_PROGRESS"));
-        org.mockito.Mockito.verify(carrierGateway, org.mockito.Mockito.never()).place(
-                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
-        // The dispatcher checked the carrier's portal: released, then booked.
-        dispatch(body(post(LOADS + "/" + loadId + "/booking-cancellation"), "{\"reason\":\"no order on the portal\"}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PLANNED"));
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.carrier_booking WHERE load_id = ?::uuid "
-                + "AND status = 'FAILED' AND cancel_reason = 'no order on the portal'", Long.class, loadId)).isOne();
-        assertThat(data(dispatch(body(post(LOADS + "/" + loadId + "/booking"), book)).andExpect(status().isOk()))
-                .path("waybillNo").asText()).isEqualTo("AHA-2");
-
-        // Refused, but the carrier no longer holds the order (nobody took it): cancelled here as well.
-        org.mockito.Mockito.doThrow(new com.stockflow.fulfillment.internal.service.CarrierBookingGateway
-                .CarrierCallFailed(true, "INVALID_ORDER_STATUS", "406 INVALID_ORDER_STATUS"))
-                .when(carrierGateway).cancel(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(
-                        "AHA-2"));
-        org.mockito.Mockito.when(carrierGateway.orderStatus(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.eq("AHA-2"))).thenReturn(java.util.Optional.of("CANCELLED"));
-        JsonNode cancelled = data(dispatch(body(post(LOADS + "/" + loadId + "/booking-cancellation"),
-                "{\"reason\":\"đổi giờ\"}")).andExpect(status().isOk()));
-        assertThat(cancelled.path("status").asText()).isEqualTo("PLANNED");
-        assertThat(cancelled.path("carrierBooking").path("status").asText()).isEqualTo("CANCELLED");
-    }
-
-    @Test
-    @DisplayName("3-4: while the carrier takes the order, a cancel is refused (the claim is in flight); the load called "
-            + "off meanwhile does not take the order - it is cancelled at the carrier again")
-    void aLoadThatMovesWhileTheCarrierBooks() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        UUID aha = apiCarrier(manager);
-        UUID shipment = packed(ftlOrder(1), false)[0];
-        JsonNode plan = confirmed(List.of(shipment), truck5t);
-        String loadId = loadOf(plan, 1);
-        deliverTo(shipment, "79");
-        java.util.concurrent.atomic.AtomicInteger cancelDuringCall = new java.util.concurrent.atomic.AtomicInteger();
-        java.util.concurrent.atomic.AtomicReference<String> cancelError = new java.util.concurrent.atomic
-                .AtomicReference<>();
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenAnswer(call -> {
-                    var during = dispatch(body(post(LOADS + "/" + loadId + "/booking-cancellation"),
-                            "{\"reason\":\"đổi ý\"}")).andReturn().getResponse();
-                    cancelDuringCall.set(during.getStatus());
-                    cancelError.set(json.readTree(during.getContentAsString()).path("errorCode").asText());
-                    JsonNode now = data(dispatch(get(PLANS + "/" + plan.path("loadPlanId").asText()))
-                            .andExpect(status().isOk()));
-                    step(now, "/reopening", "{\"expectedVersion\":" + now.path("version").asLong()
-                            + ",\"reason\":\"đổi xe\"}");
-                    return new com.stockflow.fulfillment.internal.service.CarrierBookingGateway.Placed("AHA-9", null);
-                });
-
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + aha + "\"}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
-
-        assertThat(cancelDuringCall.get()).isEqualTo(409);
-        assertThat(cancelError.get()).isEqualTo("CARRIER_BOOKING_IN_PROGRESS");
-        org.mockito.Mockito.verify(carrierGateway).cancel(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.eq("AHA-9"));
-        assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.carrier_booking WHERE carrier_order_id = "
-                + "'AHA-9'", String.class)).isEqualTo("CANCELLED");
-        assertThat(load(loadId).path("status").asText()).isEqualTo("CANCELLED");
-    }
-
-    @Test
-    @DisplayName("3-4: a manager limited to a warehouse sees and replaces that warehouse's pickup point only; "
-            + "another warehouse's is kept, and naming it is OUT_OF_DATA_SCOPE")
-    void pickupPointsPerWarehouse() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        UUID aha = apiCarrier(manager);
-        UUID elsewhere = tx.execute(s -> otherWarehouse());
-        UUID managerElsewhere = staff("WAREHOUSE_MANAGER", elsewhere);
-        String point = "{\"pickupPoints\":[{\"warehouseId\":\"%s\",\"provinceCode\":\"%s\",\"address\":\"%s\"}]}";
-
-        as(managerElsewhere, "WAREHOUSE_MANAGER", body(put(BASE + "/carriers/" + aha + "/pickup-points"),
-                point.formatted(elsewhere, "01", "5 Tràng Tiền, Hoàn Kiếm, Hà Nội"))).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(1))
-                .andExpect(jsonPath("$.data[0].warehouseId").value(elsewhere.toString()));
-        as(manager, "WAREHOUSE_MANAGER", get(BASE + "/carriers/" + aha + "/pickup-points")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(1))
-                .andExpect(jsonPath("$.data[0].warehouseId").value(HCM.toString()));
-        as(manager, "WAREHOUSE_MANAGER", body(put(BASE + "/carriers/" + aha + "/pickup-points"),
-                point.formatted(HCM, "79", "9 Lê Lợi, Bến Nghé, Quận 1, Hồ Chí Minh"))).andExpect(status().isOk());
-        assertThat(jdbc.queryForList("SELECT province_code FROM fulfillment.carrier_pickup_point WHERE carrier_id = ? "
-                + "ORDER BY province_code", String.class, aha)).containsExactly("01", "79");
-        as(manager, "WAREHOUSE_MANAGER", body(put(BASE + "/carriers/" + aha + "/pickup-points"),
-                point.formatted(elsewhere, "01", "6 Tràng Tiền"))).andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.errorCode").value("OUT_OF_DATA_SCOPE"));
-    }
-
-    @Test
-    @DisplayName("3-4: the carrier's truck services are asked of its API; a carrier that does not book through one has "
-            + "none")
-    void carrierServicesFromItsApi() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        UUID aha = apiCarrier(manager);
-        org.mockito.Mockito.when(carrierGateway.services(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.eq("SGN"))).thenReturn(List.of(new com.stockflow.fulfillment.internal
-                .service.CarrierBookingGateway.ServiceOption("SGN-TRUCK-1000", "Xe tải 1 tấn", "SGN")));
-
-        as(manager, "WAREHOUSE_MANAGER", get(BASE + "/carriers/" + aha + "/services").param("cityId", "SGN"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].serviceCode").value("SGN-TRUCK-1000"));
-        as(manager, "WAREHOUSE_MANAGER", get(BASE + "/carriers/" + ghn + "/services").param("cityId", "SGN"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CARRIER_NOT_API_BOOKING"));
-        dispatch(get(BASE + "/carriers/" + aha + "/services").param("cityId", "SGN")).andExpect(status().isForbidden());
-    }
-
-    // ---- carriers' webhooks (3-5; 09 §4.5, BR-22, BR-26, BR-27) ----------------------------------
-
-    private static final String HOOKS = BASE + "/carrier-webhooks/";
-    private static final String EVENTS = BASE + "/carrier-events";
-    private static final String AHA_CREDENTIAL = "webhook-credential-0123456789";
-
-    /** A call to a carrier's webhook, anonymous as carriers' are. */
-    private ResultActions hook(String carrierCode, String content, String header, String value) throws Exception {
-        MockHttpServletRequestBuilder request = post(HOOKS + carrierCode)
-                .contentType(org.springframework.http.MediaType.APPLICATION_JSON).content(content);
-        return mvc.perform(header == null ? request : request.header(header, value));
-    }
-
-    private ResultActions aha(String carrierCode, String content) throws Exception {
-        return hook(carrierCode, content, "apikey", AHA_CREDENTIAL);
-    }
-
-    /**
-     * Ahamove's callback as its docs show it: the whole order, the partner's own api_key echoed among its fields, the
-     * pickup as path[0] and each shipment a drop-off.
-     */
-    private static String ahamove(String id, String status, String sub, String fields, String stop1) {
-        return ("{\"_id\":\"%s\",\"status\":\"%s\",\"sub_status\":\"%s\",\"api_key\":\"aha-key-0123456789\","
-                + "\"city_id\":\"SGN\",\"service_id\":\"SGN-TRUCK-2000\",%s\"path\":[{\"address\":\"1 Lê Lợi\","
-                + "\"status\":\"\"},{\"address\":\"2 Hai Bà Trưng\",%s}]}").formatted(id, status, sub,
-                fields.isEmpty() ? "" : fields + ",", stop1.isEmpty() ? "\"status\":\"\"" : stop1);
-    }
-
-    /**
-     * A carrier's time {@code millis} after the latest handover of {@code shipments}, as ISO-8601: a delivery is held to
-     * what a person could enter (WF-05 BE-38) - not before the handover, not in the future - so a report's time is
-     * taken just after the vehicle left, and the reports keep their order by the offsets.
-     */
-    private String afterHandover(long millis, UUID... shipments) {
-        Instant latest = null;
-        for (UUID shipment : shipments) {
-            Instant at = jdbc.queryForObject("SELECT handed_over_at FROM fulfillment.shipment WHERE id = ?",
-                    java.sql.Timestamp.class, shipment).toInstant();
-            latest = latest == null || at.isAfter(latest) ? at : latest;
-        }
-        return latest.plusMillis(millis).toString();
-    }
-
-    /**
-     * The first whole second after the shipment's handover, in epoch seconds - Ahamove gives whole seconds - once the
-     * clock has passed it, so the time is neither before the handover nor in the future (WF-05 BE-38).
-     */
-    private long secondAfterHandover(UUID shipment) throws InterruptedException {
-        long second = jdbc.queryForObject("SELECT handed_over_at FROM fulfillment.shipment WHERE id = ?",
-                java.sql.Timestamp.class, shipment).toInstant().getEpochSecond() + 1;
-        while (Instant.now().getEpochSecond() <= second) {
-            Thread.sleep(50);
-        }
-        return second;
-    }
-
-    private String carrierCode(UUID carrier) {
-        return jdbc.queryForObject("SELECT code FROM fulfillment.carrier WHERE id = ?", String.class, carrier);
-    }
-
-    private JsonNode lastEvent(UUID carrier) {
-        return json.valueToTree(jdbc.queryForMap("SELECT result, result_note, load_id, shipment_id, payload "
-                + "FROM fulfillment.carrier_event WHERE carrier_id = ? ORDER BY received_at DESC, id DESC LIMIT 1",
-                carrier));
-    }
+    // ---- loading and signing a vehicle -------------------------------------------------------
 
     private void loadAndSign(String loadId, String plate) throws Exception {
         loadAndScan(loadId);
         // WF4-DRIVER: the driver's name is on the load before the signature. A test that is not about the driver has the
-        // dispatcher type one when the booking or the carrier's webhook left the load without.
+        // dispatcher type one when the booking left the load without.
         if (!load(loadId).hasNonNull("driverName")) {
             dispatch(body(put(LOADS + "/" + loadId + "/driver"), "{\"driverName\":\"Tai\"}"))
                     .andExpect(status().isOk());
@@ -1333,806 +936,6 @@ class FtlDispatchIntegrationTest {
         long version = load(loadId).path("version").asLong();
         return dispatch(body(post(LOADS + "/" + loadId + "/handover"), "{\"version\":" + version
                 + ",\"carrierRepresentative\":\"Nguyen Van Tai\",\"vehiclePlate\":\"" + plate + "\",\"signed\":true}"));
-    }
-
-    @Test
-    @DisplayName("3-5: Ahamove's webhook - its header credential, the api_key it echoes masked in the log; a driver "
-            + "taking the order, giving it back, another taking it; a repeat recorded once; the pickup reported before "
-            + "the handover is for review; after it, the milestone, the drop-off delivered at the carrier's time, an "
-            + "older failure outdated")
-    void ahamoveWebhook() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        UUID aha = apiCarrier(manager);
-        String code = carrierCode(aha);
-        UUID shipment = packed(ftlOrder(1), false)[0];
-        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
-        deliverTo(shipment, "79");
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenReturn(new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.Placed("AHA-W1", null));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + aha + "\"}"))
-                .andExpect(status().isOk());
-
-        // The wrong credential, or none: refused, and kept on the error list all the same.
-        hook(code, ahamove("AHA-W1", "ACCEPTED", "", "\"accept_time\":1800000000", ""), "apikey", "guess")
-                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.errorCode").value("WEBHOOK_SIGNATURE_INVALID"));
-        hook(code, "{}", null, null).andExpect(status().isUnauthorized());
-        hook("NO-SUCH-CARRIER", "{}", "apikey", AHA_CREDENTIAL).andExpect(status().isUnauthorized());
-        assertThat(lastEvent(aha).path("result").asText()).isEqualTo("INVALID_SIGNATURE");
-        // A refused call is kept as a summary - size, digest, first characters, the echoed key masked; a call naming no
-        // carrier the system knows is not kept at all.
-        String refused = jdbc.queryForObject("SELECT payload FROM fulfillment.carrier_event WHERE carrier_id = ? "
-                + "AND result = 'INVALID_SIGNATURE' ORDER BY received_at LIMIT 1", String.class, aha);
-        assertThat(refused).startsWith("[refused: ").contains("sha256").doesNotContain("aha-key-0123456789");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.carrier_event WHERE carrier_code = "
-                + "'NO-SUCH-CARRIER'", Long.class)).isZero();
-
-        // A driver takes the order: on the load; the api_key Ahamove echoes is not kept.
-        String accepted = ahamove("AHA-W1", "ACCEPTED", "", "\"accept_time\":1800000000,\"supplier_name\":\"Tài xế A\","
-                + "\"supplier_id\":\"84901111111\"", "");
-        aha(code, accepted).andExpect(status().isOk()).andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(load(loadId).path("driverName").asText()).isEqualTo("Tài xế A");
-        assertThat(load(loadId).path("driverPhone").asText()).isEqualTo("84901111111");
-        assertThat(lastEvent(aha).path("payload").asText()).doesNotContain("aha-key-0123456789").contains("***");
-        // The same callback again: recorded once.
-        aha(code, accepted).andExpect(status().isOk()).andExpect(jsonPath("$.data.result").value("DUPLICATE"));
-        // The driver gives it back, another takes it.
-        aha(code, ahamove("AHA-W1", "ASSIGNING", "", "\"accept_time\":1800000000", "")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(load(loadId).has("driverName") && !load(loadId).path("driverName").isNull()).isFalse();
-        aha(code, ahamove("AHA-W1", "ACCEPTED", "", "\"accept_time\":1800000300,\"supplier_name\":\"Tài xế B\","
-                + "\"supplier_id\":\"84902222222\"", "")).andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(load(loadId).path("driverName").asText()).isEqualTo("Tài xế B");
-
-        // Picked up before the dispatcher signed: not applied, on the error list.
-        aha(code, ahamove("AHA-W1", "IN PROCESS", "", "\"pickup_time\":1800000600", ""))
-                .andExpect(jsonPath("$.data.result").value("NEEDS_REVIEW"));
-        loadAndSign(loadId, "51C-AHA.01");
-        // WF4-DRIVER: the driver the carrier sent is the driver on the signed load - not the one who signed for it.
-        assertThat(load(loadId).path("driverName").asText()).isEqualTo("Tài xế B");
-        assertThat(load(loadId).path("carrierRepresentative").asText()).isEqualTo("Nguyen Van Tai");
-        aha(code, ahamove("AHA-W1", "IN PROCESS", "", "\"pickup_time\":1800000700", ""))
-                .andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(jdbc.queryForObject("SELECT milestone FROM fulfillment.tracking_milestone WHERE load_id = ?::uuid",
-                String.class, loadId)).isEqualTo("PICKED_UP");
-
-        // Drop-off 1 completed: its shipment delivered at the carrier's time (E25), recorded by nobody. A delivery time
-        // is held to what a person could enter (WF-05 BE-38): after the handover, not in the future.
-        long completed = secondAfterHandover(shipment);
-        ahamoveSays("AHA-W1", "IN PROCESS", "COMPLETED");
-        aha(code, ahamove("AHA-W1-1", "IN PROCESS", "", "", "\"status\":\"COMPLETED\",\"complete_time\":" + completed
-                + ".5")).andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(shipmentStatus(shipment)).isEqualTo("DELIVERED");
-        assertThat(jdbc.queryForObject("SELECT outcome_at FROM fulfillment.shipment WHERE id = ?", java.sql.Timestamp.class,
-                shipment).toInstant()).isEqualTo(Instant.ofEpochSecond(completed, 500_000_000L));
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.shipment_event WHERE shipment_id = ? AND "
-                + "status = 'DELIVERED' AND source = 'CARRIER_WEBHOOK' AND recorded_by IS NULL", Long.class, shipment))
-                .isOne();
-        assertThat(lastEvent(aha).path("shipment_id").asText()).isEqualTo(shipment.toString());
-        // A failure the carrier reports for an earlier time: outdated, ignored, still logged.
-        aha(code, ahamove("AHA-W1-1", "IN PROCESS", "", "", "\"status\":\"FAILED\",\"fail_time\":" + (completed - 600)
-                + ",\"fail_comment\":\"Khách vắng\"")).andExpect(jsonPath("$.data.result").value("STALE"));
-        assertThat(shipmentStatus(shipment)).isEqualTo("DELIVERED");
-        // A drop-off the order never had: for review.
-        aha(code, ahamove("AHA-W1-2", "IN PROCESS", "", "", "\"status\":\"COMPLETED\"")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.result").value("NEEDS_REVIEW"));
-
-        // The log of the load, newest first; the error list is the manager's.
-        JsonNode logged = data(as(manager, "WAREHOUSE_MANAGER", get(EVENTS).param("loadId", loadId))
-                .andExpect(status().isOk()));
-        assertThat(logged.path("items")).hasSizeGreaterThanOrEqualTo(8);
-        assertThat(logged.path("items").get(0).path("loadCode").asText()).isEqualTo(load(loadId).path("code").asText());
-        dispatch(get(EVENTS)).andExpect(status().isForbidden());
-    }
-
-    @Test
-    @DisplayName("3-5: Ahamove cancels the order before the pickup - the load is PLANNED again, its booking CANCELLED, "
-            + "the warehouse's dispatchers told; an order the load no longer holds is outdated")
-    void ahamoveCancelsTheOrder() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        UUID aha = apiCarrier(manager);
-        String code = carrierCode(aha);
-        UUID shipment = packed(ftlOrder(1), false)[0];
-        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
-        deliverTo(shipment, "79");
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenReturn(new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.Placed("AHA-C1", null));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + aha + "\"}"))
-                .andExpect(status().isOk());
-
-        // Our own cancel echoed back (cancel_by_user): not the carrier cancelling - nothing follows from it.
-        aha(code, ahamove("AHA-C1", "CANCELLED", "", "\"cancel_time\":1800000800,\"cancel_by_user\":true", ""))
-                .andExpect(jsonPath("$.data.result").value("IGNORED"));
-        assertThat(load(loadId).path("status").asText()).isEqualTo("VEHICLE_BOOKED");
-        ahamoveSays("AHA-C1", "CANCELLED");
-        aha(code, ahamove("AHA-C1", "CANCELLED", "", "\"cancel_time\":1800000900,\"cancel_by_user\":false,"
-                + "\"cancel_comment\":\"Auto cancel, no driver accepted\"", ""))
-                .andExpect(jsonPath("$.data.result").value("APPLIED"));
-        JsonNode planned = load(loadId);
-        assertThat(planned.path("status").asText()).isEqualTo("PLANNED");
-        assertThat(planned.path("carrierBooking").path("status").asText()).isEqualTo("CANCELLED");
-        JsonNode history = data(dispatch(get(LOADS + "/" + loadId + "/waybill-history")).andExpect(status().isOk()));
-        assertThat(history.get(history.size() - 1).path("source").asText()).isEqualTo("WEBHOOK");
-        Await.until("the dispatchers told", ASYNC, () -> jdbc.queryForObject("SELECT count(*) FROM "
-                + "notification.user_notification WHERE recipient_id = ? AND category = 'CARRIER_BOOKING' "
-                + "AND source_id = ?", Long.class, dispatcher, loadId) == 1);
-        // Echoed again after the booking is gone: about an order the load no longer holds.
-        aha(code, ahamove("AHA-C1", "CANCELLED", "", "\"cancel_time\":1800000901", ""))
-                .andExpect(jsonPath("$.data.result").value("STALE"));
-    }
-
-    @Test
-    @DisplayName("RTM-LOADCANCEL / RTM-LOADCANCEL2 (09 §4.5): Ahamove cancels the order while the vehicle is loading - "
-            + "the load is PLANNED again with its booking cleared and the same layout; parcels already on board are "
-            + "taken off the count and must be scanned off back to the dispatch area before the vehicle is booked again")
-    void ahamoveCancelsTheOrderWhileLoading() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        UUID aha = apiCarrier(manager);
-        String code = carrierCode(aha);
-        UUID shipment = packed(ftlOrder(1), false)[0];
-        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
-        deliverTo(shipment, "79");
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenReturn(new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.Placed("AHA-L1", null), new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.Placed("AHA-L2", null));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + aha + "\"}"))
-                .andExpect(status().isOk());
-        dispatch(post(LOADS + "/" + loadId + "/loading-start")).andExpect(status().isOk());
-
-        ahamoveSays("AHA-L1", "CANCELLED");
-        aha(code, ahamove("AHA-L1", "CANCELLED", "", "\"cancel_time\":1800000900,\"cancel_by_user\":false", ""))
-                .andExpect(jsonPath("$.data.result").value("APPLIED"));
-        JsonNode planned = load(loadId);
-        assertThat(planned.path("status").asText()).isEqualTo("PLANNED");
-        assertThat(planned.hasNonNull("carrierId")).isFalse();
-        assertThat(planned.path("carrierBooking").path("status").asText()).isEqualTo("CANCELLED");
-
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + aha + "\"}"))
-                .andExpect(status().isOk());
-        loadAndScan(loadId);
-        List<String> onBoard = labels(load(loadId));
-        assertThat(load(loadId).path("loadedPackageCount").asInt()).isEqualTo(onBoard.size());
-        ahamoveSays("AHA-L2", "CANCELLED");
-        aha(code, ahamove("AHA-L2", "CANCELLED", "", "\"cancel_time\":1800001900,\"cancel_by_user\":false", ""))
-                .andExpect(jsonPath("$.data.result").value("APPLIED"));
-        JsonNode back = load(loadId);
-        assertThat(back.path("status").asText()).isEqualTo("PLANNED");
-        assertThat(back.path("loadedPackageCount").asInt()).isZero();
-        List<String> pending = new ArrayList<>();
-        back.path("pendingUnloads").forEach(u -> pending.add(u.path("labelCode").asText()));
-        assertThat(pending).containsExactlyInAnyOrderElementsOf(onBoard);
-        // Booked again only once every parcel is scanned off the old truck.
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + aha + "\"}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("LOAD_UNLOAD_PENDING"));
-        for (String label : onBoard) {
-            dispatch(body(post(LOADS + "/" + loadId + "/unloads"), "{\"packageCode\":\"" + label + "\"}"))
-                    .andExpect(status().isOk());
-        }
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenReturn(new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.Placed("AHA-L3", null));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + aha + "\"}"))
-                .andExpect(status().isOk());
-        loadAndScan(loadId);
-        assertThat(load(loadId).path("loadedPackageCount").asInt()).isEqualTo(onBoard.size());
-    }
-
-    @Test
-    @DisplayName("3-5: a completed Ahamove order applies the drop-off outcomes it carries that were not applied yet - "
-            + "the carrier's long wording kept within the note's length (E22)")
-    void ahamoveCompletedOrder() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        UUID aha = apiCarrier(manager);
-        String code = carrierCode(aha);
-        UUID shipment = packed(ftlOrder(1), false)[0];
-        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
-        deliverTo(shipment, "79");
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenReturn(new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.Placed("AHA-K1", null));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + aha + "\"}"))
-                .andExpect(status().isOk());
-        // The carrier never sent a driver: the load cannot be signed until the dispatcher types one (WF4-DRIVER).
-        loadAndScan(loadId);
-        sign(loadId, "51C-AHA.02").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("LOAD_DRIVER_MISSING"));
-        dispatch(body(put(LOADS + "/" + loadId + "/driver"), "{\"driverName\":\"Tài xế gõ tay\"}"))
-                .andExpect(status().isOk());
-        sign(loadId, "51C-AHA.02").andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DISPATCHED"));
-        assertThat(load(loadId).path("driverName").asText()).isEqualTo("Tài xế gõ tay");
-        assertThat(load(loadId).path("carrierRepresentative").asText()).isEqualTo("Nguyen Van Tai");
-        assertThat(load(loadId).path("waybillNo").asText()).isEqualTo("AHA-K1");
-
-        String wording = "Khách không nghe máy ".repeat(40);
-        ahamoveSays("AHA-K1", "COMPLETED", "FAILED");
-        aha(code, ahamove("AHA-K1", "COMPLETED", "", "\"complete_time\":1800009000", "\"status\":\"FAILED\","
-                + "\"fail_time\":1800008000,\"fail_comment\":\"" + wording + "\""))
-                .andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(shipmentStatus(shipment)).isEqualTo("DELIVERY_FAILED");
-        Map<String, Object> failed = jdbc.queryForMap("SELECT failure_reason, failure_note, outcome_at FROM "
-                + "fulfillment.shipment WHERE id = ?", shipment);
-        assertThat(failed.get("failure_reason")).isEqualTo("OTHER");
-        assertThat((String) failed.get("failure_note")).hasSize(500).endsWith("...");
-        assertThat(((java.sql.Timestamp) failed.get("outcome_at")).toInstant())
-                .isEqualTo(Instant.ofEpochSecond(1_800_008_000L));
-        // The drop-off's own callback for it, later: already so.
-        aha(code, ahamove("AHA-K1-1", "IN PROCESS", "", "", "\"status\":\"FAILED\",\"fail_time\":1800008000"))
-                .andExpect(jsonPath("$.data.result").value("STALE"));
-    }
-
-    @Test
-    @DisplayName("3-5: a carrier set up with 'Authorization: Bearer' is not read as a sign-in token; a callback for an "
-            + "order not saved yet while a booking with the carrier is under way is asked for again (503)")
-    void ahamoveBearerAndEarlyCallbacks() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        String code = "AHB" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        UUID carrier = UUID.fromString(data(as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/carriers"),
-                "{\"code\":\"" + code + "\",\"name\":\"Ahamove\",\"connection\":{\"connectionType\":\"API_BOOKING\","
-                        + "\"webhookAuthHeader\":\"Authorization\",\"webhookAuthValue\":\"Bearer aha-bearer-0123456789\","
-                        + "\"apiEnvironment\":\"STAGING\",\"apiAccount\":\"84908000001\",\"apiKey\":\"aha-key-9876543210\"}}"))
-                .andExpect(status().isCreated())).path("carrierId").asText());
-
-        hook(code, ahamove("AHA-UNKNOWN", "ACCEPTED", "", "\"accept_time\":1800000000", ""), "Authorization",
-                "Bearer aha-bearer-0123456789").andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.result").value("UNMATCHED"));
-        hook(code, "{}", "Authorization", "Bearer something-else").andExpect(status().isUnauthorized());
-
-        // A booking with this carrier is being made: a callback no load matches yet is to be sent again.
-        UUID shipment = packed(ftlOrder(1), false)[0];
-        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
-        tx.executeWithoutResult(s -> jdbc.update("""
-                INSERT INTO fulfillment.carrier_booking (id, load_id, carrier_id, service_code, stops, status,
-                                                         requested_by, requested_at)
-                VALUES (gen_random_uuid(), ?::uuid, ?, 'SGN-TRUCK-2000', '[{"seq":1}]'::jsonb, 'REQUESTED', ?, NOW())""",
-                loadId, carrier, manager));
-        hook(code, ahamove("AHA-EARLY", "ACCEPTED", "", "\"accept_time\":1800000000", ""), "Authorization",
-                "Bearer aha-bearer-0123456789").andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.errorCode").value("WEBHOOK_UNAVAILABLE"));
-        JsonNode pending = lastEvent(carrier);
-        assertThat(pending.path("result").asText()).isEqualTo("RECEIVED");
-        assertThat(pending.path("result_note").asText()).contains("AHA-EARLY").contains("send it again");
-    }
-
-    @Test
-    @DisplayName("3-5: a WEBHOOK_LOAD carrier signs its body (QD-11): unsigned is refused; the waybill number from its "
-            + "event (history source WEBHOOK); an unknown load is unmatched; an outcome before the vehicle left is for "
-            + "review; returned with no failure first is failed (OTHER) then returned (E21); the manager resolves the "
-            + "error list once")
-    void webhookPerLoad() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        String secret = "load-webhook-secret-0123456789";
-        String code = "WL" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        UUID carrier = UUID.fromString(data(as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/carriers"),
-                "{\"code\":\"" + code + "\",\"name\":\"Xe tải webhook\",\"connection\":{\"connectionType\":"
-                        + "\"WEBHOOK_LOAD\",\"webhookSecret\":\"" + secret + "\",\"failureReasonMap\":"
-                        + "{\"Khách không nhận\":\"REFUSED\"}}}")).andExpect(status().isCreated()))
-                .path("carrierId").asText());
-        UUID shipment = packed(ftlOrder(1), false)[0];
-        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
-        String loadCode = load(loadId).path("code").asText();
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
-                + "\",\"vehiclePlate\":\"51C-WL.01\"}")).andExpect(status().isOk());
-        java.util.function.Function<String, String> signed = content -> com.stockflow.fulfillment.internal.service
-                .CarrierWebhookTestSigner.sign(secret, content);
-
-        String waybill = "{\"loadCode\":\"" + loadCode + "\",\"type\":\"WAYBILL\",\"reportedAt\":"
-                + "\"2026-11-20T08:00:00+07:00\",\"waybillNo\":\"WL-0001\",\"driverName\":\"Tài\"}";
-        hook(code, waybill, "X-Signature", "sha256=00").andExpect(status().isUnauthorized());
-        hook(code, waybill, "X-Signature", signed.apply(waybill)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(load(loadId).path("waybillNo").asText()).isEqualTo("WL-0001");
-        JsonNode history = data(dispatch(get(LOADS + "/" + loadId + "/waybill-history")).andExpect(status().isOk()));
-        assertThat(history.get(history.size() - 1).path("source").asText()).isEqualTo("WEBHOOK");
-
-        String unknown = "{\"loadCode\":\"LD-NOPE\",\"type\":\"PICKED_UP\",\"reportedAt\":\"2026-11-20T08:05:00Z\"}";
-        hook(code, unknown, "X-Signature", signed.apply(unknown))
-                .andExpect(jsonPath("$.data.result").value("UNMATCHED"));
-        String early = "{\"loadCode\":\"" + loadCode + "\",\"type\":\"DELIVERED\",\"reportedAt\":"
-                + "\"2026-11-20T09:00:00Z\"}";
-        JsonNode review = data(hook(code, early, "X-Signature", signed.apply(early))
-                .andExpect(jsonPath("$.data.result").value("NEEDS_REVIEW")));
-
-        loadAndSign(loadId, "51C-WL.01");
-        // WF-05 Q-7 (BE-14): a report for the whole load does not force back a shipment with no report of its own - it
-        // may be at its customer, its delivery report not in yet, and RETURNED is final. For review instead.
-        String loadBack = "{\"loadCode\":\"" + loadCode + "\",\"type\":\"RETURNED\",\"reportedAt\":"
-                + "\"2026-11-21T10:00:00Z\"}";
-        hook(code, loadBack, "X-Signature", signed.apply(loadBack))
-                .andExpect(jsonPath("$.data.result").value("NEEDS_REVIEW"));
-        assertThat(shipmentStatus(shipment)).isEqualTo("HANDED_OVER");
-        String shipmentCode = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,
-                shipment);
-        String back = "{\"loadCode\":\"" + loadCode + "\",\"type\":\"RETURNED\",\"reportedAt\":"
-                + "\"2026-11-21T10:00:00Z\",\"shipmentCode\":\"" + shipmentCode + "\"}";
-        hook(code, back, "X-Signature", signed.apply(back)).andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(shipmentStatus(shipment)).isEqualTo("RETURNED");
-        assertThat(jdbc.queryForList("SELECT status FROM fulfillment.shipment_event WHERE shipment_id = ? AND "
-                + "source = 'CARRIER_WEBHOOK' ORDER BY occurred_at, status", String.class, shipment))
-                .containsExactly("DELIVERY_FAILED", "RETURNED");
-        assertThat(jdbc.queryForObject("SELECT failure_reason FROM fulfillment.shipment WHERE id = ?", String.class,
-                shipment)).isEqualTo("OTHER");
-        // G18: the note is the docs' own words (09 §4.5 step 7, BR-26); G14: the timeline says the carrier reported it.
-        assertThat(jdbc.queryForObject("SELECT failure_note FROM fulfillment.shipment WHERE id = ?", String.class,
-                shipment)).isEqualTo("hãng báo hoàn hàng");
-        JsonNode steps = data(dispatch(get(BASE + "/shipments/" + shipment)).andExpect(status().isOk())).path("timeline");
-        assertThat(steps).filteredOn(s -> "RETURNED".equals(s.path("status").asText())).singleElement()
-                .satisfies(s -> {
-                    assertThat(s.path("source").asText()).isEqualTo("CARRIER_WEBHOOK");
-                    assertThat(s.path("carrierEventId").asText()).isNotBlank();
-                    assertThat(s.hasNonNull("recordedBy")).isFalse();
-                });
-        assertThat(steps).filteredOn(s -> "READY_TO_DISPATCH".equals(s.path("status").asText())).singleElement()
-                .satisfies(s -> assertThat(s.path("source").asText()).isEqualTo("MANUAL"));
-
-        // G12 (09 edge "hoàn hàng khi còn Handed Over"): the manager learnt the real reason - a dispatcher may not, a
-        // correction says why, and the order's shipment follows; the status stays RETURNED.
-        String reasonFix = BASE + "/shipments/" + shipment + "/failure-reason-correction";
-        dispatch(body(post(reasonFix), "{\"failureReason\":\"REFUSED\",\"reason\":\"x\"}"))
-                .andExpect(status().isForbidden());
-        as(manager, "WAREHOUSE_MANAGER", body(post(reasonFix), "{\"failureReason\":\"REFUSED\"}"))
-                .andExpect(status().isBadRequest());
-        as(manager, "WAREHOUSE_MANAGER", body(post(reasonFix), "{\"failureReason\":\"OTHER\",\"reason\":\"x\"}"))
-                .andExpect(status().isBadRequest());
-        JsonNode fixed = data(as(manager, "WAREHOUSE_MANAGER", body(post(reasonFix), "{\"failureReason\":\"REFUSED\","
-                + "\"reason\":\"the carrier called: the customer refused the goods\"}")).andExpect(status().isOk()));
-        assertThat(fixed.path("shipment").path("status").asText()).isEqualTo("RETURNED");
-        assertThat(fixed.path("shipment").path("failureReason").asText()).isEqualTo("REFUSED");
-        assertThat(fixed.path("reasonCorrections")).singleElement().satisfies(c -> {
-            assertThat(c.path("fromReason").asText()).isEqualTo("OTHER");
-            assertThat(c.path("fromNote").asText()).isEqualTo("hãng báo hoàn hàng");
-            assertThat(c.path("toReason").asText()).isEqualTo("REFUSED");
-            assertThat(c.path("reason").asText()).isEqualTo("the carrier called: the customer refused the goods");
-            assertThat(c.path("correctedBy").asText()).isEqualTo(manager.toString());
-        });
-        assertThat(jdbc.queryForObject("SELECT failure_reason FROM ordering.order_shipment WHERE id = ?", String.class,
-                shipment)).isEqualTo("REFUSED");
-        // The same again changes nothing.
-        as(manager, "WAREHOUSE_MANAGER", body(post(reasonFix), "{\"failureReason\":\"REFUSED\",\"reason\":\"again\"}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.reasonCorrections.length()").value(1));
-
-        // The error list: the manager resolves the early outcome once; an applied event is not the list's. The
-        // load-wide RETURNED is on it too (Q-7).
-        String reviewId = review.path("eventId").asText();
-        as(manager, "WAREHOUSE_MANAGER", get(EVENTS).param("result", "ERRORS").param("open", "true")
-                .param("carrierId", carrier.toString())).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.items.length()").value(4));
-        as(manager, "WAREHOUSE_MANAGER", body(post(EVENTS + "/" + reviewId + "/resolution"), "{\"note\":\"\"}"))
-                .andExpect(status().isBadRequest());
-        as(manager, "WAREHOUSE_MANAGER", body(post(EVENTS + "/" + reviewId + "/resolution"),
-                "{\"note\":\"recorded by hand after the call\"}")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.event.resolutionNote").value("recorded by hand after the call"));
-        as(manager, "WAREHOUSE_MANAGER", body(post(EVENTS + "/" + reviewId + "/resolution"), "{\"note\":\"again\"}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CARRIER_EVENT_NOT_RESOLVABLE"));
-        String appliedId = jdbc.queryForObject("SELECT id::text FROM fulfillment.carrier_event WHERE carrier_id = ? "
-                + "AND result = 'APPLIED' ORDER BY received_at LIMIT 1", String.class, carrier);
-        as(manager, "WAREHOUSE_MANAGER", body(post(EVENTS + "/" + appliedId + "/resolution"), "{\"note\":\"x\"}"))
-                .andExpect(status().isConflict());
-        as(manager, "WAREHOUSE_MANAGER", get(EVENTS + "/" + appliedId)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.payload").value(waybill));
-    }
-
-    /**
-     * What Ahamove's API gives for the order when a final outcome its callback reported is asked back (WF-05 item 6):
-     * the order's status and each drop-off's.
-     */
-    private void ahamoveSays(String orderId, String status, String... stops) {
-        org.mockito.Mockito.doReturn(java.util.Optional.of(new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.OrderState(status, null, List.of(stops)))).when(carrierGateway)
-                .orderState(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(orderId));
-    }
-
-    /** An Ahamove carrier with a load booked on order {@code orderId} for one shipment, on the road: {shipment, load}. */
-    private Object[] ahamoveLoadOnTheRoad(UUID aha, String orderId, String plate) throws Exception {
-        UUID shipment = packed(ftlOrder(1), false)[0];
-        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
-        deliverTo(shipment, "79");
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenReturn(new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.Placed(orderId, null));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + aha + "\"}"))
-                .andExpect(status().isOk());
-        loadAndSign(loadId, plate);
-        return new Object[] {shipment, loadId};
-    }
-
-    @Test
-    @DisplayName("WF-05 item 6: Ahamove does not sign its callback, so a final outcome is asked back of its API - not "
-            + "borne out, it is UNVERIFIED, not applied and on the error list; an API that does not answer leaves it "
-            + "to be sent again (503); borne out, the same callback applies; a repeat is told without asking")
-    void ahamoveOutcomeIsAskedBack() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        UUID aha = apiCarrier(manager);
-        String code = carrierCode(aha);
-        Object[] road = ahamoveLoadOnTheRoad(aha, "AHA-V1", "51C-AHA.07");
-        UUID shipment = (UUID) road[0];
-        // After the handover, not in the future (WF-05 BE-38).
-        String delivered = ahamove("AHA-V1-1", "IN PROCESS", "", "", "\"status\":\"COMPLETED\","
-                + "\"complete_time\":" + secondAfterHandover(shipment));
-
-        // Ahamove's API gives the drop-off as still under way: whoever sent this, it is not applied.
-        ahamoveSays("AHA-V1", "IN PROCESS", "");
-        String unverified = data(aha(code, delivered).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.result").value("UNVERIFIED"))).path("eventId").asText();
-        assertThat(shipmentStatus(shipment)).isEqualTo("HANDED_OVER");
-        JsonNode kept = lastEvent(aha);
-        assertThat(kept.path("result_note").asText()).contains("drop-off 1").contains("AHA-V1").contains("COMPLETED");
-        assertThat(kept.path("shipment_id").asText()).isEqualTo(shipment.toString());
-        as(manager, "WAREHOUSE_MANAGER", get(EVENTS).param("result", "ERRORS").param("open", "true")
-                .param("carrierId", aha.toString())).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.items.length()").value(1))
-                .andExpect(jsonPath("$.data.items[0].result").value("UNVERIFIED"))
-                .andExpect(jsonPath("$.data.items[0].source").value("WEBHOOK"));
-        as(manager, "WAREHOUSE_MANAGER", get(EVENTS).param("result", "UNVERIFIED").param("carrierId", aha.toString()))
-                .andExpect(jsonPath("$.data.items.length()").value(1));
-
-        // An order Ahamove does not know at all: the same.
-        org.mockito.Mockito.doReturn(java.util.Optional.empty()).when(carrierGateway)
-                .orderState(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq("AHA-V1"));
-        aha(code, delivered).andExpect(jsonPath("$.data.result").value("UNVERIFIED"));
-        assertThat(lastEvent(aha).path("result_note").asText()).contains("knows no order AHA-V1");
-
-        // The API does not answer: no verdict. The callback is kept undecided and asked for again.
-        org.mockito.Mockito.doThrow(new com.stockflow.fulfillment.internal.service.CarrierBookingGateway
-                .CarrierCallFailed(false, null, "Ahamove did not answer")).when(carrierGateway)
-                .orderState(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq("AHA-V1"));
-        aha(code, delivered).andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.errorCode").value("WEBHOOK_UNAVAILABLE"));
-        assertThat(lastEvent(aha).path("result").asText()).isEqualTo("RECEIVED");
-        assertThat(lastEvent(aha).path("result_note").asText()).contains("did not answer");
-        assertThat(shipmentStatus(shipment)).isEqualTo("HANDED_OVER");
-
-        // Sent again once the API bears it out: applied - the copies not verified before do not make it a repeat.
-        ahamoveSays("AHA-V1", "IN PROCESS", "COMPLETED");
-        aha(code, delivered).andExpect(status().isOk()).andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(shipmentStatus(shipment)).isEqualTo("DELIVERED");
-        // Review F6: the copy answered 503 is closed with it, so no retry stays open on the error list.
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.carrier_event WHERE carrier_id = ? AND "
-                + "result = 'RECEIVED'", Long.class, aha)).isZero();
-        assertThat(jdbc.queryForObject("SELECT result_note FROM fulfillment.carrier_event WHERE carrier_id = ? AND "
-                + "result = 'DUPLICATE'", String.class, aha)).contains("sent again was handled");
-        as(manager, "WAREHOUSE_MANAGER", get(EVENTS).param("result", "ERRORS").param("open", "true")
-                .param("carrierId", aha.toString())).andExpect(jsonPath("$.data.items.length()").value(2))
-                .andExpect(jsonPath("$.data.items[0].result").value("UNVERIFIED"))
-                .andExpect(jsonPath("$.data.items[1].result").value("UNVERIFIED"));
-        // The same callback once more is a repeat, told without asking Ahamove again.
-        org.mockito.Mockito.clearInvocations(carrierGateway);
-        aha(code, delivered).andExpect(jsonPath("$.data.result").value("DUPLICATE"));
-        org.mockito.Mockito.verify(carrierGateway, org.mockito.Mockito.never())
-                .orderState(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
-
-        // The manager deals with the unverified call by hand, once.
-        as(manager, "WAREHOUSE_MANAGER", body(post(EVENTS + "/" + unverified + "/resolution"),
-                "{\"note\":\"asked Ahamove by phone: the driver had not arrived yet\"}")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.event.result").value("UNVERIFIED"));
-        as(manager, "WAREHOUSE_MANAGER", body(post(EVENTS + "/" + unverified + "/resolution"), "{\"note\":\"again\"}"))
-                .andExpect(status().isConflict());
-    }
-
-    @Test
-    @DisplayName("WF-05 item 6: a forged cancel of an order Ahamove still has is UNVERIFIED and leaves the load booked; "
-            + "a callback dated outside the time window is not applied; a call from an address off the allow-list is "
-            + "refused whatever credential it carries")
-    void ahamoveForgedCancelWindowAndAllowList() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        UUID aha = apiCarrier(manager);
-        String code = carrierCode(aha);
-        UUID shipment = packed(ftlOrder(1), false)[0];
-        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
-        deliverTo(shipment, "79");
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenReturn(new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.Placed("AHA-F1", null));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + aha + "\"}"))
-                .andExpect(status().isOk());
-
-        ahamoveSays("AHA-F1", "ASSIGNING");
-        String cancel = ahamove("AHA-F1", "CANCELLED", "", "\"cancel_time\":1800000900,\"cancel_by_user\":false", "");
-        aha(code, cancel).andExpect(status().isOk()).andExpect(jsonPath("$.data.result").value("UNVERIFIED"));
-        JsonNode booked = load(loadId);
-        assertThat(booked.path("status").asText()).isEqualTo("VEHICLE_BOOKED");
-        assertThat(booked.path("carrierBooking").path("status").asText()).isEqualTo("BOOKED");
-        assertThat(lastEvent(aha).path("result_note").asText()).contains("CANCELLED").contains("ASSIGNING");
-
-        // A driver's acceptance dated 2001: recorded, outdated, not on the load.
-        aha(code, ahamove("AHA-F1", "ACCEPTED", "", "\"accept_time\":1000000000,\"supplier_name\":\"Tài xế cũ\","
-                + "\"supplier_id\":\"84903333333\"", "")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.result").value("STALE"));
-        assertThat(lastEvent(aha).path("result_note").asText()).contains("time window");
-        assertThat(load(loadId).path("driverName").asText("")).isNotEqualTo("Tài xế cũ");
-
-        // The right credential from an address that is not on the list: refused, kept as a summary.
-        String accepted = ahamove("AHA-F1", "ACCEPTED", "", "\"accept_time\":1800000000,\"supplier_name\":"
-                + "\"Tài xế A\",\"supplier_id\":\"84901111111\"", "");
-        mvc.perform(post(HOOKS + code).contentType(org.springframework.http.MediaType.APPLICATION_JSON)
-                        .content(accepted).header("apikey", AHA_CREDENTIAL).with(request -> {
-                            request.setRemoteAddr("203.0.113.9");
-                            return request;
-                        })).andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.errorCode").value("WEBHOOK_SIGNATURE_INVALID"));
-        JsonNode refused = lastEvent(aha);
-        assertThat(refused.path("result").asText()).isEqualTo("INVALID_SIGNATURE");
-        assertThat(refused.path("result_note").asText()).contains("allow-list").doesNotContain("203.0.113.9");
-        assertThat(refused.path("payload").asText()).startsWith("[refused: ");
-        // From inside a block of the list: taken.
-        mvc.perform(post(HOOKS + code).contentType(org.springframework.http.MediaType.APPLICATION_JSON)
-                        .content(accepted).header("apikey", AHA_CREDENTIAL).with(request -> {
-                            request.setRemoteAddr("10.20.3.4");
-                            return request;
-                        })).andExpect(status().isOk()).andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(load(loadId).path("driverName").asText()).isEqualTo("Tài xế A");
-    }
-
-    @Test
-    @DisplayName("WF-05 item 6: a webhook credential is replaced without a gap - after START both the old and the new "
-            + "one are taken, after PROMOTE only the new one; the carrier's API never shows either")
-    void ahamoveCredentialRotation() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        UUID aha = apiCarrier(manager);
-        String code = carrierCode(aha);
-        String next = "webhook-credential-next-0123456789";
-        String call = ahamove("AHA-NONE", "ACCEPTED", "", "\"accept_time\":1800000000", "");
-        String rotation = BASE + "/carriers/" + aha + "/webhook-credential-rotation";
-        long version = data(as(manager, "WAREHOUSE_MANAGER", get(BASE + "/carriers/" + aha))).path("version").asLong();
-
-        hook(code, call, "apikey", next).andExpect(status().isUnauthorized());
-        dispatch(body(post(rotation), "{\"step\":\"START\",\"value\":\"" + next + "\",\"version\":" + version + "}"))
-                .andExpect(status().isForbidden());
-        as(manager, "WAREHOUSE_MANAGER", body(post(rotation), "{\"step\":\"PROMOTE\",\"version\":" + version + "}"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CARRIER_CREDENTIAL_ROTATION_NOT_STARTED"));
-        as(manager, "WAREHOUSE_MANAGER", body(post(rotation), "{\"step\":\"START\",\"value\":\"" + AHA_CREDENTIAL
-                + "\",\"version\":" + version + "}")).andExpect(status().isBadRequest());
-        as(manager, "WAREHOUSE_MANAGER", body(post(rotation), "{\"step\":\"SWAP\",\"value\":\"" + next
-                + "\",\"version\":" + version + "}")).andExpect(status().isBadRequest());
-
-        ResultActions start = as(manager, "WAREHOUSE_MANAGER", body(post(rotation), "{\"step\":\"START\",\"value\":\""
-                + next + "\",\"version\":" + version + "}")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.connection.webhookAuthValueConfigured").value(true))
-                .andExpect(jsonPath("$.data.connection.webhookAuthValueNextConfigured").value(true));
-        assertThat(start.andReturn().getResponse().getContentAsString()).doesNotContain(next)
-                .doesNotContain(AHA_CREDENTIAL);
-        long started = data(start).path("version").asLong();
-        // Both hold: Ahamove can be told the new one while calls with the old one still arrive.
-        hook(code, call, "apikey", AHA_CREDENTIAL).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.result").value("UNMATCHED"));
-        hook(code, call, "apikey", next).andExpect(status().isOk());
-        hook(code, call, "apikey", "neither-of-the-two-0123456789").andExpect(status().isUnauthorized());
-        as(manager, "WAREHOUSE_MANAGER", body(post(rotation), "{\"step\":\"PROMOTE\",\"version\":" + version + "}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("OPTIMISTIC_LOCK"));
-
-        as(manager, "WAREHOUSE_MANAGER", body(post(rotation), "{\"step\":\"PROMOTE\",\"version\":" + started + "}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.connection.webhookAuthValueNextConfigured").value(false));
-        hook(code, call, "apikey", AHA_CREDENTIAL).andExpect(status().isUnauthorized());
-        hook(code, call, "apikey", next).andExpect(status().isOk());
-
-        // A carrier with no header credential has nothing to rotate.
-        long manual = data(as(manager, "WAREHOUSE_MANAGER", get(BASE + "/carriers/" + ghn))).path("version").asLong();
-        as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/carriers/" + ghn + "/webhook-credential-rotation"),
-                "{\"step\":\"START\",\"value\":\"" + next + "\",\"version\":" + manual + "}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CARRIER_NOT_API_BOOKING"));
-    }
-
-    // ---- delivery outcomes from a file (WF-05 item 5; 09 §4.3, BR-26, BR-27) ----------------------
-
-    private static final String OUTCOME_IMPORTS = BASE + "/delivery-outcome-imports";
-
-    private ResultActions outcomes(UUID user, String role, String path, String csv) throws Exception {
-        var file = new org.springframework.mock.web.MockMultipartFile("file", "ket-qua-giao.csv",
-                "application/vnd.ms-excel", ("\uFEFFMã vận đơn,Kết quả,Lý do,Thời điểm,Người nhận,Ghi chú,Mã shipment,Mã hãng\r\n"
-                        + csv).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        return as(user, role, org.springframework.test.web.servlet.request.MockMvcRequestBuilders
-                .multipart(OUTCOME_IMPORTS + path).file(file));
-    }
-
-    /** When the vehicle left: no outcome of it is earlier (review F3). */
-    private Instant leftAt(String loadId) {
-        return jdbc.queryForObject("SELECT dispatched_at FROM fulfillment.dispatch_load WHERE id = ?::uuid",
-                java.sql.Timestamp.class, loadId).toInstant();
-    }
-
-    private long fileEvents(String loadId) {
-        return jdbc.queryForObject("SELECT count(*) FROM fulfillment.carrier_event WHERE load_id = ?::uuid AND "
-                + "source = 'FILE'", Long.class, loadId);
-    }
-
-    @Test
-    @DisplayName("WF-05 item 5: delivery outcomes from a file - the preview checks each line and writes nothing; "
-            + "applying it makes one carrier event (source FILE) per accepted line, the failure reason mapped by the "
-            + "carrier's table; the same file again changes nothing (DUPLICATE); an older line is STALE; the warehouse "
-            + "manager's, within their warehouses")
-    void deliveryOutcomesFromAFile() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        UUID elsewhere = tx.execute(s -> otherWarehouse());
-        UUID managerElsewhere = staff("WAREHOUSE_MANAGER", elsewhere);
-        String code = "MF" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        UUID carrier = UUID.fromString(data(as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/carriers"),
-                "{\"code\":\"" + code + "\",\"name\":\"Xe tải ngoài\",\"connection\":{\"connectionType\":\"MANUAL\","
-                        + "\"failureReasonMap\":{\"Khách không nhận\":\"REFUSED\"}}}")).andExpect(status().isCreated()))
-                .path("carrierId").asText());
-        UUID first = packed(ftlOrder(1), false)[0];
-        UUID second = packed(ftlOrder(1), false)[0];
-        JsonNode plan = confirmed(List.of(first, second), truck5t);
-        assertThat(plan.path("vehicles")).hasSize(1);
-        String loadId = loadOf(plan, 1);
-        String firstCode = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,
-                first);
-        String secondCode = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,
-                second);
-        String waybill = "WF-" + loadId;
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
-                + "\",\"vehiclePlate\":\"51C-WF.01\",\"waybillNo\":\"" + waybill + "\"}")).andExpect(status().isOk());
-
-        // The vehicle has not left: its outcome is not a file's to give yet.
-        outcomes(manager, "WAREHOUSE_MANAGER", "/preview", waybill + ",DELIVERED,," + Instant.now() + ",,,\r\n")
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.lines[0].problem").value("LOAD_NOT_DISPATCHED"));
-        loadAndSign(loadId, "51C-WF.01");
-        // The carrier's times, a moment after the vehicle left. The first line names the carrier too (review F4).
-        Instant left = leftAt(loadId);
-        Instant at = left.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusSeconds(2);
-        String delivered = waybill + ",DELIVERED,," + at + ",Chị Lan,giao tận tay," + firstCode + ","
-                + code.toLowerCase() + "\r\n";
-        String failed = waybill + ",DELIVERY_FAILED,khách  KHÔNG nhận," + at + ",,," + secondCode + "\r\n";
-
-        // Step 1, the preview: each line checked, nothing written.
-        String file = delivered + failed
-                + "WF-NO-SUCH-NUMBER,DELIVERED,," + at + ",,,\r\n"
-                + waybill + ",SHIPPED,," + at + ",,,\r\n"
-                + waybill + ",DELIVERED,," + Instant.now().plus(Duration.ofDays(1)) + ",,," + firstCode + "\r\n"
-                + waybill + ",DELIVERY_FAILED,," + at + ",,," + secondCode + "\r\n"
-                // Review F3: last year's date for this year's - readable, not in the future, before the vehicle left.
-                + waybill + ",DELIVERED,," + left.minus(Duration.ofDays(365)) + ",,," + firstCode + "\r\n"
-                // Review F4: the number as another carrier's.
-                + waybill + ",DELIVERED,," + at + ",,," + firstCode + ",NO-SUCH-CARRIER\r\n";
-        outcomes(manager, "WAREHOUSE_MANAGER", "/preview", file).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.rowsTotal").value(8)).andExpect(jsonPath("$.data.rowsAccepted").value(2))
-                .andExpect(jsonPath("$.data.rowsRejected").value(6))
-                .andExpect(jsonPath("$.data.lines[6].problem").value("TIME_BEFORE_DISPATCH"))
-                .andExpect(jsonPath("$.data.lines[7].problem").value("WAYBILL_NOT_FOUND"))
-                .andExpect(jsonPath("$.data.lines[0].verdict").value("ACCEPTED"))
-                .andExpect(jsonPath("$.data.lines[0].changes").value(true))
-                .andExpect(jsonPath("$.data.lines[0].loadCode").value(load(loadId).path("code").asText()))
-                .andExpect(jsonPath("$.data.lines[1].verdict").value("ACCEPTED"))
-                .andExpect(jsonPath("$.data.lines[2].problem").value("WAYBILL_NOT_FOUND"))
-                .andExpect(jsonPath("$.data.lines[3].problem").value("INVALID_OUTCOME"))
-                .andExpect(jsonPath("$.data.lines[4].problem").value("TIME_IN_FUTURE"))
-                .andExpect(jsonPath("$.data.lines[5].problem").value("REASON_REQUIRED"));
-        assertThat(fileEvents(loadId)).isZero();
-        assertThat(shipmentStatus(first)).isEqualTo("HANDED_OVER");
-        // Dispatch staff do not apply outcomes; a manager of another warehouse does not see this vehicle's number.
-        outcomes(dispatcher, "WAREHOUSE_STAFF", "/preview", file).andExpect(status().isForbidden());
-        outcomes(dispatcher, "WAREHOUSE_STAFF", "", file).andExpect(status().isForbidden());
-        outcomes(managerElsewhere, "WAREHOUSE_MANAGER", "/preview", delivered).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.lines[0].problem").value("WAYBILL_NOT_FOUND"));
-        var notATable = new org.springframework.mock.web.MockMultipartFile("file", "x.csv", "text/csv",
-                new byte[] {(byte) 0xC3, (byte) 0x28, 0x0A, 0x41});
-        as(manager, "WAREHOUSE_MANAGER", org.springframework.test.web.servlet.request.MockMvcRequestBuilders
-                .multipart(OUTCOME_IMPORTS).file(notATable)).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errorCode").value("DELIVERY_OUTCOME_IMPORT_INVALID_FILE"));
-
-        // An apply that stopped half-way (the process died after the file and its lines were recorded): its accepted
-        // line has no event, and reads so. Applying the file again is what finishes it.
-        UUID interrupted = UUID.randomUUID();
-        tx.executeWithoutResult(s -> {
-            jdbc.update("INSERT INTO fulfillment.delivery_outcome_import (id, file_name, file_sha256, uploaded_by, "
-                    + "uploaded_at, rows_total, rows_accepted, rows_rejected) VALUES (?, 'ket-qua-giao.csv', "
-                    + "repeat('a', 64), ?, NOW() - INTERVAL '1 hour', 1, 1, 0)", interrupted, manager);
-            jdbc.update("INSERT INTO fulfillment.delivery_outcome_import_row (id, import_id, line_no, waybill_no, "
-                    + "outcome, reported_at, shipment_code, load_id, verdict) VALUES (gen_random_uuid(), ?, 2, ?, "
-                    + "'DELIVERED', ?, ?, ?::uuid, 'ACCEPTED')", interrupted, waybill, at.toString(), firstCode, loadId);
-        });
-        as(manager, "WAREHOUSE_MANAGER", get(OUTCOME_IMPORTS + "/" + interrupted)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.rowsAccepted").value(1)).andExpect(jsonPath("$.data.rowsApplied").value(0))
-                .andExpect(jsonPath("$.data.lines[0].verdict").value("ACCEPTED"))
-                .andExpect(jsonPath("$.data.lines[0].result").doesNotExist())
-                .andExpect(jsonPath("$.data.lines[0].eventId").doesNotExist());
-        assertThat(shipmentStatus(first)).isEqualTo("HANDED_OVER");
-
-        // Step 2, applying it: one event per accepted line, through the webhooks' pipeline.
-        JsonNode applied = data(outcomes(manager, "WAREHOUSE_MANAGER", "", file).andExpect(status().isCreated())
-                .andExpect(jsonPath("$.data.rowsAccepted").value(2)).andExpect(jsonPath("$.data.rowsApplied").value(2))
-                .andExpect(jsonPath("$.data.lines[0].result").value("APPLIED"))
-                .andExpect(jsonPath("$.data.lines[1].result").value("APPLIED"))
-                .andExpect(jsonPath("$.data.lines[2].problem").value("WAYBILL_NOT_FOUND")));
-        String importId = applied.path("id").asText();
-        assertThat(shipmentStatus(first)).isEqualTo("DELIVERED");
-        assertThat(shipmentStatus(second)).isEqualTo("DELIVERY_FAILED");
-        Map<String, Object> failure = jdbc.queryForMap("SELECT failure_reason, failure_note, outcome_at FROM "
-                + "fulfillment.shipment WHERE id = ?", second);
-        assertThat(failure.get("failure_reason")).isEqualTo("REFUSED");
-        assertThat(failure.get("failure_note")).isEqualTo("khách  KHÔNG nhận");
-        assertThat(((java.sql.Timestamp) failure.get("outcome_at")).toInstant()).isEqualTo(at);
-        assertThat(fileEvents(loadId)).isEqualTo(2);
-        Map<String, Object> event = jdbc.queryForMap("SELECT source, signature_valid, outcome_import_id::text AS "
-                + "import_id, outcome_import_line, carrier_reference, payload, result FROM fulfillment.carrier_event "
-                + "WHERE shipment_id = ?", first);
-        assertThat(event).containsEntry("source", "FILE").containsEntry("signature_valid", true)
-                .containsEntry("import_id", importId).containsEntry("outcome_import_line", 2)
-                .containsEntry("carrier_reference", waybill).containsEntry("result", "APPLIED");
-        assertThat((String) event.get("payload")).contains("Chị Lan").contains("giao tận tay");
-        as(manager, "WAREHOUSE_MANAGER", get(EVENTS).param("loadId", loadId)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.items.length()").value(2))
-                .andExpect(jsonPath("$.data.items[0].source").value("FILE"));
-
-        // The same file again: every accepted line is a repeat. Nothing changes.
-        long steps = jdbc.queryForObject("SELECT count(*) FROM fulfillment.shipment_event WHERE shipment_id IN (?, ?)",
-                Long.class, first, second);
-        outcomes(manager, "WAREHOUSE_MANAGER", "", file).andExpect(status().isCreated())
-                .andExpect(jsonPath("$.data.rowsAccepted").value(2)).andExpect(jsonPath("$.data.rowsApplied").value(0))
-                .andExpect(jsonPath("$.data.lines[0].changes").value(false))
-                .andExpect(jsonPath("$.data.lines[0].result").value("DUPLICATE"))
-                .andExpect(jsonPath("$.data.lines[1].result").value("DUPLICATE"));
-        assertThat(shipmentStatus(first)).isEqualTo("DELIVERED");
-        assertThat(shipmentStatus(second)).isEqualTo("DELIVERY_FAILED");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.shipment_event WHERE shipment_id IN (?, ?)",
-                Long.class, first, second)).isEqualTo(steps);
-
-        // A line older than what was applied to the shipment is outdated, as a webhook's report would be (BR-27).
-        outcomes(manager, "WAREHOUSE_MANAGER", "", waybill + ",DELIVERED,," + at.minusSeconds(1) + ",,,"
-                + secondCode + "\r\n").andExpect(status().isCreated())
-                .andExpect(jsonPath("$.data.lines[0].verdict").value("ACCEPTED"))
-                .andExpect(jsonPath("$.data.lines[0].result").value("STALE"));
-        assertThat(shipmentStatus(second)).isEqualTo("DELIVERY_FAILED");
-
-        // The import read back: its lines as written, and what came of each one's event.
-        as(manager, "WAREHOUSE_MANAGER", get(OUTCOME_IMPORTS + "/" + importId)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.fileName").value("ket-qua-giao.csv"))
-                .andExpect(jsonPath("$.data.rowsTotal").value(8)).andExpect(jsonPath("$.data.rowsApplied").value(2))
-                .andExpect(jsonPath("$.data.lines[0].recipient").value("Chị Lan"))
-                .andExpect(jsonPath("$.data.lines[0].carrierCode").value(code.toLowerCase()))
-                .andExpect(jsonPath("$.data.lines[6].problem").value("TIME_BEFORE_DISPATCH"))
-                .andExpect(jsonPath("$.data.lines[0].result").value("APPLIED"))
-                .andExpect(jsonPath("$.data.lines[3].verdict").value("ERROR"))
-                .andExpect(jsonPath("$.data.lines[3].problem").value("INVALID_OUTCOME"));
-        as(manager, "WAREHOUSE_MANAGER", get(OUTCOME_IMPORTS)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.items.length()").value(4))
-                .andExpect(jsonPath("$.data.items[2].id").value(importId))
-                .andExpect(jsonPath("$.data.items[3].id").value(interrupted.toString()));
-        as(managerElsewhere, "WAREHOUSE_MANAGER", get(OUTCOME_IMPORTS + "/" + importId))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.errorCode").value("DELIVERY_OUTCOME_IMPORT_NOT_FOUND"));
-        dispatch(get(OUTCOME_IMPORTS)).andExpect(status().isForbidden());
-        byte[] template = as(manager, "WAREHOUSE_MANAGER", get(OUTCOME_IMPORTS + "/template").header("Accept-Language",
-                "vi")).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
-        assertThat(new String(template, java.nio.charset.StandardCharsets.UTF_8)).startsWith("\uFEFFMã vận đơn,")
-                .contains("Người nhận").contains("Mã hãng");
-    }
-
-    @Test
-    @DisplayName("WF-05 item 5: a line with no shipment code is about every shipment on the vehicle (BR-26); a webhook "
-            + "and a file reporting the same outcome of a WEBHOOK_LOAD carrier's vehicle are one report")
-    void aFileLineForTheWholeVehicle() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        String secret = "load-webhook-secret-file-0123456789";
-        String code = "WF" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        UUID carrier = UUID.fromString(data(as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/carriers"),
-                "{\"code\":\"" + code + "\",\"name\":\"Xe tải webhook\",\"connection\":{\"connectionType\":"
-                        + "\"WEBHOOK_LOAD\",\"webhookSecret\":\"" + secret + "\"}}")).andExpect(status().isCreated()))
-                .path("carrierId").asText());
-        UUID first = packed(ftlOrder(1), false)[0];
-        UUID second = packed(ftlOrder(1), false)[0];
-        String loadId = loadOf(confirmed(List.of(first, second), truck5t), 1);
-        String loadCode = load(loadId).path("code").asText();
-        String waybill = "WG-" + loadId;
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
-                + "\",\"vehiclePlate\":\"51C-WG.01\",\"waybillNo\":\"" + waybill + "\"}")).andExpect(status().isOk());
-        loadAndSign(loadId, "51C-WG.01");
-        Instant at = leftAt(loadId).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusSeconds(2);
-
-        // The carrier's webhook reports the whole vehicle delivered...
-        String delivered = "{\"loadCode\":\"" + loadCode + "\",\"type\":\"DELIVERED\",\"reportedAt\":\"" + at + "\"}";
-        hook(code, delivered, "X-Signature", com.stockflow.fulfillment.internal.service.CarrierWebhookTestSigner
-                .sign(secret, delivered)).andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(shipmentStatus(first)).isEqualTo("DELIVERED");
-        assertThat(shipmentStatus(second)).isEqualTo("DELIVERED");
-        // ...and its list, applied afterwards, says the same of the same time: the report was handled already.
-        outcomes(manager, "WAREHOUSE_MANAGER", "", waybill + ",DELIVERED,," + at + ",,,\r\n")
-                .andExpect(status().isCreated()).andExpect(jsonPath("$.data.lines[0].changes").value(false))
-                .andExpect(jsonPath("$.data.lines[0].result").value("DUPLICATE"));
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.shipment_event WHERE shipment_id = ? AND "
-                + "status = 'DELIVERED'", Long.class, first)).isOne();
     }
 
     // ---- following a delivery, correcting one (3-6; 09 §4.3, §4.5 step 9; 17 BR-27; E16, E17, E23) ----
@@ -2212,17 +1015,10 @@ class FtlDispatchIntegrationTest {
     }
 
     @Test
-    @DisplayName("09B G7 / G13: a delivery the carrier's webhook reports with a proof of delivery keeps it with the "
-            + "shipment as an uploaded one is (uploaded by nobody, naming the event; once per event); Sales read the "
-            + "order's POD and waybill files and download them, the customer and the warehouse staff may not")
-    void aProofOfDeliveryFromTheWebhookAndSalesReadTheDocuments() throws Exception {
+    @DisplayName("09B G7 / G13: Sales read the order's POD and waybill files and download them, the customer and the "
+            + "warehouse staff may not; the proof of delivery is the one the warehouse manager uploaded")
+    void salesReadTheDocuments() throws Exception {
         UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        String secret = "load-webhook-secret-pod-0123456789";
-        String code = "WP" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        UUID carrier = UUID.fromString(data(as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/carriers"),
-                "{\"code\":\"" + code + "\",\"name\":\"Xe tải webhook\",\"connection\":{\"connectionType\":"
-                        + "\"WEBHOOK_LOAD\",\"webhookSecret\":\"" + secret + "\"}}")).andExpect(status().isCreated()))
-                .path("carrierId").asText());
         UUID[] mine = portalCustomer();
         OrderSummary order = ftlOrder(1, mine[0]);
         UUID shipment = packed(order, false)[0];
@@ -2236,39 +1032,19 @@ class FtlDispatchIntegrationTest {
         dispatch(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                 .multipart(LOADS + "/" + loadId + "/waybill-files").file(waybillFile)).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_NOT_BOOKED"));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn
                 + "\",\"vehiclePlate\":\"51C-WP.01\",\"driverName\":\"Tai\",\"waybillNo\":\"WP-" + loadId
                 + "\"}")).andExpect(status().isOk());
         dispatch(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                 .multipart(LOADS + "/" + loadId + "/waybill-files").file(waybillFile)).andExpect(status().isCreated());
         loadAndSign(loadId, "51C-WP.01");
-        byte[] proof = onePagePdf();
-        com.stockflow.fulfillment.internal.service.CarrierPodTestDownloads.answer(context, proof, "application/pdf",
-                "pod-signed.pdf");
-
-        // Not an https address: the event is unreadable and goes to the error list, nothing is applied.
-        String plain = "{\"loadCode\":\"" + loadCode + "\",\"type\":\"DELIVERED\",\"reportedAt\":\""
-                + afterHandover(1, shipment) + "\",\"shipmentCode\":\"" + shipmentCode + "\",\"podUrl\":"
-                + "\"http://files.example.com/pod.pdf\"}";
-        hook(code, plain, "X-Signature", com.stockflow.fulfillment.internal.service.CarrierWebhookTestSigner
-                .sign(secret, plain)).andExpect(jsonPath("$.data.result").value("NEEDS_REVIEW"));
-        assertThat(shipmentStatus(shipment)).isEqualTo("HANDED_OVER");
-
-        String delivered = "{\"loadCode\":\"" + loadCode + "\",\"type\":\"DELIVERED\",\"reportedAt\":\""
-                + afterHandover(1, shipment) + "\",\"shipmentCode\":\"" + shipmentCode + "\",\"podUrl\":"
-                + "\"https://files.example.com/pod/123/pod-signed.pdf\"}";
-        String eventId = data(hook(code, delivered, "X-Signature", com.stockflow.fulfillment.internal.service
-                .CarrierWebhookTestSigner.sign(secret, delivered)).andExpect(jsonPath("$.data.result").value("APPLIED")))
-                .path("eventId").asText();
+        oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
+                .andExpect(status().isOk());
         assertThat(shipmentStatus(shipment)).isEqualTo("DELIVERED");
-        Await.until("the carrier's proof of delivery kept", ASYNC, () -> jdbc.queryForObject("SELECT count(*) FROM "
-                + "fulfillment.shipment_pod_file WHERE shipment_id = ?", Long.class, shipment) == 1);
-        Map<String, Object> pod = jdbc.queryForMap("SELECT file_name, content_type, uploaded_by, carrier_event_id::text "
-                + "AS event FROM fulfillment.shipment_pod_file WHERE shipment_id = ?", shipment);
-        assertThat(pod.get("file_name")).isEqualTo("pod-signed.pdf");
-        assertThat(pod.get("content_type")).isEqualTo("application/pdf");
-        assertThat(pod.get("uploaded_by")).isNull();
-        assertThat(pod.get("event")).isEqualTo(eventId);
+        var proof = new org.springframework.mock.web.MockMultipartFile("file", "pod-signed.pdf", "application/pdf",
+                onePagePdf());
+        as(manager, "WAREHOUSE_MANAGER", org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .multipart(BASE + "/shipments/" + shipment + "/pod-files").file(proof)).andExpect(status().isCreated());
 
         // Sales read the order's documents and download them; the customer and the warehouse staff are refused.
         String documents = BASE + "/orders/" + order.orderId() + "/delivery-documents";
@@ -2301,6 +1077,138 @@ class FtlDispatchIntegrationTest {
                 .andExpect(status().isOk()))).isEmpty();
         as(mine[1], "CUSTOMER", get(documents)).andExpect(status().isForbidden());
         dispatch(get(documents)).andExpect(status().isForbidden());
+    }
+
+    // ---- the journey typed by hand (09 §4.5; decision 2026-12-02: no carrier integration) --------------------
+
+    private ResultActions milestone(UUID user, String role, String loadId, String milestone, Instant reportedAt)
+            throws Exception {
+        return as(user, role, body(post(LOADS + "/" + loadId + "/tracking-milestones"), "{\"milestone\":\""
+                + milestone + "\",\"reportedAt\":\"" + reportedAt + "\"}"));
+    }
+
+    private Instant leftAt(String loadId) {
+        return jdbc.queryForObject("SELECT dispatched_at FROM fulfillment.dispatch_load WHERE id = ?::uuid",
+                java.sql.Timestamp.class, loadId).toInstant();
+    }
+
+    @Test
+    @DisplayName("09 §4.5: the warehouse manager types PICKED_UP then IN_TRANSIT on a vehicle that left - each once, "
+            + "never before it left nor in the future, never 'delivered' - and the load, the customer's vehicles and "
+            + "the shipment's status answer as they should; only the warehouse manager of the load's warehouse may")
+    void milestonesAreTypedByHand() throws Exception {
+        UUID[] mine = portalCustomer();
+        OrderSummary order = ftlOrder(1, mine[0]);
+        UUID shipment = packed(order, false)[0];
+        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
+        String vehicles = BASE + "/orders/me/" + order.orderId() + "/vehicles";
+
+        // A booked load carries none of what the carrier integration put on it, and an empty journey.
+        JsonNode booked = book(loadId, ghn, "51C-MS.01");
+        assertThat(booked.path("trackingMilestones").isArray()).isTrue();
+        assertThat(booked.path("trackingMilestones")).isEmpty();
+        assertThat(booked.path("bookedPrice").asLong()).isEqualTo(1_500_000);
+        assertThat(booked.hasNonNull("bookedPriceAt")).isTrue();
+        for (String removed : List.of("carrierConnectionType", "carrierBooking", "driverReleasedAt", "bookedPriceVat",
+                "bookedPriceSource", "freightBudget", "freightBudgetStatus", "overrunThresholdPercent",
+                "overrunReviewId", "freightCheck")) {
+            assertThat(booked.has(removed)).as("%s is gone from the load", removed).isFalse();
+        }
+
+        // Not before the vehicle left.
+        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "PICKED_UP", Instant.now())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("TRACKING_MILESTONE_LOAD_NOT_DISPATCHED"));
+
+        loadAndSign(loadId, "51C-MS.01");
+        Instant left = leftAt(loadId);
+
+        // Refused: a time before the vehicle left or well in the future, a milestone that is not one, "delivered".
+        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "PICKED_UP", left.minusSeconds(60))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("reportedAt"));
+        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "PICKED_UP", Instant.now().plus(Duration.ofHours(1)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("reportedAt"));
+        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "RETURNED", left.plusSeconds(60))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "DELIVERED", left.plusSeconds(60))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        as(coordinator, "WAREHOUSE_MANAGER", body(post(LOADS + "/" + loadId + "/tracking-milestones"),
+                "{\"milestone\":\"PICKED_UP\"}")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.tracking_milestone WHERE load_id = ?::uuid",
+                Long.class, loadId)).as("nothing recorded by a refusal").isZero();
+
+        // Only the warehouse manager of the load's warehouse: not the dispatcher, Sales, the customer, or a manager
+        // of another warehouse.
+        UUID managerElsewhere = staff("WAREHOUSE_MANAGER", elsewhereWarehouse);
+        milestone(dispatcher, "WAREHOUSE_STAFF", loadId, "PICKED_UP", left.plusSeconds(60))
+                .andExpect(status().isForbidden());
+        milestone(sales, "SALES_STAFF", loadId, "PICKED_UP", left.plusSeconds(60)).andExpect(status().isForbidden());
+        milestone(mine[1], "CUSTOMER", loadId, "PICKED_UP", left.plusSeconds(60)).andExpect(status().isForbidden());
+        milestone(managerElsewhere, "WAREHOUSE_MANAGER", loadId, "PICKED_UP", left.plusSeconds(60))
+                .andExpect(status().isForbidden());
+        assertThat(data(as(mine[1], "CUSTOMER", get(vehicles)).andExpect(status().isOk())).get(0)
+                .path("milestones")).isEmpty();
+
+        // PICKED_UP, then IN_TRANSIT: the full load answers with both, oldest first, and who typed them.
+        JsonNode first = data(milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "PICKED_UP", left.plusSeconds(60))
+                .andExpect(status().isOk()));
+        assertThat(first.path("trackingMilestones")).singleElement().satisfies(m -> {
+            assertThat(m.path("milestone").asText()).isEqualTo("PICKED_UP");
+            assertThat(Instant.parse(m.path("reportedAt").asText())).isEqualTo(left.plusSeconds(60));
+            assertThat(m.path("recordedBy").asText()).isEqualTo(coordinator.toString());
+            assertThat(m.path("recordedByName").asText()).isEqualTo("test-" + coordinator);
+            assertThat(m.hasNonNull("recordedAt")).isTrue();
+        });
+        JsonNode both = data(milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "IN_TRANSIT", left.plusSeconds(120))
+                .andExpect(status().isOk()));
+        assertThat(both.path("trackingMilestones")).extracting(m -> m.path("milestone").asText())
+                .containsExactly("PICKED_UP", "IN_TRANSIT");
+        assertThat(both.path("trackingMilestones").get(1).path("recordedByName").asText())
+                .isEqualTo("test-" + coordinator);
+        assertThat(load(loadId).path("trackingMilestones")).hasSize(2);
+
+        // Each once: the same milestone again is refused, whatever its time, and nothing is added.
+        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "PICKED_UP", left.plusSeconds(180))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("TRACKING_MILESTONE_ALREADY_RECORDED"));
+        assertThat(load(loadId).path("trackingMilestones")).hasSize(2);
+
+        // A milestone moves no shipment or order: the shipment is still HANDED_OVER.
+        assertThat(shipmentStatus(shipment)).isEqualTo("HANDED_OVER");
+
+        // The customer's vehicles show the milestones at the time the carrier gave.
+        JsonNode seen = data(as(mine[1], "CUSTOMER", get(vehicles)).andExpect(status().isOk()));
+        assertThat(seen).singleElement().satisfies(v -> {
+            assertThat(v.path("milestones")).extracting(m -> m.path("milestone").asText())
+                    .containsExactly("PICKED_UP", "IN_TRANSIT");
+            assertThat(Instant.parse(v.path("milestones").get(0).path("at").asText())).isEqualTo(left.plusSeconds(60));
+            assertThat(Instant.parse(v.path("milestones").get(1).path("at").asText()))
+                    .isEqualTo(left.plusSeconds(120));
+        });
+    }
+
+    @Test
+    @DisplayName("a vehicle is booked with the price agreed outside the system, whatever the carrier: without "
+            + "agreedPrice it is refused (400 on agreedPrice) and the load stays PLANNED")
+    void aBookingNeedsTheAgreedPrice() throws Exception {
+        UUID shipment = packed(ftlOrder(1), false)[0];
+        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
+
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + ghn + "\",\"vehiclePlate\":"
+                + "\"51C-AP.01\",\"driverName\":\"Tai\",\"waybillNo\":\"AP-" + loadId + "\"}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("agreedPrice"));
+        assertThat(load(loadId).path("status").asText()).isEqualTo("PLANNED");
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":-1,\"carrierId\":\"" + ghn + "\"}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+
+        JsonNode priced = data(dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":0,"
+                + "\"carrierId\":\"" + ghn + "\"}")).andExpect(status().isOk()));
+        assertThat(priced.path("status").asText()).isEqualTo("VEHICLE_BOOKED");
+        assertThat(priced.path("bookedPrice").asLong()).isZero();
     }
 
     @Test
@@ -2425,31 +1333,19 @@ class FtlDispatchIntegrationTest {
     }
 
     @Test
-    @DisplayName("3-6: the warehouse manager corrects an outcome the carrier reported wrongly, with a reason, and the "
-            + "order follows; the carrier's later report about that shipment goes to the error list (E17); a dispatcher "
-            + "may not correct")
+    @DisplayName("3-6: the warehouse manager corrects an outcome entered wrongly, with a reason, and the order "
+            + "follows; a dispatcher may not correct")
     void correctingAnOutcome() throws Exception {
         UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        String secret = "load-webhook-secret-6-0123456789";
-        String code = "WC" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        UUID carrier = UUID.fromString(data(as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/carriers"),
-                "{\"code\":\"" + code + "\",\"name\":\"Xe tải webhook\",\"connection\":{\"connectionType\":"
-                        + "\"WEBHOOK_LOAD\",\"webhookSecret\":\"" + secret + "\"}}")).andExpect(status().isCreated()))
-                .path("carrierId").asText());
         OrderSummary order = ftlOrder(1);
         UUID shipment = packed(order, false)[0];
-        String shipmentCode = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,
-                shipment);
         String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
-        String loadCode = load(loadId).path("code").asText();
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn
                 + "\",\"vehiclePlate\":\"51C-WC.01\",\"driverName\":\"Tai\",\"waybillNo\":\"WC-" + loadId
                 + "\"}")).andExpect(status().isOk());
         loadAndSign(loadId, "51C-WC.01");
-        String delivered = "{\"loadCode\":\"" + loadCode + "\",\"type\":\"DELIVERED\",\"reportedAt\":\""
-                + afterHandover(1, shipment) + "\",\"shipmentCode\":\"" + shipmentCode + "\"}";
-        hook(code, delivered, "X-Signature", com.stockflow.fulfillment.internal.service.CarrierWebhookTestSigner
-                .sign(secret, delivered)).andExpect(jsonPath("$.data.result").value("APPLIED"));
+        oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
+                .andExpect(status().isOk());
         assertThat(shipmentStatus(shipment)).isEqualTo("DELIVERED");
         String correction = BASE + "/shipments/" + shipment + "/delivery-outcome-correction";
 
@@ -2475,11 +1371,6 @@ class FtlDispatchIntegrationTest {
         assertThat(corrected.path("undoneDeliveredAt").isTextual()).as("undoneDeliveredAt in the JSON").isTrue();
         assertThat(java.time.Instant.parse(corrected.path("undoneDeliveredAt").asText())).isEqualTo(undone);
 
-        // E17: the carrier reports it again - not applied, the manager looks at it.
-        String again = "{\"loadCode\":\"" + loadCode + "\",\"type\":\"DELIVERED\",\"reportedAt\":\""
-                + afterHandover(3, shipment) + "\",\"shipmentCode\":\"" + shipmentCode + "\"}";
-        hook(code, again, "X-Signature", com.stockflow.fulfillment.internal.service.CarrierWebhookTestSigner
-                .sign(secret, again)).andExpect(jsonPath("$.data.result").value("NEEDS_REVIEW"));
         assertThat(shipmentStatus(shipment)).isEqualTo("DELIVERY_FAILED");
 
         // Corrected back once the customer found it: delivered, and the order with it.
@@ -2491,91 +1382,6 @@ class FtlDispatchIntegrationTest {
                 .andExpect(status().isOk()));
         assertThat(back.path("undoneDeliveredAt").isNull() || back.path("undoneDeliveredAt").isMissingNode())
                 .as("delivered again, there is nothing to restore").isTrue();
-    }
-
-    @Test
-    @DisplayName("09 edge 'hãng có webhook nhưng sự kiện không về' (RTM-FAILEDDELIV, 09B-226): the warehouse manager "
-            + "recorded a failure by hand - the carrier's later 'delivered' is not applied, it goes to the error list; "
-            + "a failure the carrier itself reported is delivered again by its next report")
-    void aDeliveryReportedAfterAFailureRecordedByHand() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        String secret = "load-webhook-secret-fd-0123456789";
-        String code = "WF" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        UUID carrier = UUID.fromString(data(as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/carriers"),
-                "{\"code\":\"" + code + "\",\"name\":\"Xe tải webhook\",\"connection\":{\"connectionType\":"
-                        + "\"WEBHOOK_LOAD\",\"webhookSecret\":\"" + secret + "\"}}")).andExpect(status().isCreated()))
-                .path("carrierId").asText());
-        UUID byHand = packed(ftlOrder(1), false)[0];
-        UUID byCarrier = packed(ftlOrder(1), false)[0];
-        JsonNode plan = confirmed(List.of(byHand, byCarrier), truck5t);
-        String loadId = loadOf(plan, 1);
-        String loadCode = load(loadId).path("code").asText();
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
-                + "\",\"vehiclePlate\":\"51C-WF.01\",\"driverName\":\"Tai\",\"waybillNo\":\"WF-" + loadId
-                + "\"}")).andExpect(status().isOk());
-        loadAndSign(loadId, "51C-WF.01");
-        java.util.function.BiFunction<UUID, String, String> report = (shipment, type) -> "{\"loadCode\":\""
-                + loadCode + "\",\"type\":\"" + type + "\",\"reportedAt\":\"" + afterHandover(type.equals("DELIVERED")
-                ? 2 : 1, shipment) + "\",\"shipmentCode\":\"" + jdbc.queryForObject("SELECT code FROM "
-                + "fulfillment.shipment WHERE id = ?", String.class, shipment) + "\",\"failureReason\":\"x\"}";
-        java.util.function.Function<String, String> signed = content -> com.stockflow.fulfillment.internal.service
-                .CarrierWebhookTestSigner.sign(secret, content);
-
-        oc(body(post(BASE + "/shipments/" + byHand + "/delivery-outcome"), "{\"outcome\":\"DELIVERY_FAILED\","
-                + "\"failureReason\":\"CUSTOMER_ABSENT\"}")).andExpect(status().isOk());
-        String delivered = report.apply(byHand, "DELIVERED");
-        hook(code, delivered, "X-Signature", signed.apply(delivered))
-                .andExpect(jsonPath("$.data.result").value("NEEDS_REVIEW"));
-        assertThat(shipmentStatus(byHand)).isEqualTo("DELIVERY_FAILED");
-
-        String failed = report.apply(byCarrier, "DELIVERY_FAILED");
-        hook(code, failed, "X-Signature", signed.apply(failed)).andExpect(jsonPath("$.data.result").value("APPLIED"));
-        String deliveredAgain = report.apply(byCarrier, "DELIVERED");
-        hook(code, deliveredAgain, "X-Signature", signed.apply(deliveredAgain))
-                .andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(shipmentStatus(byCarrier)).isEqualTo("DELIVERED");
-    }
-
-    @Test
-    @DisplayName("3-6 / E17: a report for the whole load leaves the shipment corrected by hand alone and applies to the "
-            + "others")
-    void aLoadWideReportSkipsTheCorrectedShipment() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        String secret = "load-webhook-secret-e17-0123456789";
-        String code = "WE" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        UUID carrier = UUID.fromString(data(as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/carriers"),
-                "{\"code\":\"" + code + "\",\"name\":\"Xe tải webhook\",\"connection\":{\"connectionType\":"
-                        + "\"WEBHOOK_LOAD\",\"webhookSecret\":\"" + secret + "\"}}")).andExpect(status().isCreated()))
-                .path("carrierId").asText());
-        UUID first = packed(ftlOrder(1), false)[0];
-        UUID second = packed(ftlOrder(1), false)[0];
-        JsonNode plan = confirmed(List.of(first, second), truck5t);
-        assertThat(plan.path("vehicles")).hasSize(1);
-        String loadId = loadOf(plan, 1);
-        String loadCode = load(loadId).path("code").asText();
-        String firstCode = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,
-                first);
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
-                + "\",\"vehiclePlate\":\"51C-WE.01\",\"driverName\":\"Tai\",\"waybillNo\":\"WE-" + loadId
-                + "\"}")).andExpect(status().isOk());
-        loadAndSign(loadId, "51C-WE.01");
-        java.util.function.Function<String, String> signed = content -> com.stockflow.fulfillment.internal.service
-                .CarrierWebhookTestSigner.sign(secret, content);
-        String one = "{\"loadCode\":\"" + loadCode + "\",\"type\":\"DELIVERED\",\"reportedAt\":\""
-                + afterHandover(1, first, second) + "\",\"shipmentCode\":\"" + firstCode + "\"}";
-        hook(code, one, "X-Signature", signed.apply(one)).andExpect(jsonPath("$.data.result").value("APPLIED"));
-        as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/shipments/" + first + "/delivery-outcome-correction"),
-                "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"REFUSED\",\"reason\":\"the customer refused\"}"))
-                .andExpect(status().isOk());
-
-        String all = "{\"loadCode\":\"" + loadCode + "\",\"type\":\"DELIVERED\",\"reportedAt\":\""
-                + afterHandover(2, first, second) + "\"}";
-        hook(code, all, "X-Signature", signed.apply(all)).andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(shipmentStatus(first)).isEqualTo("DELIVERY_FAILED");
-        assertThat(shipmentStatus(second)).isEqualTo("DELIVERED");
-        assertThat(jdbc.queryForObject("SELECT result_note FROM fulfillment.carrier_event WHERE carrier_id = ? "
-                + "ORDER BY received_at DESC LIMIT 1", String.class, carrier)).contains("corrected by hand")
-                .contains(firstCode);
     }
 
     // ---- the driver before the signature (WF4-DRIVER; 09 §4.2 steps 6 and 8) ---------------------
@@ -2628,66 +1434,6 @@ class FtlDispatchIntegrationTest {
         String planned = loadOf(confirmed(List.of(other), truck5t), 1);
         dispatch(body(put(LOADS + "/" + planned + "/driver"), "{\"driverName\":\"Tai\"}"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
-    }
-
-    @Test
-    @DisplayName("WF4-DRIVER: a load booked through a carrier's API takes no typed waybill number but its driver is "
-            + "typed by the dispatcher or the warehouse manager when the carrier's webhook never sends one - the number "
-            + "stays the carrier's order id; the carrier's driver replaces the typed one, and when the driver gives "
-            + "the order back the load needs another before it is signed")
-    void aDriverByHandOnAnApiBookedLoad() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        UUID aha = apiCarrier(manager);
-        String code = carrierCode(aha);
-        UUID shipment = packed(ftlOrder(1), false)[0];
-        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
-        deliverTo(shipment, "79");
-        org.mockito.Mockito.when(carrierGateway.place(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any())).thenReturn(new com.stockflow.fulfillment.internal.service
-                .CarrierBookingGateway.Placed("AHA-D1", null));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"carrierId\":\"" + aha + "\"}"))
-                .andExpect(status().isOk());
-
-        // The waybill route is closed to a typed number, driver or not - the driver has its own.
-        dispatch(body(put(LOADS + "/" + loadId + "/waybill"), "{\"waybillNo\":\"AHA-TYPED\",\"driverName\":\"Tai\"}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("WAYBILL_FROM_CARRIER_API"));
-        loadAndScan(loadId);
-        sign(loadId, "51C-AHA.03").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("LOAD_DRIVER_MISSING"));
-
-        // The warehouse manager types the driver (the dispatcher's permission is the manager's too).
-        as(manager, "WAREHOUSE_MANAGER", body(put(LOADS + "/" + loadId + "/driver"), "{\"driverName\":\"Tài xế A\","
-                + "\"driverPhone\":\"0907000001\"}")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.driverName").value("Tài xế A"))
-                .andExpect(jsonPath("$.data.waybillNo").value("AHA-D1"));
-        assertThat(load(loadId).path("waybillNo").asText()).isEqualTo("AHA-D1");
-        assertThat(data(dispatch(get(LOADS + "/" + loadId + "/waybill-history")).andExpect(status().isOk())))
-                .hasSize(1);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM platform.audit_log WHERE resource_type = 'dispatch-load' "
-                + "AND resource_id = ? AND outcome = 'SUCCESS' AND action = 'UPDATE' AND actor_id = ?", Long.class,
-                loadId, manager)).isPositive();
-
-        // An event with the driver's phone only: the phone is updated, the typed name stays.
-        aha(code, ahamove("AHA-D1", "ACCEPTED", "", "\"accept_time\":1800000000,\"supplier_id\":\"84903333333\"", ""))
-                .andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(load(loadId).path("driverName").asText()).isEqualTo("Tài xế A");
-        assertThat(load(loadId).path("driverPhone").asText()).isEqualTo("84903333333");
-
-        // The carrier's driver takes the order: it replaces the typed one. The driver gives it back: none is left.
-        aha(code, ahamove("AHA-D1", "ACCEPTED", "", "\"accept_time\":1800000100,\"supplier_name\":\"Tài xế B\","
-                + "\"supplier_id\":\"84902222222\"", "")).andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(load(loadId).path("driverName").asText()).isEqualTo("Tài xế B");
-        aha(code, ahamove("AHA-D1", "ASSIGNING", "", "\"accept_time\":1800000200", ""))
-                .andExpect(jsonPath("$.data.result").value("APPLIED"));
-        assertThat(load(loadId).hasNonNull("driverName")).isFalse();
-        sign(loadId, "51C-AHA.03").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("LOAD_DRIVER_MISSING"));
-
-        dispatch(body(put(LOADS + "/" + loadId + "/driver"), "{\"driverName\":\"Tài xế C\"}"))
-                .andExpect(status().isOk());
-        sign(loadId, "51C-AHA.03").andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DISPATCHED"))
-                .andExpect(jsonPath("$.data.driverName").value("Tài xế C"))
-                .andExpect(jsonPath("$.data.waybillNo").value("AHA-D1"));
     }
 
     // ---- an order cancelled while its vehicle loads -------------------------------------------
@@ -2905,7 +1651,7 @@ class FtlDispatchIntegrationTest {
                 Boolean.class, order.orderId())).isTrue();
         sales(body(post(ORDERS + "/" + order.orderId() + "/admin-cancellation"),
                 "{\"reasonCode\":\"CUSTOMER_REQUEST\",\"note\":\"customer changed its mind\"}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("ORDER_NOT_CANCELLABLE"));
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("ORDER_ALREADY_LOADING"));
 
         loadAll(truck2, ghtk);
         handOver(truck2).andExpect(status().isOk());
@@ -2999,10 +1745,11 @@ class FtlDispatchIntegrationTest {
     }
 
     @Test
-    @DisplayName("09 §4.2 step 7, BR-18: an order owing its BEFORE_DELIVERY installment whose delivery window also opens "
-            + "tomorrow is warned for BOTH reasons - when loading starts and on every read of the loading vehicle "
-            + "(reasonCodes, reasonCode the first) - and the handover's refusal lists the same two; paying leaves the window")
-    void bothReasonsWarnedAtLoadingStart() throws Exception {
+    @DisplayName("09 §4.2 step 7, BR-04, BR-18: an order owing its BEFORE_DELIVERY installment whose delivery window "
+            + "also opens tomorrow is warned for the installment ONLY - when loading starts and on every read of the "
+            + "loading vehicle; the window start is no reason at all (owner decision 02/12/2026 evening); the handover "
+            + "is refused for the installment alone and goes through once it is paid")
+    void windowStartIsNoReasonNextToAnUnpaidInstallment() throws Exception {
         OrderSummary order = ftlOrder(2, DemoData.CUSTOMER_ID, List.of(
                 new SalesContracts.Installment("Deposit", "ON_SIGNING", null, new BigDecimal("30"), 0, null),
                 new SalesContracts.Installment("Before delivery", "BEFORE_DELIVERY", null, new BigDecimal("70"), null,
@@ -3019,43 +1766,38 @@ class FtlDispatchIntegrationTest {
                     order.orderId());
         });
         book(truck1, ghn, "51C-" + truck1.substring(0, 6));
-        List<String> both = List.of("ORDER_BALANCE_NOT_PAID", "DELIVERY_BATCH_WINDOW_NOT_OPEN");
+        List<String> only = List.of("ORDER_BALANCE_NOT_PAID");
 
         JsonNode started = data(dispatch(post(LOADS + "/" + truck1 + "/loading-start")).andExpect(status().isOk()));
         assertThat(started.path("handoverWarnings")).singleElement().satisfies(w -> {
             assertThat(w.path("orderId").asText()).isEqualTo(order.orderId().toString());
             assertThat(w.path("reasonCode").asText()).isEqualTo("ORDER_BALANCE_NOT_PAID");
-            assertThat(w.path("reasonCodes")).extracting(JsonNode::asText).containsExactlyElementsOf(both);
-            assertThat(w.path("windowStart").asText()).isEqualTo(tomorrow.toString());
+            assertThat(w.path("reasonCodes")).extracting(JsonNode::asText).containsExactlyElementsOf(only);
+            assertThat(w.has("windowStart")).as("the window start is not reported").isFalse();
         });
         assertThat(load(truck1).path("handoverWarnings")).singleElement().satisfies(w ->
-                assertThat(w.path("reasonCodes")).extracting(JsonNode::asText).containsExactlyElementsOf(both));
+                assertThat(w.path("reasonCodes")).extracting(JsonNode::asText).containsExactlyElementsOf(only));
         for (String label : labels(load(truck1))) {
             scanOnto(truck1, label).andExpect(status().isOk());
         }
         handOver(truck1).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_HANDOVER_BLOCKED"))
-                .andExpect(jsonPath("$.details.orders[0].reasonCodes.length()").value(2))
-                .andExpect(jsonPath("$.details.orders[0].reasonCodes[0]").value(both.get(0)))
-                .andExpect(jsonPath("$.details.orders[0].reasonCodes[1]").value(both.get(1)));
+                .andExpect(jsonPath("$.details.orders[0].reasonCodes.length()").value(1))
+                .andExpect(jsonPath("$.details.orders[0].reasonCodes[0]").value(only.get(0)));
 
         Map<String, Object> balance = jdbc.queryForMap("SELECT id, amount FROM payment.installment WHERE order_id = ? "
                 + "AND milestone = 'BEFORE_DELIVERY'", order.orderId());
         confirmedOrders().pay(DemoData.CUSTOMER_ID, (UUID) balance.get("id"), (BigDecimal) balance.get("amount"));
-        assertThat(load(truck1).path("handoverWarnings")).as("paid: only the window is left to warn about")
-                .singleElement().satisfies(w -> {
-                    assertThat(w.path("reasonCode").asText()).isEqualTo("DELIVERY_BATCH_WINDOW_NOT_OPEN");
-                    assertThat(w.path("reasonCodes")).extracting(JsonNode::asText)
-                            .containsExactly("DELIVERY_BATCH_WINDOW_NOT_OPEN");
-                });
+        assertThat(load(truck1).has("handoverWarnings")).as("paid: nothing left to warn about, window or not")
+                .isFalse();
+        handOver(truck1).andExpect(status().isOk());
     }
 
     @Test
     @DisplayName("4B-8 (17 §4.5, BR-28, BR-29; 09 BR-04, BR-18): an order of two delivery batches leaves batch by batch - "
             + "batch 1 released, picked on a task of its own, checked and handed over: PARTIALLY_FULFILLED; batch 2 "
-            + "released only then, on a second task; its vehicle refused whole before batch 2's window opens "
-            + "(LOAD_HANDOVER_BLOCKED, DELIVERY_BATCH_WINDOW_NOT_OPEN); the window moved to today with the customer's "
-            + "consent, it leaves: SHIPPED, each shipment recording its batch")
+            + "released only then, on a second task; before batch 2's window opens its vehicle is neither warned nor "
+            + "refused and is handed over (owner decision 02/12/2026 evening): SHIPPED, each shipment recording its batch")
     void twoDeliveryBatches() throws Exception {
         CustomerSkuRows.Issued cup = cupOf(DemoData.CUSTOMER_ID);
         CustomerSkuRows.stock(jdbc, tx, cup.sku(), 2 * 4);
@@ -3094,23 +1836,8 @@ class FtlDispatchIntegrationTest {
                 next[1])).isEqualTo(batchIds.get(1));
         String load2 = loadOf(confirmed(List.of(next[0]), truck5t), 1);
         loadAll(load2, ghtk);
-        LocalDate today = LocalDate.now(ConfirmedOrders.VIETNAM);
-        handOver(load2).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("LOAD_HANDOVER_BLOCKED"))
-                .andExpect(jsonPath("$.details.orders[0].orderId").value(orderId.toString()))
-                .andExpect(jsonPath("$.details.orders[0].reasonCode").value("DELIVERY_BATCH_WINDOW_NOT_OPEN"))
-                .andExpect(jsonPath("$.details.orders[0].reasonCodes.length()").value(1))
-                .andExpect(jsonPath("$.details.orders[0].reasonCodes[0]").value("DELIVERY_BATCH_WINDOW_NOT_OPEN"))
-                .andExpect(jsonPath("$.details.orders[0].deliveryBatchSeq").value(2))
-                .andExpect(jsonPath("$.details.orders[0].windowStart").value(today.plusDays(14).toString()));
-        assertThat(shipmentStatus(next[0])).isEqualTo("READY_TO_DISPATCH");
-
-        // The customer takes it early: Sales moves the window to today, the consent a message of theirs (BR-28).
-        UUID consent = ChatRows.message(jdbc, tx, DemoData.CUSTOMER_ID, orderId, "CUSTOMER");
-        WithCurrentUser.call(confirmedOrders().sales(), DataScope.ALL, () -> context.getBean(DeliveryBatchService.class)
-                .changeWindow(confirmedOrders().sales(), orderId, batchIds.get(1), new DeliveryBatchService.WindowChange(
-                        today, today.plusDays(2), WindowChangeReason.CUSTOMER_REQUEST, "The customer takes it now",
-                        null, consent)));
+        assertThat(load(load2).has("handoverWarnings")).as("batch 2's window starts in 14 days: nothing to warn")
+                .isFalse();
         handOver(load2).andExpect(status().isOk());
         assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.SHIPPED);
         assertThat(jdbc.queryForObject("SELECT delivery_batch_id FROM ordering.order_shipment WHERE id = ?", UUID.class,
@@ -3143,7 +1870,7 @@ class FtlDispatchIntegrationTest {
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PACK_ORDER_ON_HOLD"))
                 .andExpect(jsonPath("$.details.holdReason").value("INVENTORY"));
         salesResolvesTheInventoryHold(order);
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
 
         CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/packing-completion", "{}")
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PACKING_INCOMPLETE"));
@@ -3209,7 +1936,7 @@ class FtlDispatchIntegrationTest {
                 assertThat(orders.findById(order.orderId()).orElseThrow().status()).isNotEqualTo(OrderStatus.ON_HOLD));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.order_status_history WHERE order_id = ? "
                 + "AND reason LIKE 'HOLD_RESOLVED_INVENTORY%'", Long.class, order.orderId())).isEqualTo(1L);
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
         JsonNode done = CartonStationSupport.completeOnly(this::packer, json, task,
                 "{\"partial\":true,\"note\":\"1 thùng móp, giao sau\"}");
         assertThat(done.path("shipmentId").asText()).isNotBlank();
@@ -3320,7 +2047,7 @@ class FtlDispatchIntegrationTest {
                 .isEqualTo(1);
         assertLineCover(order, 1, 1);
         assertNotHeldForTheRemovedCarton(order);
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
         UUID part = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task,
                 "{\"partial\":true,\"note\":\"1 thùng móp, giao sau\"}").path("shipmentId").asText());
         String load = loadOf(confirmed(List.of(part), truck5t), 1);
@@ -3341,7 +2068,7 @@ class FtlDispatchIntegrationTest {
                 .as("07 §4.3 step 7: the PICKED task picks again").isEqualTo("PICKING");
         pickOpenLines(task);
         CartonStationSupport.startAndScanAll(this::packer, jdbc, task);
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
         UUID rest = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task, "{}")
                 .path("shipmentId").asText());
         assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.pack WHERE pick_id = ?", String.class, task))
@@ -3464,7 +2191,7 @@ class FtlDispatchIntegrationTest {
                         "{\"lpn\":\"" + lpn + "\"}").andExpect(status().isOk());
             }
         }
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
         UUID shipment = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task, "{}")
                 .path("shipmentId").asText());
         assertThat(jdbc.queryForObject("SELECT package_count FROM fulfillment.shipment WHERE id = ?", Integer.class,
@@ -3525,7 +2252,7 @@ class FtlDispatchIntegrationTest {
         // Its labels are void: a removed carton has no shipping label to print (08 §5.2 "Removed").
         packer(body(post(BASE + "/tasks/" + task + "/shipping-labels"), "{\"lpns\":[\"" + goodLpn + "\"]}")
                 .accept(MediaType.APPLICATION_PDF, MediaType.APPLICATION_JSON)).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CARTON_NOT_CHECKED"));
+                .andExpect(jsonPath("$.errorCode").value("PACK_STATE_CONFLICT"));
         assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.pack WHERE pick_id = ?", String.class, task))
                 .as("08 §5.1: Completed -> In Progress for the replacement cartons").isEqualTo("IN_PROGRESS");
         OrderSummary held = orders.findById(order.orderId()).orElseThrow();
@@ -3585,7 +2312,7 @@ class FtlDispatchIntegrationTest {
         // a new shipment, and the hold resolved back to PACKED with no hand on it.
         pickOpenLines(task);
         CartonStationSupport.startAndScanAll(this::packer, jdbc, task);
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
         assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
         UUID replacement = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task, "{}")
                 .path("shipmentId").asText());
@@ -3661,7 +2388,7 @@ class FtlDispatchIntegrationTest {
             CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/carton-checks",
                     "{\"lpn\":\"" + lpn + "\"}").andExpect(status().isOk());
         }
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
         assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.ON_HOLD);
         UUID replacement = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task, "{}")
                 .path("shipmentId").asText());
@@ -3725,7 +2452,7 @@ class FtlDispatchIntegrationTest {
         CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/cartons/" + lpns.get(1) + "/removal",
                 "{\"note\":\"móp góc\"}").andExpect(status().isOk());
         assertNotHeldForTheRemovedCarton(order);
-        CartonStationSupport.labelAll(this::packer, task);
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
         UUID shipment = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task,
                 "{\"partial\":true,\"note\":\"1 thùng móp, giao sau\"}").path("shipmentId").asText());
         assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
@@ -3786,16 +2513,19 @@ class FtlDispatchIntegrationTest {
         CartonStationSupport.startAndScanAll(this::packer, jdbc, task);
         List<String> lpns = CartonStationSupport.pickedLpns(jdbc, task);
         assertThat(lpns).hasSize(2);
-        CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/carton-labels",
-                "{\"lpns\":[\"" + lpns.get(0) + "\"]}").andExpect(status().isOk());
+        // Labels are issued at the start; the second scan (the label's code) makes the first carton LABELED.
+        CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/carton-label-scans", "{\"lpn\":\"" + lpns.get(0)
+                + "\",\"labelCode\":\"" + CartonStationSupport.labelBarcode(jdbc, task, lpns.get(0)) + "\"}")
+                .andExpect(status().isOk());
 
         assertThat(data(sales(body(post(ORDERS + "/" + orderId + "/remainder-closure"),
                 "{\"reasonCode\":\"OUT_OF_STOCK\"}")).andExpect(status().isOk())).path("status").asText())
                 .isEqualTo("PARTIALLY_FULFILLED");
         // A label after the closure is refused: by the order (the closed part is no longer wanted), or because the
         // closure's listener removed the carton already.
-        CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/carton-labels",
-                "{\"lpns\":[\"" + lpns.get(1) + "\"]}").andExpect(status().isConflict());
+        CartonStationSupport.post(this::packer, BASE + "/tasks/" + task + "/carton-label-scans", "{\"lpn\":\"" + lpns.get(1)
+                + "\",\"labelCode\":\"" + CartonStationSupport.labelBarcode(jdbc, task, lpns.get(1)) + "\"}")
+                .andExpect(status().isConflict());
         Await.until("the checked carton removed", ASYNC, () -> "REMOVED".equals(jdbc.queryForObject(
                 "SELECT k.status FROM fulfillment.package k JOIN fulfillment.pack p ON p.id = k.pack_id "
                         + "WHERE k.lpn = ? AND p.pick_id = ?", String.class, lpns.get(1), task)));
@@ -4202,7 +2932,9 @@ class FtlDispatchIntegrationTest {
     /** 09 §4.3 steps 2-3: the carrier could not deliver, then brought the shipment back. */
     private void failedAndCameBack(UUID shipment, String reason) throws Exception {
         oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"), "{\"outcome\":\"DELIVERY_FAILED\","
-                + "\"failureReason\":\"" + reason + "\"}")).andExpect(status().isOk());
+                + "\"failureReason\":\"" + reason + "\""
+                + (reason.equals("OTHER") ? ",\"note\":\"The carrier phoned: taken back to the warehouse\"" : "")
+                + "}")).andExpect(status().isOk());
         oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"), "{\"outcome\":\"RETURNED\"}"))
                 .andExpect(status().isOk());
     }
@@ -4899,37 +3631,24 @@ class FtlDispatchIntegrationTest {
     }
 
     @Test
-    @DisplayName("RTM-RETURNED while held: a partly shipped order is held for the customer; the carrier's webhook brings "
-            + "the shipment back for no reason given - nothing closed or settled on the carrier's word; the order "
-            + "stays ON_HOLD, now for the failed delivery (WF-05 redelivery 2026-12-02), the customer's hold suspended "
-            + "beside it, not resolved, and the case OPEN for Sales")
+    @DisplayName("RTM-RETURNED while held: a partly shipped order is held for the customer; the warehouse manager "
+            + "records the shipment as failed (OTHER) and back - nothing closed or settled on the return alone; the "
+            + "order stays ON_HOLD, now for the failed delivery (WF-05 redelivery 2026-12-02), the customer's hold "
+            + "suspended beside it, not resolved, and the case OPEN for Sales")
     void aShipmentBackWhileTheOrderIsHeldLeavesTheHoldAsItIs() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        String secret = "load-webhook-secret-f12-0123456789";
-        String code = "WF" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        UUID carrier = UUID.fromString(data(as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/carriers"),
-                "{\"code\":\"" + code + "\",\"name\":\"Xe tải webhook\",\"connection\":{\"connectionType\":"
-                        + "\"WEBHOOK_LOAD\",\"webhookSecret\":\"" + secret + "\"}}")).andExpect(status().isCreated()))
-                .path("carrierId").asText());
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         OrderSummary order = ftlOrder(2, customer);
         UUID orderId = order.orderId();
         UUID[] both = packedInTwo(order, false);
         String loadId = loadOf(confirmed(List.of(both[0]), truck5t), 1);
-        String loadCode = load(loadId).path("code").asText();
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn
                 + "\",\"vehiclePlate\":\"51C-WF.12\",\"waybillNo\":\"WF-" + loadId + "\"}")).andExpect(status().isOk());
         loadAndSign(loadId, "51C-WF.12");
         assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
         sales(body(post(ORDERS + "/" + orderId + "/hold"), "{\"reasonCode\":\"CUSTOMER\","
                 + "\"note\":\"Khách hẹn lại lịch nhận\"}")).andExpect(status().isOk());
 
-        String shipmentCode = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,
-                both[0]);
-        String back = "{\"loadCode\":\"" + loadCode + "\",\"type\":\"RETURNED\",\"reportedAt\":\"" + Instant.now()
-                + "\",\"shipmentCode\":\"" + shipmentCode + "\"}";
-        hook(code, back, "X-Signature", com.stockflow.fulfillment.internal.service.CarrierWebhookTestSigner
-                .sign(secret, back)).andExpect(jsonPath("$.data.result").value("APPLIED"));
+        failedAndCameBack(both[0], "OTHER");
         assertThat(shipmentStatus(both[0])).isEqualTo("RETURNED");
         OrderSummary held = orders.findById(orderId).orElseThrow();
         assertThat(held.status()).isEqualTo(OrderStatus.ON_HOLD);
@@ -4942,7 +3661,7 @@ class FtlDispatchIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT status FROM ordering.delivery_failure_case WHERE shipment_id = ?",
                 String.class, both[0])).isEqualTo("OPEN");
         assertThat(jdbc.queryForObject("SELECT SUM(cancelled_quantity) FROM ordering.order_line WHERE order_id = ?",
-                Integer.class, orderId)).as("nothing closed on the carrier's word (Q-7)").isZero();
+                Integer.class, orderId)).as("nothing closed on the return alone (Q-7)").isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.order_settlement WHERE order_id = ?", Long.class,
                 orderId)).isZero();
     }
@@ -5243,32 +3962,18 @@ class FtlDispatchIntegrationTest {
     }
 
     @Test
-    @DisplayName("redelivery spec r2: a WEBHOOK_LOAD carrier's report brings a shipment back as OTHER - its receipt "
-            + "waits for Sales; Sales phone the customer and terminate with cause REFUSED, recorded beside the "
-            + "carrier's OTHER")
+    @DisplayName("redelivery spec r2: a shipment recorded as failed for OTHER and back - its receipt waits for "
+            + "Sales; Sales phone the customer and terminate with cause REFUSED, recorded beside the OTHER")
     void aLoadCarriersReturnWaitsForSales() throws Exception {
-        UUID manager = staff("WAREHOUSE_MANAGER", HCM);
-        String secret = "load-webhook-secret-r2-0123456789";
-        String code = "WR" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        UUID carrier = UUID.fromString(data(as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/carriers"),
-                "{\"code\":\"" + code + "\",\"name\":\"Xe tải webhook\",\"connection\":{\"connectionType\":"
-                        + "\"WEBHOOK_LOAD\",\"webhookSecret\":\"" + secret + "\"}}")).andExpect(status().isCreated()))
-                .path("carrierId").asText());
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         OrderSummary order = ftlOrder(2, customer);
         UUID orderId = order.orderId();
         UUID shipment = packed(order, false)[0];
         String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
-        String loadCode = load(loadId).path("code").asText();
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn
                 + "\",\"vehiclePlate\":\"51C-WR.12\",\"waybillNo\":\"WR-" + loadId + "\"}")).andExpect(status().isOk());
         loadAndSign(loadId, "51C-WR.12");
-        String shipmentCode = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,
-                shipment);
-        String back = "{\"loadCode\":\"" + loadCode + "\",\"type\":\"RETURNED\",\"reportedAt\":\"" + Instant.now()
-                + "\",\"shipmentCode\":\"" + shipmentCode + "\"}";
-        hook(code, back, "X-Signature", com.stockflow.fulfillment.internal.service.CarrierWebhookTestSigner
-                .sign(secret, back)).andExpect(jsonPath("$.data.result").value("APPLIED"));
+        failedAndCameBack(shipment, "OTHER");
         assertThat(shipmentStatus(shipment)).isEqualTo("RETURNED");
 
         UUID caseId = receivedBack(shipment, null);
@@ -5487,7 +4192,7 @@ class FtlDispatchIntegrationTest {
     @Test
     @DisplayName("WF04 G2 (17 §4.7 steps 23-24, BR-16; 08 BR-04, §6 'Địa chỉ giao không hợp lệ'): Sales hold the order "
             + "ADDRESS, change its delivery address to another of the customer's and release it; the change is in the "
-            + "order's history; once a carton is labelled the address no longer changes (409 ORDER_ADDRESS_LOCKED)")
+            + "order's history; labelling a carton does not lock it any more (no first_labeled_at)")
     void salesChangeTheDeliveryAddressUntilTheFirstLabel() throws Exception {
         OrderSummary order = ftlOrder(1);
         UUID firstAddress = jdbc.queryForObject("SELECT id FROM customer.address WHERE customer_id = ? AND type = "
@@ -5536,14 +4241,13 @@ class FtlDispatchIntegrationTest {
             assertThat(change.path("actorId").asText()).isEqualTo(sales.toString());
         });
 
-        // 08 BR-04: the first carton labelled locks it; the label carries the corrected address.
+        // A carton labelled: the label carries the corrected address and the order stays unlocked.
         UUID task = picked(order);
         CartonStationSupport.startAndScanAll(this::packer, jdbc, task);
-        CartonStationSupport.labelAll(this::packer, task);
-        sales(body(put(path), signed.apply(firstAddress))).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("ORDER_ADDRESS_LOCKED"));
-        assertThat(jdbc.queryForObject("SELECT shipping_line1 FROM ordering.customer_order WHERE id = ?", String.class,
-                order.orderId())).isEqualTo("9 Hai Bà Trưng");
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
+        // LC-KHOP-0212: a label no longer locks the order (first_labeled_at is not written; no tg_order_label_lock).
+        assertThat(jdbc.queryForObject("SELECT first_labeled_at FROM ordering.customer_order WHERE id = ?",
+                java.sql.Timestamp.class, order.orderId())).isNull();
     }
 
     private ResultActions reprintLpnLabel(UUID user, String role, String lpn) throws Exception {

@@ -4,6 +4,7 @@ import com.stockflow.contracts.OrderCancelled;
 import com.stockflow.contracts.OrderDelivered;
 import com.stockflow.contracts.OrderPlaced;
 import com.stockflow.contracts.OrderReleased;
+import com.stockflow.contracts.OrderShippingAddressChanged;
 import com.stockflow.common.domain.DomainEvent;
 
 import java.time.Instant;
@@ -47,6 +48,34 @@ public sealed interface OrderEvent extends DomainEvent {
     record Cancelled(UUID eventId, Instant occurredAt, OrderCancelled payload) implements OrderEvent {
 
         public Cancelled(OrderCancelled payload) {
+            this(UUID.randomUUID(), Instant.now(), payload);
+        }
+
+        @Override
+        public String aggregateId() {
+            return payload.orderId().toString();
+        }
+    }
+
+    /** The delivery address really changed (LC-DOIDC): fulfillment prints the labels of its cartons again. */
+    record ShippingAddressChanged(UUID eventId, Instant occurredAt, OrderShippingAddressChanged payload)
+            implements OrderEvent {
+
+        public ShippingAddressChanged(OrderShippingAddressChanged payload) {
+            this(UUID.randomUUID(), Instant.now(), payload);
+        }
+
+        @Override
+        public String aggregateId() {
+            return payload.orderId().toString();
+        }
+    }
+
+    /** Confirmed by its contract, its payment or accounting's credit approval (flow audit L4): Sales choose the warehouse. */
+    record Confirmed(UUID eventId, Instant occurredAt, com.stockflow.contracts.OrderConfirmed payload)
+            implements OrderEvent {
+
+        public Confirmed(com.stockflow.contracts.OrderConfirmed payload) {
             this(UUID.randomUUID(), Instant.now(), payload);
         }
 

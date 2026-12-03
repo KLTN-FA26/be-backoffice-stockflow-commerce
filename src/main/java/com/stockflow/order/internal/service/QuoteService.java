@@ -674,7 +674,7 @@ class QuoteService implements Quotes {
                 .map(line -> new PlaceOrderCommand.Line(line.sku(), line.acceptedUnits(), line.acceptedUnitPrice(),
                         null, quote.offer().requestedDeliveryDate(), new PlaceOrderCommand.Carton(
                                 line.uomConversionId(), line.acceptedQuantity(), line.unitsPerCarton()),
-                        line.taxRate(), line.freightBudgetPerCarton()))
+                        line.taxRate()))
                 .toList();
         // 4B-3: the fee lines and every rate as the quote fixed them (14 BR-06, BR-21).
         List<PlaceOrderCommand.Fee> fees = quote.offer().fees().stream()
@@ -958,12 +958,16 @@ class QuoteService implements Quotes {
         // VC-10: a draft saved now always has its batches - one when Sales gave none - and each line its split.
         int batches = draft.plannedDeliveryBatches() == null ? 1 : draft.plannedDeliveryBatches();
         boolean batchesValid = batches >= 1 && batches <= com.stockflow.order.internal.domain.DeliveryBatchSplit.MAX_BATCHES;
+        Map<Integer, PriceTier> byCarton = cartonPriced(draft.lines(), cartonUnits);
         List<QuoteLine> lines = new ArrayList<>();
         int lineNo = 1;
+        int index = 0;
         for (Line line : draft.lines()) {
             Sku sku = new Sku(line.sku());
             UomConversion carton = cartonUnits.get(sku.code());
-            List<PriceTier> tiers = line.tiers() != null && !line.tiers().isEmpty()
+            PriceTier perCarton = byCarton.get(index++);
+            List<PriceTier> tiers = perCarton != null ? List.of(perCarton)
+                    : line.tiers() != null && !line.tiers().isEmpty()
                     ? line.tiers().stream().map(t -> PriceTier.of(t.minQuantity(), t.unitPrice())).toList()
                     : line.unpricedWithoutOwnPrice() ? ownTiersOrNone(customerId, sku, cartonsBySku.get(sku.code()))
                     : defaultTiers(customerId, sku, cartonsBySku.get(sku.code()));
@@ -1214,6 +1218,65 @@ class QuoteService implements Quotes {
      * The carton unit of each SKU (kltn-docs 01 BR-03, BR-11): its one active packing unit of more than one piece
      * ({@link UomConversion#cartonOf}). None is refused: the SKU is sold by the carton and nothing is guessed.
      */
+    /**
+     * F3 (owner decision 2026-12-03, option B): the lines priced by the carton, each as its one tier - from the line's
+     * cartons, at the price of one piece the carton's price divides into - by the line's index. Every line is checked
+     * before anything is refused, so one answer names every line at fault: a carton price beside tiers is
+     * {@code VALIDATION_FAILED}; one that does not divide by the carton's pieces is
+     * {@code QUOTE_CARTON_PRICE_NOT_DIVISIBLE}, with the two nearest prices that do in {@code details.lines} (the lower
+     * null when no whole price of one piece is below it). The price check (D40) then reads the tier as any other.
+     */
+    static Map<Integer, PriceTier> cartonPriced(List<Line> lines, Map<String, UomConversion> cartonUnits) {
+        Map<Integer, PriceTier> tiers = new java.util.HashMap<>();
+        List<FieldError> mixed = new ArrayList<>();
+        List<FieldError> undivided = new ArrayList<>();
+        List<Map<String, Object>> suggestions = new ArrayList<>();
+        for (int i = 0; i < lines.size(); i++) {
+            Line line = lines.get(i);
+            if (line.cartonPrice() == null) {
+                continue;
+            }
+            String field = "lines[%d].cartonPrice".formatted(i);
+            if (line.tiers() != null && !line.tiers().isEmpty()) {
+                mixed.add(FieldError.localized(field, "send either cartonPrice or tiers", "CartonPriceWithTiers",
+                        "refusal.quote.cartonPriceWithTiers"));
+                continue;
+            }
+            int perCarton = cartonUnits.get(new Sku(line.sku()).code()).factor();
+            BigDecimal price = line.cartonPrice();
+            BigDecimal[] split = price.divideAndRemainder(BigDecimal.valueOf(perCarton));
+            if (split[1].signum() != 0) {
+                BigDecimal lower = split[0].multiply(BigDecimal.valueOf(perCarton));
+                BigDecimal higher = lower.add(BigDecimal.valueOf(perCarton));
+                undivided.add(FieldError.localized(field, "does not divide by the carton's %d pieces".formatted(
+                        perCarton), "CartonPriceNotDivisible", "refusal.quote.cartonPriceNotDivisible", perCarton,
+                        lower.signum() > 0 ? lower.toPlainString() : "-", higher.toPlainString()));
+                Map<String, Object> suggestion = new java.util.LinkedHashMap<>();
+                suggestion.put("index", i);
+                suggestion.put("sku", line.sku());
+                suggestion.put("unitsPerCarton", perCarton);
+                suggestion.put("cartonPrice", price);
+                suggestion.put("lower", lower.signum() > 0 ? lower : null);
+                suggestion.put("higher", higher);
+                suggestions.add(suggestion);
+                continue;
+            }
+            tiers.put(i, PriceTier.of(line.cartons(), split[0]));
+        }
+        if (!mixed.isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A line is priced by the carton or by tiers, not "
+                    + "both", mixed).localized("refusal.quote.cartonPriceWithTiers");
+        }
+        if (!undivided.isEmpty()) {
+            Map<String, Object> details = new java.util.HashMap<>();
+            details.put("lines", suggestions);
+            throw new BusinessException(ErrorCode.QUOTE_CARTON_PRICE_NOT_DIVISIBLE, "The price of a carton divides by "
+                    + "its pieces: the price of one piece is whole VND", undivided, details)
+                    .localized("refusal.quote.cartonPriceNotDivisibleAny");
+        }
+        return tiers;
+    }
+
     private Map<String, UomConversion> cartonUnits(List<String> skus) {
         Map<String, List<UomConversion>> declared = units.conversionsOf(skus.stream().distinct().map(Sku::new).toList());
         Map<String, UomConversion> cartons = new java.util.HashMap<>();
