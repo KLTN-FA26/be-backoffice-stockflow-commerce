@@ -116,6 +116,18 @@ class ProductPublicationAdapter implements ProductPublication {
         return cards;
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, String> variantImageUrls(Set<UUID> ids) {
+        Set<UUID> published = products.published(ids);
+        if (published.isEmpty()) return Map.of();
+        Map<UUID, ProductCommerceRepository.PublishedMedia> lead = new HashMap<>();
+        for (var m : approvedMedia(published)) lead.merge(m.variantId(), m, (a, b) -> LEAD_FIRST.compare(a, b) <= 0 ? a : b);
+        Map<UUID, String> urls = new HashMap<>();
+        lead.forEach((variantId, m) -> urls.put(variantId, image(m).url()));
+        return urls;
+    }
+
     /** The product page's gallery order: the primary image leads, then {@code sort_order}, then id. */
     private static final java.util.Comparator<ProductCommerceRepository.PublishedMedia> LEAD_FIRST =
             java.util.Comparator

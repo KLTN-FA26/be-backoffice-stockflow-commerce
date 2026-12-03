@@ -50,6 +50,8 @@ class VariantPublicationIntegrationTest {
     @Autowired ProductVariantService variants;
     @Autowired ProductTaxonomyService taxonomy;
     @Autowired CatalogCommerceService catalog;
+    @Autowired com.stockflow.catalog.internal.service.CatalogVariantService storefront;
+    @Autowired com.stockflow.catalog.internal.service.CatalogProjectionService projection;
     @Autowired com.stockflow.product.api.ProductPublication publication;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
@@ -180,7 +182,63 @@ class VariantPublicationIntegrationTest {
                 .extracting(com.stockflow.product.api.StorefrontProduct.Variant::sku)
                 .as("the default variant is ACTIVE but not marked").containsExactly("LG-" + suffix + ".16");
 
+        projection.project(cup.productId());
+        assertThat(jdbc.queryForMap("SELECT id, slug, title, published FROM catalog.catalog_entry WHERE sku = ?",
+                "LG-" + suffix + ".16"))
+                .as("the entry is the variant's own page: its id, its slug, product · variant")
+                .containsEntry("id", extra)
+                .containsEntry("slug", read().slug())
+                .containsEntry("title", "Ly giấy " + suffix + " · Ly 16oz")
+                .containsEntry("published", true);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM catalog.catalog_entry WHERE product_id = ? AND published",
+                Long.class, cup.productId())).as("the unmarked default variant has no visible entry").isEqualTo(1L);
+
+        Object version = jdbc.queryForObject("SELECT version FROM catalog.catalog_entry WHERE id = ?", Long.class, extra);
+        projection.project(cup.productId());
+        assertThat(jdbc.queryForObject("SELECT version FROM catalog.catalog_entry WHERE id = ?", Long.class, extra))
+                .as("nothing moved: the projection writes nothing").isEqualTo(version);
+        catalog.editVariant(cup.productId(), extra, read().version(), read().slug(), "Ly 16oz in logo", null);
+        projection.project(cup.productId());
+        assertThat(jdbc.queryForObject("SELECT seo_title FROM catalog.catalog_entry WHERE id = ?", String.class, extra))
+                .as("the variant's SEO alone moved: its entry follows").isEqualTo("Ly 16oz in logo");
+
         catalog.unpublishVariant(cup.productId(), extra);
         assertThat(publication.storefront(cup.productId()).variants()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("the storefront by variant: a card and a page per marked variant, siblings to switch to, gone when unmarked")
+    void storefrontByVariant() {
+        approve();
+        catalog.edit(cup.productId(), catalog.get(cup.productId()).revision(), "ly-" + suffix.toLowerCase(), "Ly", null);
+        UUID first = jdbc.queryForObject("SELECT id FROM product.variants WHERE product_id = ? AND is_default",
+                UUID.class, cup.productId());
+        publishedImageOf(first);
+        publishedImageOf(extra);
+        catalog.publishVariant(cup.productId(), first);
+        catalog.publishVariant(cup.productId(), extra);
+        catalog.publish(cup.productId());
+        projection.project(cup.productId());
+
+        var byName = storefront.search("ly giay " + suffix.toLowerCase(), null, null, 0, 20).items();
+        assertThat(byName).extracting(c -> c.sku()).containsExactlyInAnyOrder("LG-" + suffix, "LG-" + suffix + ".16");
+        assertThat(byName).allSatisfy(c -> assertThat(c.primaryImageUrl()).isNotNull());
+        assertThat(storefront.search("lg-" + suffix.toLowerCase() + ".1", null, null, 0, 20).items())
+                .as("a SKU prefix finds the variant").extracting(c -> c.sku()).contains("LG-" + suffix + ".16");
+
+        String slug = read().slug();
+        var page = storefront.detail(slug);
+        assertThat(page.entry().variantId()).isEqualTo(extra);
+        assertThat(page.productName()).isEqualTo("Ly giấy " + suffix);
+        assertThat(page.siblings()).extracting(s -> s.entry().sku())
+                .containsExactly("LG-" + suffix, "LG-" + suffix + ".16");
+        assertThat(storefront.gallery(slug)).allSatisfy(i -> assertThat(i.variantId()).isEqualTo(extra));
+        assertThat(storefront.customization(slug).templates()).as("no template: shown all the same (Q14)").isEmpty();
+
+        catalog.unpublishVariant(cup.productId(), extra);
+        projection.project(cup.productId());
+        refused(() -> storefront.detail(slug), ErrorCode.NOT_FOUND);
+        assertThat(storefront.search("ly giay " + suffix.toLowerCase(), null, null, 0, 20).items())
+                .extracting(c -> c.sku()).containsExactly("LG-" + suffix);
     }
 }

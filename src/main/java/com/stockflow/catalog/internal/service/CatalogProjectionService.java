@@ -49,8 +49,29 @@ public class CatalogProjectionService {
                 || !Objects.equals(listing.slug(), source.slug())
                 || !Objects.equals(listing.seoTitle(), source.seoTitle())
                 || !Objects.equals(listing.seoDescription(), source.seoDescription())
-                || !listings.projectedSkus(id, source.version()).equals(product.skus().stream()
-                        .map(s -> s.sku()).collect(Collectors.toSet()));
+                || !listings.projectedEntries(id, source.version()).equals(signatures(entries(product, listing)));
+    }
+
+    /** What one marked variant's entry holds (kltn-docs 13 BR-19): its own page, the product's text standing in. */
+    record Entry(java.util.UUID variantId, String sku, String slug, String title, String description, String seoTitle,
+                 String seoDescription) {
+        String signature() {
+            return String.join(String.valueOf((char) 31), sku, slug, title, description == null ? "" : description,
+                    seoTitle == null ? "" : seoTitle, seoDescription == null ? "" : seoDescription);
+        }
+    }
+
+    private static java.util.List<Entry> entries(com.stockflow.product.api.PublicationProduct product,
+                                                 com.stockflow.catalog.internal.domain.Listing listing) {
+        return product.skus().stream().map(sku -> new Entry(sku.skuId(), sku.sku(), sku.slug(),
+                variantTitle(product.name(), sku.name()),
+                sku.description() != null && !sku.description().isBlank() ? sku.description() : product.description(),
+                sku.seoTitle() != null ? sku.seoTitle() : listing.seoTitle(),
+                sku.seoDescription() != null ? sku.seoDescription() : listing.seoDescription())).toList();
+    }
+
+    private static java.util.Set<String> signatures(java.util.List<Entry> entries) {
+        return entries.stream().map(Entry::signature).collect(Collectors.toSet());
     }
 
     /** Current-source rebuild is idempotent and cannot resurrect a stale publish event. */
@@ -95,9 +116,11 @@ public class CatalogProjectionService {
                 listings.enable(id, true);
                 listing = listings.find(id).orElseThrow();
             }
+            // Nothing to do when the product and every marked variant's page are as projected (a variant's slug, SEO
+            // or description is edited apart from its product, kltn-docs 13 BR-18, so the entries are compared).
             if (listing.publishedTitle() != null && listing.revision() == listing.projectedRevision()
-                    && listings.projectedSkus(id, source.version()).equals(product.skus().stream()
-                            .map(s -> s.sku()).collect(Collectors.toSet()))) return;
+                    && listings.projectedEntries(id, source.version()).equals(signatures(entries(product, listing))))
+                return;
             if (product.categoryId() == null)
                 throw new BusinessException(ErrorCode.PRODUCT_CATEGORY_REQUIRED);
             if (products.publishedImages(id).isEmpty())
@@ -108,16 +131,9 @@ public class CatalogProjectionService {
             if (product.skus().isEmpty())
                 throw new BusinessException(ErrorCode.PRODUCT_SKU_REQUIRED);
             // No price is copied: the storefront shows none (kltn-docs 13 BR-04), so a SKU is listed without one.
-            for (var sku : product.skus()) {
-                listings.projectSku(
-                        id,
-                        sku.skuId(),
-                        sku.sku(),
-                        product.name(),
-                        product.description(),
-                        listing.seoTitle(),
-                        listing.seoDescription(),
-                        listing.revision(),
+            for (var entry : entries(product, listing)) {
+                listings.projectSku(id, entry.variantId(), entry.sku(), entry.slug(), entry.title(),
+                        entry.description(), entry.seoTitle(), entry.seoDescription(), listing.revision(),
                         clock.instant());
             }
             listings.projected(id, product.name(), product.description());
@@ -125,5 +141,16 @@ public class CatalogProjectionService {
             if (listing.enabled()) listings.enable(id, false);
             listings.acknowledgeHidden(id);
         }
+    }
+
+    /**
+     * A variant's page title: the product's name and the variant's ("Ly giấy 1 lớp · 12oz Trắng"), the variant's alone
+     * when it already starts with the product's (a default variant is often named like its product).
+     */
+    static String variantTitle(String product, String variant) {
+        if (variant == null || variant.isBlank()) return product;
+        String folded = variant.strip().toLowerCase(java.util.Locale.ROOT);
+        return folded.startsWith(product.strip().toLowerCase(java.util.Locale.ROOT)) ? variant.strip()
+                : product.strip() + " · " + variant.strip();
     }
 }

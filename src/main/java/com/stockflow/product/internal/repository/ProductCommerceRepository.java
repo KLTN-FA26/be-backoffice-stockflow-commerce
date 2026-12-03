@@ -60,11 +60,12 @@ order by pc.is_primary desc, pc.id limit 1
         var skus =
                 jdbc.query(
                         // kltn-docs 13 BR-19: only a variant marked for the storefront is published with its product.
-                        "select id,sku,name from product.variants where product_id=? and status='ACTIVE'"
-                                + " and published_at is not null order by id",
+                        "select id,sku,name,slug,seo_title,seo_description,description from product.variants"
+                                + " where product_id=? and status='ACTIVE' and published_at is not null order by id",
                         (r, n) ->
                                 new PublicationProduct.PublicationSku(
-                                        r.getObject(1, UUID.class), r.getString(2), r.getString(3)),
+                                        r.getObject(1, UUID.class), r.getString(2), r.getString(3), r.getString(4),
+                                        r.getString(5), r.getString(6), textOf(r.getString(7))),
                         id);
         return new PublicationProduct(
                 id,

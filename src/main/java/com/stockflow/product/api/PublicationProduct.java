@@ -8,6 +8,14 @@ import java.util.UUID;
  */
 public record PublicationProduct(UUID productId, String name, String description, UUID categoryId,
         ProductStatus status, List<PublicationSku> skus, ProductKind kind) {
-    /** One ACTIVE variant: its id, SKU code and name, the same name a storefront card shows for it. */
-    public record PublicationSku(UUID skuId, String sku, String name) {}
+    /**
+     * One ACTIVE variant marked for the storefront (kltn-docs 13 BR-19): its id, SKU code and name, and its own page -
+     * slug, SEO and the TEXT of its own description (null when it has none; the product's then stands in).
+     */
+    public record PublicationSku(UUID skuId, String sku, String name, String slug, String seoTitle,
+                                 String seoDescription, String description) {
+        public PublicationSku(UUID skuId, String sku, String name) {
+            this(skuId, sku, name, null, null, null, null);
+        }
+    }
 }

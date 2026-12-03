@@ -39,6 +39,13 @@ public interface ProductPublication {
 
     void unpublish(UUID productId);
 
+    /**
+     * The lead image URL of every marked variant of these published products, by variant id, in one query: the
+     * variant's own gallery order (primary, then sort order, then id), the URL its gallery returns. A variant with no
+     * image has no entry. For the storefront's variant cards (kltn-docs 13 chốt lại 2026-12-02).
+     */
+    Map<UUID, String> variantImageUrls(Set<UUID> productIds);
+
     /** A variant's storefront content and publication (kltn-docs 13 BR-19); {@code NOT_FOUND} if not of the product. */
     VariantCommerce variantCommerce(UUID productId, UUID variantId);
 
