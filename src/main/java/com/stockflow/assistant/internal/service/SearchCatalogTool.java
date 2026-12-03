@@ -10,9 +10,10 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * U7: products by name or description, as the storefront search finds them.
+ * U7: the storefront's variants by name or description, as its search finds them (kltn-docs 13 chốt lại 2026-12-02:
+ * a card on the storefront is a variant, not a product).
  *
- * <p>{@code GET /api/v1/catalog/products} carries no permission — any signed-in user may search — so this tool carries
+ * <p>{@code GET /api/v1/catalog/variants} carries no permission — any signed-in user may search — so this tool carries
  * the assistant's own, the closest equivalent of "any signed-in back-office user". The results have no price and no
  * stock; the model combines them with {@code getStockLevels} for "is there any left". Their SKUs are catalogue
  * variants, which hold no stock since V20270105000100 (the goods are customers' own SKUs drawn on them), so
@@ -23,7 +24,7 @@ import java.util.List;
  * prompt, opens with when to use this tool, and several plausible SKUs go back to the user to choose from instead of
  * one being picked for them.</p>
  *
- * <p>One product more than asked for is fetched, to tell a full page from the whole result: the storefront search
+ * <p>One variant more than asked for is fetched, to tell a full page from the whole result: the storefront search
  * returns no total, and a list cut at the limit must say so (design §4.1).</p>
  */
 @Component
@@ -34,10 +35,10 @@ class SearchCatalogTool implements AssistantTool {
     private static final ToolSpec SPEC = new ToolSpec("searchCatalog",
             "Use it first whenever the user names a product in words instead of giving its SKU, then call the other "
                     + "tools with the SKU it returns; when several SKUs could be the one meant, list them and ask "
-                    + "which. Searches the published product catalog by words (Vietnamese or English, accents "
-                    + "optional, typos tolerated) or by SKU: product title, storefront slug, and its SKUs with names, "
-                    + "best match first; truncated: true means more products matched than were returned. Only "
-                    + "products published on the storefront are here: a SKU missing from the catalog may still be "
+                    + "which. Searches the variants on the storefront by words (Vietnamese or English, accents "
+                    + "optional, typos tolerated) or by SKU: each result is one variant - its title 'product · "
+                    + "variant', its storefront slug and its SKU -, best match first; truncated: true means more "
+                    + "variants matched than were returned. Only variants on the storefront are here: a SKU missing from the catalog may still be "
                     + "stocked, bought and sold, so never conclude from this tool that a SKU does not exist; when "
                     + "nothing fits, ask the user for the SKU. No prices and no stock: the SKUs here are catalogue "
                     + "variants, which hold no stock of their own - the goods are customers' own SKUs drawn on them. "
@@ -45,7 +46,7 @@ class SearchCatalogTool implements AssistantTool {
                     + "drawn on it.",
             ToolSchema.object()
                     .string("text", "What to search for, for example 'cốc giấy 12oz'")
-                    .integer("limit", "How many products to return, 1 to " + MAX_ROWS)
+                    .integer("limit", "How many variants to return, 1 to " + MAX_ROWS)
                     .build());
 
     private final CatalogSearch catalog;
@@ -73,7 +74,7 @@ class SearchCatalogTool implements AssistantTool {
         return new Answer(found.stream().limit(limit).map(Product::of).toList(), found.size() > limit);
     }
 
-    /** @param truncated more products matched than {@code products} holds */
+    /** @param truncated more variants matched than {@code products} holds (one product entry per variant) */
     record Answer(List<Product> products, boolean truncated) {
     }
 

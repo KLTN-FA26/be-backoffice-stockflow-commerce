@@ -145,4 +145,20 @@ SELECT pg_temp.expect_fail('a CARRIER_RETURN task is not opened for a carton on 
                           AND t.status IN ('PENDING', 'IN_PROGRESS'))
        LIMIT 1$$);
 
+-- 7. ck_delivery_failure_case_straight_to_check (V20270211000500): only a released trip of its own skips picking.
+SELECT pg_temp.expect_true('ck_delivery_failure_case_straight_to_check is in force',
+    EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_delivery_failure_case_straight_to_check'
+             AND contype = 'c' AND convalidated));
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM ordering.delivery_failure_case WHERE released_at IS NULL) THEN
+        PERFORM pg_temp.expect_fail('a case not released is not straight at the carton check',
+            $q$UPDATE ordering.delivery_failure_case SET straight_to_check = TRUE
+                WHERE id = (SELECT id FROM ordering.delivery_failure_case WHERE released_at IS NULL
+                             ORDER BY id LIMIT 1)$q$);
+    ELSE
+        RAISE NOTICE 'skip  no unreleased delivery failure case in the seed to test the straight-to-check rule on';
+    END IF;
+END $$;
+
 ROLLBACK;

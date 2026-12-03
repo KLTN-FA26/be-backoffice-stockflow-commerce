@@ -126,6 +126,49 @@ class PickListServiceTest {
     }
 
     @Nested
+    @DisplayName("WF-05 2026-12-03: a redelivery straight to the carton check takes its cartons where they wait")
+    class TakenWhereTheyWait {
+
+        private void areaOf(String code, StorageLocationView.AreaType type) {
+            when(warehouses.findLocation(code)).thenReturn(Optional.of(new StorageLocationView(UUID.randomUUID(),
+                    StorageLocationView.Kind.AREA, WAREHOUSE, code, null, null, true, type, null)));
+        }
+
+        @Test
+        @DisplayName("every carton in the dispatch area: each line PICKED by its own location and LPN, each carton "
+                + "deducted as a scan deducts it, the dispatch area recorded on the task")
+        void everyCartonInTheDispatchArea() {
+            UUID first = UUID.randomUUID();
+            UUID second = UUID.randomUUID();
+            line("SKU-A", "HCM-DSP01", 24, first);
+            line("SKU-B", "HCM-DSP01", 24, second);
+            areaOf("HCM-DSP01", StorageLocationView.AreaType.DISPATCH);
+
+            assertThat(service.takeAllWhereTheyWait(task, picker)).isTrue();
+
+            verify(consumption).consumeForPick(eq(first), any(), eq(picker));
+            verify(consumption).consumeForPick(eq(second), any(), eq(picker));
+            assertThat(stored).extracting(PickLineJpaEntity::getStatus).containsOnly(PickLineStatus.PICKED);
+            assertThat(task.getDispatchLocationCode()).isEqualTo("HCM-DSP01");
+        }
+
+        @Test
+        @DisplayName("a carton anywhere else (put away meanwhile): nothing is taken, the task is left to a picker")
+        void aCartonElsewhereLeavesItToAPicker() {
+            line("SKU-A", "HCM-DSP01", 24, UUID.randomUUID());
+            line("SKU-B", "HCM-A01-1-A", 24, UUID.randomUUID());
+            areaOf("HCM-DSP01", StorageLocationView.AreaType.DISPATCH);
+            when(warehouses.findLocation("HCM-A01-1-A")).thenReturn(Optional.of(new StorageLocationView(
+                    UUID.randomUUID(), StorageLocationView.Kind.BIN, WAREHOUSE, "HCM-A01-1-A", null, null, true)));
+
+            assertThat(service.takeAllWhereTheyWait(task, picker)).isFalse();
+
+            verify(consumption, never()).consumeForPick(any(), any(), any());
+            assertThat(stored).extracting(PickLineJpaEntity::getStatus).containsOnly(PickLineStatus.OPEN);
+        }
+    }
+
+    @Nested
     @DisplayName("planning the lines from the order's holds (07 step 3)")
     class Planning {
 

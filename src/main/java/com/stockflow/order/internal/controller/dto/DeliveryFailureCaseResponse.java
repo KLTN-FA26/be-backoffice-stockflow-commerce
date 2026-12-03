@@ -146,7 +146,10 @@ public record DeliveryFailureCaseResponse(
         @Schema(description = "Round 4: why the last decision to deliver again was withdrawn - SALES (before its "
                 + "release) or MISSED_RIDE (its batch left without the goods riding with it); null when none was",
                 nullable = true, allowableValues = {"SALES", "MISSED_RIDE"}) String redeliveryWithdrawnReason,
-        @Schema(description = "When it was withdrawn", nullable = true) Instant redeliveryWithdrawnAt) {
+        @Schema(description = "When it was withdrawn", nullable = true) Instant redeliveryWithdrawnAt,
+        @Schema(description = "WF-05 2026-12-03: released on a trip of its own with every carton still in the dispatch "
+                + "area - picked where it waits, so the order is at the carton check until the handover; false "
+                + "otherwise") boolean straightToCheck) {
 
     /** A later delivery batch of the order. */
     public record NextBatch(UUID id, int seq, @Schema(nullable = true) java.time.LocalDate windowStart,
