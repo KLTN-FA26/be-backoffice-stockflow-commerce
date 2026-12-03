@@ -433,7 +433,7 @@ class PickListService implements PickLists {
         Instant now = clock.instant();
         Set<UUID> taken = new java.util.HashSet<>();
         for (PickLine planned : open) {
-            PickLine line = list.confirm(planned.id(), planned.locationCode(), planned.lpn(), by, now).line();
+            PickLine line = list.confirm(planned.id(), planned.lpn(), by, now).line();
             consumption.consumeForPick(requireHold(line, "taken where it waits"), line.id(), by);
             line.recordConsumed(now);
             taken.add(line.id());
