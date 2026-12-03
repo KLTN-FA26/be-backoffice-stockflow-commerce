@@ -140,14 +140,32 @@ class ProductionScheduleController {
                               @Schema(description = "The batch's window in force (17 BR-28): its latest move, else "
                                       + "the window signed")
                               LocalDate windowStart, LocalDate windowEnd, int shortCartons,
-                              List<ShortLineResponse> lines, List<FlagResponse> alerts) {
+                              List<ShortLineResponse> lines, List<FlagResponse> alerts,
+                              @Schema(description = "Flow audit L6: the order has no shipping warehouse yet - no "
+                                      + "production order is drawn up for it until Sales choose one (409 "
+                                      + "PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE)")
+                              boolean awaitingShippingWarehouse) {
 
         static ShortBatchResponse of(ProductionScheduleService.ShortBatch b) {
             return new ShortBatchResponse(b.salesOrderId(), b.orderNumber(), b.customerId(), b.customerName(),
                     b.customerCode(), b.contactName(), b.shippingProvince(), b.shippingWarehouseId(),
                     b.warehouseCode(), b.deliveryBatchId(), b.seq(), b.windowStart(), b.windowEnd(), b.shortCartons(),
-                    b.lines().stream().map(ShortLineResponse::of).toList(), FlagResponse.of(b.alerts()));
+                    b.lines().stream().map(ShortLineResponse::of).toList(), FlagResponse.of(b.alerts()),
+                    b.shippingWarehouseId() == null);
         }
+    }
+
+    /** Flow audit L5: the Production Coordinator's home row, "Cần lập đơn sản xuất". */
+    @Schema(name = "ShortDeliveryBatchSummary")
+    record ShortBatchSummaryResponse(
+            @Schema(description = "The short batches found, counted over at most 200 (truncated: there were more)")
+            int total,
+            @Schema(description = "Of total, those whose order has no shipping warehouse yet (waiting for Sales)")
+            int awaitingShippingWarehouse,
+            boolean truncated,
+            @Schema(description = "The first limit of them, most urgent window first - the rows of GET "
+                    + "/production-schedule's shortBatches")
+            List<ShortBatchResponse> items) {
     }
 
     @Schema(name = "ProductionSchedule")
@@ -160,6 +178,20 @@ class ProductionScheduleController {
 
     ProductionScheduleController(ProductionScheduleService schedule) {
         this.schedule = schedule;
+    }
+
+    @GetMapping("/short-batches")
+    @Operation(summary = "Flow audit L5, the coordinator's work row: the delivery batches still short with no production "
+            + "order covering them - the schedule's shortBatches, most urgent window first - counted (total, of which "
+            + "awaitingShippingWarehouse wait for Sales to choose the warehouse) and the first limit of them (default "
+            + "20, at most 200). A warehouse-bound caller counts only their warehouses, as on the schedule")
+    @RequiresPermission(resource = OrderResources.PRODUCTION_SCHEDULE, action = Action.READ, scope = DataScope.ALL)
+    public ApiResponse<ShortBatchSummaryResponse> shortBatches(@RequestParam(required = false) Integer limit,
+                                                               @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        ProductionScheduleService.ShortBatchSummary found = schedule.shortBatchSummary(limit == null ? 20 : limit);
+        return ApiResponse.ok(new ShortBatchSummaryResponse(found.total(), found.awaitingShippingWarehouse(),
+                found.truncated(), found.items().stream().map(ShortBatchResponse::of).toList()));
     }
 
     @GetMapping

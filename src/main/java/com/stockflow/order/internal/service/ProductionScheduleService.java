@@ -203,6 +203,31 @@ public class ProductionScheduleService {
         return new Schedule(entries, batches, truncated);
     }
 
+    /**
+     * Flow audit L5: the Production Coordinator's work row "Cần lập đơn sản xuất" - the short batches of the schedule
+     * ({@link #schedule}, the same rows and order), counted over at most {@link #MAX_LIMIT} of them.
+     *
+     * @param total                     the short batches found ({@code truncated}: there were more)
+     * @param awaitingShippingWarehouse of them, those whose order has no shipping warehouse yet - not drawn up until
+     *                                  Sales choose it (L6)
+     * @param items                     the first {@code limit} of them
+     */
+    public record ShortBatchSummary(int total, int awaitingShippingWarehouse, boolean truncated,
+                                    List<ShortBatch> items) {
+    }
+
+    /** {@link ShortBatchSummary}, the first {@code limit} rows (1 to {@link #MAX_LIMIT}). */
+    public ShortBatchSummary shortBatchSummary(int limit) {
+        if (limit < 1 || limit > MAX_LIMIT) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "limit must be between 1 and " + MAX_LIMIT);
+        }
+        Schedule all = schedule(null, null, null, null, false, MAX_LIMIT);
+        List<ShortBatch> found = all.shortBatches();
+        int waiting = (int) found.stream().filter(batch -> batch.shippingWarehouseId() == null).count();
+        return new ShortBatchSummary(found.size(), waiting, all.truncated(),
+                List.copyOf(found.subList(0, Math.min(limit, found.size()))));
+    }
+
     /** At most a limit of rows, and whether there were more. */
     private record Cut<T>(List<T> items, boolean truncated) {
     }

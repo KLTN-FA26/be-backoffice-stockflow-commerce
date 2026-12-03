@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -47,11 +48,14 @@ public class CustomerChatService {
     private final ChatMessageRepository messages;
     private final ChatCards cards;
     private final ChatCardActions actions;
+    private final ChatStaffNotices notices;
 
     public CustomerChatService(ChatCallers callers, ConversationRepository conversations,
                                ConversationWriter writer, ChatReading reading,
                                ContextResolver contexts, ChatViews views, ChatProperties properties,
-                               ChatMessageRepository messages, ChatCards cards, ChatCardActions actions) {
+                               ChatMessageRepository messages, ChatCards cards, ChatCardActions actions,
+                               ChatStaffNotices notices) {
+        this.notices = notices;
         this.messages = messages;
         this.cards = cards;
         this.actions = actions;
@@ -64,30 +68,81 @@ public class CustomerChatService {
         this.properties = properties;
     }
 
-    /** What the customer opens a conversation with. */
-    public record Open(String subject, ContextRef about, String text, String clientMessageId) {
+    /** The subject a new general conversation must have (CHAT-HOP-DONG D2). */
+    static final int MIN_SUBJECT = 3;
+    static final int MAX_SUBJECT = 120;
+
+    /**
+     * What the customer opens a conversation with.
+     *
+     * @param fresh "Cuộc trò chuyện mới" (D2): always a new conversation, with a subject of its own; otherwise an open
+     *              one about the same document - or, without a document, the newest open general one - is reused
+     */
+    public record Open(String subject, ContextRef about, String text, String clientMessageId, boolean fresh) {
+
+        public Open(String subject, ContextRef about, String text, String clientMessageId) {
+            this(subject, about, text, clientMessageId, false);
+        }
     }
 
     /**
      * Opens a conversation from the page the customer is on (16 §4.1 step 1). An open conversation of the customer
      * about the same document is reused rather than duplicated (16 edge case "khách mở nhiều hội thoại cho cùng một
-     * việc"); without a document, the newest open conversation about nothing in particular is. The first message, when
-     * given, is posted into it.
+     * việc"); without a document, the newest open <i>general</i> conversation is (D3: a card landing in it does not
+     * make it a document's, F2). {@code fresh} opens a new one whatever is open (D2: the customer's second, third
+     * general conversation, F1), with a required subject, up to {@link ChatProperties#maxOpenGeneralPerCustomer} open
+     * general ones. The first message, when given, is posted into it. The view says whether one was reused. Opens of
+     * one customer are serialised ({@link ConversationRepository#lockOpening}), so the cap holds under concurrency.
      *
-     * @throws BusinessException {@code CHAT_CONTEXT_NOT_FOUND} for a document that is not the customer's (BR-02)
+     * @throws BusinessException {@code CHAT_CONTEXT_NOT_FOUND} for a document that is not the customer's (BR-02);
+     *                           {@code VALIDATION_FAILED} ({@code refusal.chat.subjectRequired}) for a fresh one without
+     *                           a subject; {@code CHAT_TOO_MANY_OPEN_CONVERSATIONS} past the cap, naming the open ones
+     *                           ({@code details.openConversationIds})
      */
     public ChatConversationView open(CurrentUser user, Open command) {
         ChatCallers.CustomerCaller caller = callers.customer(user);
         List<ContextResolver.Resolved> about = command.about() == null ? List.of()
                 : List.of(contexts.requireOwnedBy(command.about(), caller.customerId(), true));
-        Conversation c = conversations.findOpenAbout(caller.customerId(), command.about())
-                .flatMap(found -> Optional.of(writer.lock(found.id())))
-                .orElseGet(() -> writer.open(caller.customerId(), command.subject(), caller.actor(), about, null,
-                        null));
+        // Lock order: chat-open:<customer> first, then any conversation row. Without it two opens at once both
+        // count under the cap, or both find no general conversation and open two.
+        conversations.lockOpening(caller.customerId());
+        boolean reused;
+        Conversation c;
+        if (command.fresh()) {
+            String subject = blankToNull(command.subject());
+            if (subject == null || subject.length() < MIN_SUBJECT || subject.length() > MAX_SUBJECT) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A new conversation needs a subject of "
+                        + MIN_SUBJECT + " to " + MAX_SUBJECT + " characters").localized("refusal.chat.subjectRequired");
+            }
+            if (about.isEmpty()) {
+                refuseOverCap(caller.customerId());
+            }
+            c = writer.open(caller.customerId(), subject, caller.actor(), about, null, null);
+            reused = false;
+        } else {
+            Optional<Conversation> open = conversations.findOpenAbout(caller.customerId(), command.about());
+            reused = open.isPresent();
+            c = open.map(found -> writer.lock(found.id())).orElseGet(() -> writer.open(caller.customerId(),
+                    command.subject(), caller.actor(), about, null, null));
+        }
         if (command.text() != null && !command.text().isBlank()) {
             postText(c, caller, command.text(), command.clientMessageId());
         }
-        return views.detail(c, user.userId(), null);
+        return views.detail(c, user.userId(), null).withReused(reused);
+    }
+
+    /** D2 [OWNER] O1: at most so many open general conversations (0: no cap); the open ones are named. */
+    private void refuseOverCap(UUID customerId) {
+        int cap = properties.maxOpenGeneralPerCustomer();
+        if (cap <= 0) {
+            return;
+        }
+        List<UUID> open = conversations.openGeneralOf(customerId);
+        if (open.size() >= cap) {
+            throw new BusinessException(ErrorCode.CHAT_TOO_MANY_OPEN_CONVERSATIONS,
+                    ErrorCode.CHAT_TOO_MANY_OPEN_CONVERSATIONS.defaultMessage(), List.of(),
+                    Map.of("openConversationIds", open));
+        }
     }
 
     /** The customer's conversations, any status, the most recently active first; only those about a document. */
@@ -132,12 +187,16 @@ public class CustomerChatService {
 
     /**
      * The customer comes back to a conversation (16 §5). One still open is simply returned; a resolved or auto-closed
-     * one within its window is REOPENED; a closed one, or one past its window, gets a new conversation that continues
-     * it - about the same documents (those still the customer's) - and that new one is returned.
+     * one within its window is REOPENED, and the agent it lands with is told (D10 B12); a closed one, or one past its
+     * window, gets a new conversation that continues it - about the same documents (those still the customer's) - and
+     * that new one is returned. A merged one returns the conversation it went into (D7), never a continuation.
      */
     public ChatConversationView reopen(CurrentUser user, UUID conversationId) {
         ChatCallers.CustomerCaller caller = callers.customer(user);
         Conversation c = writer.lockOwn(conversationId, caller.customerId());
+        if (c.mergedIntoId() != null) {
+            return views.detail(own(user, c.mergedIntoId()), user.userId(), null);
+        }
         if (c.continuesAsNewAt(writer.now())) {
             List<ContextResolver.Resolved> about = new ArrayList<>();
             List<ConversationContext> earlier = new ArrayList<>(conversations.contextsOf(c.id()));
@@ -156,6 +215,7 @@ public class CustomerChatService {
             if (writer.rerouteReopened(c)) {
                 writer.changed(c, agent);
             }
+            notices.reopened(c);
         }
         return views.detail(c, user.userId(), null);
     }

@@ -29,7 +29,10 @@ public enum ConversationStatus {
     ACTIVE,
     /** The agent waits for the customer (a design to resubmit, a quote to accept, a contract to send back...). */
     WAITING_ON_CUSTOMER,
-    /** The agent waits for another team (accounting, the warehouse, the Sales Manager). */
+    /**
+     * The agent waits for a colleague they asked a question (CHAT-HOP-DONG D4): at least one internal question is open
+     * ({@code tg_conversation_waiting_on_internal}); the customer writing brings it back to ACTIVE (D5).
+     */
     WAITING_ON_INTERNAL,
     /** Beyond the agent's authority (a discount over their limit, compensation): with the chat supervisor. */
     ESCALATED,
@@ -73,6 +76,16 @@ public enum ConversationStatus {
     public boolean needsAgent() {
         return this == ASSIGNED || this == ACTIVE || this == WAITING_ON_CUSTOMER || this == WAITING_ON_INTERNAL
                 || this == ESCALATED;
+    }
+
+    /**
+     * Whether a merge may close a conversation in this state (CHAT-HOP-DONG D7): every state that has not ended. The
+     * merge is a move of its own, outside {@link #next()} - like the system's move back to the queue - and the database
+     * accepts it only with {@code merged_into_id} naming an open, unmerged conversation of the same customer
+     * ({@code check_conversation_lifecycle}, V20270210000100).
+     */
+    public boolean closesByMerge() {
+        return !isEnded();
     }
 
     /** The states a conversation can be born in ({@code check_conversation_lifecycle} on INSERT). */

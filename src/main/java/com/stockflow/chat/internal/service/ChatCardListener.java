@@ -23,6 +23,9 @@ import org.springframework.stereotype.Component;
  * committed, in its own transaction, and is redelivered by the event publication registry until it completes - so a
  * card is never lost to a crash, and {@link DocumentCards} makes every redelivery harmless. A card failing never fails
  * the step that published the event: a quote is sent whether or not its card could be drawn.
+ *
+ * <p>CHAT-HOP-DONG D11: the after-sales cards (a cancellation request, a return request, a delivery failure) and the
+ * production progress card follow their documents' events here too, each read again from {@code order :: api}.</p>
  */
 @Component
 class ChatCardListener {
@@ -91,6 +94,79 @@ class ChatCardListener {
     @ApplicationModuleListener
     public void on(OrderCancelled event) {
         cards.paymentsChanged(event.customerId());
+        // D11.1 extra: Sales cancelled it with no request from the customer - the customer still hears of it here.
+        cards.orderCancelledDirectly(event);
+    }
+
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.OrderCancellationRequested event) {
+        cards.cancellationChanged(event.requestId());
+    }
+
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.OrderCancellationRequestDecided event) {
+        cards.cancellationChanged(event.requestId());
+    }
+
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.ReturnRequested event) {
+        cards.returnChanged(event.returnRequestId());
+    }
+
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.ReturnApproved event) {
+        cards.returnChanged(event.returnRequestId());
+    }
+
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.ReturnRejected event) {
+        cards.returnChanged(event.returnRequestId());
+    }
+
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.ReturnReceived event) {
+        cards.returnChanged(event.returnRequestId());
+    }
+
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.ReturnAwaitingRefund event) {
+        cards.returnChanged(event.returnRequestId());
+    }
+
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.ReturnResolved event) {
+        cards.returnChanged(event.returnRequestId());
+    }
+
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.ReturnClosed event) {
+        cards.returnChanged(event.returnRequestId());
+    }
+
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.DeliveryFailureCaseChanged event) {
+        cards.deliveryFailureChanged(event.caseId());
+    }
+
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.ProductionOrderSent event) {
+        cards.productionProgressChanged(event.productionOrderId());
+    }
+
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.ProductionOrderSampleApproved event) {
+        cards.productionProgressChanged(event.productionOrderId());
+    }
+
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.DelayAlertOpened event) {
+        cards.productionProgressChanged(event.productionOrderId());
+    }
+
+    /** Goods received against a production order (a return receipt names none: nothing to show). */
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.GoodsReceiptConfirmed event) {
+        cards.productionProgressChanged(event.productionOrderId());
     }
 
     /**
@@ -123,11 +199,13 @@ class ChatCardListener {
     @ApplicationModuleListener
     public void on(SampleRoundChanged event) {
         cards.sampleRoundChanged(event);
+        cards.productionProgressChanged(event.productionOrderId());
     }
 
     @ApplicationModuleListener
     public void on(ProductionOrderStopped event) {
         cards.productionOrderStopped(event);
+        cards.productionProgressChanged(event.productionOrderId());
     }
 
     @ApplicationModuleListener

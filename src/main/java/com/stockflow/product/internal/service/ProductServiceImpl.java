@@ -207,6 +207,13 @@ class ProductServiceImpl implements ProductService {
         return Pages.toResponse(search.search(criteria, pageable));
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public List<ProductSummary> searchProducts(String q, int limit) {
+        return list(new ListProductsQuery(0, Math.max(1, Math.min(limit, 50)), q == null || q.isBlank() ? null
+                : q.strip(), null, null, null, null)).items();
+    }
+
     /**
      * {@inheritDoc}
      *

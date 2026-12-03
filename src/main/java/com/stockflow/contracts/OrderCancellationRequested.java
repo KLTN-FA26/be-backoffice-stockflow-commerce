@@ -13,7 +13,15 @@ import java.util.UUID;
  * @param orderNumber the order's number, for the notice
  * @param reasonCode  the reason the customer chose ({@code CancellationReasonCode})
  * @param requestedAt when it was asked
+ * @param customerId  whose order it is (CHAT-HOP-DONG D11.1, F13: nothing outside {@code order} could follow the
+ *                    request without it); null on events stored before it was carried
  */
 public record OrderCancellationRequested(UUID requestId, UUID orderId, String orderNumber, String reasonCode,
-                                         Instant requestedAt) {
+                                         Instant requestedAt, UUID customerId) {
+
+    /** As published before the customer was carried (events stored in the publication registry). */
+    public OrderCancellationRequested(UUID requestId, UUID orderId, String orderNumber, String reasonCode,
+                                      Instant requestedAt) {
+        this(requestId, orderId, orderNumber, reasonCode, requestedAt, null);
+    }
 }

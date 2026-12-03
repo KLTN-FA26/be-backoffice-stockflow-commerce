@@ -577,6 +577,15 @@ class PermissionMatrixTest {
                     Role.SYSTEM_ADMIN)),
             Map.entry("chat-supervision:UPDATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("chat-canned-responses:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            // CHAT-HOP-DONG D4 (V20270210000300): an internal question is asked of, and answered by, Sales, the Sales
+            // Manager, the administrator, the accountant, the warehouse manager and production coordination - on the
+            // question's own page, reading no conversation. No customer, no warehouse staff.
+            Map.entry("chat-internal-requests:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.SYSTEM_ADMIN, Role.ACCOUNTANT, Role.WAREHOUSE_MANAGER, Role.PRODUCTION_COORDINATOR)),
+            Map.entry("chat-internal-requests:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.SYSTEM_ADMIN, Role.ACCOUNTANT, Role.WAREHOUSE_MANAGER, Role.PRODUCTION_COORDINATOR)),
+            Map.entry("chat-internal-requests:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.SYSTEM_ADMIN, Role.ACCOUNTANT, Role.WAREHOUSE_MANAGER, Role.PRODUCTION_COORDINATOR)),
             // The warehouse manager reads the orders of their warehouses only (V20261115000200, 5-7 review M1).
             // The Sales Manager reads orders and quotes, never writes them (V20261227000100, WF-02 QĐ14).
             Map.entry("sales-orders:READ", Set.of(Role.CUSTOMER, Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
