@@ -55,9 +55,8 @@ public final class AssistantStock {
         tx.executeWithoutResult(s -> {
             UUID product = Identifiers.newId();
             UUID variant = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug,status,approved_by,approved_at)"
-                    + " values (?,?,?,?,'APPROVED',?,now())", product, sku, "Assistant fixture",
-                    sku.toLowerCase(Locale.ROOT), approver);
+            jdbc.update("insert into product.products(id,code,name,status,approved_by,approved_at)"
+                    + " values (?,?,?,'APPROVED',?,now())", product, sku, "Assistant fixture", approver);
             jdbc.update("insert into product.variants(id,product_id,sku,name,attribute_signature,status)"
                     + " values (?,?,?,'Assistant fixture','','ACTIVE')", variant, product, sku + "-BLANK");
             StockedSkus.customerSkuOf(jdbc, customerId, product, variant, sku, "Assistant fixture");

@@ -48,12 +48,6 @@ public interface PutawayTasks {
     Optional<PutawayTaskView> openTaskOf(UUID stockPackageId);
 
     /**
-     * WF-05 redelivery (2026-12-02): cancels the pending {@code CARRIER_RETURN} task of a carton that left with its
-     * order's redelivery straight from the dispatch area. Nothing for a carton with no such task.
-     */
-    void cancelCarrierReturnOf(UUID stockPackageId);
-
-    /**
      * {@link #openTaskOf} for a page of cartons (#454, the carton list), in one read: each of {@code stockPackageIds}
      * with an open task, mapped to it; a carton with none is absent.
      */

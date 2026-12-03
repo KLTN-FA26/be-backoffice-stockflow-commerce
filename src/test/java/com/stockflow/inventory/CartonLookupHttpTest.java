@@ -80,8 +80,8 @@ class CartonLookupHttpTest {
         sku = "CLK-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         tx.executeWithoutResult(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                    "Carton lookup cup", sku.toLowerCase(Locale.ROOT));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                    "Carton lookup cup");
             StockedSkus.customerSkuOn(jdbc, product, sku, "Carton lookup cup 12oz");
         });
         newest = carton("LOT-A", "2026-01-03T00:00:00Z");

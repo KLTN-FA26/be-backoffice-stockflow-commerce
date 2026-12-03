@@ -19,7 +19,7 @@ import java.util.UUID;
 public class CatalogNavigationService {
 
     /**
-     * One menu entry. {@code slug} is what {@code GET /api/v1/catalog/products?category=} takes; browsing it covers
+     * One menu entry. {@code slug} is what {@code GET /api/v1/catalog/variants?category=} takes; browsing it covers
      * its children too.
      */
     public record Node(UUID id, String code, String name, String slug, String path, int depth, int sortOrder,

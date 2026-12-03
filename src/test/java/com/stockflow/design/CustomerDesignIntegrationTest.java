@@ -211,7 +211,7 @@ class CustomerDesignIntegrationTest {
         assertThat(draft.get("variantSlug").asText()).isEqualTo(jdbc.queryForObject(
                 "SELECT slug FROM product.variants WHERE sku = ?", String.class, sku));
         String id = draft.get("id").asText();
-        assertThat(draft.get("productSlug").asText()).isNotBlank();
+        assertThat(draft.has("productSlug")).isFalse();
         assertThat(draft.has("reviewerUserId")).isFalse();
 
         JsonNode document = data(mvc.perform(get("/api/v1/designs/" + id + "/document"))

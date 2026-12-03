@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * A stored conical cup band that carries no numbers (WF4 UX audit S08-2, BE#479): the demo seeds write
  * {@code {"type": "annular-sector"}} alone, and reading such a row used to throw "Stored JSON lacks the number
- * innerRadiusMm", which reached the storefront as a 400 on {@code GET /catalog/products/{slug}/customization}.
+ * innerRadiusMm", which reached the storefront as a 400 on {@code GET /catalog/variants/{slug}/customization}.
  */
 class PrintConfigPersistenceMapperTest {
 

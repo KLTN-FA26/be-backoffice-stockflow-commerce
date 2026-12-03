@@ -168,7 +168,6 @@ class VariantPublicationIntegrationTest {
     @DisplayName("a product goes up only with a marked variant, and the storefront shows only the marked ones (BR-19)")
     void storefrontShowsOnlyMarkedVariants() {
         approve();
-        catalog.edit(cup.productId(), catalog.get(cup.productId()).revision(), "ly-" + suffix.toLowerCase(), "Ly", null);
         refused(() -> catalog.publish(cup.productId()), ErrorCode.PRODUCT_SKU_REQUIRED);
 
         publishedImageOf(extra);
@@ -211,7 +210,7 @@ class VariantPublicationIntegrationTest {
     void publishesWithoutTheProductsOwnListing() {
         approve();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM catalog.product_listing WHERE product_id = ?",
-                Long.class, cup.productId())).as("nobody saved a product slug or SEO").isZero();
+                Long.class, cup.productId())).as("nothing of the product was saved for the storefront").isZero();
         publishedImageOf(extra);
         catalog.publishVariant(cup.productId(), extra);
 
@@ -232,7 +231,6 @@ class VariantPublicationIntegrationTest {
     @DisplayName("the storefront by variant: a card and a page per marked variant, siblings to switch to, gone when unmarked")
     void storefrontByVariant() {
         approve();
-        catalog.edit(cup.productId(), catalog.get(cup.productId()).revision(), "ly-" + suffix.toLowerCase(), "Ly", null);
         UUID first = jdbc.queryForObject("SELECT id FROM product.variants WHERE product_id = ? AND is_default",
                 UUID.class, cup.productId());
         publishedImageOf(first);

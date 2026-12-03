@@ -96,8 +96,8 @@ class BlindCountIntegrationTest {
         approver = staff("WAREHOUSE_MANAGER");
         tx.executeWithoutResult(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                    "Blind count fixture", sku.toLowerCase(Locale.ROOT));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                    "Blind count fixture");
             StockedSkus.customerSkuOn(jdbc, product, sku, "Blind count fixture");
         });
         Instant received = Instant.parse("2026-01-02T00:00:00Z");

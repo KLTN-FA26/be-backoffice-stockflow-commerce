@@ -62,8 +62,8 @@ class CartonQuarantineHttpTest {
         String sku = "QRH-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         tx.executeWithoutResult(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                    "Quarantine HTTP fixture", sku.toLowerCase(Locale.ROOT));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                    "Quarantine HTTP fixture");
             StockedSkus.customerSkuOn(jdbc, product, sku, "Quarantine HTTP fixture");
         });
         lpn = tx.execute(s -> CartonRows.stock(jdbc, sku, SHELF, 1, 10, null,

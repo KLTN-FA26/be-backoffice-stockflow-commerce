@@ -75,5 +75,4 @@ public interface ProductJpaRepository extends BaseJpaRepository<ProductJpaEntity
 
     boolean existsByCode(String code);
 
-    boolean existsBySlug(String slug);
 }

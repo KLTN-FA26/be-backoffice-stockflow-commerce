@@ -2,12 +2,10 @@ package com.stockflow.product.internal.repository;
 
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
-import com.stockflow.product.api.ProductEcommerce;
 import com.stockflow.product.api.ProductStatus;
 import com.stockflow.product.api.PublicationProduct;
 import com.stockflow.product.api.Purchasability;
 
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -230,39 +228,9 @@ where p.id = ?
         return text.isEmpty() ? null : text;
     }
 
-    public ProductEcommerce ecommerce(UUID id) {
-        return jdbc
-                .query(
-                        "select slug,seo_title,seo_description,ever_published,version from"
-                                + " product.products where id=?",
-                        (r, n) ->
-                                new ProductEcommerce(
-                                        r.getString(1),
-                                        r.getString(2),
-                                        r.getString(3),
-                                        r.getBoolean(4),
-                                        r.getLong(5)),
-                        id)
-                .stream()
-                .findFirst()
-                .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND));
-    }
-
-    public void edit(UUID id, String slug, String title, String description, String actor) {
-        try {
-            jdbc.update(
-                    """
-update product.products set slug=?,seo_title=?,seo_description=?,version=version+1,
-last_modified_at=now(),last_modified_by=? where id=?
-""",
-                    slug,
-                    title,
-                    description,
-                    actor,
-                    id);
-        } catch (DuplicateKeyException e) {
-            throw new BusinessException(ErrorCode.CATALOG_SLUG_EXISTS);
-        }
+    public long revision(UUID id) {
+        return jdbc.query("select version from product.products where id=?", (r, n) -> r.getLong(1), id).stream()
+                .findFirst().orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND));
     }
 
     public record PublishedMedia(
@@ -346,10 +314,9 @@ order by v.product_id,v.position,v.id,m.sort_order,m.id
         jdbc.update(
                 """
 update product.products set status=?,published_at=case when ? then coalesce(published_at,now()) else published_at end,
-ever_published=ever_published or ?,version=version+1,last_modified_at=now(),last_modified_by=? where id=?
+version=version+1,last_modified_at=now(),last_modified_by=? where id=?
 """,
                 published ? "PUBLISHED" : "APPROVED",
-                published,
                 published,
                 actor,
                 id);

@@ -158,6 +158,14 @@ class ReturnReceiptIntegrationTest {
         assertThat(scanned.cartons()).hasSize(1);
         scan(draft.id(), shipped.lpns().get(1));
         assertThat(carton(shipped.lpns().get(0)).get("package_status")).as("scanned is not received").isEqualTo("CONSUMED");
+        // WF-05 2026-12-03: the warehouse finds the second carton damaged - into quarantine, carton by carton.
+        ReturnReceiptView chosen = asHcmStaff(() -> receipts.quarantineCarton(draft.id(), shipped.lpns().get(1),
+                "HCM-QC01", staff));
+        assertThat(chosen.cartons()).filteredOn(c -> c.lpn().equals(shipped.lpns().get(1))).singleElement()
+                .satisfies(c -> assertThat(c.quarantineLocationCode()).isEqualTo("HCM-QC01"));
+        assertThat(code(catchThrowable(() -> asHcmStaff(() -> receipts.quarantineCarton(draft.id(),
+                shipped.lpns().get(0), "HCM-DSP01", staff))))).as("only a QUARANTINE area")
+                .isEqualTo(ErrorCode.LOCATION_AREA_MISMATCH);
 
         ReturnReceiptView closed = asHcmStaff(() -> receipts.confirm(draft.id(), staff));
         assertThat(closed.status()).isEqualTo(GoodsReceiptStatus.CLOSED);
@@ -180,16 +188,18 @@ class ReturnReceiptIntegrationTest {
         assertThat(row.warehouseName()).isEqualTo(closed.warehouseName());
 
         for (String lpn : shipped.lpns().subList(0, 2)) {
+            boolean damaged = lpn.equals(shipped.lpns().get(1));
+            String place = damaged ? "HCM-QC01" : ShippedCartons.DISPATCH_AREA;
             Map<String, Object> back = carton(lpn);
             assertThat(back.get("package_status")).isEqualTo("IN_STOCK");
-            assertThat(back.get("package_location")).isEqualTo(ShippedCartons.DISPATCH_AREA);
-            assertThat(back.get("row_status")).as("sound goods, not quarantined").isEqualTo("AVAILABLE");
-            assertThat(back.get("location_code")).isEqualTo(ShippedCartons.DISPATCH_AREA);
+            assertThat(back.get("package_location")).isEqualTo(place);
+            assertThat(back.get("row_status")).as(damaged ? "the warehouse quarantined it" : "sound goods")
+                    .isEqualTo(damaged ? "QUARANTINE" : "AVAILABLE");
+            assertThat(back.get("location_code")).isEqualTo(place);
             assertThat(jdbc.queryForObject("""
                     SELECT count(*) FROM warehouse.putaway_task t JOIN inventory.stock_package p
-                        ON p.id = t.stock_package_id
-                     WHERE p.lpn = ? AND t.source = 'CARRIER_RETURN' AND t.status = 'PENDING'""", Long.class, lpn))
-                    .as("an optional putaway waits").isEqualTo(1);
+                        ON p.id = t.stock_package_id WHERE p.lpn = ?""", Long.class, lpn))
+                    .as("nothing of a carrier's return is put away (2026-12-03)").isZero();
             assertThat(back.get("lot_number")).as("the lot it was received in (03 BR-03)").isEqualTo(lot);
             assertThat(((Number) back.get("on_hand")).intValue()).as("the count it left with")
                     .isEqualTo(shipped.cartons().getFirst().quantity());

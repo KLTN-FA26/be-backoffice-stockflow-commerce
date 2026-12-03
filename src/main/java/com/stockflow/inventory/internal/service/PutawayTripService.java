@@ -64,17 +64,10 @@ public class PutawayTripService {
     private final StockPackageRepository stockPackages;
     private final BinOccupancyQuery occupancy;
     private final BinSuggestionInputs inputs;
-    private final com.stockflow.inventory.internal.repository.DispatchReturnQueries dispatchReturns;
-    private final org.springframework.beans.factory.ObjectProvider<com.stockflow.inventory.api.HeldOrders> heldOrders;
 
     public PutawayTripService(PutawayTrips trips, PutawayTasks tasks, PutawayService putaway,
                               WarehouseService warehouses, StockPackageRepository stockPackages,
-                              BinOccupancyQuery occupancy, BinSuggestionInputs inputs,
-                              com.stockflow.inventory.internal.repository.DispatchReturnQueries dispatchReturns,
-                              org.springframework.beans.factory.ObjectProvider<com.stockflow.inventory.api.HeldOrders>
-                                      heldOrders) {
-        this.dispatchReturns = dispatchReturns;
-        this.heldOrders = heldOrders;
+                              BinOccupancyQuery occupancy, BinSuggestionInputs inputs) {
         this.inputs = inputs;
         this.trips = trips;
         this.tasks = tasks;
@@ -316,87 +309,7 @@ public class PutawayTripService {
         return view(trips.close(tripId, actorId));
     }
 
-    // ------------------------------------------------------------------ WF-05 redelivery (team decision 2026-12-02)
-
-    /**
-     * An order ON_HOLD whose cartons a carrier brought back wait in a dispatch area of the warehouse, with those cartons.
-     *
-     * @param locations the dispatch areas they wait in, by code
-     * @param eligible  how many may go onto a cart now: their task waits and no other open trip carries them (this trip's
-     *                  cartons are counted in {@code onThisTrip} instead)
-     */
-    public record HeldOrderView(UUID orderId, String orderNumber, String status, String holdReason, int eligible,
-                                int onThisTrip, List<String> locations, List<HeldCartonView> cartons) {
-    }
-
-    /**
-     * A carton of a held order, waiting in a dispatch area.
-     *
-     * @param state {@code ELIGIBLE} (its task waits; scan it onto the cart), {@code ON_THIS_TRIP} (already on the cart
-     *              of the trip asked about) or {@code ON_ANOTHER_TRIP} (on another open trip's cart; not offered)
-     */
-    public record HeldCartonView(UUID putawayTaskId, String lpn, String sku, String lotNumber, int quantity,
-                                 String locationCode, String state) {
-    }
-
-    /**
-     * The orders ON_HOLD with cartons a carrier brought back waiting in a dispatch area of {@code warehouseId}, for the
-     * warehouse manager planning a putaway trip (05 §4.5 as amended by WF-05 redelivery, 2026-12-02). A carton counts
-     * while its {@code CARRIER_RETURN} task waits (PENDING), it stands AVAILABLE in a DISPATCH area of that warehouse,
-     * and its latest return receipt names the order; an order with no such carton is not listed - goods still on their
-     * way back, or already put away, give nothing to scan. Putting them away is optional: the order stays ON_HOLD
-     * whatever is done here. The scan itself is {@link #load}, with every rule it has.
-     *
-     * @param tripId the caller's trip being loaded, whose cartons are marked {@code ON_THIS_TRIP}; null for none
-     * @throws BusinessException 403 for a warehouse the caller is not assigned to
-     */
-    @Transactional(readOnly = true)
-    public List<HeldOrderView> heldOrders(UUID warehouseId, UUID tripId) {
-        WarehouseScope.requireWarehouse(warehouseId);
-        Map<UUID, PutawayTaskView> waiting = new LinkedHashMap<>();
-        tasks.openTasks().stream()
-                .filter(task -> task.source() == com.stockflow.warehouse.api.PutawaySource.CARRIER_RETURN)
-                .filter(task -> "PENDING".equals(task.status()) && task.stockPackageId() != null)
-                .forEach(task -> waiting.put(task.stockPackageId(), task));
-        if (waiting.isEmpty()) {
-            return List.of();
-        }
-        List<com.stockflow.inventory.internal.repository.DispatchReturnQueries.ReturnedCarton> cartons =
-                dispatchReturns.returnedCartons(waiting.keySet());
-        Map<String, Optional<StorageLocationView>> placeOf = new HashMap<>();
-        List<com.stockflow.inventory.internal.repository.DispatchReturnQueries.ReturnedCarton> here = cartons.stream()
-                .filter(c -> placeOf.computeIfAbsent(c.locationCode(), warehouses::findLocation)
-                        .filter(view -> warehouseId.equals(view.warehouseId())
-                                && view.areaType() == StorageLocationView.AreaType.DISPATCH).isPresent())
-                .toList();
-        com.stockflow.inventory.api.HeldOrders lookup = heldOrders.getIfAvailable();
-        Map<UUID, com.stockflow.inventory.api.HeldOrders.HeldOrder> orders = lookup == null || here.isEmpty()
-                ? Map.of() : lookup.ordersOf(here.stream()
-                .map(com.stockflow.inventory.internal.repository.DispatchReturnQueries.ReturnedCarton::orderId)
-                .collect(Collectors.toSet()));
-        Map<UUID, List<HeldCartonView>> byOrder = new LinkedHashMap<>();
-        for (var carton : here) {
-            var order = orders.get(carton.orderId());
-            if (order == null || !"ON_HOLD".equals(order.status())) {
-                continue;
-            }
-            PutawayTaskView task = waiting.get(carton.stockPackageId());
-            UUID carrying = trips.openTripCarrying(task.id()).orElse(null);
-            String state = carrying == null ? "ELIGIBLE"
-                    : carrying.equals(tripId) ? "ON_THIS_TRIP" : "ON_ANOTHER_TRIP";
-            byOrder.computeIfAbsent(carton.orderId(), id -> new ArrayList<>()).add(new HeldCartonView(task.id(),
-                    carton.lpn(), carton.sku(), carton.lotNumber(), carton.quantity(), carton.locationCode(), state));
-        }
-        return byOrder.entrySet().stream().map(entry -> {
-            var order = orders.get(entry.getKey());
-            List<HeldCartonView> of = entry.getValue();
-            return new HeldOrderView(order.orderId(), order.orderNumber(), order.status(), order.holdReason(),
-                    (int) of.stream().filter(c -> "ELIGIBLE".equals(c.state())).count(),
-                    (int) of.stream().filter(c -> "ON_THIS_TRIP".equals(c.state())).count(),
-                    of.stream().map(HeldCartonView::locationCode).distinct().sorted().toList(), of);
-        }).filter(view -> view.eligible() + view.onThisTrip() > 0)
-                .sorted(Comparator.comparing(HeldOrderView::orderNumber)).toList();
-    }
+    // ------------------------------------------------------------------ choosing the bin per carton
 
     /**
      * The bins a carton of the cart may be put into, with what is free in each for it (05 §4.4, 06 §4.4): the putaway

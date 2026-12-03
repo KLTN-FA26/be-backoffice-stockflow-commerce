@@ -76,8 +76,8 @@ class MoveUnderCountIntegrationTest {
         manager = user("WAREHOUSE_MANAGER");
         tx.executeWithoutResult(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                    "Move under count fixture", sku.toLowerCase(Locale.ROOT));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                    "Move under count fixture");
             StockedSkus.customerSkuOn(jdbc, product, sku, "Move under count fixture");
             lpnA = CartonRows.stock(jdbc, sku, A, 1, 10, "L1",
                     Instant.parse("2026-01-02T00:00:00Z"), "AVAILABLE").getFirst().lpn();
