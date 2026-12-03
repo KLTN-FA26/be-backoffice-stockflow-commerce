@@ -189,6 +189,9 @@ class CustomerSkuIntegrationTest {
         tx.executeWithoutResult(s -> {
             jdbc.update("UPDATE product.products SET status = 'PUBLISHED', published_at = NOW(), seo_title = 'SEO', "
                     + "seo_description = 'SEO description' WHERE id = ?", productId);
+            // The source variant is marked for the storefront (kltn-docs 13 BR-19); a customer's SKU never is.
+            jdbc.update("UPDATE product.variants SET published_at = NOW(), published_by = 'qa' WHERE sku = ?",
+                    sourceSku);
             // Only a variant has images: a customer's SKU is not one (V20270105000100).
             jdbc.update("INSERT INTO product.media (id, variant_id, url, is_published, published_at, published_by, "
                     + "created_by) SELECT ?, v.id, 'https://example.test/' || v.sku || '.jpg', TRUE, NOW(), "

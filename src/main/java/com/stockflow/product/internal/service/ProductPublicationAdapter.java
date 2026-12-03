@@ -180,6 +180,7 @@ class ProductPublicationAdapter implements ProductPublication {
             throw new BusinessException(ErrorCode.PRODUCT_NOT_APPROVED);
         if (p.categoryId() == null)
             throw new BusinessException(ErrorCode.PRODUCT_CATEGORY_REQUIRED);
+        // 13 BR-19, Q13: at least one variant marked for the storefront (skus are the marked ACTIVE ones).
         if (p.skus().isEmpty()) throw new BusinessException(ErrorCode.PRODUCT_SKU_REQUIRED);
         if (approvedMedia(List.of(id)).isEmpty())
             throw new BusinessException(ErrorCode.PRODUCT_GALLERY_REQUIRED);
@@ -213,8 +214,7 @@ class ProductPublicationAdapter implements ProductPublication {
     @Override
     public com.stockflow.product.api.VariantCommerce publishVariant(UUID productId, UUID variantId) {
         var product = lock(productId);
-        boolean ownImage = approvedMedia(List.of(productId)).stream()
-                .anyMatch(m -> variantId.equals(m.variantId()));
+        boolean ownImage = products.hasPublishedImage(variantId);
         if (!ownImage && variants.commerceOf(productId, variantId).getStatus()
                 == com.stockflow.product.internal.domain.VariantStatus.ACTIVE) {
             throw new BusinessException(ErrorCode.PRODUCT_GALLERY_REQUIRED,

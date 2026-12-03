@@ -453,8 +453,10 @@ class ProductLifecycleIntegrationTest {
                     id, sku, slug, tax.brandId(), editorUser, approverUser);
             jdbc.update("INSERT INTO product.product_categories (id, product_id, category_id, is_primary) VALUES (?, ?, ?, true)",
                     Identifiers.newId(), id, tax.categoryId());
-            jdbc.update("INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature) "
-                    + "VALUES (?, ?, ?, 'Published', 'ACTIVE', TRUE, 'DEFAULT')", variant, id, sku);
+            // Marked for the storefront (kltn-docs 13 BR-19), as a published product's variant is.
+            jdbc.update("INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, "
+                    + "published_at, published_by) VALUES (?, ?, ?, 'Published', 'ACTIVE', TRUE, 'DEFAULT', now(), 'qa')",
+                    variant, id, sku);
             jdbc.update("""
                     INSERT INTO product.media (id, variant_id, url, is_published, published_at, published_by, created_by)
                     VALUES (?, ?, 'https://example.test/pub.jpg', true, NOW(), md5('demo:user:approver')::uuid,

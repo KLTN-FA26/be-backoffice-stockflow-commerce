@@ -236,14 +236,14 @@ public class ProductVariantService {
 
 
     /**
-     * The product's ACTIVE variants - the ones a customer is shown - in display order, each with its options: one query
+     * The product's ACTIVE variants marked for the storefront (13 BR-19) - the ones a customer is shown - in display order, each with its options: one query
      * for the variants and one for all their options, whatever their number (the storefront page, ADR-0013).
      */
     @Transactional(readOnly = true)
     public List<VariantView> active(UUID productId) {
         Catalog catalog = catalog(requireProduct(productId));
         List<VariantJpaEntity> active = variants.findByProductIdOrderByPositionAscIdAsc(productId).stream()
-                .filter(v -> v.getStatus() == VariantStatus.ACTIVE).toList();
+                .filter(v -> v.getStatus() == VariantStatus.ACTIVE && v.isPublished()).toList();
         Map<UUID, List<VariantAttributeValueJpaEntity>> optionRows = active.isEmpty() ? Map.of()
                 : variantOptions.findByVariantIdIn(active.stream().map(VariantJpaEntity::getId).toList()).stream()
                 .collect(Collectors.groupingBy(VariantAttributeValueJpaEntity::getVariantId));

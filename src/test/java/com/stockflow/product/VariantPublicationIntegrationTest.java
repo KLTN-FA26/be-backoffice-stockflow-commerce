@@ -50,6 +50,7 @@ class VariantPublicationIntegrationTest {
     @Autowired ProductVariantService variants;
     @Autowired ProductTaxonomyService taxonomy;
     @Autowired CatalogCommerceService catalog;
+    @Autowired com.stockflow.product.api.ProductPublication publication;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
     @Autowired TransactionTemplate tx;
@@ -159,5 +160,27 @@ class VariantPublicationIntegrationTest {
         variants.obsolete(cup.productId(), extra);
         assertThat(read().publishedAt()).isNull();
         refused(() -> catalog.publishVariant(cup.productId(), extra), ErrorCode.INVALID_VARIANT_TRANSITION);
+    }
+
+    @Test
+    @DisplayName("a product goes up only with a marked variant, and the storefront shows only the marked ones (BR-19)")
+    void storefrontShowsOnlyMarkedVariants() {
+        approve();
+        catalog.edit(cup.productId(), catalog.get(cup.productId()).revision(), "ly-" + suffix.toLowerCase(), "Ly", null);
+        refused(() -> catalog.publish(cup.productId()), ErrorCode.PRODUCT_SKU_REQUIRED);
+
+        publishedImageOf(extra);
+        catalog.publishVariant(cup.productId(), extra);
+        catalog.publish(cup.productId());
+
+        assertThat(publication.read(cup.productId()).skus())
+                .extracting(com.stockflow.product.api.PublicationProduct.PublicationSku::sku)
+                .containsExactly("LG-" + suffix + ".16");
+        assertThat(publication.storefront(cup.productId()).variants())
+                .extracting(com.stockflow.product.api.StorefrontProduct.Variant::sku)
+                .as("the default variant is ACTIVE but not marked").containsExactly("LG-" + suffix + ".16");
+
+        catalog.unpublishVariant(cup.productId(), extra);
+        assertThat(publication.storefront(cup.productId()).variants()).isEmpty();
     }
 }

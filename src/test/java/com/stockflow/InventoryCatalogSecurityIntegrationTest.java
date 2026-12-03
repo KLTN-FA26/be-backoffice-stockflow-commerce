@@ -90,8 +90,9 @@ values (?,?,'Table',?,'DRAFT')
         tx.executeWithoutResult(s -> {
             jdbc.update("insert into product.product_categories(id,product_id,category_id,is_primary)"
                     + " values (?,?,md5('demo:wf02:category:LY_GIAY')::uuid,true)", UUID.randomUUID(), id);
-            jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature)"
-                    + " values (?,?,?,'Backfill','ACTIVE','')", variant, id, sku);
+            // Marked for the storefront (kltn-docs 13 BR-19), as the backfill leaves today's storefront.
+            jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature,published_at,"
+                    + "published_by) values (?,?,?,'Backfill','ACTIVE','',now(),'qa')", variant, id, sku);
             jdbc.update("""
                     insert into product.media(id,variant_id,url,is_published,published_at,published_by,created_by)
                     values (?,?,'https://example.test/backfill.jpg',true,now(),

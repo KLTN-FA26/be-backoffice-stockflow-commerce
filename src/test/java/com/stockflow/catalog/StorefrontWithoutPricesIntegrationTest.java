@@ -444,6 +444,9 @@ class StorefrontWithoutPricesIntegrationTest {
                         .content("{\"revision\":%d,\"slug\":\"%s\",\"seoTitle\":\"Ly giay %s\"}"
                                 .formatted(revision, slug, marker)))
                 .andExpect(status().isOk());
+        // Its variants marked for the storefront first (kltn-docs 13 BR-19, Q13), then the product.
+        tx.executeWithoutResult(s -> jdbc.update("update product.variants set published_at=now(), published_by='qa' "
+                + "where product_id=? and status='ACTIVE'", product.productId()));
         mvc.perform(post(path + "/publication").header("Authorization", bearer(manager))).andExpect(status().isOk());
         return slug;
     }
