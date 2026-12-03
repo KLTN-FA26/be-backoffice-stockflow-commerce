@@ -187,8 +187,8 @@ class CustomerSkuIntegrationTest {
     void aCustomersSkuIsNotInThePublicCatalogueNorItsAnonymousGallery() {
         CustomerSku sku = issue(snapshot(), "0312345678");
         tx.executeWithoutResult(s -> {
-            jdbc.update("UPDATE product.products SET status = 'PUBLISHED', published_at = NOW(), seo_title = 'SEO', "
-                    + "seo_description = 'SEO description' WHERE id = ?", productId);
+            jdbc.update("UPDATE product.products SET status = 'PUBLISHED', published_at = NOW() WHERE id = ?",
+                    productId);
             // The source variant is marked for the storefront (kltn-docs 13 BR-19); a customer's SKU never is.
             jdbc.update("UPDATE product.variants SET published_at = NOW(), published_by = 'qa' WHERE sku = ?",
                     sourceSku);

@@ -8,6 +8,7 @@ import com.stockflow.common.security.AuthenticatedUser;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.procurement.internal.controller.dto.CreateReturnReceiptRequest;
+import com.stockflow.procurement.internal.controller.dto.QuarantineReturnCartonRequest;
 import com.stockflow.procurement.internal.controller.dto.RecordLooseUnitsRequest;
 import com.stockflow.procurement.internal.controller.dto.ScanReturnCartonRequest;
 import com.stockflow.procurement.internal.domain.GoodsReceiptStatus;
@@ -21,6 +22,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -132,6 +134,25 @@ class ReturnReceiptController {
                                                @Valid @RequestBody ScanReturnCartonRequest request,
                                                @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(receipts.scan(receiptId, request.lpn(), request.condition(), request.countedQuantity(),
+                user.userId()));
+    }
+
+    @PutMapping("/{receiptId}/cartons/{lpn}/quarantine")
+    @Operation(summary = "Send a scanned carton into quarantine, or back to its dispatch area",
+            description = """
+                    WF-05 redelivery (team decision 2026-12-03): on a carrier's return for a reason Sales decide - \
+                    `returnsToDispatchOrigin` - each carton goes back to the dispatch area it left from; one the \
+                    warehouse finds damaged goes into a QUARANTINE area of the receipt's warehouse instead: \
+                    `quarantineLocationCode`, or blank / null for back to its dispatch area. The carton is answered \
+                    with its `quarantineLocationCode`. `VALIDATION_FAILED` for a carton not on the receipt or opened \
+                    (it goes into no stock); `INVALID_RECEIPT_TRANSITION` once not a draft, or on a receipt whose \
+                    cartons all go into its quarantine area (LOST / DAMAGED, a return request); \
+                    `LOCATION_NOT_FOUND`, `LOCATION_NOT_USABLE`, `LOCATION_AREA_MISMATCH` for the area.""")
+    @RequiresPermission(resource = GoodsReceiptResources.GOODS_RECEIPTS, action = Action.UPDATE)
+    public ApiResponse<ReturnReceiptView> quarantineCarton(@PathVariable UUID receiptId, @PathVariable String lpn,
+                                                           @Valid @RequestBody QuarantineReturnCartonRequest request,
+                                                           @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(receipts.quarantineCarton(receiptId, lpn, request.quarantineLocationCode(),
                 user.userId()));
     }
 

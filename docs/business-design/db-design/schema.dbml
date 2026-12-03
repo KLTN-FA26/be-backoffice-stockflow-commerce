@@ -1585,15 +1585,12 @@ Table product.products [headercolor: #2E86AB] {
   brand_id            uuid
   code                varchar(50) [not null, unique]
   name                varchar(255) [not null]
-  slug                varchar(255) [not null, unique]
   short_description   text
   description         text
   tax_class           product.products_tax_class
   kind                varchar(16) [not null, default: 'CUSTOMIZABLE']
   status              product.products_status [not null, default: 'DRAFT']
   rejection_reason    text
-  seo_title           varchar(255)
-  seo_description     text
   submitted_by        uuid
   submitted_at        timestamptz
   approved_by         uuid
@@ -1605,7 +1602,6 @@ Table product.products [headercolor: #2E86AB] {
   created_by          varchar(100)
   last_modified_at    timestamptz
   last_modified_by    varchar(100)
-  ever_published      boolean [not null, default: false]
   discontinue_reason  varchar(500)
   suspended_at        timestamptz
   suspend_reason      varchar(500)
@@ -2454,6 +2450,7 @@ Table ordering.delivery_failure_case [headercolor: #C0392B] {
   redelivery_withdrawn_reason      varchar(16)
   redelivery_withdrawn_at          timestamptz
   last_missed_ride_at              timestamptz
+  straight_to_check                boolean [not null, default: false]
   last_modified_at                 timestamptz
   last_modified_by                 varchar(100)
 }
@@ -3764,8 +3761,8 @@ Table payment.bank_transaction [headercolor: #B8860B] {
   last_modified_at        timestamptz
   last_modified_by        varchar(100)
   indexes {
-    (provider, dedupe_key) [unique]
     (provider, provider_transaction_id) [unique]
+    (provider, dedupe_key) [unique]
   }
 }
 
@@ -5183,20 +5180,14 @@ Table catalog.customer_price_tier [headercolor: #1B998B] {
 }
 
 Table catalog.product_listing [headercolor: #1B998B] {
-  product_id                uuid [pk]
-  slug                      varchar(255) [not null, unique]
-  seo_title                 varchar(255)
-  seo_description           text
-  revision                  bigint [not null, default: 0]
-  projected_revision        bigint [not null, default: `'-1'::integer`]
-  enabled                   boolean [not null, default: false]
-  ever_published            boolean [not null, default: false]
-  published_title           varchar(300)
-  published_description     text
-  published_seo_title       varchar(255)
-  published_seo_description text
-  last_attempt_at           timestamptz
-  search_document           tsvector [note: 'generated: (setweight(to_tsvector(\'simple\'::regconfig, catalog.immutable_unaccent((COALESCE(published_title, \'\'::character varying))::text)), \'A\'::"char") || setweight(to_tsvector(\'simple\'::regconfig, catalog.immutable_unaccent(COALESCE(published_description, \'\'::text))), \'C\'::"char"))']
+  product_id            uuid [pk]
+  revision              bigint [not null, default: 0]
+  projected_revision    bigint [not null, default: `'-1'::integer`]
+  enabled               boolean [not null, default: false]
+  ever_published        boolean [not null, default: false]
+  published_title       varchar(300)
+  published_description text
+  last_attempt_at       timestamptz
 }
 
 Table catalog.standard_price [headercolor: #1B998B] {

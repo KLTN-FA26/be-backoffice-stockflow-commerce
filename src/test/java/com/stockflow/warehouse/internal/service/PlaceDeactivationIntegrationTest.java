@@ -79,8 +79,8 @@ class PlaceDeactivationIntegrationTest {
     private String fixtureSku() {
         String sku = "PDI-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         UUID product = Identifiers.newId();
-        jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                "Deactivation fixture", sku.toLowerCase(Locale.ROOT));
+        jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                "Deactivation fixture");
         StockedSkus.customerSkuOn(jdbc, product, sku, "Deactivation fixture");
         CartonRows.unit(jdbc, sku, 10);
         return sku;

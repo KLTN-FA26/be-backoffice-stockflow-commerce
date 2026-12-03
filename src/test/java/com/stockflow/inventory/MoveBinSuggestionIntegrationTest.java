@@ -83,8 +83,8 @@ class MoveBinSuggestionIntegrationTest {
         manager = staff.staff("WAREHOUSE_MANAGER", WAREHOUSE_HCM);
         tx.executeWithoutResult(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                    "Move suggestion fixture", sku.toLowerCase(Locale.ROOT));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                    "Move suggestion fixture");
             StockedSkus.customerSkuOn(jdbc, product, sku, "Move suggestion fixture");
         });
     }

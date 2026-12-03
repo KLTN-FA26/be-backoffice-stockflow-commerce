@@ -13,10 +13,9 @@ public enum PutawaySource {
      */
     QUARANTINE_RELEASE,
     /**
-     * A carton a carrier brought back for a reason Sales decide (WF-05 redelivery, team decision 2026-12-02): it came
-     * back AVAILABLE to the dispatch area it left from and may stay there until it is delivered again; this task waits
-     * PENDING until a warehouse manager chooses to put it into a bin. No receipt line; the return receipt and its order
-     * are on the carton's ledger.
+     * History (WF-05, 2026-12-02 to 2026-12-03): a carton a carrier brought back for a reason Sales decide, put away
+     * only if a warehouse manager chose to. Withdrawn (V20270221000200): such a carton waits at dispatch to be delivered
+     * again or goes into quarantine; no task of this source is opened any more ({@code tg_putaway_task_no_carrier_return}).
      */
     CARRIER_RETURN
 }

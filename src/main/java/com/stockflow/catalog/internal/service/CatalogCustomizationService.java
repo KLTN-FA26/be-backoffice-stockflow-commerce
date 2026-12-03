@@ -1,6 +1,5 @@
 package com.stockflow.catalog.internal.service;
 
-import com.stockflow.catalog.internal.repository.ListingRepository;
 import com.stockflow.common.domain.Sku;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
@@ -41,15 +40,13 @@ public class CatalogCustomizationService {
 
     private static final Logger log = LoggerFactory.getLogger(CatalogCustomizationService.class);
 
-    private final ListingRepository listings;
     private final ProductPublication products;
     private final PrintConfigs printConfigs;
     private final UomConversionService units;
     private final FileTransfers files;
 
-    public CatalogCustomizationService(ListingRepository listings, ProductPublication products,
+    public CatalogCustomizationService(ProductPublication products,
                                        PrintConfigs printConfigs, UomConversionService units, FileTransfers files) {
-        this.listings = listings;
         this.products = products;
         this.printConfigs = printConfigs;
         this.units = units;
@@ -57,9 +54,8 @@ public class CatalogCustomizationService {
     }
 
     /**
-     * A published product's templates, by variant position. {@code productTitle} is the listing's published title,
-     * the {@code title} the product page and the list card show, so the studio names a design without reading the
-     * product page.
+     * A published product's templates, by variant position. {@code productTitle} is the variant page's title, the
+     * {@code title} the page and the list card show, so the studio names a design without reading the page.
      */
     public record Customization(UUID productId, ProductKind kind, List<Template> templates, String productTitle) {
     }
@@ -69,12 +65,6 @@ public class CatalogCustomizationService {
      * (null when the template has none, or this storage provider signs no browser links).
      */
     public record Template(PrintConfig config, boolean hasCartonSpec, String modelUrl) {
-    }
-
-    @Transactional(readOnly = true)
-    public Customization customization(String slug) {
-        var listing = listings.bySlug(slug).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        return customizationOf(listing.productId(), null, listing.publishedTitle());
     }
 
     /**

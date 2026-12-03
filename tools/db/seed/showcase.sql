@@ -396,12 +396,11 @@ SELECT DISTINCT ON (category) pg_temp.sid('category:' || category), NULL::uuid, 
        lower(replace(category, '_', '-')), '/' || category, 0, idx, TRUE, 0, pg_temp.at(230, '09:00'), 'seed'
   FROM s_product ORDER BY category, idx;
 
-INSERT INTO product.products (id, code, name, slug, short_description, tax_class, kind, status, submitted_by,
-                              submitted_at, approved_by, approved_at, published_at, ever_published, version, created_at,
-                              created_by)
-SELECT pg_temp.sid('product:' || code), code, name, slug, name || ', in theo thiết kế của khách hàng.', 'STANDARD',
+INSERT INTO product.products (id, code, name, short_description, tax_class, kind, status, submitted_by,
+                              submitted_at, approved_by, approved_at, published_at, version, created_at, created_by)
+SELECT pg_temp.sid('product:' || code), code, name, name || ', in theo thiết kế của khách hàng.', 'STANDARD',
        'CUSTOMIZABLE', 'PUBLISHED', pg_temp.staff('sales1'), pg_temp.at(228, '10:00'), pg_temp.staff('truongkd'),
-       pg_temp.at(227, '10:00'), pg_temp.at(227, '10:00'), TRUE, 0, pg_temp.at(228, '09:00'),
+       pg_temp.at(227, '10:00'), pg_temp.at(227, '10:00'), 0, pg_temp.at(228, '09:00'),
        pg_temp.staff('sales1')::text
   FROM s_product;
 
@@ -2266,11 +2265,9 @@ SET CONSTRAINTS ALL DEFERRED;
 --       version, enabled, its title and description published; one entry per ACTIVE blank variant (customer SKUs are
 --       never listed), slug 'sku-<variant id>', no price, no stock figure.
 -- ---------------------------------------------------------------------------------------------
-INSERT INTO catalog.product_listing (product_id, slug, seo_title, seo_description, revision, projected_revision,
-                                     enabled, ever_published, published_title, published_description,
-                                     published_seo_title, published_seo_description, last_attempt_at)
-SELECT p.id, p.slug, p.seo_title, p.seo_description, p.version, p.version, TRUE, TRUE, p.name, p.description,
-       p.seo_title, p.seo_description, NULL
+INSERT INTO catalog.product_listing (product_id, revision, projected_revision, enabled, ever_published,
+                                     published_title, published_description, last_attempt_at)
+SELECT p.id, p.version, p.version, TRUE, TRUE, p.name, p.description, NULL
   FROM product.products p
  WHERE p.status = 'PUBLISHED';
 
@@ -2278,7 +2275,7 @@ INSERT INTO catalog.catalog_entry (id, sku, title, slug, description, atp, publi
                                    version, created_at, created_by, last_modified_at, last_modified_by, product_id,
                                    source_revision)
 SELECT pg_temp.sid('dpc:catalog-entry:' || v.sku), v.sku, p.name, 'sku-' || v.id, p.description, NULL, TRUE,
-       l.seo_title, l.seo_description, 0, p.published_at + interval '5 seconds', NULL, NULL, NULL, p.id, l.revision
+       NULL, NULL, 0, p.published_at + interval '5 seconds', NULL, NULL, NULL, p.id, l.revision
   FROM product.variants v
   JOIN product.products p ON p.id = v.product_id
   JOIN catalog.product_listing l ON l.product_id = p.id

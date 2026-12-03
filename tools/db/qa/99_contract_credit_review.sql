@@ -46,8 +46,8 @@ END $$;
 -- order of 20 cartons at 2,000 a piece with 10% VAT (2,200,000 with tax) and its draft contract, everything on signing.
 INSERT INTO customer.customer (id, full_name, email, status, version, created_at)
 VALUES (md5('qacr:customer')::uuid, 'QA credit review customer', 'qacr@example.com', 'ACTIVE', 0, NOW());
-INSERT INTO product.products (id, code, name, slug, status, kind, tax_class, version, created_at)
-VALUES (md5('qacr:product')::uuid, 'QACR', 'QA ly duyet cong no', 'qa-cr', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
+VALUES (md5('qacr:product')::uuid, 'QACR', 'QA ly duyet cong no', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qacr:blank')::uuid, md5('qacr:product')::uuid, 'QA-CR-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,

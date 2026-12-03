@@ -31,9 +31,8 @@ public interface ProductPublication {
      */
     StorefrontProduct storefront(UUID productId);
 
-    ProductEcommerce ecommerce(UUID productId);
-
-    void editEcommerce(UUID productId, String slug, String seoTitle, String seoDescription);
+    /** The product's row version: the catalog projects a product at this revision. {@code PRODUCT_NOT_FOUND}. */
+    long revision(UUID productId);
 
     void publish(UUID productId);
 

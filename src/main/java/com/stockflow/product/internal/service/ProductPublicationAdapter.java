@@ -4,7 +4,6 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUserProvider;
 import com.stockflow.common.storage.StorageKeys;
-import com.stockflow.product.api.ProductEcommerce;
 import com.stockflow.product.api.ProductPublication;
 import com.stockflow.product.api.ProductStatus;
 import com.stockflow.product.api.PublicationProduct;
@@ -73,8 +72,8 @@ class ProductPublicationAdapter implements ProductPublication {
     }
 
     @Transactional(readOnly = true)
-    public ProductEcommerce ecommerce(UUID id) {
-        return products.ecommerce(id);
+    public long revision(UUID id) {
+        return products.revision(id);
     }
 
     @Transactional(readOnly = true)
@@ -174,16 +173,6 @@ class ProductPublicationAdapter implements ProductPublication {
                                 .toList()))
                 .toList();
         return new StorefrontProduct(id, facts.descriptionHtml(), facts.brand(), facts.category(), shown, sold);
-    }
-
-    public void editEcommerce(UUID id, String slug, String title, String description) {
-        var product = lock(id);
-        if (product.status() == ProductStatus.DISCONTINUED)
-            throw new BusinessException(ErrorCode.CONFLICT);
-        var source = ecommerce(id);
-        if (source.everPublished() && !source.slug().equals(slug))
-            throw new BusinessException(ErrorCode.CONFLICT);
-        products.edit(id, slug, title, description, actor());
     }
 
     public void publish(UUID id) {

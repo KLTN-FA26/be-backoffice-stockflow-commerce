@@ -122,8 +122,7 @@ class DraftViews {
         return drafts.stream().map(d -> {
             Optional<ProductSummary> product = productsById.get(d.getProductId());
             DesignProjectJpaEntity project = d.getProjectId() == null ? null : projectsById.get(d.getProjectId());
-            return view(d, product.map(ProductSummary::slug).orElse(null),
-                    product.map(ProductSummary::name).orElse(null), saved.get(d.getId()),
+            return view(d, product.map(ProductSummary::name).orElse(null), saved.get(d.getId()),
                     d.getCurrentArtifactId() == null ? null : previews.get(d.getCurrentArtifactId()),
                     variantName(d.getSku(), variantNames), customerSkuOf.get(d.getId()),
                     d.getCustomerId() == null ? null : customerNames.get(d.getCustomerId()),
@@ -220,7 +219,7 @@ class DraftViews {
      * When the design last changed: the row itself, or its layout, whichever is later. Saving a layout moves the
      * design's version without rewriting its row, so the row's own timestamp alone would not show it.
      */
-    private static DesignWorkflowService.DraftView view(DesignDraftJpaEntity d, String slug, String productName,
+    private static DesignWorkflowService.DraftView view(DesignDraftJpaEntity d, String productName,
                                                         Instant layoutSaved, String previewUrl, String variantName,
                                                         String customerSku, String customerName,
                                                         Integer unitsPerCarton, DesignProjectJpaEntity project,
@@ -230,7 +229,7 @@ class DraftViews {
                 ? layoutSaved : rowChanged;
         return new DesignWorkflowService.DraftView(d.getId(), d.getCustomerId(), d.getProductId(), d.getOwnerUserId(),
                 d.getName(), d.getSpec(), d.getStatus().name(), d.getCurrentArtifactId(), d.getReviewedBy(),
-                d.getReviewNotes(), d.getVersion(), d.getParentSnapshotId(), slug, d.getSku(), d.getTemplateCode(),
+                d.getReviewNotes(), d.getVersion(), d.getParentSnapshotId(), d.getSku(), d.getTemplateCode(),
                 d.getReviewRequestedAt(), d.getReviewedAt(), updatedAt, d.getProjectId(), previewUrl, variantName,
                 productName, customerSku, customerName, unitsPerCarton,
                 project == null ? null : project.getName(), project == null ? null : project.getStatus().name(),

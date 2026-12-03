@@ -348,8 +348,8 @@ final class GoldenFixtures {
         UUID variant = UUID.randomUUID();
         tx.executeWithoutResult(s -> {
             jdbc.update("""
-                    insert into product.products(id,code,name,slug,status,description)
-                    values (?,'EVAL-KRAFT','Cốc giấy kraft 12oz in logo','coc-giay-kraft-12oz-eval','DRAFT',
+                    insert into product.products(id,code,name,status,description)
+                    values (?,'EVAL-KRAFT','Cốc giấy kraft 12oz in logo','DRAFT',
                             'Cốc giấy kraft hai lớp, in logo theo thiết kế của khách')""", product);
             jdbc.update("insert into product.product_categories(id,product_id,category_id,is_primary)"
                     + " values (?,?,md5('demo:wf02:category:LY_GIAY')::uuid,true)", UUID.randomUUID(), product);
@@ -365,7 +365,7 @@ final class GoldenFixtures {
             jdbc.update("""
                     update product.products set status='PUBLISHED',submitted_by=md5('demo:user:editor')::uuid,
                     submitted_at=now(),approved_by=md5('demo:user:approver')::uuid,approved_at=now(),
-                    published_at=now(),seo_title='SEO',seo_description='SEO description'
+                    published_at=now()
                     where id=?""", product);
         });
         context.getBean(CatalogProjectionService.class).project(product);
