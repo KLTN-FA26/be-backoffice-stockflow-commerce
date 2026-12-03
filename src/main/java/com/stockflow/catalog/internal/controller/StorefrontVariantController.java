@@ -51,8 +51,7 @@ class StorefrontVariantController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(
-                variants.search(q, sort, category, page, size).map(c -> new CatalogVariantCardResponse(c.variantId(),
-                        c.productId(), c.sku(), c.slug(), c.title(), c.seoTitle(), c.primaryImageUrl()))));
+                variants.search(q, sort, category, page, size).map(StorefrontVariantController::card)));
     }
 
     @GetMapping("/{slug}")
@@ -75,6 +74,14 @@ class StorefrontVariantController {
                 "/api/v1/catalog/variants/" + v.entry().slug() + "/gallery", v.kind())));
     }
 
+    @GetMapping("/{slug}/alternatives")
+    @Operation(summary = "The other variants of a slug's product on the storefront, for its \"no longer available\" "
+            + "page (13 Q8); empty for an unknown slug or a product off the storefront, never 404")
+    public ResponseEntity<ApiResponse<List<CatalogVariantCardResponse>>> alternatives(@PathVariable String slug) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(
+                variants.alternatives(slug).stream().map(StorefrontVariantController::card).toList()));
+    }
+
     @GetMapping("/{slug}/gallery")
     public ResponseEntity<ApiResponse<CatalogGalleryResponse>> gallery(@PathVariable String slug) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
@@ -86,6 +93,11 @@ class StorefrontVariantController {
     public ResponseEntity<ApiResponse<CatalogCustomizationResponse>> customization(@PathVariable String slug) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(ApiResponse.ok(customizationMapper.toResponse(variants.customization(slug))));
+    }
+
+    private static CatalogVariantCardResponse card(CatalogVariantService.Card c) {
+        return new CatalogVariantCardResponse(c.variantId(), c.productId(), c.sku(), c.slug(), c.title(), c.seoTitle(),
+                c.primaryImageUrl());
     }
 
     private static List<CatalogProductResponse.Option> options(StorefrontProduct.Variant variant) {

@@ -62,14 +62,16 @@ public class DesignWorkflowService {
      * {@code templateCode} are null for a design staff started before customers designed; {@code reviewNotes} is the
      * coordinator's reason when it was returned; {@code updatedAt} is when the design or its layout last changed;
      * {@code customerSku} is the customer's own SKU, issued at approval, so null until the design is approved;
-     * {@code customerName} names the customer whose design it is.
+     * {@code customerName} names the customer whose design it is; {@code variantSlug} is the storefront page of the variant
+     * it is drawn on (kltn-docs 13 chốt lại 2026-12-02), null for a design on no variant.
      */
     public record DraftView(UUID id, UUID customerId, UUID productId, UUID ownerUserId, String name, String spec,
             String status, UUID currentArtifactId, UUID reviewedBy, String reviewNotes, long version,
             UUID parentSnapshotId, String productSlug, String sku, String templateCode, Instant reviewRequestedAt,
             Instant reviewedAt, Instant updatedAt, UUID projectId, String previewUrl, String variantName,
             String productName, String customerSku, String customerName, Integer unitsPerCarton,
-            String projectName, String projectStatus, String reviewedByName, String printColor) { }
+            String projectName, String projectStatus, String reviewedByName, String printColor,
+            String variantSlug) { }
 
     /**
      * An approved design's snapshot. {@code document}, {@code documentChecksum}, {@code assets} and

@@ -89,11 +89,14 @@ SELECT pg_temp.expect_true('CS6 every reference to a customer''s SKU is a foreig
                         'fk_return_request_line_customer_sku', 'fk_goods_receipt_return_loose_lines_customer_sku',
                         'fk_product_sales_summary_customer_sku', 'fk_inventory_items_customer_sku',
                         'fk_conversation_context_customer_sku')));
-SELECT pg_temp.expect_true('CS7 the chat context names a customer''s SKU by customer_sku_id; variant_id is gone',
+-- variant_id came back in V20270220110300 for a context of kind VARIANT (a catalogue variant), never a customer's SKU.
+SELECT pg_temp.expect_true('CS7 the chat context names a customer''s SKU by customer_sku_id; variant_id names a catalogue variant',
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'chat'
              AND table_name = 'conversation_context' AND column_name = 'customer_sku_id')
-    AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'chat'
-                     AND table_name = 'conversation_context' AND column_name = 'variant_id'));
+    AND EXISTS (SELECT 1 FROM pg_constraint k
+                 WHERE k.conname = 'fk_conversation_context_variant'
+                   AND k.conrelid = 'chat.conversation_context'::regclass
+                   AND k.confrelid = 'product.variants'::regclass));
 
 \echo '--- a code names one thing (tg_customer_skus_code_free, tg_variants_code_free)'
 -- A product and a design of the demo customer for the rows below.

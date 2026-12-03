@@ -33,5 +33,6 @@ public record DesignDraftResponse(UUID id, UUID customerId, UUID productId, UUID
                                   Instant updatedAt, UUID previewArtifactId, UUID projectId, String previewUrl,
                                   String variantName, String productName, String customerSku,
                                   String customerName, Integer unitsPerCarton, String projectName,
-                                  String projectStatus, String reviewedByName, String printColor) {
+                                  String projectStatus, String reviewedByName, String printColor,
+                                  String variantSlug) {
 }

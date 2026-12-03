@@ -34,6 +34,9 @@ public interface ProductRepository extends AggregateRepository<Product, ProductI
     /** See {@link com.stockflow.product.api.ProductService#variantNamesOf}. */
     java.util.Map<String, String> variantNamesOf(java.util.Collection<String> skus);
 
+    /** See {@link com.stockflow.product.api.ProductService#variantSlugsOf}. */
+    java.util.Map<String, String> variantSlugsOf(java.util.Collection<String> skus);
+
     boolean existsByCode(String code);
 
     /** Whether a variant or a customer's own SKU anywhere already carries {@code sku}: the default variant of a

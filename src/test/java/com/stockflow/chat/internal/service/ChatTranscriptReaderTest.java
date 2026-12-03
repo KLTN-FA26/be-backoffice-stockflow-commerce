@@ -68,6 +68,15 @@ class ChatTranscriptReaderTest {
             Actor.customer(CUSTOMER_USER), null, NOW, Duration.ofHours(1));
 
     @Test
+    @DisplayName("every kind a conversation can be about has the same name other modules read it by")
+    void everyContextKindIsPublished() {
+        // ChatTranscriptReader maps by name: a kind missing from the public enum would fail the transcript.
+        for (var kind : com.stockflow.chat.internal.domain.ContextKind.values()) {
+            assertThat(com.stockflow.chat.api.ChatContextKind.valueOf(kind.name())).isNotNull();
+        }
+    }
+
+    @Test
     @DisplayName("the customer's side is read with the customer's audience, the newest messages kept, oldest first")
     void customerSide() {
         CurrentUser sales = staff("chat-conversations:READ");

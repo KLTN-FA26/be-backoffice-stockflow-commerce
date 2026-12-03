@@ -80,6 +80,7 @@ public class CustomerDesignService {
     private final Clock clock;
     private final FileTransfers files;
     private final TemplateAvailability availability;
+    private final com.stockflow.product.api.ProductPublication publication;
 
     @SuppressWarnings("java:S107")
     public CustomerDesignService(DesignDraftJpaRepository drafts, DesignDocumentJpaRepository documents,
@@ -87,7 +88,8 @@ public class CustomerDesignService {
                                  DesignDecisionJpaRepository decisions, DesignSnapshotJpaRepository snapshots,
                                  CustomerService customers, ProductService products, PrintConfigs printConfigs,
                                  DraftViews views, DesignProjectQuoteRequestService projectQuoteRequests, DesignProjectService projects, EntityManager entityManager, Clock clock,
-                                 FileTransfers files, TemplateAvailability availability) {
+                                 FileTransfers files, TemplateAvailability availability,
+                                 com.stockflow.product.api.ProductPublication publication) {
         this.drafts = drafts;
         this.documents = documents;
         this.assets = assets;
@@ -103,6 +105,7 @@ public class CustomerDesignService {
         this.clock = clock;
         this.files = files;
         this.availability = availability;
+        this.publication = publication;
     }
 
     /**
@@ -135,6 +138,7 @@ public class CustomerDesignService {
                 .findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND,
                         "This variant has no active template " + command.templateCode()));
+        requireOnStorefront(command.productId(), command.sku());
         DesignProjectJpaEntity project = command.projectId() == null
                 ? projects.lockDefaultForNewDesign(actor, customer.customerId())
                 : projects.lockForNewDesign(command.projectId(), actor, customer.customerId());
@@ -425,7 +429,7 @@ public class CustomerDesignService {
      * {@link #start}; any other variant is no target for a clone.
      */
     private PrintConfig cloneTarget(UUID productId, String sku, String code) {
-        return printConfigs.activeOfProduct(productId).stream()
+        PrintConfig target = printConfigs.activeOfProduct(productId).stream()
                 .filter(t -> t.sku().equals(sku) && t.code().equals(code))
                 .findFirst()
                 .orElseThrow(() -> printConfigs.ofVariant(sku, code)
@@ -434,6 +438,22 @@ public class CustomerDesignService {
                                 "This variant has no active template " + code))
                         .orElseGet(() -> new BusinessException(ErrorCode.DESIGN_CLONE_TARGET_INVALID,
                                 sku + " is not an active variant of this product with the template " + code)));
+        requireOnStorefront(productId, sku);
+        return target;
+    }
+
+    /**
+     * kltn-docs 12 BR-02, 13 BR-19 (owner decision Q10 of 2026-12-02): a design is started on, or cloned onto, only a
+     * variant marked for the storefront - taking a variant off the storefront stops new designs on it, enforced here,
+     * not by the storefront hiding its button. Not checked for what already exists: reopening a draft, a revision, a
+     * submission. A variant unmarked or unknown answers as a missing template, as the studio already reads it.
+     */
+    private void requireOnStorefront(UUID productId, String sku) {
+        boolean marked = publication.read(productId).skus().stream().anyMatch(s -> s.sku().equals(sku));
+        if (!marked) {
+            throw new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND,
+                    "The variant " + sku + " is not on the storefront: no new design starts on it");
+        }
     }
 
     private DesignDraftJpaEntity lockOwnDraft(UUID id, UUID actor, long version) {
