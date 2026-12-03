@@ -795,6 +795,52 @@ class RedeliveryIntegrationTest {
     }
 
     @Test
+    @DisplayName("WF-05 2026-12-03: the goods wait in the dispatch area they came back to and Sales decide a trip of "
+            + "their own - released at that decision, every carton taken where it waits, the task PICKED and the "
+            + "order PARTIALLY_FULFILLED at the carton check (straightToCheck); checked, loaded and handed over, the "
+            + "case is REDELIVERED")
+    void aRedeliveryFromTheDispatchAreaSkipsPicking() throws Exception {
+        UUID customer = invoicedCustomer();
+        OrderSummary order = ftlOrder(2, customer);
+        UUID orderId = order.orderId();
+        UUID[] first = handedOver(order, ghn);
+        String dispatchArea = jdbc.queryForObject("SELECT dispatch_location_code FROM fulfillment.pick WHERE id = ?",
+                String.class, first[1]);
+        failedAndCameBack(first[0], "CUSTOMER_ABSENT");
+        UUID caseId = receivedBack(first[0]);
+        assertThat(jdbc.queryForList("SELECT DISTINCT location_code FROM inventory.stock_package WHERE lpn IN ("
+                + "SELECT lpn FROM fulfillment.package WHERE shipment_id = ?)", String.class, first[0]))
+                .as("not put away: the cartons wait where they came back to").containsExactly(dispatchArea);
+
+        sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"),
+                redeliver("OWN_TRIP", null, "CUSTOMER_ABSENT", "0"))).andExpect(status().isOk());
+
+        Await.until("the redelivery's task, its cartons taken where they wait", ASYNC, () -> jdbc.queryForObject(
+                "SELECT count(*) FROM fulfillment.pick WHERE redelivery_case_id = ? AND status = 'PICKED'",
+                Long.class, caseId) == 1);
+        UUID task = jdbc.queryForObject("SELECT id FROM fulfillment.pick WHERE redelivery_case_id = ?", UUID.class,
+                caseId);
+        assertThat(jdbc.queryForList("SELECT DISTINCT status || '@' || location_code FROM fulfillment.pick_line "
+                + "WHERE pick_id = ?", String.class, task)).containsExactly("PICKED@" + dispatchArea);
+        assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.pack WHERE pick_id = ?", String.class, task))
+                .as("its check session waits at the carton check").isEqualTo("PENDING");
+        assertThat(caseRow(caseId).get("released_at")).as("released at Sales' decision").isNotNull();
+        assertThat(jdbc.queryForObject("SELECT straight_to_check FROM ordering.delivery_failure_case WHERE id = ?",
+                Boolean.class, caseId)).isTrue();
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        JsonNode decided = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
+        assertThat(decided.path("straightToCheck").asBoolean()).isTrue();
+
+        UUID shipment = CartonStationSupport.ship(this::packer, jdbc, json, task, null);
+        String loadId = loadOf(confirmed(List.of(shipment)), 1);
+        loadAll(loadId, ghn);
+        handOver(loadId).andExpect(status().isOk());
+        assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERED");
+        assertThat(data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0).path("straightToCheck")
+                .asBoolean()).as("handed over: no longer at the carton check").isFalse();
+    }
+
+    @Test
     @DisplayName("Owner decision 1: a decision to deliver again is withdrawn before its release - OPEN again, cleared, "
             + "the order back on its DELIVERY_FAILED hold; the rest is not closed around it; decided again; once "
             + "released it is no longer withdrawn")

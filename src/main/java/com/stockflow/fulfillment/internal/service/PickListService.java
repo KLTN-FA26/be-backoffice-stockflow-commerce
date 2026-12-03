@@ -415,6 +415,39 @@ class PickListService implements PickLists {
         return view(taskId, line, barcode);
     }
 
+    /**
+     * WF-05 redelivery (team decision 2026-12-03): a redelivery released straight to the carton check - every carton
+     * of it waiting in the dispatch area it came back to - is picked where it waits, by the rules of a scan
+     * ({@link PickList#confirm}: the line's own location and LPN), each carton deducted as a picker's scan deducts it.
+     * Nothing is taken when a line stands anywhere else: the task is left to a picker.
+     *
+     * @return whether every open line was taken
+     */
+    public boolean takeAllWhereTheyWait(PickJpaEntity pick, UUID by) {
+        List<PickLineJpaEntity> stored = pickLines.findByPickIdOrderBySequenceNoAscIdAsc(pick.getId());
+        PickList list = toList(pick, stored);
+        List<PickLine> open = list.lines().stream().filter(line -> line.status() == PickLineStatus.OPEN).toList();
+        if (open.isEmpty() || open.stream().anyMatch(line -> !isDispatchArea(line.locationCode()))) {
+            return false;
+        }
+        Instant now = clock.instant();
+        Set<UUID> taken = new java.util.HashSet<>();
+        for (PickLine planned : open) {
+            PickLine line = list.confirm(planned.id(), planned.locationCode(), planned.lpn(), by, now).line();
+            consumption.consumeForPick(requireHold(line, "taken where it waits"), line.id(), by);
+            line.recordConsumed(now);
+            taken.add(line.id());
+        }
+        if (pick.getDispatchLocationCode() == null) {
+            pick.recordDispatchArea(open.getFirst().locationCode());
+            picks.save(pick);
+        }
+        writeBack(list, stored, taken);
+        log.info("Task {} of order {}: {} returned carton(s) taken where they wait in the dispatch area",
+                pick.getId(), pick.getOrderNumber(), taken.size());
+        return true;
+    }
+
     @Override
     @Transactional(readOnly = true)
     public PageResponse<PutBackRow> putBacks(UUID warehouseId, int page, int size, CurrentUser actor) {
