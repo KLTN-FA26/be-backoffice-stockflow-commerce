@@ -35,7 +35,7 @@ import static com.stockflow.common.label.LabelDrawing.wrap;
  * labels face the wall. Both symbols carry exactly the LPN, drawn by {@link LabelDrawing} like every label, so a scanner
  * that reads a carton label reads this list.
  *
- * <p>Set as a company paper: the StockFlowCommerce letterhead (logo, the company's lines of {@code stockflow.seller.*}),
+ * <p>Set as a company paper: the seller's letterhead (logo, name, the company's lines of {@code stockflow.seller.*}),
  * a box with the form's number, a centred title dated the Vietnamese way, then the table, which carries on over pages
  * under a short running head, a total, and the three signatures kept together on the last page or one of their own.
  * Captions come from the message bundles ({@code label.lpn-list.*}), so no Vietnamese lives in this class. Knows
@@ -63,6 +63,7 @@ public final class LpnListSheet {
      * The paper around the lines.
      *
      * @param logo         a PNG, or null for a letterhead without one
+     * @param name         the company's name ({@code stockflow.seller.*}); null leaves its line out
      * @param address      the company's address ({@code stockflow.seller.*}); null leaves its line out
      * @param taxCode      the company's tax code; it, the phone and the e-mail share a line, each left out when null
      * @param number       the paper's number, unique enough to tell two prints apart
@@ -71,7 +72,7 @@ public final class LpnListSheet {
      * @param location     the location whose cartons these are; null when the cartons were picked by hand
      * @param printedBy    who printed it; it heads the preparer's signature
      */
-    public record Sheet(byte[] logo, String address, String taxCode, String phone, String email, String number,
+    public record Sheet(byte[] logo, String name, String address, String taxCode, String phone, String email, String number,
                         LocalDate day, String printedAt, String location, String printedBy, List<Line> lines) {
         public Sheet {
             lines = List.copyOf(lines);
@@ -203,7 +204,7 @@ public final class LpnListSheet {
         }
 
         private void letterhead(PDPageContentStream out) throws IOException {
-            CompanyPaper.letterhead(out, page, fonts, regular, bold, logo, sheet.companyLines(),
+            CompanyPaper.letterhead(out, page, fonts, regular, bold, logo, sheet.name(), sheet.companyLines(),
                     new String[][]{{caption("form"), FORM_CODE}, {caption("number"), sheet.number()},
                             {caption("printed-at"), sheet.printedAt()}});
 

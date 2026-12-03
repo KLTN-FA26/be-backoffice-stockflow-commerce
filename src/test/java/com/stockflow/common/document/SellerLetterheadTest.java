@@ -37,14 +37,14 @@ class SellerLetterheadTest {
                         "stockflow.seller.representative-title=Giám đốc", "stockflow.seller.phone=(028) 3765 0000",
                         "stockflow.seller.bank-account-number=0071001234567", "stockflow.seller.bank-name=Vietcombank",
                         "stockflow.seller.bank-branch=Chi nhánh Bình Tây", "stockflow.seller.city=Thành phố Hồ Chí Minh",
-                        "stockflow.seller.logo=classpath:branding/seller-logo.png")
+                        "stockflow.seller.logo=classpath:branding/stockflow-logo.png")
                 .run(context -> {
                     SellerProperties bound = context.getBean(SellerProperties.class);
                     assertThat(bound.complete()).isTrue();
                     assertThat(bound.phone()).isEqualTo("(028) 3765 0000");
                     assertThat(bound.bankAccountNumber()).isEqualTo("0071001234567");
                     assertThat(bound.bankBranch()).isEqualTo("Chi nhánh Bình Tây");
-                    assertThat(bound.logo()).isEqualTo("classpath:branding/seller-logo.png");
+                    assertThat(bound.logo()).isEqualTo("classpath:branding/stockflow-logo.png");
                     assertThat(bound.email()).isNull();
                 });
         new ApplicationContextRunner().withUserConfiguration(Config.class)
@@ -59,7 +59,7 @@ class SellerLetterheadTest {
     @Test
     @DisplayName("the letterhead carries what is set, trimmed, and null for what is blank; the bundled logo is a PNG")
     void letterhead() {
-        Letterhead head = new SellerLetterhead(seller("classpath:branding/seller-logo.png"),
+        Letterhead head = new SellerLetterhead(seller("classpath:branding/stockflow-logo.png"),
                 new DefaultResourceLoader()).get();
 
         assertThat(head.name()).isEqualTo("CÔNG TY TNHH SẢN XUẤT BAO BÌ AN PHÁT");

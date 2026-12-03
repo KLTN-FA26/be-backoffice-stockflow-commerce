@@ -77,6 +77,7 @@ public final class PickSheet {
      * The paper around the lines.
      *
      * @param logo        a PNG, or null for a letterhead without one
+     * @param name        the company's name ({@code stockflow.seller.*}); null leaves its line out
      * @param address     the company's address ({@code stockflow.seller.*}); null leaves its line out
      * @param number      the task's number, which the paper is
      * @param destination {@code DISPATCH} or {@code STAGING}
@@ -84,7 +85,7 @@ public final class PickSheet {
      * @param picker      who picks it; null while the task is not assigned
      * @param lines       the cartons in walking order
      */
-    public record Sheet(byte[] logo, String address, String taxCode, String phone, String email, String number,
+    public record Sheet(byte[] logo, String name, String address, String taxCode, String phone, String email, String number,
                         LocalDate day, String printedAt, String orderNumber, String warehouse, String destination,
                         String stagingArea, String picker, String printedBy, List<Line> lines) {
         public Sheet {
@@ -322,7 +323,7 @@ public final class PickSheet {
         }
 
         private void letterhead(PDPageContentStream out) throws IOException {
-            CompanyPaper.letterhead(out, page, fonts, regular, bold, logo,
+            CompanyPaper.letterhead(out, page, fonts, regular, bold, logo, sheet.name(),
                     CompanyPaper.companyLines(sheet.address(), sheet.taxCode(), sheet.phone(), sheet.email()),
                     new String[][]{{CompanyPaper.caption("form"), FORM_CODE},
                             {CompanyPaper.caption("number"), sheet.number()},
