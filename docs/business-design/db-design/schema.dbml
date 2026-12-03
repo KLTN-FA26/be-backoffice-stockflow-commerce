@@ -4901,30 +4901,31 @@ Table fulfillment.package_label_print [headercolor: #2C7873] {
 }
 
 Table fulfillment.pick [headercolor: #2C7873] {
-  id                    uuid [pk]
-  order_id              uuid [not null]
-  status                fulfillment.pick_status [not null]
-  version               bigint [not null, default: 0]
-  created_at            timestamptz [not null]
-  created_by            varchar(100)
-  last_modified_at      timestamptz
-  last_modified_by      varchar(100)
-  assigned_user_id      uuid
-  assigned_at           timestamptz
-  started_at            timestamptz
-  picked_at             timestamptz
-  needs_put_back        boolean [not null, default: false]
-  order_number          varchar(32) [not null]
-  warehouse_id          uuid [not null]
-  destination           fulfillment.pick_destination [not null, default: 'DISPATCH']
-  staging_location_code varchar(64)
-  staged_at             timestamptz
-  moved_to_dispatch_at  timestamptz
-  moved_to_dispatch_by  uuid
-  delivery_batch_id     uuid
-  redelivery_case_id    uuid
-  cancelled_at          timestamptz
-  task_number           varchar(32) [not null, unique]
+  id                     uuid [pk]
+  order_id               uuid [not null]
+  status                 fulfillment.pick_status [not null]
+  version                bigint [not null, default: 0]
+  created_at             timestamptz [not null]
+  created_by             varchar(100)
+  last_modified_at       timestamptz
+  last_modified_by       varchar(100)
+  assigned_user_id       uuid
+  assigned_at            timestamptz
+  started_at             timestamptz
+  picked_at              timestamptz
+  needs_put_back         boolean [not null, default: false]
+  order_number           varchar(32) [not null]
+  warehouse_id           uuid [not null]
+  destination            fulfillment.pick_destination [not null, default: 'DISPATCH']
+  staging_location_code  varchar(64)
+  staged_at              timestamptz
+  moved_to_dispatch_at   timestamptz
+  moved_to_dispatch_by   uuid
+  delivery_batch_id      uuid
+  redelivery_case_id     uuid
+  cancelled_at           timestamptz
+  task_number            varchar(32) [not null, unique]
+  dispatch_location_code varchar(64)
   indexes {
     (order_id, delivery_batch_id, redelivery_case_id) [unique]
   }
@@ -5387,9 +5388,9 @@ Table chat.message [headercolor: #4C93A8] {
   deleted_at        timestamptz
   deleted_by        uuid
   indexes {
-    (id, conversation_id) [unique]
-    (id, kind) [unique]
     (conversation_id, seq) [unique]
+    (id, kind) [unique]
+    (id, conversation_id) [unique]
   }
 }
 
@@ -6332,6 +6333,7 @@ Ref: fulfillment.package_label_print.package_id > fulfillment.package.id [delete
 Ref: fulfillment.package_label_print.printed_by > identity.app_user.id
 Ref: fulfillment.pick.assigned_user_id > identity.app_user.id
 Ref: fulfillment.pick.delivery_batch_id > ordering.delivery_batch.id [delete: restrict]
+Ref: fulfillment.pick.dispatch_location_code > warehouse.storage_location.location_code [delete: restrict]
 Ref: fulfillment.pick.moved_to_dispatch_by > identity.app_user.id
 Ref: fulfillment.pick.order_id > ordering.customer_order.id [delete: restrict]
 Ref: fulfillment.pick.redelivery_case_id > ordering.delivery_failure_case.id [delete: restrict]

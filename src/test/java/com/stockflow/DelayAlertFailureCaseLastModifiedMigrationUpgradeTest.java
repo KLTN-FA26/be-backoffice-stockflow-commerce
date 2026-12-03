@@ -12,7 +12,7 @@ import java.sql.SQLException;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * V20270211000100 on the real upgrade path (SORT-CA-0303): a delay alert and a delivery failure case gain
+ * V20270220120100 on the real upgrade path (SORT-CA-0303): a delay alert and a delivery failure case gain
  * {@code last_modified_at} and {@code last_modified_by}, backfilled with the latest moment the row records. The rows are
  * written before the migration with triggers off ({@code session_replication_role = replica}); what is tested is the
  * migration on rows the old schema accepted - including a CANCELLED case, which {@code tg_delivery_failure_case} refuses
@@ -20,8 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class DelayAlertFailureCaseLastModifiedMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270210000500";
-    private static final String MIGRATION = "20270211000100";
+    private static final String BEFORE = "20270220110300";
+    private static final String MIGRATION = "20270220120100";
 
     private static final String ORDER = "00000000-0000-4000-8000-00000000e0a1";
     private static final String BATCH = "00000000-0000-4000-8000-00000000e0a2";
