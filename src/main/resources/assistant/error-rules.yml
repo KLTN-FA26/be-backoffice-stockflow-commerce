@@ -210,12 +210,12 @@ errors:
   PICK_ITEM_MISMATCH:
     rules: ["07 BR-10"]
     nextSteps:
-      - "Quét mã LPN trên chính thùng của dòng lấy hàng; mã SKU, mã vạch hay LPN thùng khác đều bị từ chối."
+      - "Quét mã LPN trên chính thùng của dòng lấy hàng; mã SKU, mã vạch hay LPN thùng khác đều bị từ chối. Vị trí chỉ để chỉ đường, không cần quét khi xác nhận."
       - "Không tìm thấy thùng thì báo thiếu kèm lý do."
   PICK_LOCATION_MISMATCH:
     rules: ["07 BR-02"]
     nextSteps:
-      - "Đi tới đúng vị trí ghi trên dòng lấy hàng và quét mã vị trí đó."
+      - "Chỉ gặp khi báo thiếu: đi tới đúng vị trí ghi trên dòng và quét mã vị trí đó. Xác nhận lấy hàng không còn quét vị trí, chỉ quét LPN thùng."
   PUTAWAY_OVERFLOW_NOT_ALLOWED:
     rules: ["05 BR-13"]
     nextSteps:

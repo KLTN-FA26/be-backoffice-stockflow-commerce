@@ -376,7 +376,7 @@ class PickListService implements PickLists {
     }
 
     @Override
-    public PickLineView confirm(UUID taskId, UUID lineId, String locationCode, String lpn, CurrentUser actor) {
+    public PickLineView confirm(UUID taskId, UUID lineId, String lpn, CurrentUser actor) {
         PickJpaEntity pick = lockPick(taskId);
         WarehouseScope.requireWarehouse(pick.getWarehouseId());
         TaskAccess.requireWorker(pick, actor);
@@ -385,7 +385,7 @@ class PickListService implements PickLists {
         PickList list = toList(pick, stored);
         Instant now = clock.instant();
 
-        PickList.Confirmation outcome = list.confirm(lineId, locationCode, lpn, actor.userId(), now);
+        PickList.Confirmation outcome = list.confirm(lineId, lpn, actor.userId(), now);
         PickLine line = outcome.line();
         String barcode = barcodesOf(List.of(line.sku())).get(line.sku());
         if (outcome.repeated()) {
@@ -433,7 +433,7 @@ class PickListService implements PickLists {
         Instant now = clock.instant();
         Set<UUID> taken = new java.util.HashSet<>();
         for (PickLine planned : open) {
-            PickLine line = list.confirm(planned.id(), planned.locationCode(), planned.lpn(), by, now).line();
+            PickLine line = list.confirm(planned.id(), planned.lpn(), by, now).line();
             consumption.consumeForPick(requireHold(line, "taken where it waits"), line.id(), by);
             line.recordConsumed(now);
             taken.add(line.id());

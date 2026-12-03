@@ -211,8 +211,10 @@ public final class PickList {
     // ------------------------------------------------------------------ confirming
 
     /**
-     * The picker scanned a stop: its location, then its carton's LPN (07 §4.2 step 5). On success the line takes the
-     * whole carton - no quantity is entered (BR-04) - and, by the task's destination:
+     * The picker scanned the carton of a stop: its LPN, nothing else (PICK-LPN-0303, 07 §4.2 step 5). The bin is
+     * guidance only - the pick sheet and the route still show it - so no location is scanned or checked here; the line
+     * records its own location as the place the carton came from. On success the line takes the whole carton - no
+     * quantity is entered (BR-04) - and, by the task's destination:
      * <ul>
      *   <li>DISPATCH: PICKED; the caller deducts its hold in the same transaction and records it with
      *       {@link PickLine#recordConsumed};</li>
@@ -221,16 +223,16 @@ public final class PickList {
      * </ul>
      * Only the line's own LPN is accepted, in any case (BR-10): the hold is deducted from (or moves with) that carton,
      * and the SKU, the barcode or another carton of the same SKU would let the picker take a carton the books do not
-     * say left.
+     * say left. That check is what keeps the books right now that the bin is not scanned.
      *
      * @throws BusinessException {@code NOT_FOUND} for a line of another task; {@code PICK_TASK_STATE_CONFLICT}
      *         unless the task is PICKING; {@code PICK_LINE_NOT_OPEN}, also for a line with no carton to scan;
-     *         {@code PICK_LOCATION_MISMATCH}; {@code PICK_ITEM_MISMATCH} for anything but the line's LPN
+     *         {@code PICK_ITEM_MISMATCH} for anything but the line's LPN
      */
-    public Confirmation confirm(UUID lineId, String scannedLocation, String scannedLpn, UUID actor, Instant now) {
+    public Confirmation confirm(UUID lineId, String scannedLpn, UUID actor, Instant now) {
         PickLine line = requireLine(lineId);
         if ((line.status() == PickLineStatus.PICKED || line.status() == PickLineStatus.STAGED)
-                && sameCode(scannedLocation, line.locationCode()) && lpnMatches(line, scannedLpn)) {
+                && lpnMatches(line, scannedLpn)) {
             return new Confirmation(line, true);
         }
         if (status != PickStatus.PICKING) {
@@ -241,16 +243,13 @@ public final class PickList {
             throw new BusinessException(ErrorCode.PICK_LINE_NOT_OPEN, line.lpn() == null
                     ? "The line names no carton to pick" : "The line is " + line.status());
         }
-        if (!sameCode(scannedLocation, line.locationCode())) {
-            throw wrongLocation("This line is picked from " + line.locationCode(), line.locationCode());
-        }
         if (!lpnMatches(line, scannedLpn)) {
             throw wrongCarton("This line picks carton " + line.lpn(), line.lpn());
         }
         if (stagingLocationCode != null) {
-            line.stage(scannedLocation.trim(), line.lpn(), stagingLocationCode, actor, now);
+            line.stage(line.lpn(), stagingLocationCode, actor, now);
         } else {
-            line.pick(scannedLocation.trim(), line.lpn(), actor, now);
+            line.pick(line.lpn(), actor, now);
         }
         return new Confirmation(line, false);
     }
