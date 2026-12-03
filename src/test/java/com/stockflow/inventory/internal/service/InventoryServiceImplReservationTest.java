@@ -90,6 +90,10 @@ class InventoryServiceImplReservationTest {
 
     @BeforeEach
     void defaults() {
+        // No map: the walk between cartons is the default's |dx| + |dy| over the (stubbed) stand points.
+        when(locations.walkingDistances(any(), anyCollection())).thenAnswer(c ->
+                com.stockflow.inventory.internal.domain.StockAllocator.manhattan(
+                        locations.standPoints(c.getArgument(1))));
         // The cartons asked for, in id order, as the adapter locks them.
         when(repository.findAllByIdForUpdate(anyCollection())).thenAnswer(c ->
                 c.<java.util.Collection<StockPackageId>>getArgument(0).stream().distinct()

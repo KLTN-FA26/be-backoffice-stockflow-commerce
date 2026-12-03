@@ -88,7 +88,7 @@ public final class StockAllocator {
     /**
      * The removal order, as a comparator: FIFO by receipt <b>day</b> in the business's zone (decided 2026-11-29: the
      * cartons of one day are the same goods, and which of them goes is the walk's choice, see
-     * {@link #plan(String, List, int, int, Map, Point)}). A carton with no receipt time (stock that predates timed
+     * {@link #plan(String, List, int, int, Distances, String)}). A carton with no receipt time (stock that predates timed
      * receipts; ADR-0011 keeps the date unknown rather than invent one) sorts after every timed one. The final
      * tie-breaks on location code and id make the plan deterministic: without them, two runs over the same data could
      * produce different orders, and a test asserting on the plan would be flaky.
@@ -110,11 +110,39 @@ public final class StockAllocator {
             Objects.requireNonNull(y, "y");
         }
 
-        /** |dx| + |dy|: the putaway route's measure, so a picker and a clerk are walked alike. */
+        /** |dx| + |dy|: what stands in for the walk when the warehouse has no map. */
         public BigDecimal distanceTo(Point other) {
             return x.subtract(other.x).abs().add(y.subtract(other.y).abs());
         }
     }
+
+    /**
+     * How far a picker walks between two locations, by their codes, in metres: round shelves and walls on a warehouse
+     * with a map (the pick route's walk), {@link #manhattan} on one without.
+     */
+    @FunctionalInterface
+    public interface Distances {
+
+        /** 0 from a placed location to itself; {@link Double#POSITIVE_INFINITY} when either is not placed or no way leads. */
+        double between(String fromLocationCode, String toLocationCode);
+
+        /** Whether the map places the location at all. */
+        default boolean places(String locationCode) {
+            return locationCode != null && Double.isFinite(between(locationCode, locationCode));
+        }
+    }
+
+    /** {@link Distances} as |dx| + |dy| between stand points; an absent code is not placed. */
+    public static Distances manhattan(Map<String, Point> points) {
+        return (from, to) -> {
+            Point a = points.get(from);
+            Point b = points.get(to);
+            return a == null || b == null ? Double.POSITIVE_INFINITY : a.distanceTo(b).doubleValue();
+        };
+    }
+
+    /** Where the walk starts when it is given as a point: a code no location has. */
+    private static final String START = "\u0000start";
 
     /** Whether {@code candidate} is a sellable carton of {@code unitsPerCarton}: the only stock a hold of that count takes. */
     public static boolean isCartonOf(Candidate candidate, int unitsPerCarton) {
@@ -130,16 +158,31 @@ public final class StockAllocator {
     }
 
     /**
-     * {@code cartons} whole cartons of {@code unitsPerCarton}: the oldest receipt day first, always; within a day the
-     * carton nearest where the picker will be - {@code from} for the first, then each carton chosen - so a task's
-     * cartons lie close together (decided 2026-11-29). A carton the map cannot place comes after the day's placed
-     * ones; with no {@code from}, the order is {@link #comparator()}'s. Never throws for a shortage.
+     * {@link #plan(String, List, int, int, Distances, String)} measured as |dx| + |dy| between stand points.
      *
      * @param points the stand point of each location code; an absent code cannot be placed
      * @param from   where the walk starts; null when unknown
      */
     public static Plan plan(String sku, List<Candidate> candidates, int cartons, int unitsPerCarton,
                             Map<String, Point> points, Point from) {
+        Map<String, Point> all = new java.util.HashMap<>(points);
+        if (from != null) {
+            all.put(START, from);
+        }
+        return plan(sku, candidates, cartons, unitsPerCarton, manhattan(all), from == null ? null : START);
+    }
+
+    /**
+     * {@code cartons} whole cartons of {@code unitsPerCarton}: the oldest receipt day first, always; within a day the
+     * carton nearest where the picker will be - {@code from} for the first, then each carton chosen - so a task's
+     * cartons lie close together (decided 2026-11-29). Nearest is the shortest walk ({@code distances}), round shelves
+     * and walls where the warehouse has a map. A carton the map cannot place, or no way leads to, comes after the day's
+     * reachable ones; with no {@code from}, the order is {@link #comparator()}'s. Never throws for a shortage.
+     *
+     * @param from where the walk starts, a location code; null when unknown
+     */
+    public static Plan plan(String sku, List<Candidate> candidates, int cartons, int unitsPerCarton,
+                            Distances distances, String from) {
         if (cartons < 1 || unitsPerCarton < 1) {
             throw new IllegalArgumentException("A plan is for at least one carton of at least one unit, not %d of %d"
                     .formatted(cartons, unitsPerCarton));
@@ -149,29 +192,28 @@ public final class StockAllocator {
                 .sorted(comparator())
                 .toList());
         List<AllocationLine> lines = new ArrayList<>();
-        Point here = from;
+        String here = from != null && distances.places(from) ? from : null;
         while (lines.size() < cartons && !pool.isEmpty()) {
             Candidate next = pool.get(0);
             if (here != null) {
                 LocalDate day = dayOf(next);
-                BigDecimal best = null;
+                double best = Double.POSITIVE_INFINITY;
                 // pool is in comparator order, so only a strictly nearer carton of the same day moves the choice.
                 for (Candidate candidate : pool) {
                     if (!Objects.equals(dayOf(candidate), day)) {
                         break;
                     }
-                    Point at = points.get(candidate.location().code());
-                    if (at != null && (best == null || at.distanceTo(here).compareTo(best) < 0)) {
-                        best = at.distanceTo(here);
+                    double d = distances.between(here, candidate.location().code());
+                    if (d < best) {
+                        best = d;
                         next = candidate;
                     }
                 }
             }
             pool.remove(next);
             lines.add(new AllocationLine(next));
-            Point at = points.get(next.location().code());
-            if (at != null) {
-                here = at;
+            if (distances.places(next.location().code())) {
+                here = next.location().code();
             }
         }
         return new Plan(sku, cartons, unitsPerCarton, lines);

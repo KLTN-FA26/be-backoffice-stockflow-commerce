@@ -20,7 +20,7 @@ GET /api/v1/fulfillment/tasks/{taskId}/route        permission fulfillment pick 
 
 - **Stops are the bins of the OPEN lines**, one stop per bin however many cartons are there; `lineIds` names the
   pick lines (from `GET …/pick-lines`) to show at that stop.
-- **Order:** nearest first, measured from the bin of the last carton taken; before any carton is taken, from the
+- **Order:** nearest first by the walk (see below), measured from the bin of the last carton taken; before any carton is taken, from the
   task's staging area (STAGING task), else from the warehouse's dispatch area (the first by code when it has
   several), else, with neither on the map, from the first bin by code. Call it again after every scan
   (`POST …/pick-lines/{lineId}/confirmation`): the order starts again from where the picker now stands.
@@ -35,3 +35,8 @@ GET /api/v1/fulfillment/tasks/{taskId}/route        permission fulfillment pick 
 
 Unchanged for the screen, worth knowing: allocation is still FIFO by **receipt day**, and among cartons received the
 same day the one nearest the walk is taken - the walk starting at the warehouse's dispatch area - so a task's cartons tend to lie close together (decided 2026-11-29).
+
+**Nearest is the walk, not the straight line** (2026-12-04): both the order of the stops and the choice between cartons of
+one receipt day measure the distance walked round shelves, walls and closed doors - the same way `path` is drawn - so
+the order matches the lines on the map. A bin no way leads to comes after every one that can be reached. A warehouse
+with no map still measures |dx| + |dy|.

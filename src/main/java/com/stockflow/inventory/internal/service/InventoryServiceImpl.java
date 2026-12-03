@@ -835,12 +835,13 @@ class InventoryServiceImpl implements InventoryService {
         // lock order does not change.
         held.stream().map(SkuReservation::sku).distinct()
                 .forEach(sku -> pools.put(sku, pickableCandidates(sku, warehouse, null)));
-        // The walk starts where the cartons go: the warehouse's dispatch area, when the map has one.
+        // The walk starts where the cartons go: the warehouse's dispatch area, when the map has one. The map is read
+        // and walked here, under the SKU locks: one grid search per carton chosen, small on a warehouse map.
         Optional<String> dispatch = locations.dispatchArea(warehouse);
-        Map<String, StockAllocator.Point> points = locations.standPoints(Stream.concat(dispatch.stream(),
+        StockAllocator.Distances walk = locations.walkingDistances(warehouse, Stream.concat(dispatch.stream(),
                 pools.values().stream().flatMap(List::stream).map(c -> c.location().code()))
                 .collect(Collectors.toSet()));
-        StockAllocator.Point here = dispatch.map(points::get).orElse(null);
+        String here = dispatch.filter(walk::places).orElse(null);
         int sequence = 0;
         // Cartons of one count are their own stock (ADR-0011): room is asked for per SKU and count.
         record Wanted(Sku sku, int unitsPerCarton) { }
@@ -879,11 +880,12 @@ class InventoryServiceImpl implements InventoryService {
             }
             if (lines.size() < reservation.cartons()) {
                 lines.addAll(plan(reservation.sku(), pool, reservation.cartons() - lines.size(),
-                        reservation.unitsPerCarton(), warehouse, points, here));
+                        reservation.unitsPerCarton(), warehouse, walk, here));
             }
             // The next hold's cartons are chosen from where this one's walk ends: the order's cartons lie together.
             for (StockAllocator.AllocationLine line : lines) {
-                here = points.getOrDefault(line.candidate().location().code(), here);
+                String at = line.candidate().location().code();
+                here = walk.places(at) ? at : here;
             }
             for (StockAllocator.AllocationLine line : lines) {
                 planned.add(new Planned(reservation, sequence++, line));
@@ -994,11 +996,11 @@ class InventoryServiceImpl implements InventoryService {
         List<StockAllocator.Candidate> pool = pickableCandidates(view.sku(), warehouse, view.id());
         requireRoomBesideHoldsAt(view.sku(), warehouse, shortHold.unitsPerCarton(), 1, 0, pool);
         // The replacement nearest the short carton within its day: the picker is standing there.
-        Map<String, StockAllocator.Point> points = locations.standPoints(Stream.concat(
+        StockAllocator.Distances walk = locations.walkingDistances(warehouse, Stream.concat(
                 pool.stream().map(c -> c.location().code()), Stream.of(view.location().code()))
                 .collect(Collectors.toSet()));
         List<StockAllocator.AllocationLine> lines = plan(view.sku(), pool, 1, shortHold.unitsPerCarton(), warehouse,
-                points, points.get(view.location().code()));
+                walk, view.location().code());
         UUID origin = shortHold.allocatedFrom() != null ? shortHold.allocatedFrom() : shortHold.id().value();
 
         // The short hold's carton and the new ones, locked together in id order, each once.
@@ -1135,9 +1137,8 @@ class InventoryServiceImpl implements InventoryService {
      */
     private List<StockAllocator.AllocationLine> plan(Sku sku, List<StockAllocator.Candidate> pool, int cartons,
                                                      int unitsPerCarton, String warehouse,
-                                                     Map<String, StockAllocator.Point> points,
-                                                     StockAllocator.Point from) {
-        StockAllocator.Plan plan = StockAllocator.plan(sku.code(), pool, cartons, unitsPerCarton, points, from);
+                                                     StockAllocator.Distances walk, String from) {
+        StockAllocator.Plan plan = StockAllocator.plan(sku.code(), pool, cartons, unitsPerCarton, walk, from);
         if (plan.isShort()) {
             throw new BusinessException(ErrorCode.INSUFFICIENT_STOCK,
                     "Warehouse %s has whole cartons for %d pickable unit(s) of %s in %d carton(s) of %d; %d are needed"
