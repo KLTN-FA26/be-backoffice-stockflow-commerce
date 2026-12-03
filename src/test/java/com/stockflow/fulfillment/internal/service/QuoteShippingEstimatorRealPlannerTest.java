@@ -150,7 +150,7 @@ class QuoteShippingEstimatorRealPlannerTest {
     }
 
     /**
-     * Owner decision 2026-12-03 (V20270221020000): the pickup preset has a closed canopy, 1050 mm inner height instead
+     * Owner decision 2026-12-03 (V20270221030000): the pickup preset has a closed canopy, 1050 mm inner height instead
      * of the open bed's 500. Thirteen cartons of 60 x 40 x 50 cm (20 kg each) could not be stacked on the open bed -
      * four or five to a vehicle, three pickups - and now fit in fewer.
      */

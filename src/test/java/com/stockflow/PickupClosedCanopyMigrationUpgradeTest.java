@@ -13,7 +13,7 @@ import java.sql.DriverManager;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * V20270221020000 on the real upgrade path (owner decision 2026-12-03, vehicle types are closed boxes): the PICKUP
+ * V20270221030000 on the real upgrade path (owner decision 2026-12-03, vehicle types are closed boxes): the PICKUP
  * preset the baseline wrote as an open bed (1500 x 1140 x 500 mm) becomes a pickup with a closed canopy, 1050 mm high.
  * Only a row that still has the old preset geometry changes; a figure a warehouse manager set is never overridden.
  * The migration's own SQL is run again on the same database for the admin-changed cases (a migration runs once, so
@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class PickupClosedCanopyMigrationUpgradeTest {
 
-    private static final String MIGRATION = "20270221020000";
+    private static final String MIGRATION = "20270221030000";
     private static final String PICKUP = "SELECT inner_length_mm || 'x' || inner_width_mm || 'x' || inner_height_mm || ' g' "
             + "|| gusset_mm || ' ' || max_payload_kg || ' ' || name || ' v' || version FROM fulfillment.vehicle_type "
             + "WHERE code = 'PICKUP'";
