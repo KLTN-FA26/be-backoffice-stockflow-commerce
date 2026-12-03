@@ -337,7 +337,7 @@ public final class CartonCheck {
 
     /**
      * Issues the shipping labels of the cartons named, or of every carton that has none (08 §4.3; owner decision
-     * LC-IN-0212: when the check session starts): each gets the size, full weight and may-rotate flag of the carton it
+     * LC-IN-0212, LC-MOBPHAT-0212: when the check session starts, whoever starts it): each gets the size, full weight and may-rotate flag of the carton it
      * was received in, its volumetric weight, and label version 1. The carton's status does not change - it is LABELED
      * only when its LPN and its label's code are both scanned ({@link #verifyLabel}) - and nothing is locked: the order
      * locks when the first carton is LABELED (owner decision LC-Q2). A carton that has a label is left as it is, so asking
