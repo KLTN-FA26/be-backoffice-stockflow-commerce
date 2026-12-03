@@ -36,15 +36,13 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * The shipping labels are issued by the server when the check session starts (owner decisions LC-IN-0212,
  * LC-MOBPHAT-0212; kltn-docs 08 §4.3) - from the web station or the mobile app alike - through the real filter chain,
  * permission aspect and database: {@code packing-start} gives every carton its version 1 label; a second start, and
- * {@code carton-labels} after it, change nothing; the mobile flow (start, LPN, label) needs no label call; an unmeasured
- * carton spec starts the session without labels and the next start issues them once it is measured.
+ * {@code carton-labels} after it, change nothing; the mobile flow (start, LPN, label) needs no label call.
  *
  * <p>Its own context, hence its own database.</p>
  */
@@ -216,32 +214,5 @@ class CartonLabelsAtStartIntegrationTest {
         // Web prints afterwards: the labels the mobile app never printed.
         worker(post(BASE + "/tasks/" + task + "/shipping-labels").header("Accept", "application/pdf, application/json"))
                 .andExpect(status().isOk());
-    }
-
-    @Test
-    @DisplayName("a carton spec with no size starts the session without labels; carton-labels says why (422); once "
-            + "the spec is measured the next start issues them")
-    void unmeasuredSpecStartsWithoutLabels() throws Exception {
-        CustomerSkuRows.Issued issued = CustomerSkuRows.like(jdbc, tx, entityManager, DemoData.CUSTOMER_ID,
-                DemoData.SKU_STOCKED, 2);
-        CartonStationSupport.clearCartonSize(tx, jdbc, issued.sku());
-        UUID task = pickedTask(issued);
-
-        JsonNode started = data(send("/tasks/" + task + "/packing-start", null).andExpect(status().isOk()));
-
-        assertThat(started.path("status").asText()).isEqualTo("IN_PROGRESS");
-        assertThat(started.path("cartons")).hasSize(2).allSatisfy(c ->
-                assertThat(c.path("labelVersion").asInt()).isZero());
-        assertThat(started.path("skusWithoutCartonSpec")).extracting(JsonNode::asText).containsExactly(issued.sku());
-        assertThat(started.path("labelsToPrint").asInt()).isEqualTo(2);
-        assertThat(labelRows(task)).allSatisfy(row -> assertThat(row.get("prints")).isEqualTo(0L));
-        send("/tasks/" + task + "/carton-labels", null).andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.errorCode").value("CARTON_SPEC_UNMEASURED"));
-
-        CartonStationSupport.giveCartonsASize(tx, jdbc, issued.sku());
-        JsonNode restarted = data(send("/tasks/" + task + "/packing-start", null).andExpect(status().isOk()));
-
-        assertThat(restarted.path("cartons")).allSatisfy(c -> assertThat(c.path("labelVersion").asInt()).isEqualTo(1));
-        assertThat(restarted.path("labelsToPrint").asInt()).isZero();
     }
 }

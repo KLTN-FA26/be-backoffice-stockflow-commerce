@@ -250,11 +250,10 @@ class CartonCheckService implements CartonChecks {
      * carton named). The mobile app never prints; the web station prints afterwards. A second start finds every carton
      * labelled and changes nothing.
      *
-     * <p>Starting never fails for want of a label (08 §4.3 step 5, §6 edge cases): an order on hold issues none yet
-     * ("Chờ Sale gỡ rồi in nhãn"), and a SKU without a measured carton spec stops every label (all or nothing, BR-07)
-     * and is listed by the session ({@code skusWithoutCartonSpec}). The station then asks again with
-     * {@code carton-labels} once the hold or the spec is resolved. {@link CartonCheck#label} refuses before it changes
-     * anything, so a refused attempt leaves the session untouched.</p>
+     * <p>Starting never fails for want of a label: an order on hold issues none yet (08 §6: "Chờ Sale gỡ rồi in nhãn");
+     * the station asks again with {@code carton-labels}, or starts again, once the hold is resolved.
+     * {@link CartonCheck#label} refuses before it changes anything, so a refused attempt leaves the session
+     * untouched.</p>
      */
     private void issueLabelsAtStart(Context ctx, CartonCheck check, CurrentUser actor) {
         if (check.status() != PackStatus.IN_PROGRESS) {
@@ -273,8 +272,7 @@ class CartonCheckService implements CartonChecks {
                     && notYet.errorCode() != ErrorCode.CARTON_SPEC_UNMEASURED) {
                 throw notYet;
             }
-            log.info("Order {}: no shipping label at the start ({})", ctx.pick().getOrderNumber(),
-                    notYet.errorCode());
+            log.info("Order {}: no shipping label at the start ({})", ctx.pick().getOrderNumber(), notYet.errorCode());
         }
     }
 

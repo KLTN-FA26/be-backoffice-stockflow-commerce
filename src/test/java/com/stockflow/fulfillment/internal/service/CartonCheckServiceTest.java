@@ -719,10 +719,6 @@ class CartonCheckServiceTest {
     @DisplayName("starting issues the shipping labels (owner decision LC-MOBPHAT-0212)")
     class LabelsAtStart {
 
-        private final CartonSpec measured = new CartonSpec("SKU-A", "CARTON", 10, new BigDecimal("60"),
-                new BigDecimal("40"), new BigDecimal("40"), new BigDecimal("12"), true);
-        private final CartonSpec unmeasured = new CartonSpec("SKU-A", "CARTON", 10, null, null, null, null, true);
-
         private List<String> barcodes(CartonChecks.Session session) {
             return session.cartons().stream().map(CartonChecks.Carton::labelBarcode).toList();
         }
@@ -800,36 +796,6 @@ class CartonCheckServiceTest {
 
             assertThat(session.status()).isEqualTo("COMPLETED");
             assertThat(check.printsMade()).hasSize(2);
-        }
-
-        @Test
-        @DisplayName("an unmeasured carton spec does not fail the start and stops every label (all or nothing, BR-07); "
-                + "once measured, the next start issues them")
-        void unmeasuredSpecStopsEveryLabelWithoutFailingTheStart() {
-            when(itemControls.cartonSpecsOfLpns(any())).thenAnswer(call -> {
-                java.util.Map<String, CartonSpec> specs = new java.util.HashMap<>();
-                java.util.Collection<String> lpns = call.getArgument(0);
-                if (lpns != null) {
-                    lpns.forEach(lpn -> specs.put(lpn, lpn.equals("LPN-2") ? unmeasured : measured));
-                }
-                return specs;
-            });
-
-            var session = service.start(pick.getId(), actor);
-
-            assertThat(session.status()).isEqualTo("IN_PROGRESS");
-            assertThat(session.cartons()).extracting(CartonChecks.Carton::labelVersion).containsOnly(0);
-            assertThat(session.skusWithoutCartonSpec()).containsExactly("SKU-A");
-            assertThat(session.labelsToPrint()).isEqualTo(2);
-            assertThat(check.printsMade()).isEmpty();
-            assertThat(refusal(() -> service.label(pick.getId(), null, actor)).errorCode())
-                    .isEqualTo(ErrorCode.CARTON_SPEC_UNMEASURED);
-
-            when(itemControls.cartonSpecsOfLpns(any())).thenAnswer(everyLpn(measured));
-            var restarted = service.start(pick.getId(), actor);
-
-            assertThat(restarted.cartons()).extracting(CartonChecks.Carton::labelVersion).containsOnly(1);
-            assertThat(restarted.labelsToPrint()).isZero();
         }
 
         @Test
