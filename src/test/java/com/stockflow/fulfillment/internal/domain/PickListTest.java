@@ -216,19 +216,19 @@ class PickListTest {
     class Confirming {
 
         @Test
-        @DisplayName("the line's bin, then its carton's LPN in any case, pick the whole carton with no quantity")
+        @DisplayName("the carton's LPN alone, in any case, picks the whole carton with no quantity; the line's own bin is recorded")
         void scanByLpn() {
             PickLine line = open(CUP_BLUE, "HCM-A01-2-B", 2, LPN);
             var list = picking(line);
 
-            var outcome = list.confirm(line.id(), " hcm-a01-2-b ", " lpn-20261113-000001 ", PICKER, NOW);
+            var outcome = list.confirm(line.id(), " lpn-20261113-000001 ", PICKER, NOW);
 
             assertThat(outcome.repeated()).isFalse();
             assertThat(line.status()).isEqualTo(PickLineStatus.PICKED);
             assertThat(line.pickedQty()).as("the whole carton, never a typed count").isEqualTo(2);
             assertThat(line.pickedBy()).isEqualTo(PICKER);
             assertThat(line.pickedAt()).isEqualTo(NOW);
-            assertThat(line.scannedLocationCode()).isEqualTo("hcm-a01-2-b");
+            assertThat(line.scannedLocationCode()).as("the line's own bin, not a scan").isEqualTo("HCM-A01-2-B");
             assertThat(line.scannedCode()).as("the carton's own LPN is recorded").isEqualTo(LPN);
             assertThat(line.consumedAt()).isNull();
             line.recordConsumed(NOW);
@@ -242,7 +242,7 @@ class PickListTest {
             var list = picking(line);
 
             for (String scan : new String[] {CUP_BLUE, BARCODE, OTHER_LPN, "LPN", "", "   ", null}) {
-                assertThat(refusal(() -> list.confirm(line.id(), "HCM-A01-2-B", scan, PICKER, NOW)))
+                assertThat(refusal(() -> list.confirm(line.id(), scan, PICKER, NOW)))
                         .as("scan %s", scan).isEqualTo(ErrorCode.PICK_ITEM_MISMATCH);
             }
             assertThat(line.status()).isEqualTo(PickLineStatus.OPEN);
@@ -251,42 +251,34 @@ class PickListTest {
         }
 
         @Test
-        @DisplayName("the refusal names the carton to take, the wrong bin is its own code, an unknown line is NOT_FOUND")
+        @DisplayName("the refusal names the carton to take, an unknown line is NOT_FOUND")
         void refusalCodes() {
             PickLine line = open(CUP_BLUE, "HCM-A01-2-B", 2, LPN);
             var list = picking(line);
 
-            Throwable thrown = catchThrowable(() -> list.confirm(line.id(), "HCM-A01-2-B", CUP_BLUE, PICKER, NOW));
+            Throwable thrown = catchThrowable(() -> list.confirm(line.id(), CUP_BLUE, PICKER, NOW));
             assertThat(thrown).hasMessageContaining(LPN);
-            assertThat(refusal(() -> list.confirm(line.id(), "HCM-A02-1-A", LPN, PICKER, NOW)))
-                    .as("the bin is checked before the carton").isEqualTo(ErrorCode.PICK_LOCATION_MISMATCH);
-            assertThat(refusal(() -> list.confirm(line.id(), null, LPN, PICKER, NOW)))
-                    .isEqualTo(ErrorCode.PICK_LOCATION_MISMATCH);
-            assertThat(refusal(() -> list.confirm(UUID.randomUUID(), "HCM-A01-2-B", LPN, PICKER, NOW)))
+            assertThat(refusal(() -> list.confirm(UUID.randomUUID(), LPN, PICKER, NOW)))
                     .isEqualTo(ErrorCode.NOT_FOUND);
             assertThat(line.status()).isEqualTo(PickLineStatus.OPEN);
         }
 
         @Test
-        @DisplayName("BE-14: the refusals carry the bin / carton to scan as structured details, not only in the message")
-        void refusalsCarryTheExpectedBinAndCarton() {
+        @DisplayName("BE-14: the refusal carries the carton to scan as structured details, not only in the message")
+        void refusalCarriesTheExpectedCarton() {
             PickLine line = open(CUP_BLUE, "HCM-A01-2-B", 2, LPN);
             var list = picking(line);
 
-            BusinessException wrongBin = (BusinessException) catchThrowable(
-                    () -> list.confirm(line.id(), "HCM-A02-1-A", LPN, PICKER, NOW));
-            assertThat(wrongBin.errorCode()).isEqualTo(ErrorCode.PICK_LOCATION_MISMATCH);
-            assertThat(wrongBin.details()).containsExactlyEntriesOf(Map.of("expectedLocationCode", "HCM-A01-2-B"));
-
             BusinessException wrongCarton = (BusinessException) catchThrowable(
-                    () -> list.confirm(line.id(), "hcm-a01-2-b", OTHER_LPN, PICKER, NOW));
+                    () -> list.confirm(line.id(), OTHER_LPN, PICKER, NOW));
             assertThat(wrongCarton.errorCode()).isEqualTo(ErrorCode.PICK_ITEM_MISMATCH);
             assertThat(wrongCarton.details()).containsExactlyEntriesOf(Map.of("expectedLpn", LPN));
 
             // A missing scan is the same refusal and names the same thing.
             BusinessException noScan = (BusinessException) catchThrowable(
-                    () -> list.confirm(line.id(), null, null, PICKER, NOW));
-            assertThat(noScan.details()).containsEntry("expectedLocationCode", "HCM-A01-2-B");
+                    () -> list.confirm(line.id(), null, PICKER, NOW));
+            assertThat(noScan.errorCode()).isEqualTo(ErrorCode.PICK_ITEM_MISMATCH);
+            assertThat(noScan.details()).containsEntry("expectedLpn", LPN);
         }
 
         @Test
@@ -294,17 +286,15 @@ class PickListTest {
         void repeatedConfirmation() {
             PickLine line = open(CUP_BLUE, "HCM-A01-2-B", 2, LPN);
             var list = picking(line);
-            list.confirm(line.id(), "HCM-A01-2-B", LPN, PICKER, NOW);
+            list.confirm(line.id(), LPN, PICKER, NOW);
 
-            var again = list.confirm(line.id(), "hcm-a01-2-b", LPN.toLowerCase(), PICKER, NOW.plusSeconds(5));
+            var again = list.confirm(line.id(), LPN.toLowerCase(), PICKER, NOW.plusSeconds(5));
 
             assertThat(again.repeated()).isTrue();
             assertThat(line.pickedAt()).as("the repeat changes nothing").isEqualTo(NOW);
-            assertThat(refusal(() -> list.confirm(line.id(), "HCM-A01-2-B", OTHER_LPN, PICKER, NOW)))
+            assertThat(refusal(() -> list.confirm(line.id(), OTHER_LPN, PICKER, NOW)))
                     .isEqualTo(ErrorCode.PICK_LINE_NOT_OPEN);
-            assertThat(refusal(() -> list.confirm(line.id(), "HCM-A01-2-B", CUP_BLUE, PICKER, NOW)))
-                    .isEqualTo(ErrorCode.PICK_LINE_NOT_OPEN);
-            assertThat(refusal(() -> list.confirm(line.id(), "HCM-A02-1-A", LPN, PICKER, NOW)))
+            assertThat(refusal(() -> list.confirm(line.id(), CUP_BLUE, PICKER, NOW)))
                     .isEqualTo(ErrorCode.PICK_LINE_NOT_OPEN);
         }
 
@@ -315,8 +305,8 @@ class PickListTest {
             PickLine open = open(CUP_RED, "HCM-B01-1-A", 1, OTHER_LPN);
             var list = new PickList(UUID.randomUUID(), HCM, PickStatus.PICKED, false, List.of(picked, open));
 
-            assertThat(list.confirm(picked.id(), "HCM-A01-2-B", LPN, PICKER, NOW).repeated()).isTrue();
-            assertThat(refusal(() -> list.confirm(open.id(), "HCM-B01-1-A", OTHER_LPN, PICKER, NOW)))
+            assertThat(list.confirm(picked.id(), LPN, PICKER, NOW).repeated()).isTrue();
+            assertThat(refusal(() -> list.confirm(open.id(), OTHER_LPN, PICKER, NOW)))
                     .isEqualTo(ErrorCode.PICK_TASK_STATE_CONFLICT);
         }
 
@@ -326,7 +316,7 @@ class PickListTest {
             for (PickStatus status : List.of(PickStatus.PENDING, PickStatus.PICKED, PickStatus.CANCELLED)) {
                 PickLine line = open(CUP_BLUE, "HCM-A01-2-B", 1, LPN);
                 var list = new PickList(UUID.randomUUID(), HCM, status, false, List.of(line));
-                assertThat(refusal(() -> list.confirm(line.id(), "HCM-A01-2-B", LPN, PICKER, NOW)))
+                assertThat(refusal(() -> list.confirm(line.id(), LPN, PICKER, NOW)))
                         .as(status.name()).isEqualTo(ErrorCode.PICK_TASK_STATE_CONFLICT);
             }
         }
@@ -337,8 +327,6 @@ class PickListTest {
             PickLine line = open(CUP_BLUE, "HCM-A01-2-B", 1, LPN);
             var list = picking(line);
             assertThat(list.cancelOpenLines()).containsExactly(line);
-            assertThat(refusal(() -> list.confirm(line.id(), "HCM-A01-2-B", LPN, PICKER, NOW)))
-                    .isEqualTo(ErrorCode.PICK_LINE_NOT_OPEN);
         }
 
         @Test
@@ -348,9 +336,9 @@ class PickListTest {
                     null);
             var list = picking(history);
 
-            assertThat(refusal(() -> list.confirm(history.id(), "HCM-A01-2-B", CUP_BLUE, PICKER, NOW)))
+            assertThat(refusal(() -> list.confirm(history.id(), CUP_BLUE, PICKER, NOW)))
                     .isEqualTo(ErrorCode.PICK_LINE_NOT_OPEN);
-            assertThat(refusal(() -> list.confirm(history.id(), "HCM-A01-2-B", null, PICKER, NOW)))
+            assertThat(refusal(() -> list.confirm(history.id(), null, PICKER, NOW)))
                     .isEqualTo(ErrorCode.PICK_LINE_NOT_OPEN);
             assertThat(history.status()).isEqualTo(PickLineStatus.OPEN);
         }
@@ -366,7 +354,7 @@ class PickListTest {
             PickLine first = open(CUP_BLUE, "HCM-A01-2-B", 1, LPN);
             PickLine second = open(CUP_RED, "HCM-B01-1-A", 1, OTHER_LPN);
             var list = picking(first, second);
-            list.confirm(first.id(), "HCM-A01-2-B", LPN, PICKER, NOW);
+            list.confirm(first.id(), LPN, PICKER, NOW);
 
             Throwable thrown = catchThrowable(list::requireAllPicked);
             assertThat(thrown).isInstanceOfSatisfying(BusinessException.class, refusal -> {
@@ -374,7 +362,7 @@ class PickListTest {
                 assertThat(refusal.getMessage()).contains("1 of 2");
             });
 
-            list.confirm(second.id(), "HCM-B01-1-A", OTHER_LPN, PICKER, NOW);
+            list.confirm(second.id(), OTHER_LPN, PICKER, NOW);
             list.requireAllPicked();
         }
 
@@ -390,7 +378,7 @@ class PickListTest {
         void aRemovedCartonPutBack() {
             PickLine removed = open(CUP_BLUE, "HCM-A01-2-B", 1, LPN);
             var list = picking(removed);
-            list.confirm(removed.id(), "HCM-A01-2-B", LPN, PICKER, NOW);
+            list.confirm(removed.id(), LPN, PICKER, NOW);
             list.putBack(removed.id(), LPN, new PickList.PutBackTarget("HCM-QC01", HCM, false, true, true), true,
                     PICKER, NOW);
             assertThat(removed.status()).isEqualTo(PickLineStatus.PUT_BACK);

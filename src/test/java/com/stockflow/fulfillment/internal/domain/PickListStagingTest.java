@@ -61,7 +61,7 @@ class PickListStagingTest {
             PickLine line = open(CUP_BLUE, "HCM-A01-2-B", 4, LPN);
             var list = stagingList(PickStatus.PICKING, line);
 
-            var confirmation = list.confirm(line.id(), "hcm-a01-2-b", LPN.toLowerCase(), PICKER, NOW);
+            var confirmation = list.confirm(line.id(), LPN.toLowerCase(), PICKER, NOW);
 
             assertThat(confirmation.repeated()).isFalse();
             assertThat(line.status()).isEqualTo(PickLineStatus.STAGED);
@@ -69,6 +69,7 @@ class PickListStagingTest {
             assertThat(line.pickedBy()).isEqualTo(PICKER);
             assertThat(line.stagedAt()).isEqualTo(NOW);
             assertThat(line.stagedLocationCode()).isEqualTo(STAGING);
+            assertThat(line.scannedLocationCode()).as("the line's own bin, not a scan").isEqualTo("HCM-A01-2-B");
             assertThat(line.consumedAt()).as("nothing is deducted until dispatch").isNull();
         }
 
@@ -77,24 +78,22 @@ class PickListStagingTest {
         void repeatIsDone() {
             PickLine line = open(CUP_BLUE, "HCM-A01-2-B", 4, LPN);
             var list = stagingList(PickStatus.PICKING, line);
-            list.confirm(line.id(), "HCM-A01-2-B", LPN, PICKER, NOW);
+            list.confirm(line.id(), LPN, PICKER, NOW);
 
-            var again = list.confirm(line.id(), "HCM-A01-2-B", LPN, PICKER, NOW.plusSeconds(60));
+            var again = list.confirm(line.id(), LPN, PICKER, NOW.plusSeconds(60));
 
             assertThat(again.repeated()).isTrue();
             assertThat(line.stagedAt()).isEqualTo(NOW);
         }
 
         @Test
-        @DisplayName("the wrong carton or bin is refused as for a dispatch task, and nothing is staged")
+        @DisplayName("the wrong carton is refused as for a dispatch task, and nothing is staged")
         void scansAreStillChecked() {
             PickLine line = open(CUP_BLUE, "HCM-A01-2-B", 4, LPN);
             var list = stagingList(PickStatus.PICKING, line);
 
-            assertThat(refusal(() -> list.confirm(line.id(), "HCM-A01-2-B", OTHER_LPN, PICKER, NOW)))
+            assertThat(refusal(() -> list.confirm(line.id(), OTHER_LPN, PICKER, NOW)))
                     .isEqualTo(ErrorCode.PICK_ITEM_MISMATCH);
-            assertThat(refusal(() -> list.confirm(line.id(), "HCM-A09-9-Z", LPN, PICKER, NOW)))
-                    .isEqualTo(ErrorCode.PICK_LOCATION_MISMATCH);
             assertThat(line.status()).isEqualTo(PickLineStatus.OPEN);
             assertThat(line.stagedAt()).isNull();
         }
@@ -105,7 +104,7 @@ class PickListStagingTest {
             PickLine line = open(CUP_BLUE, "HCM-A01-2-B", 4, LPN);
             var list = new PickList(UUID.randomUUID(), HCM, PickStatus.PICKING, false, List.of(line));
 
-            list.confirm(line.id(), "HCM-A01-2-B", LPN, PICKER, NOW);
+            list.confirm(line.id(), LPN, PICKER, NOW);
 
             assertThat(line.status()).isEqualTo(PickLineStatus.PICKED);
             assertThat(line.stagedAt()).isNull();

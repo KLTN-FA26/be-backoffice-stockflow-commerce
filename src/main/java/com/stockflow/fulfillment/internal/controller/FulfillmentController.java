@@ -205,19 +205,20 @@ class FulfillmentController {
     }
 
     /**
-     * Confirms one line by scan (kltn-docs 07 §4.2 step 5): the bin, then the carton's LPN - only the line's own; a SKU,
-     * a barcode or another carton is 409 {@code PICK_ITEM_MISMATCH} (BR-10). No quantity: the carton is taken whole
-     * (BR-04). In the same transaction ({@code inventory :: consumption}, SCRUM-275): a DISPATCH task deducts the line's
-     * hold (PICKED); a STAGING task moves the carton to its staging area, still held, nothing deducted (STAGED). Only
-     * the assignee; the same scan again answers 200 with the line unchanged. Send an {@code Idempotency-Key} per scan.
+     * Confirms one line by scan (kltn-docs 07 §4.2 step 5, PICK-LPN-0303): the carton's LPN - only the line's own; a
+     * SKU, a barcode or another carton is 409 {@code PICK_ITEM_MISMATCH} (BR-10). The bin is not scanned: it is
+     * guidance on the pick sheet and route, the line records its own location, and a {@code locationCode} in the body
+     * is accepted for older clients but ignored. No quantity: the carton is taken whole (BR-04). In the same
+     * transaction ({@code inventory :: consumption}, SCRUM-275): a DISPATCH task deducts the line's hold (PICKED); a
+     * STAGING task moves the carton to its staging area, still held, nothing deducted (STAGED). Only the assignee; the
+     * same scan again answers 200 with the line unchanged. Send an {@code Idempotency-Key} per scan.
      */
     @PostMapping("/tasks/{taskId}/pick-lines/{lineId}/confirmation")
     @RequiresPermission(resource = FulfillmentResources.PICKING, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "fulfillment-task", resourceId = "#taskId")
     public ApiResponse<PickLineResponse> confirmPick(@PathVariable UUID taskId, @PathVariable UUID lineId,
             @Valid @RequestBody ConfirmPickRequest request, @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(mapper.toResponse(pickLists.confirm(taskId, lineId, request.locationCode(),
-                request.lpn(), actor)));
+        return ApiResponse.ok(mapper.toResponse(pickLists.confirm(taskId, lineId, request.lpn(), actor)));
     }
 
     /**
