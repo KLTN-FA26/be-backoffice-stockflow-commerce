@@ -89,7 +89,7 @@ SELECT pg_temp.expect_true('CS6 every reference to a customer''s SKU is a foreig
                         'fk_return_request_line_customer_sku', 'fk_goods_receipt_return_loose_lines_customer_sku',
                         'fk_product_sales_summary_customer_sku', 'fk_inventory_items_customer_sku',
                         'fk_conversation_context_customer_sku')));
--- variant_id came back in V20270209000100 for a context of kind VARIANT (a catalogue variant), never a customer's SKU.
+-- variant_id came back in V20270211000300 for a context of kind VARIANT (a catalogue variant), never a customer's SKU.
 SELECT pg_temp.expect_true('CS7 the chat context names a customer''s SKU by customer_sku_id; variant_id names a catalogue variant',
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'chat'
              AND table_name = 'conversation_context' AND column_name = 'customer_sku_id')
