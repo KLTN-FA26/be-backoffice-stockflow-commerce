@@ -1,5 +1,10 @@
 package com.stockflow.order.internal.service;
 
+import com.stockflow.contracts.ContractChangeRequested;
+import com.stockflow.contracts.ContractCustomerSigned;
+import com.stockflow.contracts.ContractSignDeadlinePassed;
+import com.stockflow.contracts.ContractTermsReviewDecided;
+import com.stockflow.contracts.ContractTermsReviewRequested;
 import com.stockflow.contracts.OrderCancellationRequested;
 import com.stockflow.contracts.OrderPartialShipmentAllowed;
 import com.stockflow.contracts.OrderRefundRecorded;
@@ -17,6 +22,7 @@ import com.stockflow.contracts.ReturnReceived;
 import com.stockflow.contracts.ReturnRejected;
 import com.stockflow.contracts.ReturnRequested;
 import com.stockflow.contracts.ReturnResolved;
+import com.stockflow.contracts.SalesContractStatusChanged;
 import com.stockflow.contracts.ShipmentReturnSettled;
 import com.stockflow.contracts.ShipmentStatusChanged;
 import com.stockflow.order.internal.repository.OrderTouch;
@@ -80,6 +86,26 @@ class OrderActivityListenerTest {
         touched(() -> listener.on(naming(ReturnClosed.class)));
         touched(() -> listener.on(naming(ReturnAwaitingRefund.class)));
         touched(() -> listener.on(naming(ReturnResolved.class)));
+    }
+
+    @Test
+    @DisplayName("SORT-HD-0303: the contract's own events bring its order up - signed, change asked, terms review asked or "
+            + "decided, status changed")
+    void contractEventsTouchTheirOrder() {
+        touched(() -> listener.on(naming(ContractCustomerSigned.class)));
+        touched(() -> listener.on(naming(ContractChangeRequested.class)));
+        touched(() -> listener.on(naming(ContractTermsReviewRequested.class)));
+        touched(() -> listener.on(naming(ContractTermsReviewDecided.class)));
+        touched(() -> listener.on(naming(SalesContractStatusChanged.class)));
+    }
+
+    @Test
+    @DisplayName("the signing deadline passing changes nothing on the contract, so it does not move the order")
+    void aDeadlinePassingIsNotAChange() {
+        boolean listened = java.util.Arrays.stream(OrderActivityListener.class.getDeclaredMethods())
+                .anyMatch(method -> method.getParameterCount() == 1
+                        && method.getParameterTypes()[0] == ContractSignDeadlinePassed.class);
+        assertThat(listened).isFalse();
     }
 
     @Test

@@ -65,6 +65,7 @@ class OrderListBumpIntegrationTest {
     @Autowired EntityManager entityManager;
     @Autowired ApplicationContext context;
     @Autowired com.stockflow.inventory.api.InventoryService inventory;
+    @Autowired org.springframework.context.ApplicationEventPublisher publisher;
 
     private ConfirmedOrders confirmedOrders;
     private UUID customer;
@@ -231,5 +232,40 @@ class OrderListBumpIntegrationTest {
         var asked = orders.cancelOwn(older.orderId(), customer, CancellationReasonCode.CUSTOMER_REQUEST, "đổi ý", staff);
         assertThat(asked.result()).isEqualTo(CancellationOutcome.Result.REQUESTED);
         assertThat(topOf(older.orderId(), newer.orderId())).isEqualTo(older.orderId());
+    }
+
+    @Test
+    @DisplayName("SORT-HD-0303: an event of the order's contract - customer signed, change asked, terms review asked or "
+            + "decided, status changed - brings the order to the top")
+    void contractEvents() {
+        var older = signed();
+        later();
+        var newer = signed();
+        UUID olderContract = jdbc.queryForObject("SELECT id FROM ordering.sales_contract WHERE order_id = ?", UUID.class,
+                older.orderId());
+        UUID newerContract = jdbc.queryForObject("SELECT id FROM ordering.sales_contract WHERE order_id = ?", UUID.class,
+                newer.orderId());
+        Instant now = Instant.now();
+        List<java.util.function.BiFunction<ConfirmedOrders.Signed, UUID, Object>> events = List.of(
+                (o, contract) -> new com.stockflow.contracts.ContractCustomerSigned(o.orderId(), contract, 1,
+                        o.contractNumber(), o.orderNumber(), customer, now),
+                (o, contract) -> new com.stockflow.contracts.ContractChangeRequested(o.orderId(), contract, 1,
+                        o.contractNumber(), o.orderNumber(), customer, now),
+                (o, contract) -> new com.stockflow.contracts.ContractTermsReviewRequested(o.orderId(), contract, 1,
+                        o.contractNumber(), o.orderNumber(), staff, now),
+                (o, contract) -> new com.stockflow.contracts.ContractTermsReviewDecided(o.orderId(), contract, 1,
+                        o.contractNumber(), o.orderNumber(), customer, "APPROVED", staff, staff, now),
+                (o, contract) -> new com.stockflow.contracts.SalesContractStatusChanged(contract, o.contractNumber(),
+                        o.orderId(), o.orderNumber(), customer, "SIGNED", staff, now));
+        for (var event : events) {
+            later();
+            tx.executeWithoutResult(status -> publisher.publishEvent(event.apply(newer, newerContract)));
+            assertThat(topOf(older.orderId(), newer.orderId())).as("the newer order is touched last: "
+                    + event.apply(newer, newerContract).getClass().getSimpleName()).isEqualTo(newer.orderId());
+            later();
+            tx.executeWithoutResult(status -> publisher.publishEvent(event.apply(older, olderContract)));
+            assertThat(topOf(older.orderId(), newer.orderId())).as(event.apply(older, olderContract).getClass()
+                    .getSimpleName()).isEqualTo(older.orderId());
+        }
     }
 }

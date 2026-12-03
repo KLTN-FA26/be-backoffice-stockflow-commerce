@@ -1,5 +1,9 @@
 package com.stockflow.order.internal.service;
 
+import com.stockflow.contracts.ContractChangeRequested;
+import com.stockflow.contracts.ContractCustomerSigned;
+import com.stockflow.contracts.ContractTermsReviewDecided;
+import com.stockflow.contracts.ContractTermsReviewRequested;
 import com.stockflow.contracts.OrderCancellationRequested;
 import com.stockflow.contracts.OrderPartialShipmentAllowed;
 import com.stockflow.contracts.OrderRefundRecorded;
@@ -17,6 +21,7 @@ import com.stockflow.contracts.ReturnReceived;
 import com.stockflow.contracts.ReturnRejected;
 import com.stockflow.contracts.ReturnRequested;
 import com.stockflow.contracts.ReturnResolved;
+import com.stockflow.contracts.SalesContractStatusChanged;
 import com.stockflow.contracts.ShipmentReturnSettled;
 import com.stockflow.contracts.ShipmentStatusChanged;
 import com.stockflow.order.internal.repository.OrderTouch;
@@ -33,6 +38,13 @@ import org.springframework.transaction.annotation.Transactional;
  * change only when one of its own columns does. These facts live in other tables - often in other modules - so the
  * order would stay where it was while the coordinator's news is about it; he would have to search for it. Each of them
  * is announced as an event already, which is why this is a listener and not a call from every place that causes one.</p>
+ *
+ * <p>The contract is part of the order the coordinator reads (owner decision SORT-HD-0303): a contract is tied to one order
+ * ({@code sales_contract.order_id} is unique), and each event of the contract that changes what the order's list or detail
+ * shows brings that order up - the customer signed, asked for a change, a terms review was asked for or decided, the
+ * contract changed status. {@code ContractSignDeadlinePassed} is left out on purpose: it announces that a clock ran out
+ * ("nothing is cancelled or changed on the contract", {@link ContractSignDeadlineService}), and moving every order whose
+ * deadline passed to the top each night would bury the orders somebody actually dealt with.</p>
  *
  * <p>Synchronous ({@code @EventListener}, not an {@code @ApplicationModuleListener}): it runs in the publisher's
  * transaction, so the stamp commits with the news and the list never shows one without the other. It does nothing the
@@ -159,5 +171,35 @@ class OrderActivityListener {
     @Transactional
     public void on(ReturnResolved event) {
         touch.touch(java.util.Arrays.asList(event.orderId(), event.replacementOrderId()));
+    }
+
+    @EventListener
+    @Transactional
+    public void on(ContractCustomerSigned event) {
+        touch.touch(java.util.Collections.singletonList(event.orderId()));
+    }
+
+    @EventListener
+    @Transactional
+    public void on(ContractChangeRequested event) {
+        touch.touch(java.util.Collections.singletonList(event.orderId()));
+    }
+
+    @EventListener
+    @Transactional
+    public void on(ContractTermsReviewRequested event) {
+        touch.touch(java.util.Collections.singletonList(event.orderId()));
+    }
+
+    @EventListener
+    @Transactional
+    public void on(ContractTermsReviewDecided event) {
+        touch.touch(java.util.Collections.singletonList(event.orderId()));
+    }
+
+    @EventListener
+    @Transactional
+    public void on(SalesContractStatusChanged event) {
+        touch.touch(java.util.Collections.singletonList(event.orderId()));
     }
 }
