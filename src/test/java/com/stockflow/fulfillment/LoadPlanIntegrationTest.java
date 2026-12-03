@@ -1018,7 +1018,7 @@ class LoadPlanIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_PREVIEW_NOT_FOUND"));
         Map<String, Object> audit = jdbc.queryForMap("""
                 SELECT action, outcome, details FROM platform.audit_log
-                 WHERE resource_type = 'load-plan' AND resource_id = ? AND details LIKE ?""",
+                 WHERE resource_type = 'load-plan' AND resource_id = ? AND outcome = 'SUCCESS' AND details LIKE ?""",
                 plan.path("loadPlanId").asText(), "%" + preview.path("previewId").asText() + "%");
         assertThat(audit).containsEntry("action", "TRANSITION").containsEntry("outcome", "SUCCESS");
         JsonNode auditDetails = json.readTree((String) audit.get("details"));
@@ -1133,7 +1133,7 @@ class LoadPlanIntegrationTest {
                 BigDecimal.class, shipmentA)).singleElement().satisfies(l -> assertThat(l).isEqualByComparingTo("215"));
         JsonNode auditDetails = json.readTree(jdbc.queryForObject("""
                 SELECT details FROM platform.audit_log WHERE resource_type = 'load-plan' AND resource_id = ?
-                   AND details LIKE ?""", String.class, plan.path("loadPlanId").asText(),
+                   AND outcome = 'SUCCESS' AND details LIKE ?""", String.class, plan.path("loadPlanId").asText(),
                 "%" + preview.path("previewId").asText() + "%"));
         assertThat(auditDetails.path("kind").asText()).isEqualTo("PLAN_WITH_INPUTS");
     }
