@@ -44,6 +44,12 @@ public interface PutawayTrips {
     Optional<UUID> assignedLocationOf(UUID putawayTaskId);
 
     /**
+     * The open trip whose cart carries the task, if any - read only, no lock: whether a carton offered for a new trip
+     * is already on somebody's cart (WF-05 redelivery, the held orders' cartons).
+     */
+    Optional<UUID> openTripCarrying(UUID putawayTaskId);
+
+    /**
      * Takes the task's carton onto the cart of a {@code LOADING} trip.
      *
      * @throws com.stockflow.common.error.BusinessException {@code PUTAWAY_TRIP_INVALID_STATE};

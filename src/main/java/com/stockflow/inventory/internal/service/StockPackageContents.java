@@ -113,6 +113,22 @@ class StockPackageContents {
      * @throws BusinessException {@code INVALID_STOCK_PACKAGE_TRANSITION} when it is not CONSUMED - in stock already,
      *         never received, lost or voided
      */
+    /**
+     * WF-05 redelivery (team decision 2026-12-02): a carton a carrier brought back for a reason Sales decide, back in
+     * stock whole and AVAILABLE in the DISPATCH area it left from - sound goods waiting to be delivered again, not
+     * isolated. A dispatch area is not pickable, so the carton is promised and allocated to nobody while it waits there.
+     */
+    public StockPackage returnIntoDispatch(StockPackageId id, LocationId to) {
+        StockPackage carton = lock(id);
+        if (carton.status() != StockPackageStatus.CONSUMED) {
+            throw new BusinessException(ErrorCode.INVALID_STOCK_PACKAGE_TRANSITION, ("%s is %s; only a carton that "
+                    + "left stock comes back on a return").formatted(carton.lpn(), carton.status()), List.of(),
+                    Map.of("lpn", carton.lpn()));
+        }
+        carton.restock(to, StockStatus.AVAILABLE);
+        return stockPackages.saveNow(carton);
+    }
+
     public StockPackage returnIntoQuarantine(StockPackageId id, LocationId to) {
         StockPackage carton = lock(id);
         if (carton.status() != StockPackageStatus.CONSUMED) {
