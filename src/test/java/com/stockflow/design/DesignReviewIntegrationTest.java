@@ -120,7 +120,9 @@ class DesignReviewIntegrationTest {
             jdbc.update("UPDATE product.products SET status = 'APPROVED', submitted_by = ?, submitted_at = NOW(), "
                     + "approved_by = ?, approved_at = NOW() WHERE id = ?", ReferenceRows.user(entityManager),
                     ReferenceRows.user(entityManager), productId);
-            jdbc.update("UPDATE product.variants SET status = 'ACTIVE' WHERE product_id = ?", productId);
+            // Marked for the storefront: a design starts only on such a variant (kltn-docs 12 BR-02, 13 BR-19).
+            jdbc.update("UPDATE product.variants SET status = 'ACTIVE', published_at = NOW(), published_by = 'qa' "
+                    + "WHERE product_id = ?", productId);
         });
         var variant = variants.list(productId, 0, 1).items().getFirst();
         sku = variant.sku();

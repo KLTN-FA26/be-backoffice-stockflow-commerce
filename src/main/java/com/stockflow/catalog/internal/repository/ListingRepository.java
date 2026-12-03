@@ -3,7 +3,6 @@ package com.stockflow.catalog.internal.repository;
 import com.stockflow.catalog.internal.domain.Listing;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
-import com.stockflow.common.id.Identifiers;
 
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -150,6 +149,18 @@ seo_title=excluded.seo_title, seo_description=excluded.seo_description, revision
         jdbc.update("update catalog.catalog_entry set published=false where product_id=?", id);
     }
 
+    /**
+     * One line per visible entry of the product at {@code revision}: SKU, slug, title, description and SEO - what a
+     * variant's page shows, so editing one of them (kltn-docs 13 BR-18) is seen as a change to project.
+     */
+    public Set<String> projectedEntries(UUID id, long revision) {
+        return Set.copyOf(jdbc.query(
+                "select concat_ws(chr(31), sku, slug, title, coalesce(description, ''), coalesce(seo_title, ''),"
+                        + " coalesce(seo_description, '')) from catalog.catalog_entry"
+                        + " where product_id=? and published and source_revision=?",
+                (r, n) -> r.getString(1), id, revision));
+    }
+
     public Set<String> projectedSkus(UUID id, long revision) {
         return Set.copyOf(jdbc.query(
                 "select sku from catalog.catalog_entry where product_id=? and published and source_revision=?",
@@ -157,10 +168,15 @@ seo_title=excluded.seo_title, seo_description=excluded.seo_description, revision
     }
 
     /** One published SKU's storefront entry. No price: the storefront shows none (kltn-docs 13 BR-04). */
+    /**
+     * The entry of one marked variant (kltn-docs 13 BR-19): its id and slug are the variant's own, so a page and a
+     * search hit name the variant.
+     */
     public void projectSku(
             UUID productId,
             UUID skuId,
             String sku,
+            String slug,
             String title,
             String description,
             String seoTitle,
@@ -172,7 +188,7 @@ seo_title=excluded.seo_title, seo_description=excluded.seo_description, revision
 insert into catalog.catalog_entry(id,sku,title,slug,description,published,
     seo_title,seo_description,version,created_at,product_id,source_revision)
 values (?,?,?,?,?,true,?,?,0,?,?,?)
-on conflict(sku) do update set title=excluded.title,description=excluded.description,
+on conflict(sku) do update set title=excluded.title,slug=excluded.slug,description=excluded.description,
     published=true,
     seo_title=excluded.seo_title,seo_description=excluded.seo_description,
     product_id=excluded.product_id,source_revision=excluded.source_revision,
@@ -180,10 +196,10 @@ on conflict(sku) do update set title=excluded.title,description=excluded.descrip
 where (catalog.catalog_entry.product_id is null or catalog.catalog_entry.product_id=excluded.product_id)
     and (catalog.catalog_entry.source_revision is null or catalog.catalog_entry.source_revision<=excluded.source_revision)
 """,
-                Identifiers.newId(),
+                skuId,
                 sku,
                 title,
-                "sku-" + skuId,
+                slug,
                 description,
                 seoTitle,
                 seoDescription,

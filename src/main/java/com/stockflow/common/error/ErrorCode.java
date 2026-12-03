@@ -26,7 +26,7 @@ public enum ErrorCode {
     /** Publishing, or a quote or order line (the field error carries this code): the product is not approved. */
     PRODUCT_NOT_APPROVED("The product is not approved", 409),
     PRODUCT_CATEGORY_REQUIRED("A valid product category is required", 409),
-    PRODUCT_SKU_REQUIRED("At least one sellable SKU is required", 409),
+    PRODUCT_SKU_REQUIRED("At least one variant must be marked for the storefront", 409),
     PRODUCT_GALLERY_REQUIRED("An approved non-empty product gallery is required", 409),
     /** Review of #109, item 6: a quote, its acceptance or its order, or a new sample, on a SKU no longer ACTIVE. */
     SKU_NOT_SELLABLE("The SKU is no longer active; change the line to an active SKU", 409),
@@ -938,6 +938,12 @@ public enum ErrorCode {
     RETURN_CARTON_NOT_OF_SOURCE("This carton did not leave on the shipment or order the receipt is for", 409),
     /** Team plan 4D-2 (kltn-docs 03 §4.2 step 10): a carton still in the warehouse has not come back. */
     RETURN_CARTON_IN_WAREHOUSE("This carton is in the warehouse; it has not come back", 409),
+    /**
+     * WF-05 redelivery (team decision 2026-12-02): a carrier's return for a reason Sales decide goes back to the dispatch
+     * area each carton left from; when nothing recorded that area, or it can no longer take stock, the carton is refused
+     * rather than put into quarantine or any other area.
+     */
+    RETURN_DISPATCH_ORIGIN_UNKNOWN("The dispatch area this carton left from is not known or cannot take it back", 409),
     /**
      * WF-05 TH-4 (kltn-docs 20 BR-14): a carton that came back opened - fewer units in it than its label - is not whole,
      * so it never goes back on sale; it is only written off.

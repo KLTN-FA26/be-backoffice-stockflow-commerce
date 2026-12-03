@@ -59,11 +59,13 @@ order by pc.is_primary desc, pc.id limit 1
                         id);
         var skus =
                 jdbc.query(
-                        "select id,sku,name from product.variants where product_id=? and status='ACTIVE'"
-                                + " order by id",
+                        // kltn-docs 13 BR-19: only a variant marked for the storefront is published with its product.
+                        "select id,sku,name,slug,seo_title,seo_description,description from product.variants"
+                                + " where product_id=? and status='ACTIVE' and published_at is not null order by id",
                         (r, n) ->
                                 new PublicationProduct.PublicationSku(
-                                        r.getObject(1, UUID.class), r.getString(2), r.getString(3)),
+                                        r.getObject(1, UUID.class), r.getString(2), r.getString(3), r.getString(4),
+                                        r.getString(5), r.getString(6), textOf(r.getString(7))),
                         id);
         return new PublicationProduct(
                 id,
@@ -291,7 +293,8 @@ select v.product_id,m.id,m.variant_id,v.sku,m.url,
                      order by (rendition->>'edge')::integer desc limit 1),
                     m.alt_text,m.sort_order,m.is_primary,m.created_by,m.published_by
 from product.media m join product.variants v on v.id=m.variant_id
-where v.product_id in (%s) and v.status='ACTIVE' and m.kind='IMAGE' and m.is_published
+where v.product_id in (%s) and v.status='ACTIVE' and v.published_at is not null
+and m.kind='IMAGE' and m.is_published
 and m.published_by is not null and m.published_at is not null
 and m.created_by is not null
                 and (m.storage_key is null or jsonb_array_length(m.renditions)>0)
@@ -316,12 +319,24 @@ order by v.product_id,v.position,v.id,m.sort_order,m.id
     /** One ACTIVE variant of a product: SKU code and name. */
     public record ActiveVariant(UUID productId, String sku, String name) {}
 
-    /** The ACTIVE variants of many products in one query, each product's in display order. */
+    /**
+     * Whether the variant has a published image of its own - the marking checklist (13 BR-19), so not filtered by
+     * the marking itself as {@link #publishedMedia(Collection)} is.
+     */
+    public boolean hasPublishedImage(UUID variantId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "select exists(select 1 from product.media m where m.variant_id=? and m.kind='IMAGE' and m.is_published"
+                        + " and m.published_by is not null and m.published_at is not null and m.created_by is not null"
+                        + " and (m.storage_key is null or jsonb_array_length(m.renditions)>0))",
+                Boolean.class, variantId));
+    }
+
+    /** The ACTIVE variants marked for the storefront (13 BR-19) of many products in one query, in display order. */
     public List<ActiveVariant> activeVariants(Collection<UUID> productIds) {
         if (productIds.isEmpty()) return List.of();
         String placeholders = String.join(",", Collections.nCopies(productIds.size(), "?"));
         return jdbc.query(
-                "select product_id,sku,name from product.variants where status='ACTIVE'"
+                "select product_id,sku,name from product.variants where status='ACTIVE' and published_at is not null"
                         + " and product_id in (" + placeholders + ") order by product_id,position,id",
                 (r, n) -> new ActiveVariant(r.getObject(1, UUID.class), r.getString(2), r.getString(3)),
                 productIds.toArray());

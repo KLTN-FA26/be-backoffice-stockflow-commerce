@@ -489,6 +489,15 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
         this.holdNote = holdNote;
     }
 
+    /**
+     * Sets the failed delivery's reason alone: a step of a stepwise save through DELIVERY_FAILED carries one, any other
+     * step none, as {@code ck_order_delivery_failure} requires (WF-05 redelivery 2026-12-02: an order held at the
+     * failure passes DELIVERY_FAILED on its way to ON_HOLD, which itself carries none).
+     */
+    public void deliveryFailureColumn(com.stockflow.order.api.DeliveryFailureReason reason) {
+        this.deliveryFailureReason = reason;
+    }
+
     public void applyReturnPath(OrderStatus before, Instant remainderClosed) {
         this.statusBeforeReturn = before;
         this.remainderClosedAt = remainderClosed;

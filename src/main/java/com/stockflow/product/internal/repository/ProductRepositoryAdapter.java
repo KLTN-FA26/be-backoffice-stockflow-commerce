@@ -111,6 +111,18 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
     }
 
     @Override
+    public java.util.Map<String, String> variantSlugsOf(java.util.Collection<String> skus) {
+        if (skus.isEmpty()) {
+            return java.util.Map.of();
+        }
+        java.util.Map<String, String> slugs = new java.util.HashMap<>();
+        jdbc.query("select sku, slug from product.variants where sku in ("
+                        + String.join(",", java.util.Collections.nCopies(skus.size(), "?")) + ")",
+                (java.sql.ResultSet r) -> { slugs.put(r.getString(1), r.getString(2)); }, skus.toArray());
+        return slugs;
+    }
+
+    @Override
     public java.util.Map<String, String> variantNamesOf(java.util.Collection<String> skus) {
         java.util.Map<String, String> names = new java.util.HashMap<>();
         if (skus == null || skus.isEmpty()) {
@@ -227,6 +239,14 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
                 Specs.eq("categoryId", Objects.requireNonNull(categoryId, "categoryId")),
                 Specs.notEq("status", ProductStatus.DISCONTINUED)));
         return jpa.findAll(spec).stream().map(ProductPersistenceMapper::toSummary).toList();
+    }
+
+    @Override
+    public List<ProductSummary> summaries(java.util.Collection<UUID> productIds) {
+        if (productIds.isEmpty()) {
+            return List.of();
+        }
+        return jpa.findAllById(productIds).stream().map(ProductPersistenceMapper::toSummary).toList();
     }
 
     /** The one primary category ({@code uk_product_categories_primary}); secondary ones are kept. */

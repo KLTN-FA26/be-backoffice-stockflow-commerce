@@ -88,6 +88,9 @@ public class ChatDocuments {
             case PRODUCT -> products.searchProducts(q, limit).stream().map(p -> new Candidate(kind, p.productId(),
                     p.code() + " - " + p.name(), p.status() == null ? null : p.status().name(), p.createdAt()))
                     .toList();
+            // A variant's context comes from its storefront page (kltn-docs 16, 13 chốt lại 2026-12-02); staff attach the
+            // product, not one of its variants.
+            case VARIANT -> List.of();
             case CUSTOMER_SKU -> customerSkus.customerSkus(customer, q, limit).stream().map(s -> new Candidate(kind,
                     s.id(), s.sku() + " - " + s.name(), s.status(), null)).toList();
             case DESIGN -> designs.recentDesigns(customer, MAX).stream().filter(d -> matches(d.name(), q))

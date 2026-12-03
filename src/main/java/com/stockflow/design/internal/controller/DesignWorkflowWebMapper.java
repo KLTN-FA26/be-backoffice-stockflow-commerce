@@ -39,7 +39,7 @@ class DesignWorkflowWebMapper {
                 d.productSlug(), d.sku(), d.templateCode(), d.reviewRequestedAt(), d.reviewedAt(), d.updatedAt(),
                 d.currentArtifactId(), d.projectId(), d.previewUrl(), d.variantName(), d.productName(),
                 d.customerSku(), d.customerName(), d.unitsPerCarton(), d.projectName(), d.projectStatus(),
-                d.reviewedByName(), d.printColor());
+                d.reviewedByName(), d.printColor(), d.variantSlug());
     }
 
     DesignSnapshotResponse toResponse(DesignWorkflowService.SnapshotView s) {

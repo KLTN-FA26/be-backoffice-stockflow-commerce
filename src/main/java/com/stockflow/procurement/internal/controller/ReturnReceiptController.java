@@ -57,7 +57,11 @@ class ReturnReceiptController {
                     AWAITING_RETURN, RECEIVED, SETTLEMENT_PENDING, EXPIRED, or CANCELLED after approval: WF-05 \
                     Q-11; its `receiptOpenable`). The \
                     receipt is at the warehouse the goods left from, into `quarantineLocationCode`, a usable \
-                    QUARANTINE area of it. Refusals: `VALIDATION_FAILED` (neither or both), `SHIPMENT_NOT_FOUND`, \
+                    QUARANTINE area of it - except a shipment the carrier brought back for a reason Sales decide \
+                    (any but LOST / DAMAGED, or none; WF-05 redelivery 2026-12-02), whose cartons go back to the \
+                    DISPATCH area each left from (`returnsToDispatchOrigin`, `expectedCartons[].returnLocationCode`) \
+                    and which takes no quarantine area (`RETURN_DISPATCH_ORIGIN_UNKNOWN`, 409, when a carton's area \
+                    is unknown or unusable; `details.lpns`). Refusals: `VALIDATION_FAILED` (neither or both), `SHIPMENT_NOT_FOUND`, \
                     `RETURN_REQUEST_NOT_FOUND` (404), `SHIPMENT_NOT_RETURNED`, `RETURN_NOT_AWAITING_GOODS`, \
                     `RETURN_RECEIPT_ALREADY_OPEN` (409, one DRAFT at a time per shipment and per return request; \
                     `details.receiptId` names it), `LOCATION_NOT_FOUND`, `LOCATION_AREA_MISMATCH`, \

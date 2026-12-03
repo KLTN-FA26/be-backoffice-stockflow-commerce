@@ -74,7 +74,22 @@ public class CatalogCustomizationService {
     @Transactional(readOnly = true)
     public Customization customization(String slug) {
         var listing = listings.bySlug(slug).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        var product = products.read(listing.productId());
+        return customizationOf(listing.productId(), null, listing.publishedTitle());
+    }
+
+    /**
+     * The templates of one variant's page (kltn-docs 13 chốt lại 2026-12-02): the variant must be marked for the
+     * storefront and its product published; a variant with no active template answers with none (Q14: it is on the
+     * storefront all the same, the customer chats with Sales).
+     */
+    @Transactional(readOnly = true)
+    public Customization variantCustomization(UUID productId, String sku, String title) {
+        return customizationOf(productId, sku, title);
+    }
+
+    /** {@code onlySku} null: every marked variant's templates (the product page); else that variant's alone. */
+    private Customization customizationOf(UUID productId, String onlySku, String title) {
+        var product = products.read(productId);
         if (product.status() != ProductStatus.PUBLISHED) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
@@ -82,15 +97,22 @@ public class CatalogCustomizationService {
             throw new BusinessException(ErrorCode.PRODUCT_NOT_CUSTOMIZABLE,
                     "This product cannot be designed on");
         }
-        List<PrintConfig> configs = printConfigs.activeOfProduct(listing.productId());
+        // 13 BR-19: a customer designs only on a variant marked for the storefront (product.skus() are those).
+        var marked = product.skus().stream().map(sku -> sku.sku()).collect(java.util.stream.Collectors.toSet());
+        if (onlySku != null && !marked.contains(onlySku)) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        List<PrintConfig> configs = printConfigs.activeOfProduct(productId).stream()
+                .filter(config -> marked.contains(config.sku()) && (onlySku == null || onlySku.equals(config.sku())))
+                .toList();
         Map<String, List<UomConversion>> unitsBySku = configs.isEmpty() ? Map.of()
                 : units.conversionsOf(configs.stream().map(config -> new Sku(config.sku())).distinct().toList());
-        return new Customization(listing.productId(), product.kind(), configs.stream()
+        return new Customization(productId, product.kind(), configs.stream()
                 .map(config -> new Template(config,
                         unitsBySku.getOrDefault(config.sku(), List.of()).stream()
                                 .anyMatch(UomConversion::cartonCandidate),
                         modelUrl(config.model3d())))
-                .toList(), listing.publishedTitle());
+                .toList(), title);
     }
 
     private String modelUrl(TemplateModel3d model3d) {

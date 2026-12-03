@@ -188,7 +188,8 @@ class ProductPimIntegrationTest {
 
         assertThat(variants.list(created.productId(), 0, 20).items())
                 .extracting(ProductVariantService.VariantView::status).containsOnly(VariantStatus.ACTIVE);
-        assertThat(publication.read(created.productId()).skus()).hasSize(2);
+        // Approval puts them on sale, not on the storefront: none is marked yet (kltn-docs 13 BR-19).
+        assertThat(publication.read(created.productId()).skus()).isEmpty();
 
         var late = variants.add(created.productId(), new NewVariant("CUP-" + suffix + "-8", "8oz", null, null));
         assertThat(late.status()).isEqualTo(VariantStatus.DRAFT);
@@ -242,6 +243,10 @@ class ProductPimIntegrationTest {
         // Publication itself is the catalog's (CatalogManagementController); here only its effect matters.
         tx.executeWithoutResult(s -> jdbc.update(
                 "update product.products set status = 'PUBLISHED', published_at = now() where id = ?", productId));
+        // Its image is still unseen: the variant is not marked for the storefront (kltn-docs 13 BR-19).
+        assertThat(publication.publishedImages(productId)).isEmpty();
+        tx.executeWithoutResult(s -> jdbc.update(
+                "update product.variants set published_at = now(), published_by = 'qa' where id = ?", variantId));
         assertThat(publication.publishedImages(productId)).singleElement()
                 .satisfies(i -> assertThat(i.url()).startsWith("https://cdn.example.test/"));
         var gallery = media.publicGallery(productId, null);

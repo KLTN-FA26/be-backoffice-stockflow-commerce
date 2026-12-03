@@ -129,7 +129,9 @@ class CustomerDesignIntegrationTest {
             jdbc.update("UPDATE product.products SET status = 'APPROVED', submitted_by = ?, submitted_at = NOW(), "
                     + "approved_by = ?, approved_at = NOW() WHERE id = ?", ReferenceRows.user(entityManager),
                     ReferenceRows.user(entityManager), id);
-            jdbc.update("UPDATE product.variants SET status = 'ACTIVE' WHERE product_id = ?", id);
+            // Marked for the storefront: a design starts only on such a variant (kltn-docs 12 BR-02, 13 BR-19).
+            jdbc.update("UPDATE product.variants SET status = 'ACTIVE', published_at = NOW(), published_by = 'qa' "
+                    + "WHERE product_id = ?", id);
         });
         return id;
     }
@@ -205,6 +207,9 @@ class CustomerDesignIntegrationTest {
                 .andExpect(jsonPath("$.data.name").value("Ly quán A"))
                 .andExpect(jsonPath("$.data.version").value(0))
                 .andExpect(jsonPath("$.data.updatedAt").exists()));
+        // The studio links back to the variant's storefront page (kltn-docs 13 chốt lại 2026-12-02).
+        assertThat(draft.get("variantSlug").asText()).isEqualTo(jdbc.queryForObject(
+                "SELECT slug FROM product.variants WHERE sku = ?", String.class, sku));
         String id = draft.get("id").asText();
         assertThat(draft.get("productSlug").asText()).isNotBlank();
         assertThat(draft.has("reviewerUserId")).isFalse();
@@ -460,6 +465,13 @@ class CustomerDesignIntegrationTest {
         tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'BLOCKED' WHERE sku = ?", sku));
         start("x").andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("PRINT_CONFIG_NOT_FOUND"));
         tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'ACTIVE' WHERE sku = ?", sku));
+
+        // Taken off the storefront: no new design starts on it, whatever button a page still shows (12 BR-02, Q10).
+        tx.executeWithoutResult(s -> jdbc.update(
+                "UPDATE product.variants SET published_at = NULL, published_by = NULL WHERE sku = ?", sku));
+        start("x").andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("PRINT_CONFIG_NOT_FOUND"));
+        tx.executeWithoutResult(s -> jdbc.update(
+                "UPDATE product.variants SET published_at = NOW(), published_by = 'qa' WHERE sku = ?", sku));
 
         tx.executeWithoutResult(s -> jdbc.update("UPDATE customer.customer SET status = 'BLOCKED' WHERE id = ?",
                 customerId));

@@ -541,7 +541,9 @@ class CustomizationTemplateIntegrationTest {
             jdbc.update("INSERT INTO product.product_categories (id, product_id, category_id, is_primary) "
                     + "VALUES (?, ?, md5('demo:wf02:category:LY_GIAY')::uuid, TRUE) ON CONFLICT DO NOTHING",
                     UUID.randomUUID(), product);
-            jdbc.update("UPDATE product.variants SET status = 'ACTIVE' WHERE product_id = ?", product);
+            // Marked for the storefront too (kltn-docs 13 BR-19): only a marked variant is shown.
+            jdbc.update("UPDATE product.variants SET status = 'ACTIVE', published_at = NOW(), published_by = 'qa'"
+                    + " WHERE product_id = ?", product);
             jdbc.update("""
                     INSERT INTO product.media (id, variant_id, url, is_published, published_at, published_by, created_by)
                     SELECT ?, v.id, 'https://example.test/cup.jpg', TRUE, NOW(), md5('demo:user:approver')::uuid,

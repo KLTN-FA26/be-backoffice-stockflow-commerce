@@ -55,8 +55,11 @@ class InventoryCatalogIntegrationTest {
         var f = fixture("APPROVED");
         gallery(f);
         String second = f.sku() + "-2";
+        write("insert into product.variants(id,product_id,sku,name,status,attribute_signature,published_at,published_by)"
+                + " values (?,?,?,'Second','ACTIVE','SECOND',now(),'qa')", UUID.randomUUID(), f.product(), second);
+        // ACTIVE but not marked for the storefront (kltn-docs 13 BR-19): not projected.
         write("insert into product.variants(id,product_id,sku,name,status,attribute_signature)"
-                + " values (?,?,?,'Second','ACTIVE','SECOND')", UUID.randomUUID(), f.product(), second);
+                + " values (?,?,?,'Third','ACTIVE','THIRD')", UUID.randomUUID(), f.product(), f.sku() + "-3");
         write("update product.products set status='PUBLISHED',published_at=now() where id=?", f.product());
         var source = jdbc.queryForMap("select * from product.products where id=?", f.product());
         projection.project(f.product());
@@ -165,6 +168,8 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
 """,
                 UUID.randomUUID(),
                 f.skuId());
+        // With its own image the variant is marked for the storefront (kltn-docs 13 BR-19): the product may go up.
+        write("update product.variants set published_at=now(), published_by='qa' where id=?", f.skuId());
     }
 
     /** One sealed carton of 2 units at HCM-A01-1-A; its id. */

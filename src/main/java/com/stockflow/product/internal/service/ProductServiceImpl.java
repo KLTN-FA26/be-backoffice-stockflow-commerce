@@ -140,6 +140,12 @@ class ProductServiceImpl implements ProductService {
         return products.variantNamesOf(skus);
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<String, String> variantSlugsOf(java.util.Collection<String> skus) {
+        return products.variantSlugsOf(skus);
+    }
+
     /**
      * A draft product and its variants. A variant has no inventory item (V20270105000100): it is never stocked, and
      * its customers' SKUs get theirs when an order names them.

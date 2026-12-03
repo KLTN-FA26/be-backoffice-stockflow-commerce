@@ -120,7 +120,9 @@ class DesignProjectIntegrationTest {
             jdbc.update("UPDATE product.products SET status = 'APPROVED', submitted_by = ?, submitted_at = NOW(), "
                     + "approved_by = ?, approved_at = NOW() WHERE id = ?", ReferenceRows.user(entityManager),
                     ReferenceRows.user(entityManager), productId);
-            jdbc.update("UPDATE product.variants SET status = 'ACTIVE' WHERE product_id = ?", productId);
+            // Marked for the storefront: a design starts only on such a variant (kltn-docs 12 BR-02, 13 BR-19).
+            jdbc.update("UPDATE product.variants SET status = 'ACTIVE', published_at = NOW(), published_by = 'qa' "
+                    + "WHERE product_id = ?", productId);
         });
         var variant = variants.list(productId, 0, 1).items().getFirst();
         sku = variant.sku();
@@ -279,7 +281,9 @@ class DesignProjectIntegrationTest {
         String other = "PRJ16-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
         UUID variant = variants.add(productId, new ProductVariantService.NewVariant(other, "Ly 16oz", List.of(), null))
                 .id();
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'ACTIVE' WHERE id = ?", variant));
+        // ACTIVE and marked for the storefront: a clone lands only on such a variant (12 BR-02, 13 BR-19).
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'ACTIVE', published_at = NOW(), "
+                + "published_by = 'qa' WHERE id = ?", variant));
         String base = "/api/v1/products/" + productId + "/variants/" + variant + "/customization-templates";
         JsonNode template = data(mvc.perform(TemplateModelFiles.create(base,
                 "{\"code\":\"CUP16-BODY\",\"name\":\"Ly 16oz\",\"allowedFileFormats\":[\"image/png\"],"

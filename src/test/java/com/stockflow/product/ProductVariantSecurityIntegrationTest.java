@@ -109,6 +109,16 @@ class ProductVariantSecurityIntegrationTest {
                 .andExpect(status().isForbidden());
     }
 
+    /** The list across products (plan 2026-12-02 §5.2.1) is guarded like a product's own list: product-variants:READ. */
+    @Test
+    void theListAcrossProductsNeedsVariantsRead() throws Exception {
+        mvc.perform(get("/api/v1/variants")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/variants").header("Authorization", token("product-variants:READ")))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/variants").header("Authorization", token("product-products:READ")))
+                .andExpect(status().isForbidden());
+    }
+
     @Test
     void anonymousIsUnauthorised() throws Exception {
         mvc.perform(get("/api/v1/products/{id}/variants", UUID.randomUUID())).andExpect(status().isUnauthorized());

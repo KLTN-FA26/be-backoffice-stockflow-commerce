@@ -1114,6 +1114,7 @@ Enum chat.conversation_context_kind {
   CONTRACT
   PRODUCTION_ORDER
   EINVOICE
+  VARIANT
 }
 
 Enum chat.conversation_event_type {
@@ -1650,6 +1651,12 @@ Table product.variants [headercolor: #2E86AB] {
   last_modified_by    varchar(100)
   rotatable           boolean [not null, default: true]
   description         text
+  slug                varchar(255) [not null, unique]
+  seo_title           varchar(255)
+  seo_description     text
+  published_at        timestamptz
+  published_by        varchar(100)
+  first_published_at  timestamptz
   indexes {
     (product_id, attribute_signature) [unique]
   }
@@ -5140,6 +5147,7 @@ Table catalog.catalog_entry [headercolor: #1B998B] {
   last_modified_by varchar(100)
   product_id       uuid
   source_revision  bigint
+  search_document  tsvector [note: 'generated: (setweight(to_tsvector(\'simple\'::regconfig, catalog.immutable_unaccent((COALESCE(title, \'\'::character varying))::text)), \'A\'::"char") || setweight(to_tsvector(\'simple\'::regconfig, catalog.immutable_unaccent(COALESCE(description, \'\'::text))), \'C\'::"char"))']
 }
 
 Table catalog.customer_price [headercolor: #1B998B] {
@@ -5303,6 +5311,7 @@ Table chat.conversation_context [headercolor: #4C93A8] {
   created_by          varchar(100)
   last_modified_at    timestamptz
   last_modified_by    varchar(100)
+  variant_id          uuid
   indexes {
     (id, conversation_id) [unique]
   }
@@ -6388,6 +6397,7 @@ Ref: chat.conversation_context.order_id > ordering.customer_order.id [delete: re
 Ref: chat.conversation_context.product_id > product.products.id [delete: restrict]
 Ref: chat.conversation_context.production_order_id > ordering.production_order.id [delete: restrict]
 Ref: chat.conversation_context.quote_id > ordering.quote.id [delete: restrict]
+Ref: chat.conversation_context.variant_id > product.variants.id [delete: restrict]
 Ref: chat.conversation_event.actor_id > identity.app_user.id
 Ref: chat.conversation_event.(context_id, conversation_id) > chat.conversation_context.(id, conversation_id) [delete: restrict]
 Ref: chat.conversation_event.conversation_id > chat.conversation.id [delete: restrict]

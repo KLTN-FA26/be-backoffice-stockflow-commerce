@@ -75,8 +75,9 @@ class CatalogSearchIntegrationTest {
                     """, id, "SRCH-" + id.toString().toUpperCase(Locale.ROOT), name, "srch-" + id, description);
             jdbc.update("insert into product.product_categories(id,product_id,category_id,is_primary)"
                     + " values (?,?,md5('demo:wf02:category:LY_GIAY')::uuid,true)", UUID.randomUUID(), id);
-            jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature)"
-                    + " values (?,?,?,'Search fixture','ACTIVE','')", variant, id, sku);
+            // Marked for the storefront (kltn-docs 13 BR-19): an unmarked variant is not shown with its product.
+            jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature,published_at,"
+                    + "published_by) values (?,?,?,'Search fixture','ACTIVE','',now(),'qa')", variant, id, sku);
             jdbc.update("""
                     insert into product.media(id,variant_id,url,is_published,published_at,published_by,created_by)
                     values (?,?,'https://example.test/search.jpg',true,now(),
@@ -572,8 +573,9 @@ class CatalogSearchIntegrationTest {
     private void addVariant(UUID product, String sku, String name, int position, String url, boolean primary, int sort) {
         UUID variant = UUID.randomUUID();
         tx.executeWithoutResult(s -> {
-            jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature,position)"
-                    + " values (?,?,?,?,'ACTIVE',?,?)", variant, product, sku, name, "sig-" + sku, position);
+            jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature,position,"
+                    + "published_at,published_by) values (?,?,?,?,'ACTIVE',?,?,now(),'qa')",
+                    variant, product, sku, name, "sig-" + sku, position);
             jdbc.update("""
                     insert into product.media(id,variant_id,url,is_published,published_at,published_by,created_by,is_primary,sort_order)
                     values (?,?,?,true,now(),md5('demo:user:approver')::uuid,md5('demo:user:editor')::uuid::text,?,?)
@@ -647,7 +649,7 @@ class CatalogSearchIntegrationTest {
             // an image taken off the storefront is not shown; an OBSOLETE variant is not sold
             jdbc.update("update product.media set is_published = false where variant_id in"
                     + " (select id from product.variants where product_id=?)", id);
-            jdbc.update("update product.variants set status='OBSOLETE', obsoleted_at=now() where sku=?", sku(m, 2));
+            jdbc.update("update product.variants set status='OBSOLETE', obsoleted_at=now(), published_at=null, published_by=null where sku=?", sku(m, 2));
         });
         var card = row(body(asCustomer(LIST, "q", m).andExpect(status().isOk())), id);
         assertThat(card.has("primaryImageUrl")).isFalse();

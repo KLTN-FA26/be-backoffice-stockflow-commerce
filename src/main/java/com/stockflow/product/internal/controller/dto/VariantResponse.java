@@ -13,5 +13,10 @@ import java.util.UUID;
 public record VariantResponse(UUID variantId, UUID productId, String sku, String name, String status,
                               boolean defaultVariant, String attributeSignature, int position, Instant obsoletedAt,
                               long version, List<VariantOptionResponse> options, boolean rotatable,
-                              String description) {
+                              String description,
+                              @io.swagger.v3.oas.annotations.media.Schema(description = "The variant's storefront page")
+                              String slug,
+                              @io.swagger.v3.oas.annotations.media.Schema(description =
+                                      "Marked for the storefront since (kltn-docs 13 BR-19); absent when not marked")
+                              java.time.Instant publishedAt) {
 }
