@@ -207,6 +207,28 @@ class VariantPublicationIntegrationTest {
     }
 
     @Test
+    @DisplayName("a product publishes without its own storefront content ever being saved (13 chốt lại 2026-12-02, Q2)")
+    void publishesWithoutTheProductsOwnListing() {
+        approve();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM catalog.product_listing WHERE product_id = ?",
+                Long.class, cup.productId())).as("nobody saved a product slug or SEO").isZero();
+        publishedImageOf(extra);
+        catalog.publishVariant(cup.productId(), extra);
+
+        catalog.publish(cup.productId());
+        projection.project(cup.productId());
+
+        assertThat(jdbc.queryForObject("SELECT status FROM product.products WHERE id = ?", String.class,
+                cup.productId())).isEqualTo("PUBLISHED");
+        assertThat(storefront.detail(read().slug()).entry().variantId()).as("its marked variant is on the storefront")
+                .isEqualTo(extra);
+
+        // Off the storefront again: the database is shared, and the other tests search it.
+        catalog.unpublish(cup.productId());
+        projection.project(cup.productId());
+    }
+
+    @Test
     @DisplayName("the storefront by variant: a card and a page per marked variant, siblings to switch to, gone when unmarked")
     void storefrontByVariant() {
         approve();
