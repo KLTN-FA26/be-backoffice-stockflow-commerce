@@ -51,9 +51,10 @@ import java.util.stream.Collectors;
  * waiting to be delivered again, not goods to isolate: each carton goes back AVAILABLE into the DISPATCH area it left
  * from ({@link ReceiveReturnedCartonsCommand#dispatchOrigins}), never into quarantine as a fallback - a carton whose area
  * is unknown or unusable is refused ({@code RETURN_DISPATCH_ORIGIN_UNKNOWN}). A dispatch area is not pickable, so the
- * carton is promised and allocated to no other order while it waits there; a {@code CARRIER_RETURN} putaway task waits
- * PENDING for the warehouse manager, who may leave it there or put it away, after which the order's delivery failure
- * case holds it first ({@code QuarantineStockReleased}).</p>
+ * carton is promised and allocated to no other order while it waits there, to be delivered again. It is never put away
+ * (team decision 2026-12-03): a carton the warehouse finds damaged goes into the QUARANTINE area chosen for it instead
+ * ({@link ReceiveReturnedCartonsCommand#quarantineAreas}), and what Sales terminate goes into quarantine then
+ * ({@link #quarantineAtDispatch}) - from quarantine the warehouse manager releases it to a bin or writes it off.</p>
  *
  * <p>A carton the receipt found opened or empty (WF-05 TH-4) is not put into stock at all (WF-05 Q-18; Luật Kế toán
  * Điều 13 khoản 1). The books know a carton only whole, at its label's count (20 BR-14), so taking it in would make
@@ -78,20 +79,18 @@ public class CartonReturnService implements CartonReturns {
 
     private final StockPackageRepository stockPackages;
     private final StockPackageContents cartons;
+    private StockOperations operations;
     private final InventoryPolicyRepository policies;
     private final LocationDirectory locations;
     private final StockMovementLog ledger;
     private final ReturnedCartonOwnership ownership;
-    private final com.stockflow.warehouse.api.PutawayTasks putawayTasks;
     private OwnReturnedCartons ownReturned;
 
     public CartonReturnService(StockPackageRepository stockPackages,
                                StockPackageContents cartons,
                                InventoryPolicyRepository policies, LocationDirectory locations,
-                               StockMovementLog ledger, ReturnedCartonOwnership ownership,
-                               com.stockflow.warehouse.api.PutawayTasks putawayTasks) {
+                               StockMovementLog ledger, ReturnedCartonOwnership ownership) {
         this.ownership = ownership;
-        this.putawayTasks = putawayTasks;
         this.stockPackages = stockPackages;
         this.cartons = cartons;
         this.policies = policies;
@@ -143,28 +142,32 @@ public class CartonReturnService implements CartonReturns {
     public List<ReturnedCarton> receive(ReceiveReturnedCartonsCommand command) {
         boolean toDispatch = command.toDispatchOrigins();
         // Where each carton goes: the receipt's QUARANTINE area, or - WF-05 redelivery (2026-12-02) - the DISPATCH
-        // area it left from. Every place is checked before anything is read about the cartons.
+        // area it left from, or the QUARANTINE area the warehouse chose for a carton it found damaged (2026-12-03).
+        // Every place is checked before anything is read about the cartons.
+        java.util.Set<LocationId> quarantinePlaces = command.quarantineAreas().values().stream().map(LocationId::new)
+                .collect(Collectors.toCollection(java.util.LinkedHashSet::new));
         java.util.Set<LocationId> places = toDispatch
-                ? command.dispatchOrigins().values().stream().map(LocationId::new)
-                        .collect(Collectors.toCollection(java.util.LinkedHashSet::new))
+                ? java.util.stream.Stream.concat(command.dispatchOrigins().values().stream().map(LocationId::new),
+                        quarantinePlaces.stream()).collect(Collectors.toCollection(java.util.LinkedHashSet::new))
                 : java.util.Set.of(new LocationId(command.locationCode()));
         for (LocationId to : places) {
+            boolean intoDispatch = toDispatch && !quarantinePlaces.contains(to);
             // BR-SEC-002 first: a refusal must not tell anything about another warehouse's area.
             WarehouseScope.requireLocation(to.code());
             switch (locations.stateOf(to)) {
-                case UNKNOWN -> throw toDispatch ? originUnknown(null, "No location " + to)
+                case UNKNOWN -> throw intoDispatch ? originUnknown(null, "No location " + to)
                         : new BusinessException(ErrorCode.LOCATION_NOT_FOUND, "No location " + to);
-                case UNUSABLE -> throw toDispatch ? originUnknown(null, ("%s, the dispatch area the cartons left "
+                case UNUSABLE -> throw intoDispatch ? originUnknown(null, ("%s, the dispatch area the cartons left "
                         + "from, cannot take stock now: it or its warehouse is not active").formatted(to))
                         : new BusinessException(ErrorCode.LOCATION_NOT_USABLE,
                         "%s cannot take stock now: it or its warehouse is not active".formatted(to));
                 case USABLE -> { }
             }
-            if (toDispatch && !locations.isDispatchArea(to)) {
+            if (intoDispatch && !locations.isDispatchArea(to)) {
                 throw originUnknown(null, "%s is not a DISPATCH area; a carrier's return goes back to the dispatch area "
                         .formatted(to) + "its cartons left from");
             }
-            if (!toDispatch && !locations.isQuarantineArea(to)) {
+            if (!intoDispatch && !locations.isQuarantineArea(to)) {
                 throw new BusinessException(ErrorCode.LOCATION_AREA_MISMATCH,
                         "%s is not a QUARANTINE area; returned goods come back into one (BR-14)".formatted(to));
             }
@@ -178,7 +181,8 @@ public class CartonReturnService implements CartonReturns {
         }
         Map<String, LocationId> destination = new java.util.HashMap<>();
         for (StockPackage seen : byLpn.values()) {
-            LocationId to = toDispatch ? Optional.ofNullable(command.dispatchOrigins().get(seen.lpn()))
+            LocationId to = toDispatch ? Optional.ofNullable(command.quarantineAreas().get(seen.lpn()))
+                    .or(() -> Optional.ofNullable(command.dispatchOrigins().get(seen.lpn())))
                     .map(LocationId::new).orElse(null) : places.iterator().next();
             if (to == null) {
                 if (command.openedLpns().contains(seen.lpn())) {
@@ -236,8 +240,9 @@ public class CartonReturnService implements CartonReturns {
                 continue;
             }
             LocationId to = destination.get(lpn);
-            StockStatus status = toDispatch ? StockStatus.AVAILABLE : StockStatus.QUARANTINE;
-            StockPackage back = toDispatch ? cartons.returnIntoDispatch(seen.id(), to)
+            boolean intoDispatch = toDispatch && !command.quarantineAreas().containsKey(lpn);
+            StockStatus status = intoDispatch ? StockStatus.AVAILABLE : StockStatus.QUARANTINE;
+            StockPackage back = intoDispatch ? cartons.returnIntoDispatch(seen.id(), to)
                     : cartons.returnIntoQuarantine(seen.id(), to);
             ledger.append(new StockMovement(Identifiers.newId(), StockMovement.MovementType.RECEIPT, back.sku(),
                     back.lotNumber(), null, to, status, status,
@@ -248,13 +253,9 @@ public class CartonReturnService implements CartonReturns {
             received.add(new ReturnedCarton(seen.id().value(), lpn, skuByLpn.get(lpn), back.lotNumber(),
                     back.unitsInStock(), "IN_STOCK", to.code(), null,
                     command.returnRequestId() == null ? null : ReturnedCartonOwnership.Ownership.PENDING.name()));
-            if (toDispatch) {
-                // Putting it away is the warehouse manager's choice (05 §4.5): its task waits PENDING meanwhile. Once
-                // per carton - a carton with an open task keeps it (uk_putaway_task_open_package).
-                if (putawayTasks.openTaskOf(seen.id().value()).isEmpty()) {
-                    putawayTasks.open(com.stockflow.warehouse.api.NewPutawayTask.carrierReturn(back.sku().code(),
-                            back.unitsInStock(), seen.id().value()));
-                }
+            if (intoDispatch) {
+                // WF-05 (team decision 2026-12-03): it waits there to be delivered again - nobody puts it away. If Sales
+                // terminate instead, it goes into quarantine (OrderServiceImpl, CartonReturns.quarantineAtDispatch).
                 log.info("Return receipt {}: carton {} ({} x {}, lot {}) back, AVAILABLE, at {}, the dispatch area it "
                         + "left from", command.receiptId(), lpn, back.unitsInStock(), back.sku(), back.lotNumber(), to);
             } else {
@@ -369,6 +370,50 @@ public class CartonReturnService implements CartonReturns {
     @org.springframework.beans.factory.annotation.Autowired
     void ownReturned(OwnReturnedCartons ownReturned) {
         this.ownReturned = ownReturned;
+    }
+
+    /** Why a carton nobody delivers again is quarantined: on its ledger line (20 §4.8). */
+    static final String NOT_DELIVERED_AGAIN = "Came back from a failed delivery and Sales terminated it: not delivered "
+            + "again (WF-05)";
+
+    /**
+     * WF-05 redelivery (team decision 2026-12-03): what waits, free, for the order in a dispatch area goes into its
+     * warehouse's QUARANTINE area ({@link StockOperations#quarantine}: SKU lock, carton lock, one ledger line each) - a
+     * carton held, carried away or frozen by a count is left where it is. A warehouse with no usable quarantine area
+     * keeps its cartons at dispatch, said in the log.
+     */
+    @Override
+    @Transactional
+    public Set<String> quarantineAtDispatch(UUID orderId, Collection<String> lpns, UUID actorId) {
+        Set<String> done = new java.util.LinkedHashSet<>();
+        if (operations == null) {
+            return done;
+        }
+        for (String lpn : atDispatchFor(orderId, lpns).stream().sorted().toList()) {
+            StockPackage carton = stockPackages.findByLpn(lpn).orElse(null);
+            if (carton == null) {
+                continue;
+            }
+            Optional<String> area = locations.quarantineArea(carton.location().warehouseCode());
+            if (area.isEmpty()) {
+                log.warn("Order {}: carton {} stays at {} - its warehouse has no usable quarantine area", orderId, lpn,
+                        carton.location().code());
+                continue;
+            }
+            operations.quarantine(lpn, area.get(), NOT_DELIVERED_AGAIN, actorId);
+            done.add(lpn);
+        }
+        if (!done.isEmpty()) {
+            log.info("Order {}: {} carton(s) not delivered again moved from the dispatch area into quarantine", orderId,
+                    done.size());
+        }
+        return done;
+    }
+
+    /** Injected by setter: the constructor is the one the module's tests build. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void operations(StockOperations operations) {
+        this.operations = operations;
     }
 
     @Override

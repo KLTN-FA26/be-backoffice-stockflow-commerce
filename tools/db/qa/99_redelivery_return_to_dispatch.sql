@@ -1,7 +1,9 @@
 -- =============================================================================
--- Adversarial checks: WF-05 redelivery, team decision 2026-12-02 (V20270211000100-400). A carrier's return for a
--- reason Sales decide goes back, AVAILABLE, to the dispatch area each carton left from - recorded once on its pick
--- task - and waits there for an optional CARRIER_RETURN putaway; quarantine stays for every other return. Needs the
+-- Adversarial checks: WF-05 redelivery, team decisions 2026-12-02 and 2026-12-03 (V20270211000100-500,
+-- V20270221000100-200). A carrier's return for a reason Sales decide goes back, AVAILABLE, to the dispatch area each
+-- carton left from - recorded once on its pick task - and waits there to be delivered again; a carton the warehouse
+-- finds damaged goes into quarantine instead, and nothing of such a return is put away. Quarantine stays for every
+-- other return. Needs the
 -- demo seed. Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
@@ -118,8 +120,8 @@ SELECT pg_temp.expect_fail('a return receipt does not bring a carton back INBOUN
              gen_random_uuid(), NOW(), p.id
         FROM inventory.stock_package p JOIN inventory.inventory_items i ON i.id = p.inventory_item_id LIMIT 1$$);
 
--- 6. ck_putaway_task_source / check_putaway_task_package: a CARRIER_RETURN task names a carton, no receipt line, and
---    the carton stands AVAILABLE in a DISPATCH area.
+-- 6. tg_putaway_task_no_carrier_return (V20270221000200): a carrier's return is never put away - no CARRIER_RETURN
+--    task is opened, whatever it names (ck_putaway_task_source still says what such a row would carry).
 SELECT pg_temp.expect_true('the demo has a goods receipt line', EXISTS (SELECT 1 FROM procurement.goods_receipt_lines));
 SELECT pg_temp.expect_fail('a CARRIER_RETURN task names no receipt line',
     $$INSERT INTO warehouse.putaway_task (id, goods_receipt_id, goods_receipt_line_id, sku, quantity, status, created_at,
@@ -158,6 +160,30 @@ BEGIN
                              ORDER BY id LIMIT 1)$q$);
     ELSE
         RAISE NOTICE 'skip  no unreleased delivery failure case in the seed to test the straight-to-check rule on';
+    END IF;
+END $$;
+
+-- 8. tg_goods_receipt_return_carton_quarantine (V20270221000100): a carton is sent into quarantine on its own only on a
+--    carrier's return that goes back to the dispatch areas, into an active QUARANTINE area of the receipt's warehouse.
+SELECT pg_temp.expect_true('tg_goods_receipt_return_carton_quarantine is in force',
+    EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'tg_goods_receipt_return_carton_quarantine' AND NOT tgisinternal));
+SELECT pg_temp.expect_true('tg_putaway_task_no_carrier_return is in force',
+    EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'tg_putaway_task_no_carrier_return' AND NOT tgisinternal));
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM procurement.goods_receipt_return_cartons c
+                 JOIN procurement.goods_receipts g ON g.id = c.receipt_id
+                WHERE g.quarantine_location_id IS NOT NULL) THEN
+        PERFORM pg_temp.expect_fail('a carton of a receipt that takes every carton into its quarantine area is not '
+                || 'sent into quarantine on its own',
+            $q$UPDATE procurement.goods_receipt_return_cartons c SET quarantine_location_id = g.quarantine_location_id
+                 FROM procurement.goods_receipts g
+                WHERE g.id = c.receipt_id AND g.quarantine_location_id IS NOT NULL
+                  AND c.id = (SELECT c2.id FROM procurement.goods_receipt_return_cartons c2
+                                JOIN procurement.goods_receipts g2 ON g2.id = c2.receipt_id
+                               WHERE g2.quarantine_location_id IS NOT NULL ORDER BY c2.id LIMIT 1)$q$);
+    ELSE
+        RAISE NOTICE 'skip  no scanned return carton in the seed to test the per-carton quarantine rule on';
     END IF;
 END $$;
 

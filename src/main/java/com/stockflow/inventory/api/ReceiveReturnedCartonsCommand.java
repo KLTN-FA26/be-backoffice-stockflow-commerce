@@ -27,10 +27,13 @@ import java.util.UUID;
  * @param dispatchOrigins WF-05 redelivery (2026-12-02): for a carrier's return for a reason Sales decide, the DISPATCH
  *                     area each carton left from, by LPN - where it goes back to, AVAILABLE, instead of quarantine.
  *                     Empty for the quarantine path
+ * @param quarantineAreas WF-05 redelivery (2026-12-03): on such a return, the cartons the warehouse found damaged and
+ *                     sent into quarantine instead, each to the QUARANTINE area chosen for it (LPN to area code)
  */
 public record ReceiveReturnedCartonsCommand(UUID receiptId, UUID orderId, String locationCode, List<String> lpns,
                                             UUID actorId, Instant receivedAt, Set<String> openedLpns,
-                                            UUID returnRequestId, Map<String, String> dispatchOrigins) {
+                                            UUID returnRequestId, Map<String, String> dispatchOrigins,
+                                            Map<String, String> quarantineAreas) {
 
     public ReceiveReturnedCartonsCommand {
         Objects.requireNonNull(receiptId, "receiptId");
@@ -47,7 +50,15 @@ public record ReceiveReturnedCartonsCommand(UUID receiptId, UUID orderId, String
             dispatchOrigins.forEach((lpn, area) -> origins.put(StockPackageView.normalLpn(lpn), area));
         }
         dispatchOrigins = Map.copyOf(origins);
-        if (dispatchOrigins.isEmpty()) {
+        Map<String, String> quarantined = new java.util.HashMap<>();
+        if (quarantineAreas != null) {
+            quarantineAreas.forEach((lpn, area) -> quarantined.put(StockPackageView.normalLpn(lpn), area));
+        }
+        quarantineAreas = Map.copyOf(quarantined);
+        if (quarantineAreas.keySet().stream().anyMatch(dispatchOrigins::containsKey)) {
+            throw new IllegalArgumentException("A carton goes back to its dispatch area or into quarantine, not both");
+        }
+        if (dispatchOrigins.isEmpty() && quarantineAreas.isEmpty()) {
             Objects.requireNonNull(locationCode, "locationCode");
         } else if (locationCode != null || returnRequestId != null) {
             throw new IllegalArgumentException("A carrier's return goes back to its dispatch areas or into quarantine, "
@@ -59,7 +70,8 @@ public record ReceiveReturnedCartonsCommand(UUID receiptId, UUID orderId, String
     public ReceiveReturnedCartonsCommand(UUID receiptId, UUID orderId, String locationCode, List<String> lpns,
                                          UUID actorId, Instant receivedAt, Set<String> openedLpns,
                                          UUID returnRequestId) {
-        this(receiptId, orderId, locationCode, lpns, actorId, receivedAt, openedLpns, returnRequestId, Map.of());
+        this(receiptId, orderId, locationCode, lpns, actorId, receivedAt, openedLpns, returnRequestId, Map.of(),
+                Map.of());
     }
 
     /**
@@ -70,13 +82,30 @@ public record ReceiveReturnedCartonsCommand(UUID receiptId, UUID orderId, String
                                                                  UUID actorId, Instant receivedAt,
                                                                  Set<String> openedLpns,
                                                                  Map<String, String> dispatchOrigins) {
-        return new ReceiveReturnedCartonsCommand(receiptId, orderId, null, lpns, actorId, receivedAt, openedLpns, null,
-                Objects.requireNonNull(dispatchOrigins, "dispatchOrigins"));
+        return toDispatchOrigins(receiptId, orderId, lpns, actorId, receivedAt, openedLpns, dispatchOrigins, Map.of());
     }
 
-    /** Whether the cartons go back to the dispatch areas they left from rather than into quarantine. */
+    /**
+     * WF-05 redelivery (team decision 2026-12-03): a carrier's return for a reason Sales decide, each carton back to the
+     * dispatch area it left from ({@code dispatchOrigins}) or - the ones the warehouse found damaged - into the
+     * QUARANTINE area chosen for it ({@code quarantineAreas}, LPN to area code).
+     */
+    public static ReceiveReturnedCartonsCommand toDispatchOrigins(UUID receiptId, UUID orderId, List<String> lpns,
+                                                                 UUID actorId, Instant receivedAt,
+                                                                 Set<String> openedLpns,
+                                                                 Map<String, String> dispatchOrigins,
+                                                                 Map<String, String> quarantineAreas) {
+        return new ReceiveReturnedCartonsCommand(receiptId, orderId, null, lpns, actorId, receivedAt, openedLpns, null,
+                Objects.requireNonNull(dispatchOrigins, "dispatchOrigins"),
+                Objects.requireNonNull(quarantineAreas, "quarantineAreas"));
+    }
+
+    /**
+     * Whether each carton has a place of its own - the dispatch area it left from, or the quarantine area the warehouse
+     * chose for it - rather than the receipt's quarantine area.
+     */
     public boolean toDispatchOrigins() {
-        return !dispatchOrigins.isEmpty();
+        return !dispatchOrigins.isEmpty() || !quarantineAreas.isEmpty();
     }
 
     /** Every carton sealed, of a carrier's return. */

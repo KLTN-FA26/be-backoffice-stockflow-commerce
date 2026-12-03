@@ -55,7 +55,8 @@ public final class ReturnReceipt extends AggregateRoot {
      * who recorded that count - the scan, or the last recount (WF-05 Q-18: the confirmer is someone else).
      */
     public record Carton(UUID id, UUID stockPackageId, String lpn, String sku, String lotNumber, int quantity,
-                         String condition, UUID scannedBy, Instant scannedAt, int countedQuantity, UUID countedBy) {
+                         String condition, UUID scannedBy, Instant scannedAt, int countedQuantity, UUID countedBy,
+                         UUID quarantineLocationId) {
 
         public Carton {
             Objects.requireNonNull(id, "id");
@@ -73,6 +74,21 @@ public final class ReturnReceipt extends AggregateRoot {
             }
             condition = condition == null || condition.isBlank() ? null : condition.strip();
             countedBy = countedBy == null ? scannedBy : countedBy;
+        }
+
+        /**
+         * Going back to the dispatch area it left from (no quarantine area chosen for it): the warehouse chooses
+         * quarantine per carton on a carrier's return for a reason Sales decide (WF-05, team decision 2026-12-03).
+         */
+        public Carton(UUID id, UUID stockPackageId, String lpn, String sku, String lotNumber, int quantity,
+                      String condition, UUID scannedBy, Instant scannedAt, int countedQuantity, UUID countedBy) {
+            this(id, stockPackageId, lpn, sku, lotNumber, quantity, condition, scannedBy, scannedAt, countedQuantity,
+                    countedBy, null);
+        }
+
+        /** Whether the warehouse put it into quarantine rather than back to its dispatch area. */
+        public boolean quarantined() {
+            return quarantineLocationId != null;
         }
 
         /** Counted by who scanned it. */
@@ -104,7 +120,12 @@ public final class ReturnReceipt extends AggregateRoot {
 
         Carton recorded(String newCondition, int newCount, UUID newCounter) {
             return new Carton(id, stockPackageId, lpn, sku, lotNumber, quantity, newCondition, scannedBy, scannedAt,
-                    newCount, newCount == countedQuantity ? countedBy : newCounter);
+                    newCount, newCount == countedQuantity ? countedBy : newCounter, quarantineLocationId);
+        }
+
+        Carton quarantinedIn(UUID area) {
+            return new Carton(id, stockPackageId, lpn, sku, lotNumber, quantity, condition, scannedBy, scannedAt,
+                    countedQuantity, countedBy, area);
         }
     }
 
@@ -246,6 +267,39 @@ public final class ReturnReceipt extends AggregateRoot {
         }
         cartons.add(carton);
         return carton;
+    }
+
+    /**
+     * WF-05 redelivery (team decision 2026-12-03): on a carrier's return for a reason Sales decide - its cartons going
+     * back to the dispatch areas they left from - the warehouse sends a carton it finds damaged into the QUARANTINE area
+     * {@code area} instead, or back to its dispatch area ({@code area} null). The caller checked the area is an active
+     * QUARANTINE area of the receipt's warehouse ({@code check_return_carton_quarantine} again).
+     *
+     * @throws BusinessException {@code INVALID_RECEIPT_TRANSITION} for a receipt not a draft, or one whose goods all go
+     *         into quarantine already; {@code VALIDATION_FAILED} for a carton not on it, or opened (it goes into no
+     *         stock at all)
+     */
+    public Carton quarantine(UUID stockPackageId, UUID area) {
+        requireDraft("choose quarantine on");
+        if (quarantineLocationId != null || shipmentId == null) {
+            throw new BusinessException(ErrorCode.INVALID_RECEIPT_TRANSITION, ("Return receipt %s takes every carton "
+                    + "into its quarantine area; a carton is sent to quarantine on its own only on a carrier's return "
+                    + "that goes back to the dispatch areas").formatted(number));
+        }
+        for (int i = 0; i < cartons.size(); i++) {
+            Carton held = cartons.get(i);
+            if (held.stockPackageId().equals(stockPackageId)) {
+                if (area != null && held.countedQuantity() < held.quantity()) {
+                    throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Carton %s came back opened: it goes "
+                            + "into no stock, so into no quarantine either").formatted(held.lpn()), List.of(),
+                            Map.of("lpn", held.lpn()));
+                }
+                Carton chosen = held.quarantinedIn(area);
+                cartons.set(i, chosen);
+                return chosen;
+            }
+        }
+        throw new BusinessException(ErrorCode.VALIDATION_FAILED, "That carton is not on return receipt " + number);
     }
 
     /**
