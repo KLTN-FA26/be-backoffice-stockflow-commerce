@@ -133,23 +133,6 @@ class PutawayTripController {
         return ApiResponse.ok(toResponse(trips.reassign(tripId, lpn, actor.userId())));
     }
 
-    @GetMapping("/held-orders")
-    @Operation(summary = "Orders ON_HOLD whose returned cartons wait in a dispatch area of the warehouse",
-            description = """
-                    WF-05 redelivery (team decision 2026-12-02): a carrier's return for a reason Sales decide goes \
-                    back to the dispatch area each carton left from, and the order stays ON_HOLD until Sales decide. \
-                    Lists those orders with their cartons whose CARRIER_RETURN putaway task waits, standing AVAILABLE \
-                    in a DISPATCH area of `warehouseId`: `state` ELIGIBLE (scan it onto the cart with POST \
-                    /{tripId}/cartons, every rule of the scan applying), ON_THIS_TRIP (on the cart of `tripId`), or \
-                    ON_ANOTHER_TRIP. An order with nothing to scan is not listed. Putting the cartons away is \
-                    optional and changes nothing on the order.""")
-    @RequiresPermission(resource = InventoryResources.PUTAWAY_TRIPS, action = Action.READ, scope = DataScope.WAREHOUSE)
-    public ApiResponse<java.util.List<PutawayTripService.HeldOrderView>> heldOrders(
-            @org.springframework.web.bind.annotation.RequestParam UUID warehouseId,
-            @org.springframework.web.bind.annotation.RequestParam(required = false) UUID tripId) {
-        return ApiResponse.ok(trips.heldOrders(warehouseId, tripId));
-    }
-
     @GetMapping("/{tripId}/bin-options")
     @Operation(summary = "The bins each carton still on the cart may be put into, with what is free in each for it",
             description = """

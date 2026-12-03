@@ -79,4 +79,12 @@ public interface LocationDirectory {
      * several: where an order's cartons go, so where the walk to them starts. Empty when it has none.
      */
     java.util.Optional<String> dispatchArea(String warehouseCode);
+
+    /**
+     * The usable QUARANTINE area of the warehouse of {@code warehouseCode} (its prefix), the first by code when it has
+     * several: where goods nobody delivers again go (WF-05, team decision 2026-12-03). Empty when it has none.
+     */
+    default java.util.Optional<String> quarantineArea(String warehouseCode) {
+        return java.util.Optional.empty();
+    }
 }

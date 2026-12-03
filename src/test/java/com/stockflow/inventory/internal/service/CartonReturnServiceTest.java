@@ -41,10 +41,8 @@ class CartonReturnServiceTest {
     private final StockPackageContents contents = mock(StockPackageContents.class);
     private final LocationDirectory locations = mock(LocationDirectory.class);
     private final StockMovementLog ledger = mock(StockMovementLog.class);
-    private final com.stockflow.warehouse.api.PutawayTasks putawayTasks =
-            mock(com.stockflow.warehouse.api.PutawayTasks.class);
     private final CartonReturnService returns = new CartonReturnService(stockPackages, contents,
-            mock(InventoryPolicyRepository.class), locations, ledger, ownership, putawayTasks);
+            mock(InventoryPolicyRepository.class), locations, ledger, ownership);
 
     private static StockPackage consumed(String lpn) {
         return new StockPackage(new StockPackageId(UUID.randomUUID()), lpn, new Sku("CUP-12OZ-MOC"),
@@ -111,7 +109,7 @@ class CartonReturnServiceTest {
 
     @Test
     @DisplayName("scenario 5: a carrier's return for a reason Sales decide goes back, AVAILABLE, to the dispatch area "
-            + "each carton left from - one RECEIPT line naming the order, a CARRIER_RETURN putaway task waiting")
+            + "each carton left from - one RECEIPT line naming the order; nothing to put away (2026-12-03)")
     void backToTheDispatchAreaItLeftFrom() {
         StockPackage carton = consumed(LPN);
         when(stockPackages.findByLpns(List.of(LPN))).thenReturn(List.of(carton));
@@ -119,7 +117,6 @@ class CartonReturnServiceTest {
         when(locations.isDispatchArea(new LocationId(DSP))).thenReturn(true);
         when(ownership.of(carton.id())).thenReturn(java.util.Optional.empty());
         when(contents.returnIntoDispatch(carton.id(), new LocationId(DSP))).thenReturn(availableAt(carton, DSP));
-        when(putawayTasks.openTaskOf(carton.id().value())).thenReturn(java.util.Optional.empty());
 
         List<ReturnedCarton> back = returns.receive(com.stockflow.inventory.api.ReceiveReturnedCartonsCommand
                 .toDispatchOrigins(RECEIPT, ORDER, List.of(LPN), UUID.randomUUID(), NOW, java.util.Set.of(),
@@ -135,8 +132,65 @@ class CartonReturnServiceTest {
         assertThat(line.getValue().to()).isEqualTo(new LocationId(DSP));
         assertThat(line.getValue().toStatus()).isEqualTo(StockStatus.AVAILABLE);
         org.mockito.Mockito.verify(contents, org.mockito.Mockito.never()).returnIntoQuarantine(any(), any());
-        org.mockito.Mockito.verify(putawayTasks).open(com.stockflow.warehouse.api.NewPutawayTask.carrierReturn(
-                "CUP-12OZ-MOC", 24, carton.id().value()));
+    }
+
+    private static final String QC = "WH1-QC01";
+
+    private static StockPackage quarantinedAt(StockPackage carton, String code) {
+        return new StockPackage(carton.id(), carton.lpn(), carton.sku(), UUID.randomUUID(), UUID.randomUUID(), 24, NOW,
+                new LocationId(code), StockPackageStatus.IN_STOCK, StockStatus.QUARANTINE, UUID.randomUUID(), "LOT-1",
+                NOW, null, null, List.of(), 0L);
+    }
+
+    @Test
+    @DisplayName("2026-12-03: on the same return, a carton the warehouse found damaged goes into the quarantine area "
+            + "chosen for it, QUARANTINE; the others back to their dispatch area, AVAILABLE")
+    void aDamagedCartonGoesIntoQuarantine() {
+        StockPackage sound = consumed(LPN);
+        StockPackage damaged = consumed("LPN-20261109-000002");
+        when(stockPackages.findByLpns(List.of(LPN, damaged.lpn()))).thenReturn(List.of(sound, damaged));
+        when(locations.stateOf(any())).thenReturn(LocationDirectory.LocationState.USABLE);
+        when(locations.isDispatchArea(new LocationId(DSP))).thenReturn(true);
+        when(locations.isQuarantineArea(new LocationId(QC))).thenReturn(true);
+        when(ownership.of(any())).thenReturn(java.util.Optional.empty());
+        when(contents.returnIntoDispatch(sound.id(), new LocationId(DSP))).thenReturn(availableAt(sound, DSP));
+        when(contents.returnIntoQuarantine(damaged.id(), new LocationId(QC))).thenReturn(quarantinedAt(damaged, QC));
+
+        List<ReturnedCarton> back = returns.receive(com.stockflow.inventory.api.ReceiveReturnedCartonsCommand
+                .toDispatchOrigins(RECEIPT, ORDER, List.of(LPN, damaged.lpn()), UUID.randomUUID(), NOW,
+                        java.util.Set.of(), Map.of(LPN, DSP), Map.of(damaged.lpn(), QC)));
+
+        assertThat(back).extracting(ReturnedCarton::locationCode).containsExactly(DSP, QC);
+        org.mockito.ArgumentCaptor<com.stockflow.inventory.internal.domain.StockMovement> lines =
+                org.mockito.ArgumentCaptor.forClass(com.stockflow.inventory.internal.domain.StockMovement.class);
+        org.mockito.Mockito.verify(ledger, org.mockito.Mockito.times(2)).append(lines.capture());
+        assertThat(lines.getAllValues()).extracting(com.stockflow.inventory.internal.domain.StockMovement::toStatus)
+                .containsExactly(StockStatus.AVAILABLE, StockStatus.QUARANTINE);
+    }
+
+    @Test
+    @DisplayName("2026-12-03: Sales terminated - each carton still waiting, free, at the dispatch area goes into its "
+            + "warehouse's quarantine area; a warehouse with none keeps it there")
+    void terminatedGoodsGoIntoQuarantine() {
+        OwnReturnedCartons own = mock(OwnReturnedCartons.class);
+        StockOperations operations = mock(StockOperations.class);
+        returns.ownReturned(own);
+        returns.operations(operations);
+        UUID manager = UUID.randomUUID();
+        StockPackage waiting = availableAt(consumed(LPN), DSP);
+        StockPackage elsewhere = availableAt(consumed("LPN-20261109-000003"), "WH2-DSP01");
+        when(own.lpnsAtDispatch(ORDER, List.of(LPN, elsewhere.lpn(), "LPN-HELD")))
+                .thenReturn(java.util.Set.of(LPN, elsewhere.lpn()));
+        when(stockPackages.findByLpn(LPN)).thenReturn(java.util.Optional.of(waiting));
+        when(stockPackages.findByLpn(elsewhere.lpn())).thenReturn(java.util.Optional.of(elsewhere));
+        when(locations.quarantineArea("WH1")).thenReturn(java.util.Optional.of(QC));
+        when(locations.quarantineArea("WH2")).thenReturn(java.util.Optional.empty());
+
+        assertThat(returns.quarantineAtDispatch(ORDER, List.of(LPN, elsewhere.lpn(), "LPN-HELD"), manager))
+                .containsExactly(LPN);
+
+        org.mockito.Mockito.verify(operations).quarantine(LPN, QC, CartonReturnService.NOT_DELIVERED_AGAIN, manager);
+        org.mockito.Mockito.verifyNoMoreInteractions(operations);
     }
 
     @Test
@@ -153,7 +207,7 @@ class CartonReturnServiceTest {
                 .ReceiveReturnedCartonsCommand.toDispatchOrigins(RECEIPT, ORDER, List.of(LPN, other.lpn()),
                         UUID.randomUUID(), NOW, java.util.Set.of(), Map.of(LPN, DSP)))))
                 .isEqualTo(com.stockflow.common.error.ErrorCode.RETURN_DISPATCH_ORIGIN_UNKNOWN);
-        verifyNoInteractions(contents, ledger, putawayTasks);
+        verifyNoInteractions(contents, ledger);
     }
 
     @Test
@@ -165,6 +219,6 @@ class CartonReturnServiceTest {
                 .ReceiveReturnedCartonsCommand.toDispatchOrigins(RECEIPT, ORDER, List.of(LPN), UUID.randomUUID(), NOW,
                         java.util.Set.of(), Map.of(LPN, DSP)))))
                 .isEqualTo(com.stockflow.common.error.ErrorCode.RETURN_DISPATCH_ORIGIN_UNKNOWN);
-        verifyNoInteractions(contents, ledger, putawayTasks);
+        verifyNoInteractions(contents, ledger);
     }
 }

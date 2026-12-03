@@ -442,6 +442,9 @@ public class DeliveryFailureService {
             cases.save(failure);
             caseChanged(failure, order);
         }
+        // WF-05 (team decision 2026-12-03): nobody delivers these goods again - what came back to the dispatch area
+        // goes into quarantine (LOST / DAMAGED came back into quarantine already: nothing waits at dispatch).
+        shippingWarehouses.quarantineReturnedAtDispatch(order.id().value(), List.of(failure), event.receivedBy());
         log.info("Order {}: the goods of shipment {} came back on receipt {}; its case records them, {}",
                 order.orderNumber(), shipment.id(), event.receiptNumber(), failure.status());
         // Refunds made already: no refund record will come to move it on. Nothing made refundable: it does not move
@@ -451,12 +454,15 @@ public class DeliveryFailureService {
 
     /**
      * What a case keeps of a carton's state: what the warehouse noted, and - Q-18 - that it came back opened and was
-     * not put into stock. Cut to the column's 500.
+     * not put into stock, or - 2026-12-03 - that the warehouse sent it into quarantine. Cut to the column's 500.
      */
     private static String cartonCondition(ReturnedGoodsReceived.Carton carton) {
         String condition = carton.condition() == null || carton.condition().isBlank() ? null : carton.condition().strip();
         if (!carton.enteredStock()) {
             condition = condition == null ? "NOT_STOCKED" : "NOT_STOCKED: " + condition;
+        } else if (carton.sentToQuarantine()) {
+            // WF-05 2026-12-03: in stock, but quarantined by the warehouse - not waiting at the dispatch area.
+            condition = condition == null ? "QUARANTINED" : "QUARANTINED: " + condition;
         }
         return condition == null || condition.length() <= 500 ? condition : condition.substring(0, 500);
     }
@@ -661,6 +667,8 @@ public class DeliveryFailureService {
             cases.save(failure);
             caseChanged(failure, order);
             reevaluateFees(orderId, by, now());
+            // WF-05 2026-12-03: its goods are owed to nobody - what waits at the dispatch area goes into quarantine.
+            shippingWarehouses.quarantineReturnedAtDispatch(orderId, List.of(failure), by);
             log.info("Order {}: the delivery failure case of receipt {} recorded goods owed to nobody; closed",
                     order.orderNumber(), failure.receiptNumber());
             // Review lifecycle m2: the record may have been all that kept the DELIVERY_FAILED hold on.
@@ -816,6 +824,9 @@ public class DeliveryFailureService {
         // After the closure released the allocations: fulfillment stops the task picking them.
         withdrawn.forEach(released -> publisher.publishEvent(new RedeliveryWithdrawn(orderId,
                 order.orderNumber().value(), released.id(), by, now)));
+        // WF-05 (team decision 2026-12-03): what came back and still waits at the dispatch area is delivered to nobody
+        // now - into quarantine, after the closure let go of every hold on it.
+        shippingWarehouses.quarantineReturnedAtDispatch(orderId, undecided, by);
         followRefunds(orderId, by);
     }
 

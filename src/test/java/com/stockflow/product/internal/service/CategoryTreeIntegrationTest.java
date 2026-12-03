@@ -190,10 +190,10 @@ class CategoryTreeIntegrationTest {
         mvc.perform(get("/api/v1/catalog/categories"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[?(@.id == '" + a.id() + "')].children[0].slug").value(b.slug()));
-        mvc.perform(get("/api/v1/catalog/products").param("category", "no-such-category"))
+        mvc.perform(get("/api/v1/catalog/variants").param("category", "no-such-category"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.errorCode").value("CATEGORY_NOT_FOUND"));
-        mvc.perform(get("/api/v1/catalog/products").param("category", b.slug()))
+        mvc.perform(get("/api/v1/catalog/variants").param("category", b.slug()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items.length()").value(0));
 

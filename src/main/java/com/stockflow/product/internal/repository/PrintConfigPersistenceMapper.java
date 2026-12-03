@@ -152,7 +152,7 @@ public final class PrintConfigPersistenceMapper {
      * A conical cup's band as stored. Its three numbers are derived from the cup model, never typed in
      * ({@code PrintConfigRules.areas} computes them), so a row that carries none - the demo seeds write
      * {@code {"type": "annular-sector"}} alone - is read as the model says rather than refused: refusing it made
-     * {@code GET /catalog/products/{slug}/customization} answer 400 for every such cup (WF4 UX audit S08-2). Numbers
+     * {@code GET /catalog/variants/{slug}/customization} answer 400 for every such cup (WF4 UX audit S08-2). Numbers
      * that are stored win; a row with some of them, or a model that is not a conical cup, is still corrupt.
      */
     private static PrintAreaShape annularSector(Map<String, Object> json, ProductModel model) {

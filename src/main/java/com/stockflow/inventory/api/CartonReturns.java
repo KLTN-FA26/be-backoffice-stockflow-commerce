@@ -113,4 +113,16 @@ public interface CartonReturns {
     default Set<String> atDispatchFor(UUID orderId, Collection<String> lpns) {
         return Set.of();
     }
+
+    /**
+     * WF-05 redelivery (team decision 2026-12-03): Sales terminated, so the cartons of {@code lpns} that still wait -
+     * free - for {@code orderId} in the dispatch area they came back to are delivered to nobody: each goes into its
+     * warehouse's QUARANTINE area, where the warehouse manager releases it to a bin or writes it off (20 §4.8). Called in
+     * the termination's transaction, after the order's lock.
+     *
+     * @return the LPNs quarantined
+     */
+    default Set<String> quarantineAtDispatch(UUID orderId, Collection<String> lpns, UUID actorId) {
+        return Set.of();
+    }
 }

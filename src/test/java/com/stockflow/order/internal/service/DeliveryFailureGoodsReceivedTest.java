@@ -146,6 +146,23 @@ class DeliveryFailureGoodsReceivedTest {
     }
 
     @Test
+    @DisplayName("2026-12-03: a carton the warehouse sent into quarantine is recorded on the case as QUARANTINED - in "
+            + "stock, but not waiting at the dispatch area to be delivered again")
+    void aQuarantinedCartonIsRecordedSo() {
+        Order order = partlyReturned();
+
+        service.goodsReceived(receipt(order, UUID.randomUUID(),
+                new ReturnedGoodsReceived.Carton("LPN-2", "LID-90", "L1", 5, "dented", null, true, true)));
+
+        ArgumentCaptor<DeliveryFailureCase> saved = ArgumentCaptor.forClass(DeliveryFailureCase.class);
+        verify(cases, org.mockito.Mockito.atLeastOnce()).save(saved.capture());
+        assertThat(saved.getAllValues().getLast().cartons()).singleElement().satisfies(carton -> {
+            assertThat(carton.condition()).isEqualTo("QUARANTINED: dented");
+            assertThat(carton.restocked()).as("in stock, in quarantine").isTrue();
+        });
+    }
+
+    @Test
     @DisplayName("more of the same line still to ship (a later batch) does not make a carrier's return legacy: the "
             + "receipt closes the shipment's units")
     void sameLineStillToShip() {

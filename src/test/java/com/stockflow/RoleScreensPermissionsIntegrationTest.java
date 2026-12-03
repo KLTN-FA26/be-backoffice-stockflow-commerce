@@ -65,6 +65,16 @@ class RoleScreensPermissionsIntegrationTest {
         return id;
     }
 
+    /** A draft variant's storefront page: the slug and SEO are a variant's (kltn-docs 13 chốt lại 2026-12-02, Q2). */
+    private String variantPage() {
+        UUID id = product();
+        UUID variant = UUID.randomUUID();
+        tx.executeWithoutResult(s -> jdbc.update("insert into product.variants(id,product_id,sku,name,status,"
+                + "attribute_signature) values (?,?,?,'Role screens','DRAFT','')", variant, id,
+                "RSV-" + variant.toString().substring(0, 8).toUpperCase(Locale.ROOT)));
+        return "/api/v1/products/" + id + "/variants/" + variant + "/ecommerce";
+    }
+
     private static String brand() {
         return "{\"code\":\"RS" + UUID.randomUUID().toString().substring(0, 8) + "\",\"name\":\"Role screens\"}";
     }
@@ -88,7 +98,7 @@ class RoleScreensPermissionsIntegrationTest {
 
     @Test
     @DisplayName("P-1/P-2: Sales keep product-products:CREATE/UPDATE but no longer write brands, categories or the "
-            + "storefront slug and SEO (403 on every taxonomy write and on PUT /ecommerce)")
+            + "storefront slug and SEO (403 on every taxonomy write and on a variant's PUT /ecommerce)")
     void salesNoLongerWriteTheTaxonomyOrTheListing() throws Exception {
         UUID someId = UUID.randomUUID();
         as("SALES_STAFF", json(post("/api/v1/brands"), brand())).andExpect(status().isForbidden());
@@ -100,8 +110,8 @@ class RoleScreensPermissionsIntegrationTest {
                 .andExpect(status().isForbidden());
         as("SALES_STAFF", json(put("/api/v1/categories/" + someId + "/parent"), "{}"))
                 .andExpect(status().isForbidden());
-        as("SALES_STAFF", json(put("/api/v1/products/" + product() + "/ecommerce"),
-                "{\"revision\":0,\"slug\":\"rs-sales\"}")).andExpect(status().isForbidden());
+        as("SALES_STAFF", json(put(variantPage()), "{\"version\":0,\"slug\":\"rs-sales\"}"))
+                .andExpect(status().isForbidden());
     }
 
     @Test
@@ -109,9 +119,8 @@ class RoleScreensPermissionsIntegrationTest {
             + "(catalog-listings:UPDATE)")
     void theSalesManagerWritesBrandsAndTheListing() throws Exception {
         as("SALES_MANAGER", json(post("/api/v1/brands"), brand())).andExpect(status().isCreated());
-        UUID product = product();
-        as("SALES_MANAGER", json(put("/api/v1/products/" + product + "/ecommerce"),
-                "{\"revision\":0,\"slug\":\"rs-manager-" + product + "\"}")).andExpect(status().isOk());
+        as("SALES_MANAGER", json(put(variantPage()),
+                "{\"version\":0,\"slug\":\"rs-manager-" + UUID.randomUUID() + "\"}")).andExpect(status().isOk());
     }
 
     // ---- revokes -----------------------------------------------------------------------------------------------------
