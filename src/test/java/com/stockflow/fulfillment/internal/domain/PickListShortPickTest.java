@@ -168,7 +168,7 @@ class PickListShortPickTest {
 
         for (PickLine line : list.lines()) {
             if (line.status() == PickLineStatus.OPEN) {
-                list.confirm(line.id(), line.locationCode(), line.lpn(), PICKER, NOW);
+                list.confirm(line.id(), line.lpn(), PICKER, NOW);
             }
         }
         list.requireAllPicked();   // the superseded line no longer blocks the task

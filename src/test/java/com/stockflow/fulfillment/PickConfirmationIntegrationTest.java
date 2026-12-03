@@ -326,9 +326,17 @@ class PickConfirmationIntegrationTest {
         return jdbc.queryForObject("SELECT lpn FROM fulfillment.pick_line WHERE id = ?::uuid", String.class, line);
     }
 
-    /** The body of a confirmation: the bin, then the carton's LPN (kltn-docs 07 section 4.2 step 5) - nothing else. */
+    /**
+     * The body of a confirmation an older client sends: the bin, then the carton's LPN. The bin is ignored since
+     * PICK-LPN-0303; the same helper serves the short and put-back bodies' old shape.
+     */
     private static String scan(String location, String lpn) {
         return "{\"locationCode\":\"" + location + "\",\"lpn\":\"" + lpn + "\"}";
+    }
+
+    /** The body of a confirmation (kltn-docs 07 section 4.2 step 5, PICK-LPN-0303): the carton's LPN - nothing else. */
+    private static String scanLpn(String lpn) {
+        return "{\"lpn\":\"" + lpn + "\"}";
     }
 
     private static String putBackBody(String location, String lpn) {
@@ -474,9 +482,8 @@ class PickConfirmationIntegrationTest {
         // A carton's line: neither the barcode nor the SKU confirms it, only the carton's LPN.
         confirm(task, lineId, pickerHcm.toString(), "WAREHOUSE_STAFF", scan(location, stockedBarcode()))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PICK_ITEM_MISMATCH"));
-        // Scanned by LPN, the bin and the LPN in lower case: accepted (07 BR-10).
-        confirm(task, lineId, pickerHcm.toString(), "WAREHOUSE_STAFF",
-                scan(location.toLowerCase(Locale.ROOT), lpn.toLowerCase(Locale.ROOT)))
+        // Scanned by the carton's LPN alone, in lower case: accepted (07 BR-10, PICK-LPN-0303).
+        confirm(task, lineId, pickerHcm.toString(), "WAREHOUSE_STAFF", scanLpn(lpn.toLowerCase(Locale.ROOT)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("PICKED"))
                 .andExpect(jsonPath("$.data.pickedQty").value(1))
@@ -496,7 +503,7 @@ class PickConfirmationIntegrationTest {
                 SELECT consumed_at IS NOT NULL AS consumed, scanned_location_code, scanned_code, picked_by
                   FROM fulfillment.pick_line WHERE id = ?::uuid""", lineId))
                 .containsEntry("consumed", true).containsEntry("scanned_code", lpn)
-                .containsEntry("picked_by", pickerHcm);
+                .containsEntry("scanned_location_code", location).containsEntry("picked_by", pickerHcm);
         // The event committed with the deduction, in the publication registry, and reached a listener.
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM event_publication
@@ -506,7 +513,7 @@ class PickConfirmationIntegrationTest {
                 .anyMatch(event -> event.orderId().equals(order.orderId()) && event.quantity() == 1));
 
         // The same scan again: 200, nothing more deducted.
-        confirm(task, lineId, pickerHcm.toString(), "WAREHOUSE_STAFF", scan(location, lpn))
+        confirm(task, lineId, pickerHcm.toString(), "WAREHOUSE_STAFF", scanLpn(lpn))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("PICKED"));
         assertThat(onHand(location, STOCKED)).isEqualTo(before - 1);
@@ -576,28 +583,29 @@ class PickConfirmationIntegrationTest {
         int before = onHand(location, STOCKED);
         String otherBin = otherStockedBin(location);
 
-        // BE-14 (WF4-R01): the right bin / carton travels as structured details, not only inside the English message.
-        confirm(task, lineId, picker, "WAREHOUSE_STAFF", scan(otherBin, lpn))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PICK_LOCATION_MISMATCH"))
-                .andExpect(jsonPath("$.details.expectedLocationCode").value(location));
-        confirm(task, lineId, picker, "WAREHOUSE_STAFF", scan(location, QUARANTINED.code()))
+        // BE-14 (WF4-R01): the right carton travels as structured details, not only inside the English message. The
+        // bin is not checked (PICK-LPN-0303): a wrong bin beside a wrong carton is refused for the carton.
+        confirm(task, lineId, picker, "WAREHOUSE_STAFF", scan(otherBin, QUARANTINED.code()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PICK_ITEM_MISMATCH"))
+                .andExpect(jsonPath("$.details.expectedLpn").value(lpn));
+        confirm(task, lineId, picker, "WAREHOUSE_STAFF", scanLpn(QUARANTINED.code()))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PICK_ITEM_MISMATCH"))
                 .andExpect(jsonPath("$.details.expectedLpn").value(lpn));
         // The SKU is not enough for a carton's line: it would let the picker take any carton of the SKU in the bin.
-        confirm(task, lineId, picker, "WAREHOUSE_STAFF", scan(location, STOCKED.code()))
+        confirm(task, lineId, picker, "WAREHOUSE_STAFF", scanLpn(STOCKED.code()))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PICK_ITEM_MISMATCH"));
         // Nor is the barcode.
-        confirm(task, lineId, picker, "WAREHOUSE_STAFF", scan(location, stockedBarcode()))
+        confirm(task, lineId, picker, "WAREHOUSE_STAFF", scanLpn(stockedBarcode()))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PICK_ITEM_MISMATCH"));
         // Nor another carton of the same SKU: the order's second line is a carton of its own.
         String otherLpn = lpn(lines(task).get(1).path("lineId").asText());
         assertThat(otherLpn).isNotEqualTo(lpn);
-        confirm(task, lineId, picker, "WAREHOUSE_STAFF", scan(location, otherLpn))
+        confirm(task, lineId, picker, "WAREHOUSE_STAFF", scanLpn(otherLpn))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PICK_ITEM_MISMATCH"))
                 .andExpect(jsonPath("$.details.expectedLpn").value(lpn));
-        confirm(task, UUID.randomUUID().toString(), picker, "WAREHOUSE_STAFF", scan(location, lpn))
+        confirm(task, UUID.randomUUID().toString(), picker, "WAREHOUSE_STAFF", scanLpn(lpn))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("NOT_FOUND"));
-        // The request is the bin and the LPN: either one missing or blank is a validation error, naming the field.
+        // The request is the LPN: missing or blank is a validation error, naming the field; the bin is optional.
         confirm(task, lineId, picker, "WAREHOUSE_STAFF", "{\"locationCode\":\"" + location + "\"}")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
@@ -605,11 +613,11 @@ class PickConfirmationIntegrationTest {
         confirm(task, lineId, picker, "WAREHOUSE_STAFF", scan(location, ""))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("lpn"));
-        confirm(task, lineId, picker, "WAREHOUSE_STAFF", "{\"lpn\":\"" + lpn + "\"}")
+        confirm(task, lineId, picker, "WAREHOUSE_STAFF", "{}")
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.fieldErrors[0].field").value("locationCode"));
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("lpn"));
         // An LPN is at most 30 characters (stock_package.lpn): a longer scan is a validation error, not a mismatch.
-        confirm(task, lineId, picker, "WAREHOUSE_STAFF", scan(location, "L".repeat(31)))
+        confirm(task, lineId, picker, "WAREHOUSE_STAFF", scanLpn("L".repeat(31)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("lpn"));
         call(post("/api/v1/fulfillment/tasks/" + task + "/picking-completion")
@@ -623,6 +631,51 @@ class PickConfirmationIntegrationTest {
         assertThat(ledgerRows("PICK", lineId)).isZero();
         assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.pick WHERE id = ?", String.class, task))
                 .isEqualTo("PICKING");
+    }
+
+    @Test
+    @DisplayName("PICK-LPN-0303: the carton's LPN alone confirms; a bin in the body is ignored; a retry is idempotent")
+    void lpnAloneConfirmsAndTheBinIsIgnored() throws Exception {
+        OrderSummary order = confirmedOrder(stocked(2));
+        UUID task = startedTask(order);
+        JsonNode first = lines(task).get(0);
+        JsonNode second = lines(task).get(1);
+        String picker = pickerHcm.toString();
+        String firstId = first.path("lineId").asText();
+        String secondId = second.path("lineId").asText();
+        String firstBin = first.path("locationCode").asText();
+        String secondBin = second.path("locationCode").asText();
+        String firstLpn = lpn(firstId);
+        String secondLpn = lpn(secondId);
+
+        // A wrong carton is refused whether or not a bin is sent, and nothing is written.
+        confirm(task, firstId, picker, "WAREHOUSE_STAFF", scanLpn(secondLpn))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PICK_ITEM_MISMATCH"));
+        confirm(task, firstId, picker, "WAREHOUSE_STAFF", scan(firstBin, secondLpn))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PICK_ITEM_MISMATCH"));
+        assertThat(lineStatus(firstId)).isEqualTo("OPEN");
+        assertThat(ledgerRows("PICK", firstId)).isZero();
+
+        // No bin at all: confirmed, and the line records its own location as where the carton came from.
+        confirm(task, firstId, picker, "WAREHOUSE_STAFF", scanLpn(firstLpn))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PICKED"));
+        assertThat(jdbc.queryForObject("SELECT scanned_location_code FROM fulfillment.pick_line WHERE id = ?::uuid",
+                String.class, firstId)).isEqualTo(firstBin);
+
+        // A bin that is not the line's (here: another one entirely) is not checked and not stored.
+        String elsewhere = otherStockedBin(secondBin);
+        confirm(task, secondId, picker, "WAREHOUSE_STAFF", scan(elsewhere, secondLpn))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PICKED"));
+        assertThat(jdbc.queryForObject("SELECT scanned_location_code FROM fulfillment.pick_line WHERE id = ?::uuid",
+                String.class, secondId)).isEqualTo(secondBin);
+
+        // A retry - with the bin, without it, or with another - answers 200 and deducts nothing twice.
+        for (String retry : new String[] {scanLpn(firstLpn), scan(firstBin, firstLpn), scan(elsewhere, firstLpn)}) {
+            confirm(task, firstId, picker, "WAREHOUSE_STAFF", retry)
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PICKED"));
+        }
+        assertThat(ledgerRows("PICK", firstId)).isEqualTo(1);
+        assertThat(ledgerRows("PICK", secondId)).isEqualTo(1);
     }
 
     @Test

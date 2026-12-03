@@ -38,6 +38,8 @@ import java.util.UUID;
  *                             price was recorded
  * @param trackingMilestones   09 §4.5 (decision 2026-12-02): the milestones of the journey the warehouse manager
  *                             recorded, oldest first; empty when none
+ * @param orders               the orders of {@code shipments}, each once, by order number - the same list the load's row
+ *                             in {@code GET /loads} carries
  */
 public record LoadResponse(UUID loadId, String code, UUID warehouseId, String warehouseName, String status,
                            UUID carrierId,
@@ -56,7 +58,8 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
                            String waybillNo,
                            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<HandoverWarning> handoverWarnings,
                            String loadingStartedByName, String bookedByName, String warehouseCode,
-                           BigDecimal bookedPrice, Instant bookedPriceAt, List<TrackingMilestone> trackingMilestones) {
+                           BigDecimal bookedPrice, Instant bookedPriceAt, List<TrackingMilestone> trackingMilestones,
+                           List<LoadOrderResponse> orders) {
 
     /**
      * 4B-8 (kltn-docs 08 BR-11, 09 BR-18): an order on the vehicle whose goods may not leave yet, answered when loading

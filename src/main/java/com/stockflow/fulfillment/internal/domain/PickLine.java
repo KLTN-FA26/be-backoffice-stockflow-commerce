@@ -174,13 +174,16 @@ public final class PickLine {
                 null, 0, Objects.requireNonNull(lpn, "lpn: a pick line is a carton"), wholeCarton);
     }
 
-    /** The carton was taken whole: the line is PICKED with its whole allocation (BR-04: no quantity is entered). */
-    void pick(String scannedLocation, String scannedLpn, UUID actor, Instant now) {
+    /**
+     * The carton was taken whole: the line is PICKED with its whole allocation (BR-04: no quantity is entered). The bin
+     * is not scanned (PICK-LPN-0303): {@code scannedLocationCode} records the line's own location, where the carton was.
+     */
+    void pick(String scannedLpn, UUID actor, Instant now) {
         this.status = PickLineStatus.PICKED;
         this.pickedQty = allocatedQty;
         this.pickedBy = Objects.requireNonNull(actor, "actor");
         this.pickedAt = Objects.requireNonNull(now, "now");
-        this.scannedLocationCode = scannedLocation;
+        this.scannedLocationCode = locationCode;
         this.scannedCode = scannedLpn;
     }
 
@@ -188,12 +191,12 @@ public final class PickLine {
      * The carton was taken whole, for a STAGING task (07 §4.2 step 5): the line is STAGED - the carton moved to
      * {@code stagingLocationCode} by the caller in the same transaction, still held for the order, nothing deducted.
      */
-    void stage(String scannedLocation, String scannedLpn, String stagingLocationCode, UUID actor, Instant now) {
+    void stage(String scannedLpn, String stagingLocationCode, UUID actor, Instant now) {
         this.status = PickLineStatus.STAGED;
         this.pickedQty = allocatedQty;
         this.pickedBy = Objects.requireNonNull(actor, "actor");
         this.pickedAt = Objects.requireNonNull(now, "now");
-        this.scannedLocationCode = scannedLocation;
+        this.scannedLocationCode = locationCode;
         this.scannedCode = scannedLpn;
         this.stagedAt = now;
         this.stagedLocationCode = Objects.requireNonNull(stagingLocationCode, "stagingLocationCode");
