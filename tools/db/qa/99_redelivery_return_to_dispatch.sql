@@ -147,7 +147,7 @@ SELECT pg_temp.expect_fail('a CARRIER_RETURN task is not opened for a carton on 
                           AND t.status IN ('PENDING', 'IN_PROGRESS'))
        LIMIT 1$$);
 
--- 7. ck_delivery_failure_case_straight_to_check (V20270211000500): only a released trip of its own skips picking.
+-- 7. ck_delivery_failure_case_straight_to_check (V20270221020000): only a released trip of its own skips picking.
 SELECT pg_temp.expect_true('ck_delivery_failure_case_straight_to_check is in force',
     EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_delivery_failure_case_straight_to_check'
              AND contype = 'c' AND convalidated));
