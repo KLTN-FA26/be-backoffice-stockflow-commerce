@@ -873,6 +873,384 @@ class LoadPlanIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CANCELLED"));
     }
 
+    // ---- previews: "tính thử rồi mới lưu" (XEP-THU) -----------------------------------------------
+
+    @Autowired com.stockflow.fulfillment.internal.repository.LoadPlanPreviewJpaRepository previewRows;
+
+    /** A PLANNED plan of two orders' cartons, one of them (order B's) put on the tray by hand: a layout a calculation changes. */
+    private record Edited(JsonNode plan, UUID shipmentA, UUID shipmentB, List<String> cartonsOfA, String cartonB,
+                          String sku) { }
+
+    private Edited editedPlan() throws Exception {
+        UUID shipmentA = packed(ftlOrder(2))[0];
+        UUID shipmentB = packed(ftlOrder(1))[0];
+        JsonNode plan = create(createBody(UUID.randomUUID(), List.of(shipmentA, shipmentB), List.of(truck5t)));
+        plan = step(plan, "/calculation", version(plan));
+        List<String> cartonsOfA = new ArrayList<>();
+        String cartonB = null;
+        for (JsonNode p : plan.path("packages")) {
+            if (p.path("shipmentId").asText().equals(shipmentB.toString())) {
+                cartonB = p.path("packageId").asText();
+            } else {
+                cartonsOfA.add(p.path("packageId").asText());
+            }
+        }
+        // The floor layout of the whole flow: order A's two cartons side by side, order B's one on the tray.
+        plan = data(dispatch(body(put(PLANS + "/" + plan.path("loadPlanId").asText() + "/placements"), edit(plan,
+                List.of(box(cartonsOfA.get(0), 0, 0, 0, 950, 900, 2150), box(cartonsOfA.get(1), 950, 0, 0, 950, 900,
+                        2150)), List.of(cartonB)))).andExpect(status().isOk()));
+        assertThat(plan.path("unplacedCount").asInt()).isEqualTo(1);
+        return new Edited(plan, shipmentA, shipmentB, cartonsOfA, cartonB, cupOf(DemoData.CUSTOMER_ID).sku());
+    }
+
+    private String planUrl(JsonNode plan) {
+        return PLANS + "/" + plan.path("loadPlanId").asText();
+    }
+
+    private JsonNode preview(JsonNode plan, String requestBody) throws Exception {
+        return data(dispatch(body(post(planUrl(plan) + "/previews"), requestBody)).andExpect(status().isOk()));
+    }
+
+    private JsonNode accept(JsonNode plan, JsonNode preview) throws Exception {
+        return data(dispatch(body(post(planUrl(plan) + "/previews/" + preview.path("previewId").asText()
+                + "/acceptance"), "{\"expectedVersion\":" + preview.path("baseVersion").asLong() + "}"))
+                .andExpect(status().isOk()));
+    }
+
+    private JsonNode current(JsonNode plan) throws Exception {
+        return data(dispatch(get(planUrl(plan))).andExpect(status().isOk()));
+    }
+
+    /** Every row a calculation or an edit of the plan writes, whole: any change at all makes two of these differ. */
+    private Map<String, Object> rowsOf(JsonNode plan, UUID... shipments) {
+        UUID id = UUID.fromString(plan.path("loadPlanId").asText());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("header", jdbc.queryForMap("SELECT * FROM fulfillment.load_plan WHERE id = ?", id));
+        out.put("types", jdbc.queryForList("SELECT * FROM fulfillment.load_plan_vehicle_type WHERE load_plan_id = ? "
+                + "ORDER BY id", id));
+        out.put("vehicles", jdbc.queryForList("SELECT * FROM fulfillment.load_plan_vehicle WHERE load_plan_id = ? "
+                + "ORDER BY id", id));
+        out.put("placements", jdbc.queryForList("SELECT * FROM fulfillment.load_placement WHERE load_plan_id = ? "
+                + "ORDER BY id", id));
+        out.put("members", jdbc.queryForList("SELECT * FROM fulfillment.load_plan_package WHERE load_plan_id = ? "
+                + "ORDER BY id", id));
+        for (UUID shipment : shipments) {
+            out.put("cartons of " + shipment, jdbc.queryForList("SELECT * FROM fulfillment.package WHERE shipment_id = ? "
+                    + "ORDER BY id", shipment));
+        }
+        return out;
+    }
+
+    /** What the screen draws of a plan: the vehicles, and every carton's place or reason. */
+    private static Map<String, String> shown(JsonNode plan) {
+        Map<String, String> out = new LinkedHashMap<>();
+        plan.path("vehicles").forEach(v -> out.put("vehicle " + v.path("seq").asInt(), v.path("vehicleTypeId").asText()
+                + " n=" + v.path("packageCount").asInt() + " vol=" + v.path("usedVolumeMm3").asLong() + " kg="
+                + v.path("usedWeightKg").decimalValue().stripTrailingZeros().toPlainString()));
+        plan.path("packages").forEach(p -> out.put("package " + p.path("packageId").asText(), "seq="
+                + p.path("vehicleSeq").asText("-") + " reason=" + p.path("unplacedReason").asText("-")));
+        return out;
+    }
+
+    private static Map<String, String> drawn(JsonNode layouts) {
+        Map<String, String> out = new LinkedHashMap<>();
+        layouts.forEach(l -> l.path("boxes").forEach(b -> out.put(b.path("ref").asText(), "vehicle " + l.path("seq").asInt()
+                + " " + b.path("xMm").asInt() + "," + b.path("yMm").asInt() + "," + b.path("zMm").asInt() + " "
+                + b.path("wMm").asInt() + "x" + b.path("hMm").asInt() + "x" + b.path("dMm").asInt() + " "
+                + b.path("orientation").asText())));
+        return out;
+    }
+
+    @Test
+    @DisplayName("XEP-THU: a whole-plan preview shows the new layout and writes nothing; saving it stores exactly "
+            + "that layout, audited; it can be saved once")
+    void aWholePlanPreviewIsShownThenSaved() throws Exception {
+        Edited e = editedPlan();
+        JsonNode plan = e.plan();
+        Map<String, Object> before = rowsOf(plan, e.shipmentA(), e.shipmentB());
+
+        JsonNode preview = preview(plan, version(plan));
+
+        // Shown: every carton on the vehicle, the tray empty - not what is stored.
+        assertThat(preview.path("kind").asText()).isEqualTo("PLAN");
+        assertThat(preview.path("vehicleSeq").isNumber()).isFalse();
+        assertThat(preview.path("baseVersion").asLong()).isEqualTo(plan.path("version").asLong());
+        assertThat(Instant.parse(preview.path("expiresAt").asText())).isAfter(Instant.now().plus(Duration.ofMinutes(25)))
+                .isBefore(Instant.now().plus(Duration.ofMinutes(31)));
+        JsonNode shownPlan = preview.path("plan");
+        assertThat(shownPlan.path("status").asText()).isEqualTo("PLANNED");
+        assertThat(shownPlan.path("version").asLong()).isEqualTo(plan.path("version").asLong());
+        assertThat(shownPlan.path("placedCount").asInt()).isEqualTo(3);
+        assertThat(shownPlan.path("unplacedCount").asInt()).isZero();
+        assertThat(shownPlan.path("vehicles")).hasSize(1);
+        assertThat(shownPlan.path("vehicles").get(0).path("load").isMissingNode()
+                || shownPlan.path("vehicles").get(0).path("load").isNull()).isTrue();
+        assertThat(preview.path("layouts")).hasSize(1);
+        assertThat(preview.path("layouts").get(0).path("boxes")).hasSize(3);
+        assertThat(shownPlan.path("solverMeta").path("algorithm").asText()).isNotBlank();
+
+        // Nothing of the plan was written: not the header or its version, not a vehicle, a placement, a member, a carton.
+        assertThat(rowsOf(plan, e.shipmentA(), e.shipmentB())).isEqualTo(before);
+        JsonNode stored = current(plan);
+        assertThat(stored.path("version").asLong()).isEqualTo(plan.path("version").asLong());
+        assertThat(stored.path("unplacedCount").asInt()).isEqualTo(1);
+        assertThat(shown(stored)).isEqualTo(shown(plan));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.load_plan_preview WHERE load_plan_id = ?::uuid",
+                Long.class, plan.path("loadPlanId").asText())).isEqualTo(1);
+
+        // Saved: the plan is the preview's, version moved, calculated by whoever saved it.
+        JsonNode saved = accept(plan, preview);
+        assertThat(saved.path("status").asText()).isEqualTo("PLANNED");
+        assertThat(saved.path("version").asLong()).isGreaterThan(plan.path("version").asLong());
+        assertThat(shown(saved)).isEqualTo(shown(shownPlan));
+        assertThat(shown(current(plan))).isEqualTo(shown(shownPlan));
+        assertThat(drawn(data(dispatch(get(planUrl(plan) + "/layouts")).andExpect(status().isOk()))))
+                .isEqualTo(drawn(preview.path("layouts")));
+        assertThat(saved.path("solverMeta").path("algorithm").asText()).isNotBlank();
+        assertThat(jdbc.queryForObject("SELECT calculated_by FROM fulfillment.load_plan WHERE id = ?::uuid", UUID.class,
+                plan.path("loadPlanId").asText())).isEqualTo(dispatcher);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.load_plan_preview WHERE load_plan_id = ?::uuid",
+                Long.class, plan.path("loadPlanId").asText())).isZero();
+
+        // Once only; and the audit trail says what was saved.
+        dispatch(body(post(planUrl(plan) + "/previews/" + preview.path("previewId").asText() + "/acceptance"),
+                "{\"expectedVersion\":" + saved.path("version").asLong() + "}")).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_PREVIEW_NOT_FOUND"));
+        Map<String, Object> audit = jdbc.queryForMap("""
+                SELECT action, outcome, details FROM platform.audit_log
+                 WHERE resource_type = 'load-plan' AND resource_id = ? AND details LIKE ?""",
+                plan.path("loadPlanId").asText(), "%" + preview.path("previewId").asText() + "%");
+        assertThat(audit).containsEntry("action", "TRANSITION").containsEntry("outcome", "SUCCESS");
+        JsonNode auditDetails = json.readTree((String) audit.get("details"));
+        assertThat(auditDetails.path("kind").asText()).isEqualTo("PLAN");
+        assertThat(auditDetails.path("vehicles").asInt()).isEqualTo(1);
+        assertThat(auditDetails.path("unplaced").asInt()).isZero();
+        assertThat(auditDetails.path("previewId").asText()).isEqualTo(preview.path("previewId").asText());
+    }
+
+    @Test
+    @DisplayName("XEP-THU: a preview is stale once the plan moved - 409 OPTIMISTIC_LOCK with the version it was made on, "
+            + "LOAD_PLAN_PREVIEW_STALE with the new one - and saving it then writes nothing; a DRAFT plan is previewed too")
+    void aPreviewGoesStaleWhenThePlanMoves() throws Exception {
+        Edited e = editedPlan();
+        JsonNode plan = e.plan();
+        JsonNode preview = preview(plan, version(plan));
+        // Somebody else puts the carton on the vehicle's other side meanwhile: the plan's version moves.
+        JsonNode moved = step(plan, "/vehicles/1/recalculation", "{\"expectedVersion\":" + plan.path("version").asLong()
+                + ",\"addPackageIds\":[\"" + e.cartonB() + "\"]}");
+        Map<String, Object> before = rowsOf(moved, e.shipmentA(), e.shipmentB());
+
+        dispatch(body(post(planUrl(plan) + "/previews/" + preview.path("previewId").asText() + "/acceptance"),
+                "{\"expectedVersion\":" + preview.path("baseVersion").asLong() + "}")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("OPTIMISTIC_LOCK"));
+        dispatch(body(post(planUrl(plan) + "/previews/" + preview.path("previewId").asText() + "/acceptance"),
+                "{\"expectedVersion\":" + moved.path("version").asLong() + "}")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_PREVIEW_STALE"));
+        assertThat(rowsOf(moved, e.shipmentA(), e.shipmentB())).isEqualTo(before);
+        // A preview asked on the old version is refused outright.
+        dispatch(body(post(planUrl(plan) + "/previews"), version(plan))).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("OPTIMISTIC_LOCK"));
+
+        // A DRAFT plan (shipments chosen, never calculated) is previewed and saved the same way.
+        UUID shipment = packed(ftlOrder(1))[0];
+        JsonNode draft = create(createBody(UUID.randomUUID(), List.of(shipment), List.of(truck5t)));
+        JsonNode draftPreview = preview(draft, version(draft));
+        assertThat(current(draft).path("status").asText()).isEqualTo("DRAFT");
+        assertThat(current(draft).path("vehicles")).isEmpty();
+        assertThat(accept(draft, draftPreview).path("status").asText()).isEqualTo("PLANNED");
+    }
+
+    @Test
+    @DisplayName("XEP-THU: a preview with new inputs changes nothing - the plan keeps its shipments, mode, PLANNED "
+            + "status, vehicles, and the new cartons keep their measures - until it is saved, when all of it applies at once")
+    void aPreviewWithInputsAppliesTheInputsOnlyWhenSaved() throws Exception {
+        UUID shipmentA = packed(ftlOrder(2))[0];
+        UUID shipmentB = packed(ftlOrder(1))[0];
+        String sku = cupOf(DemoData.CUSTOMER_ID).sku();
+        JsonNode plan = create(createBody(UUID.randomUUID(), List.of(shipmentA), List.of(truck5t)));
+        plan = step(plan, "/calculation", version(plan));
+        assertThat(plan.path("vehicles")).hasSize(1);
+        // 08 edge case: the carton spec is corrected after the check - order B's free cartons take it as they join a
+        // plan, order A's, held by this one, keep the size their layout was computed from.
+        CartonStationSupport.correctCartonSize(tx, jdbc, sku, "200", "90", "80", "50");
+        Map<String, Object> before = rowsOf(plan, shipmentA, shipmentB);
+        String inputs = "{\"expectedVersion\":" + plan.path("version").asLong() + ",\"inputs\":{\"shipmentIds\":["
+                + "\"" + shipmentA + "\",\"" + shipmentB + "\"],\"vehicleTypeIds\":[\"" + truck5t
+                + "\"],\"selectionMode\":\"FEWEST_VEHICLES\"}}";
+
+        JsonNode preview = preview(plan, inputs);
+
+        assertThat(preview.path("kind").asText()).isEqualTo("PLAN_WITH_INPUTS");
+        JsonNode shownPlan = preview.path("plan");
+        assertThat(shownPlan.path("status").asText()).isEqualTo("PLANNED");
+        assertThat(shownPlan.path("packageCount").asInt()).isEqualTo(3);
+        assertThat(shownPlan.path("selectionMode").asText()).isEqualTo("FEWEST_VEHICLES");
+        assertThat(shownPlan.path("shipments")).hasSize(2);
+        assertThat(shownPlan.path("version").asLong()).isEqualTo(plan.path("version").asLong());
+        // Drawn with the corrected size, which the saved plan's cartons of order B do not have yet.
+        JsonNode cartonOfB = null;
+        for (JsonNode p : shownPlan.path("packages")) {
+            if (p.path("shipmentId").asText().equals(shipmentB.toString())) {
+                cartonOfB = p;
+            }
+        }
+        assertThat(cartonOfB).isNotNull();
+        assertThat(cartonOfB.path("lengthMm").asInt()).isEqualTo(2000);
+        assertThat(cartonOfB.path("widthMm").asInt()).isEqualTo(900);
+        assertThat(cartonOfB.path("heightMm").asInt()).isEqualTo(800);
+        // Nothing written: the plan, its rows, the parcels it was offered - their measures included.
+        assertThat(rowsOf(plan, shipmentA, shipmentB)).isEqualTo(before);
+        JsonNode stored = current(plan);
+        assertThat(stored.path("status").asText()).isEqualTo("PLANNED");
+        assertThat(stored.path("selectionMode").asText()).isEqualTo("SINGLE_TYPE");
+        assertThat(stored.path("packageCount").asInt()).isEqualTo(2);
+        assertThat(stored.path("vehicles")).hasSize(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.load_plan_package lp JOIN fulfillment.package p "
+                + "ON p.id = lp.package_id WHERE p.shipment_id = ? AND lp.active", Integer.class, shipmentB)).isZero();
+        assertThat(jdbc.queryForObject("SELECT length_cm FROM fulfillment.package WHERE shipment_id = ?",
+                BigDecimal.class, shipmentB)).isEqualByComparingTo("215");
+
+        // Another plan takes order B first: saving this preview is refused whole (BR-09), the preview stays.
+        JsonNode rival = create(createBody(UUID.randomUUID(), List.of(shipmentB), List.of(truck5t)));
+        dispatch(body(post(planUrl(plan) + "/previews/" + preview.path("previewId").asText() + "/acceptance"),
+                "{\"expectedVersion\":" + preview.path("baseVersion").asLong() + "}")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_PACKAGE_TAKEN"));
+        assertThat(rowsOf(plan, shipmentA)).isEqualTo(Map.of("header", before.get("header"), "types", before.get("types"),
+                "vehicles", before.get("vehicles"), "placements", before.get("placements"), "members",
+                before.get("members"), "cartons of " + shipmentA, before.get("cartons of " + shipmentA)));
+        step(rival, "/cancellation", reason(rival, "plan of order B is made again below"));
+
+        // Free again: saved - inputs, new measures and layout together; nobody saw a DRAFT in between.
+        JsonNode saved = accept(plan, preview);
+        assertThat(saved.path("status").asText()).isEqualTo("PLANNED");
+        assertThat(saved.path("selectionMode").asText()).isEqualTo("FEWEST_VEHICLES");
+        assertThat(saved.path("packageCount").asInt()).isEqualTo(3);
+        assertThat(saved.path("placedCount").asInt()).isEqualTo(3);
+        assertThat(shown(saved)).isEqualTo(shown(shownPlan));
+        assertThat(jdbc.queryForObject("SELECT length_cm FROM fulfillment.package WHERE shipment_id = ?",
+                BigDecimal.class, shipmentB)).isEqualByComparingTo("200");
+        assertThat(jdbc.queryForList("SELECT DISTINCT length_cm FROM fulfillment.package WHERE shipment_id = ?",
+                BigDecimal.class, shipmentA)).singleElement().satisfies(l -> assertThat(l).isEqualByComparingTo("215"));
+        JsonNode auditDetails = json.readTree(jdbc.queryForObject("""
+                SELECT details FROM platform.audit_log WHERE resource_type = 'load-plan' AND resource_id = ?
+                   AND details LIKE ?""", String.class, plan.path("loadPlanId").asText(),
+                "%" + preview.path("previewId").asText() + "%"));
+        assertThat(auditDetails.path("kind").asText()).isEqualTo("PLAN_WITH_INPUTS");
+    }
+
+    @Test
+    @DisplayName("XEP-THU: a vehicle preview puts the tray's carton in and shows the whole plan, writing nothing; "
+            + "saving it stores that vehicle as shown")
+    void aVehiclePreviewIsShownThenSaved() throws Exception {
+        Edited e = editedPlan();
+        JsonNode plan = e.plan();
+        Map<String, Object> before = rowsOf(plan, e.shipmentA(), e.shipmentB());
+        String request = "{\"expectedVersion\":" + plan.path("version").asLong() + ",\"addPackageIds\":[\""
+                + e.cartonB() + "\"]}";
+
+        JsonNode preview = data(dispatch(body(post(planUrl(plan) + "/vehicles/1/previews"), request))
+                .andExpect(status().isOk()));
+
+        assertThat(preview.path("kind").asText()).isEqualTo("VEHICLE");
+        assertThat(preview.path("vehicleSeq").asInt()).isEqualTo(1);
+        assertThat(preview.path("baseVersion").asLong()).isEqualTo(plan.path("version").asLong());
+        assertThat(preview.path("plan").path("placedCount").asInt()).isEqualTo(3);
+        assertThat(preview.path("plan").path("unplacedCount").asInt()).isZero();
+        assertThat(preview.path("layouts")).hasSize(1);
+        assertThat(rowsOf(plan, e.shipmentA(), e.shipmentB())).isEqualTo(before);
+        assertThat(current(plan).path("unplacedCount").asInt()).isEqualTo(1);
+
+        JsonNode saved = accept(plan, preview);
+        assertThat(saved.path("unplacedCount").asInt()).isZero();
+        assertThat(shown(saved)).isEqualTo(shown(preview.path("plan")));
+        assertThat(drawn(data(dispatch(get(planUrl(plan) + "/layouts")).andExpect(status().isOk()))))
+                .isEqualTo(drawn(preview.path("layouts")));
+        // The refusals of the direct recalculation: a vehicle that is not there, a carton not on the tray.
+        dispatch(body(post(planUrl(plan) + "/vehicles/7/previews"), version(saved))).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_VEHICLE_NOT_FOUND"));
+        dispatch(body(post(planUrl(plan) + "/vehicles/1/previews"), "{\"expectedVersion\":"
+                + saved.path("version").asLong() + ",\"addPackageIds\":[\"" + e.cartonB() + "\"]}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+    }
+
+    @Test
+    @DisplayName("XEP-THU: discard is 204 twice and only touches the caller's own preview; another user cannot save "
+            + "it (404); an expired one cannot be saved and the purge deletes it, not the live ones")
+    void discardingOwnershipAndExpiry() throws Exception {
+        Edited e = editedPlan();
+        JsonNode plan = e.plan();
+        String url = planUrl(plan);
+
+        JsonNode mine = preview(plan, version(plan));
+        String mineUrl = url + "/previews/" + mine.path("previewId").asText();
+        // The manager of the same warehouse is not the creator: 404 to save, a silent 204 to discard, nothing touched.
+        oc(body(post(mineUrl + "/acceptance"), "{\"expectedVersion\":" + mine.path("baseVersion").asLong() + "}"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_PREVIEW_NOT_FOUND"));
+        oc(delete(mineUrl)).andExpect(status().isNoContent());
+        assertThat(previewRows.existsById(UUID.fromString(mine.path("previewId").asText()))).isTrue();
+        // Their own does not disturb mine: one live preview per plan and user.
+        JsonNode theirs = data(oc(body(post(url + "/previews"), version(plan))).andExpect(status().isOk()));
+        assertThat(previewRows.existsById(UUID.fromString(mine.path("previewId").asText()))).isTrue();
+        // A second of mine replaces my first.
+        JsonNode second = preview(plan, version(plan));
+        assertThat(previewRows.existsById(UUID.fromString(mine.path("previewId").asText()))).isFalse();
+        dispatch(body(post(mineUrl + "/acceptance"), "{\"expectedVersion\":" + mine.path("baseVersion").asLong() + "}"))
+                .andExpect(status().isNotFound());
+
+        // Expired: not saved, and the purge deletes it - only it.
+        String secondId = second.path("previewId").asText();
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.load_plan_preview SET created_at = NOW() - INTERVAL "
+                + "'2 hours', expires_at = NOW() - INTERVAL '1 hour' WHERE id = ?::uuid", secondId));
+        dispatch(body(post(url + "/previews/" + secondId + "/acceptance"), "{\"expectedVersion\":"
+                + second.path("baseVersion").asLong() + "}")).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_PREVIEW_NOT_FOUND"));
+        Integer purged = tx.execute(s -> previewRows.deleteExpired(Instant.now()));
+        assertThat(purged).isGreaterThanOrEqualTo(1);
+        assertThat(previewRows.existsById(UUID.fromString(secondId))).isFalse();
+        assertThat(previewRows.existsById(UUID.fromString(theirs.path("previewId").asText()))).isTrue();
+
+        // Discard: 204, twice, and the plan is as it was.
+        Map<String, Object> before = rowsOf(plan, e.shipmentA(), e.shipmentB());
+        JsonNode third = preview(plan, version(plan));
+        String thirdUrl = url + "/previews/" + third.path("previewId").asText();
+        dispatch(delete(thirdUrl)).andExpect(status().isNoContent());
+        dispatch(delete(thirdUrl)).andExpect(status().isNoContent());
+        assertThat(previewRows.existsById(UUID.fromString(third.path("previewId").asText()))).isFalse();
+        assertThat(rowsOf(plan, e.shipmentA(), e.shipmentB())).isEqualTo(before);
+        // A plan that does not exist is not a success.
+        dispatch(delete(PLANS + "/" + UUID.randomUUID() + "/previews/" + UUID.randomUUID())).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_NOT_FOUND"));
+    }
+
+    @Test
+    @DisplayName("XEP-THU permissions: the four preview calls need fulfillment-load-plans:UPDATE (Sales, a customer: 403) "
+            + "and the plan's warehouse (another warehouse's staff: OUT_OF_DATA_SCOPE)")
+    void whoMayPreview() throws Exception {
+        JsonNode plan = create(createBody(UUID.randomUUID(), List.of(), List.of(truck5t)));
+        String url = planUrl(plan);
+        UUID anyPreview = UUID.randomUUID();
+        for (var caller : List.of(Map.entry(sales, "SALES_STAFF"), Map.entry(customerUser, "CUSTOMER"))) {
+            as(caller.getKey(), caller.getValue(), body(post(url + "/previews"), version(plan))).andExpect(status().isForbidden());
+            as(caller.getKey(), caller.getValue(), body(post(url + "/vehicles/1/previews"), version(plan)))
+                    .andExpect(status().isForbidden());
+            as(caller.getKey(), caller.getValue(), body(post(url + "/previews/" + anyPreview + "/acceptance"), version(plan)))
+                    .andExpect(status().isForbidden());
+            as(caller.getKey(), caller.getValue(), delete(url + "/previews/" + anyPreview)).andExpect(status().isForbidden());
+        }
+        as(dispatcherElsewhere, "WAREHOUSE_STAFF", body(post(url + "/previews"), version(plan)))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.errorCode").value("OUT_OF_DATA_SCOPE"));
+        as(dispatcherElsewhere, "WAREHOUSE_STAFF", body(post(url + "/vehicles/1/previews"), version(plan)))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.errorCode").value("OUT_OF_DATA_SCOPE"));
+        as(dispatcherElsewhere, "WAREHOUSE_STAFF", delete(url + "/previews/" + anyPreview)).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("OUT_OF_DATA_SCOPE"));
+        // Nothing to calculate yet is the direct calculation's refusal too.
+        dispatch(body(post(url + "/previews"), version(plan))).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_EMPTY"));
+        dispatch(body(post(PLANS + "/" + UUID.randomUUID() + "/previews"), "{\"expectedVersion\":0}"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_NOT_FOUND"));
+        dispatch(body(post(url + "/previews"), "{}")).andExpect(status().isBadRequest());
+    }
+
     private static String pdfText(byte[] pdf) throws Exception {
         try (var document = Loader.loadPDF(pdf)) {
             return new PDFTextStripper().getText(document).replaceAll("\\s+", " ");

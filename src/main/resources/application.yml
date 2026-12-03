@@ -926,6 +926,11 @@ stockflow:
       # machine cannot hang a request; when it passes, the planner returns the best plan found so far, flagged
       # budgetExhausted (LoadPlanRequest.wallLimit).
       solver-wall-limit: PT12S
+      # A calculation shown before it is stored ("tính thử rồi mới lưu", owner decision XEP-THU, 04/12/2026): how long the
+      # dispatcher has to press "Lưu kết quả này" before the stored preview can no longer be accepted (owner answer XT-3:
+      # 30 minutes), and when the hourly job deletes the expired ones. Read by LoadPlanPreviewStore / LoadPlanPreviewPurgeJob.
+      preview-ttl: PT30M
+      preview-purge-cron: "0 15 * * * *"
       # The Sales shipping estimate of a quote (HOP-DONG-API-2 SE2): a figure for a price, not a plan, asked while
       # Sales type, so each vehicle type gets a much smaller search than a load plan, a real cap of its own, and only
       # a few active types are tried: those likely to cost least for the cartons (QUYET-DINH B9).

@@ -414,6 +414,16 @@ hand. There is no carrier API, webhook, carrier event list, delivery outcome fil
 old rows the integration wrote keep their historical values (`shipment_event.source` CARRIER_WEBHOOK,
 `waybill_change.source` WEBHOOK/API, POD files and milestones with no recorder).
 
+**Calculating a plan that has vehicles is shown first (XEP-THU, 2026-12-04).** `POST /fulfillment/load-plans/{id}/previews`
+(and `.../vehicles/{seq}/previews`) run the planner and keep its answer in `fulfillment.load_plan_preview` without
+writing the plan: a rolled-back first step (with new inputs it runs `applyInputs` and its carton re-measures, then
+rolls them back), the search with **no transaction**, a short step that re-checks the version and stores the preview
+(never `store.save`, never the plan's row lock). `.../previews/{previewId}/acceptance` applies the stored answer through
+the same domain methods the direct path uses, in one transaction, in this lock order: the orders' tasks (inputs preview
+only), the plan row with `expectedVersion`, then `base_version == version` (else `LOAD_PLAN_PREVIEW_STALE`). Only the
+preview's creator accepts it, within `stockflow.fulfillment.load-planning.preview-ttl` (PT30M); an hourly job deletes
+the expired. `/calculation`, `/vehicles/{seq}/recalculation` and `PUT /inputs` still store at once (owner answer XT-6).
+
 ### Cycle count — by carton, a thin document over the adjustment (SCRUM-146, 4C-3)
 
 The count lives in `inventory`: aggregate `CycleCount` (`PLANNED → IN_PROGRESS → COMPLETED`, `CANCELLED`)

@@ -974,6 +974,12 @@ Enum fulfillment.load_plan_package_unplaced_reason {
   MANUAL
 }
 
+Enum fulfillment.load_plan_preview_kind {
+  PLAN
+  PLAN_WITH_INPUTS
+  VEHICLE
+}
+
 Enum fulfillment.load_plan_vehicle_vehicle_kind {
   CONTAINER
   TRUCK
@@ -4754,6 +4760,19 @@ Table fulfillment.load_plan_package [headercolor: #2C7873] {
   }
 }
 
+Table fulfillment.load_plan_preview [headercolor: #2C7873] {
+  id           uuid [pk]
+  load_plan_id uuid [not null]
+  kind         fulfillment.load_plan_preview_kind [not null]
+  vehicle_seq  int
+  base_version bigint [not null]
+  inputs       jsonb
+  result       jsonb [not null]
+  created_by   uuid [not null]
+  created_at   timestamptz [not null]
+  expires_at   timestamptz [not null]
+}
+
 Table fulfillment.load_plan_vehicle [headercolor: #2C7873] {
   id                  uuid [pk]
   load_plan_id        uuid [not null]
@@ -6300,6 +6319,8 @@ Ref: fulfillment.load_plan_package.added_by > identity.app_user.id
 Ref: fulfillment.load_plan_package.load_plan_id > fulfillment.load_plan.id [delete: restrict]
 Ref: fulfillment.load_plan_package.package_id > fulfillment.package.id [delete: restrict]
 Ref: fulfillment.load_plan_package.shipment_id > fulfillment.shipment.id [delete: restrict]
+Ref: fulfillment.load_plan_preview.created_by > identity.app_user.id
+Ref: fulfillment.load_plan_preview.load_plan_id > fulfillment.load_plan.id [delete: cascade]
 Ref: fulfillment.load_plan_vehicle.load_plan_id > fulfillment.load_plan.id [delete: restrict]
 Ref: fulfillment.load_plan_vehicle.vehicle_type_id > fulfillment.vehicle_type.id [delete: restrict]
 Ref: fulfillment.load_plan_vehicle_type.load_plan_id > fulfillment.load_plan.id [delete: cascade]
@@ -6659,6 +6680,7 @@ TableGroup fulfillment_group [color: #2C7873] {
   fulfillment.load_placement
   fulfillment.load_plan
   fulfillment.load_plan_package
+  fulfillment.load_plan_preview
   fulfillment.load_plan_vehicle
   fulfillment.load_plan_vehicle_type
   fulfillment.load_waybill_file

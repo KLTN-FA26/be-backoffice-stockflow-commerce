@@ -240,9 +240,10 @@ public interface LoadPlans {
     PlanDetail get(UUID loadPlanId);
 
     /**
-     * The shipments (whole), vehicle types and mode; from PLANNED back to DRAFT (09 §5). 409
-     * {@code LOAD_PLAN_CONSOLIDATION_OFF} for shipments of several customers or addresses in a plan created while
-     * consolidation was off.
+     * The shipments (whole), vehicle types and mode; from PLANNED back to DRAFT (09 §5), dropping the layout at once.
+     * 409 {@code LOAD_PLAN_CONSOLIDATION_OFF} for shipments of several customers or addresses in a plan created while
+     * consolidation was off. The web does not call it on a plan that has vehicles: it shows the change as a preview
+     * first ({@link #previewCalculation} with inputs, XEP-THU); this stays for a plan with none and for other clients.
      */
     PlanDetail setInputs(UUID loadPlanId, Inputs inputs, CurrentUser actor);
 
@@ -256,7 +257,11 @@ public interface LoadPlans {
      */
     PlanDetail removeShipment(UUID loadPlanId, UUID shipmentId, Long expectedVersion, CurrentUser actor);
 
-    /** Runs the planner over the whole plan and stores the result: PLANNED. */
+    /**
+     * Runs the planner over the whole plan and stores the result at once: PLANNED, replacing the stored layout and any
+     * manual edit. The web calls it for a plan with no vehicle yet; once the plan has vehicles it shows the result as a
+     * preview first and stores it only on the dispatcher's word ({@link #previewCalculation}, XEP-THU).
+     */
     PlanDetail calculate(UUID loadPlanId, Long expectedVersion, CurrentUser actor);
 
     /** The vehicle as the 3D viewer's {@link Layout} (FE #71), built by {@code Layouts.of} as the estimate's are. */
@@ -267,9 +272,61 @@ public interface LoadPlans {
     /** A manual edit of the whole plan, all or nothing (BR-11): 422 PLACEMENT_RULE_VIOLATION. */
     PlanDetail editPlacements(UUID loadPlanId, PlacementEdit edit, CurrentUser actor);
 
-    /** Re-solves one vehicle with its parcels and, optionally, parcels taken from the tray. */
+    /**
+     * Re-solves one vehicle with its parcels and, optionally, parcels taken from the tray, and stores it at once,
+     * replacing that vehicle's layout. The web shows it as a preview first ({@link #previewVehicle}, XEP-THU).
+     */
     PlanDetail recalculateVehicle(UUID loadPlanId, int seq, Long expectedVersion, List<UUID> addPackageIds,
                                   CurrentUser actor);
+
+    // ---- previews: "tính thử rồi mới lưu" (XEP-THU, owner decision 04/12/2026) ----------------------------------------
+
+    /**
+     * A calculation shown before it is stored. {@code plan} is the plan as it would be saved - {@code version} is
+     * {@code baseVersion}, the vehicles carry throwaway ids and {@code load} is null; it is never stored as such - and
+     * {@code layouts} is every vehicle of that plan for the 3D viewer. {@code kind} is {@code PLAN},
+     * {@code PLAN_WITH_INPUTS} or {@code VEHICLE}; {@code vehicleSeq} is set for the last only.
+     */
+    record Preview(UUID previewId, String kind, Integer vehicleSeq, long baseVersion, Instant expiresAt,
+                   PlanDetail plan, List<Layout> layouts) { }
+
+    /**
+     * What accepting a preview stored: the plan as it is now and what the preview was ({@code kind},
+     * {@code vehicleSeq}), so the audit entry can say it. The web answers {@code plan} alone.
+     */
+    record AcceptedPreview(PlanDetail plan, String kind, Integer vehicleSeq) { }
+
+    /**
+     * The planner over the whole plan, shown and not stored (DRAFT or PLANNED). {@code inputsOrNull} changes the
+     * shipments, vehicle types and mode together with the layout - {@code PLAN_WITH_INPUTS} - and is checked exactly as
+     * {@link #setInputs} checks it; none: {@code PLAN}. Neither changes the plan, a parcel or a carton's measures: the
+     * plan stays as it is until {@link #acceptPreview}. One live preview per plan and creator.
+     *
+     * @throws com.stockflow.common.error.BusinessException the refusals of {@link #calculate} and, with inputs, of
+     *         {@link #setInputs}; {@code OPTIMISTIC_LOCK} when the plan moved, also during the search
+     */
+    Preview previewCalculation(UUID loadPlanId, Long expectedVersion, Inputs inputsOrNull, CurrentUser actor);
+
+    /**
+     * One vehicle of a PLANNED plan solved again with its parcels and, optionally, parcels from the tray, shown and not
+     * stored; {@code plan} and {@code layouts} are the whole plan with that vehicle replaced. The refusals of
+     * {@link #recalculateVehicle}.
+     */
+    Preview previewVehicle(UUID loadPlanId, int seq, Long expectedVersion, List<UUID> addPackageIds, CurrentUser actor);
+
+    /**
+     * Stores the preview's own result, as the direct calculation would have, in one transaction: only by its creator,
+     * only on the version it was calculated on. The plan after it is the preview's {@code plan}, saved.
+     *
+     * @throws com.stockflow.common.error.BusinessException 404 {@code LOAD_PLAN_PREVIEW_NOT_FOUND} (missing, another
+     *         plan's or user's, expired, or already accepted); 409 {@code OPTIMISTIC_LOCK} (not the plan's version),
+     *         {@code LOAD_PLAN_PREVIEW_STALE} (the plan is not what was calculated), and for a preview with inputs the
+     *         refusals of {@link #setInputs}
+     */
+    AcceptedPreview acceptPreview(UUID loadPlanId, UUID previewId, Long expectedVersion, CurrentUser actor);
+
+    /** Drops the caller's own preview of the plan; any other id, user or plan is a silent no-op. */
+    void discardPreview(UUID loadPlanId, UUID previewId, CurrentUser actor);
 
     /** BR-13; LP-4: 409 ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED when an order that may not ship in parts would. */
     PlanDetail acknowledgeUnplaced(UUID loadPlanId, Long expectedVersion, String note, CurrentUser actor);
