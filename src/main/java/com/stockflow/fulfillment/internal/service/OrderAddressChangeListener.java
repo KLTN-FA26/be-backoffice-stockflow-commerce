@@ -9,7 +9,9 @@ import org.springframework.stereotype.Component;
 /**
  * LC-DOIDC (owner decision, 2026-12-02): an order's delivery address changed - the labels of its cartons print it, so
  * each carton that has a label gets the next version (reason {@code SPEC_CHANGED}, the old version is void) and shows
- * "needs reprint" until the new label is scanned. The pick is locked first, as every writer of a check session does.
+ * "needs reprint" until the new label is printed (decision 04/12/2026: nothing is scanned - a vehicle's document pack and
+ * its handover are refused while a carton waits for its label, and the pack is outdated anyway: it prints the address).
+ * The pick is locked first, as every writer of a check session does.
  * An order whose cartons have no label yet has nothing here.
  */
 @Component("fulfillmentOrderAddressChangeListener")

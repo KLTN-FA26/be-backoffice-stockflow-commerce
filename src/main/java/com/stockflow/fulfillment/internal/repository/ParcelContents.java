@@ -25,6 +25,9 @@ public class ParcelContents {
     /** {@code quantity} units of {@code orderLineId} in parcel {@code packageId}. */
     public record Line(UUID packageId, UUID orderLineId, int quantity) { }
 
+    /** What a shipping carton holds, as the papers name it: whole, one SKU, one lot ({@code lot} may be null). */
+    public record Carton(String sku, int units, String lot) { }
+
     private final PackageJpaRepository packages;
     private final PickLineJpaRepository pickLines;
 
@@ -48,6 +51,33 @@ public class ParcelContents {
             for (PackageJpaEntity carton : cartons) {
                 PickLineJpaEntity line = lines.get(carton.getPickLineId());
                 out.add(new Line(carton.getId(), line.getOrderLineId(), line.getAllocatedQty()));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * What each of these shipping cartons holds - SKU, units and lot, from the pick line that took it whole - for the
+     * papers that list cartons (the manifest, the phiếu xuất kho). A parcel that is no carton, or whose pick line is
+     * unknown, is absent.
+     */
+    public java.util.Map<UUID, Carton> cartons(Collection<UUID> packageIds) {
+        if (packageIds.isEmpty()) {
+            return Map.of();
+        }
+        List<PackageJpaEntity> rows = packages.findAllById(packageIds).stream().filter(PackageJpaEntity::isCarton)
+                .toList();
+        if (rows.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, PickLineJpaEntity> lines = pickLines.findAllById(rows.stream().map(PackageJpaEntity::getPickLineId)
+                .toList()).stream().collect(Collectors.toMap(PickLineJpaEntity::getId, Function.identity()));
+        Map<UUID, Carton> out = new java.util.HashMap<>();
+        for (PackageJpaEntity carton : rows) {
+            PickLineJpaEntity line = lines.get(carton.getPickLineId());
+            if (line != null) {
+                out.put(carton.getId(), new Carton(line.getSku(),
+                        line.getPickedQty() > 0 ? line.getPickedQty() : line.getAllocatedQty(), line.getLotNumber()));
             }
         }
         return out;

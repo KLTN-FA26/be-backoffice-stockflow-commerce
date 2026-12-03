@@ -16,9 +16,10 @@ import java.util.UUID;
 
 /**
  * JPA mapping of a load's header (table {@code fulfillment.dispatch_load}). Not the domain model: {@link DispatchLoad}
- * holds the rules; the store copies between the two. {@code shipment_count} and {@code package_count} follow what is
- * on the manifest and the vehicle while it loads, so every scan moves the row's version: the version a dispatcher
- * signs against is the load as they saw it.
+ * holds the rules; the store copies between the two. {@code shipment_count} follows what is on the manifest, so a
+ * shipment added or taken off moves the row's version: the version the handover is sent against is the load as the
+ * dispatcher saw it. {@code package_count} follows the parcels scanned onto the vehicle on a load that was scanned
+ * (before 04/12/2026), and is the parcels the plan placed on it once it is handed over.
  */
 @Entity
 @Table(name = "dispatch_load", schema = "fulfillment")
@@ -90,7 +91,10 @@ public class DispatchLoadJpaEntity extends BaseEntity {
         this.signatureRef = s.signatureRef();
         this.handoverNote = s.handoverNote();
         this.shipmentCount = (int) s.members().stream().filter(DispatchLoad.Member::active).count();
-        this.packageCount = (int) s.loaded().stream().filter(DispatchLoad.Loaded::active).count();
+        // From the handover on it is the parcels the plan placed on the vehicle (nobody scans them any more); before it,
+        // and on a load handed over by scanning, what is scanned onto the vehicle.
+        this.packageCount = s.parcelCount() != null ? s.parcelCount()
+                : (int) s.loaded().stream().filter(DispatchLoad.Loaded::active).count();
         this.cancelledAt = s.cancelledAt();
         this.cancelledBy = s.cancelledBy();
         this.cancelReason = s.cancelReason();

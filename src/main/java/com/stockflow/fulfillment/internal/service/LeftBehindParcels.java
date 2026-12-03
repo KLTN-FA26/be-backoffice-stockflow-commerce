@@ -28,7 +28,8 @@ import java.util.stream.Collectors;
 /**
  * 09 §4.2 step 3 / edge "kiện không xếp được ... để lại khu DISPATCH cho chuyến sau (giao lệch chuyến theo chính sách
  * split shipment)" (SCRUM-392, review of #162): a shipment with parcels placed in a plan and parcels left behind at its
- * confirmation is split when the plan's first vehicle starts loading - BR-14's point of no return, so a plan reopened or
+ * confirmation is split when the plan's first vehicle is handed over (decision 04/12/2026; until then, when it started
+ * loading) - BR-14's point of no return, so a plan reopened or
  * cancelled before it leaves its shipments untouched. The left-behind parcels move to a new shipment waiting for
  * dispatch, free for a later trip. A shipping carton's label names neither the shipment nor n/N (team plan 4C-6), so
  * nothing is reprinted (the repack parcels whose labels did went with 4C-7). Until then a shipment partly held by a plan is not planned elsewhere (LP-5).
