@@ -474,6 +474,13 @@ class ProductLifecycleIntegrationTest {
                         Boolean.class, product.id()));
     }
 
+    private void awaitCatalogShows(Published product) {
+        Await.until("the catalog shows " + product.sku(), Duration.ofSeconds(20), () ->
+                jdbc.queryForObject("SELECT published FROM catalog.catalog_entry WHERE sku = ?", Boolean.class, product.sku())
+                        && jdbc.queryForObject("SELECT enabled FROM catalog.product_listing WHERE product_id = ?",
+                        Boolean.class, product.id()));
+    }
+
     @Test
     @DisplayName("a discontinued PUBLISHED product leaves the storefront and new purchases, and its catalog rows are hidden")
     void discontinuedProductIsHiddenFromTheCatalog() throws Exception {
@@ -526,6 +533,7 @@ class ProductLifecycleIntegrationTest {
         assertRefused(send("GET", shopper, "/api/v1/catalog/variants/" + slug, null), 404, "NOT_FOUND");
 
         send("POST", editor(), "/api/v1/products/" + id + "/publication", null).andExpect(status().isOk());
+        awaitCatalogShows(product);
         send("GET", shopper, "/api/v1/catalog/variants/" + slug, null).andExpect(status().isOk());
         assertThat(product(id).path("status").asText()).isEqualTo("PUBLISHED");
     }
