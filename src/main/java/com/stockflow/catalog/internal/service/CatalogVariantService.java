@@ -7,6 +7,7 @@ import com.stockflow.catalog.internal.repository.CatalogVariantSearchRepository.
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.api.FieldError;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.product.api.CategoryNavigation;
 import com.stockflow.product.api.ProductKind;
@@ -53,6 +54,22 @@ public class CatalogVariantService {
     /** Another variant of the same product on the storefront, to switch to. */
     public record Sibling(Entry entry, StorefrontProduct.Variant variant) {}
 
+    /** No {@code price}: the storefront shows no price, so nothing sorts by one (kltn-docs 13 §1, BR-04). */
+    public enum Sort {
+        RELEVANCE, NEWEST, TITLE;
+
+        static Sort parse(String value) {
+            if (value == null || value.isBlank()) return null;
+            try {
+                return valueOf(value.strip().toUpperCase(java.util.Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                throw new BusinessException(ErrorCode.UNSUPPORTED_PARAMETER,
+                        "Sort must be one of relevance, newest, title",
+                        List.of(new FieldError("sort", "must be one of relevance, newest, title", null)));
+            }
+        }
+    }
+
     private final CatalogVariantSearchRepository entries;
     private final ProductPublication products;
     private final CategoryNavigation categories;
@@ -85,12 +102,12 @@ public class CatalogVariantService {
             only = categories.productsIn(subtree);
             if (only.isEmpty()) return PageResponse.empty(page, size);
         }
-        CatalogSearchService.Sort requested = CatalogSearchService.Sort.parse(sort);
+        Sort requested = Sort.parse(sort);
         SearchQuery query = SearchQueryNormalizer.normalize(q);
         boolean hasText = q != null && !q.isBlank();
         if (hasText && query.isEmpty()) return PageResponse.empty(page, size);
         var order = switch (requested != null ? requested
-                : hasText ? CatalogSearchService.Sort.RELEVANCE : CatalogSearchService.Sort.NEWEST) {
+                : hasText ? Sort.RELEVANCE : Sort.NEWEST) {
             case RELEVANCE -> hasText ? CatalogVariantSearchRepository.Order.RELEVANCE
                     : CatalogVariantSearchRepository.Order.NEWEST;
             case NEWEST -> CatalogVariantSearchRepository.Order.NEWEST;

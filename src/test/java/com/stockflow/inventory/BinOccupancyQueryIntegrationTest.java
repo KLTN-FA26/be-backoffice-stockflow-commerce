@@ -58,8 +58,8 @@ class BinOccupancyQueryIntegrationTest {
 
     private void item(String sku) {
         UUID product = Identifiers.newId();
-        jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                "Occupancy fixture", sku.toLowerCase(Locale.ROOT));
+        jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                "Occupancy fixture");
         StockedSkus.customerSkuOn(jdbc, product, sku, "Occupancy fixture");
     }
 

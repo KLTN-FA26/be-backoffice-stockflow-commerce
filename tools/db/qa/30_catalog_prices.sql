@@ -51,8 +51,8 @@ END $$;
 
 -- Fixtures: a customizable product with a variant (quy cách), the first customer's own SKU drawn on it, and another
 -- customer.
-INSERT INTO product.products (id, code, name, slug, status, kind, tax_class, version, created_at)
-VALUES (md5('qa30:product')::uuid, 'QAPRC', 'QA ly gia', 'qa-prc', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
+VALUES (md5('qa30:product')::uuid, 'QAPRC', 'QA ly gia', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qa30:blank')::uuid, md5('qa30:product')::uuid, 'QA-PRC-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,

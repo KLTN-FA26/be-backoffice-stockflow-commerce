@@ -164,7 +164,7 @@ class CatalogProjectionStartupIntegrationTest {
 
         tx.executeWithoutResult(s -> {
             jdbc.update("delete from catalog.catalog_entry where sku=?", BOX_GREY);
-            jdbc.update("delete from catalog.product_listing where slug='hop-giay-demo'");
+            jdbc.update("delete from catalog.product_listing where product_id=?", DemoData.PRODUCT_BOX);
         });
         listener.retry();
         assertBox(auth);

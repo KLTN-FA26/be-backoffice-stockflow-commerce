@@ -44,14 +44,14 @@ SELECT pg_temp.expect_true('PK2 the demo cup and box are CUSTOMIZABLE',
 SELECT pg_temp.expect_fail('PK3 a product changed to STANDARD', $q$
     UPDATE product.products SET kind = 'STANDARD' WHERE code = 'HOP-GIAY-DEMO' $q$);
 SELECT pg_temp.expect_fail('PK4 a product inserted as STANDARD', $q$
-    INSERT INTO product.products (id, code, name, slug, status, kind, version, created_at)
-    VALUES (gen_random_uuid(), 'QA28STD', 'QA standard', 'qa28-std', 'DRAFT', 'STANDARD', 0, NOW()) $q$);
+    INSERT INTO product.products (id, code, name, status, kind, version, created_at)
+    VALUES (gen_random_uuid(), 'QA28STD', 'QA standard', 'DRAFT', 'STANDARD', 0, NOW()) $q$);
 SELECT pg_temp.expect_fail('PK5 a product with no kind at all', $q$
-    INSERT INTO product.products (id, code, name, slug, status, kind, version, created_at)
-    VALUES (gen_random_uuid(), 'QA28NUL', 'QA null', 'qa28-nul', 'DRAFT', NULL, 0, NOW()) $q$);
+    INSERT INTO product.products (id, code, name, status, kind, version, created_at)
+    VALUES (gen_random_uuid(), 'QA28NUL', 'QA null', 'DRAFT', NULL, 0, NOW()) $q$);
 SELECT pg_temp.expect_ok('PK6 a product inserted without a kind is CUSTOMIZABLE', $q$
-    INSERT INTO product.products (id, code, name, slug, status, version, created_at)
-    VALUES (md5('qa28:product')::uuid, 'QA28DEF', 'QA default', 'qa28-def', 'DRAFT', 0, NOW()) $q$);
+    INSERT INTO product.products (id, code, name, status, version, created_at)
+    VALUES (md5('qa28:product')::uuid, 'QA28DEF', 'QA default', 'DRAFT', 0, NOW()) $q$);
 SELECT pg_temp.expect_true('PK7 ... and says so', (SELECT kind = 'CUSTOMIZABLE' FROM product.products
     WHERE id = md5('qa28:product')::uuid));
 SELECT pg_temp.expect_ok('PK8 a print template hangs on any product''s variant: no kind to refuse it any more', $q$

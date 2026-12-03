@@ -191,8 +191,8 @@ SELECT pg_temp.expect_true('A4.2 the column, its index and its CHECK are gone', 
     AND NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'inventory'
                      AND indexname = 'uk_uom_conversions_default_purchase')
     AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_uom_conversions_default_purchase') $c$);
-INSERT INTO product.products (id, code, name, slug, status, kind, tax_class, version, created_at)
-VALUES (md5('qa96:a4:product')::uuid, 'QA96A4', 'QA a4', 'qa96-a4', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
+VALUES (md5('qa96:a4:product')::uuid, 'QA96A4', 'QA a4', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 -- An item is a customer's SKU's, made when an order names it (V20270105000100), counted in EACH; it has no unit row
 -- until a carton is declared on its variant.
 -- Since V20270105000100 an item is a customer's SKU's, made when an order names it: a variant, a customer's SKU on

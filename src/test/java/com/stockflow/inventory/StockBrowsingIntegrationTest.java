@@ -66,8 +66,8 @@ class StockBrowsingIntegrationTest {
         orderNumber = "SO-20991231-%06d".formatted(ThreadLocalRandom.current().nextInt(1_000_000));
         tx.executeWithoutResult(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                    "Browse fixture", sku.toLowerCase(Locale.ROOT));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                    "Browse fixture");
             StockedSkus.customerSkuOn(jdbc, product, sku, "Browse fixture");
             // Two sealed cartons of 3: the older one is allocated whole, the other stays free.
             com.stockflow.support.CartonRows.stock(jdbc, sku, "HCM-A01-1-B", 1, 3, null,

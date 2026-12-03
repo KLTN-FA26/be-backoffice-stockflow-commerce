@@ -67,8 +67,8 @@ END $$;
 -- Fixtures: the first customer's own SKU in cartons of 50 (and a box of 25), received complete with its logistics; an
 -- order of 20 cartons shipping from HCM whose contract delivers them in one batch, signed; a producer; another
 -- warehouse.
-INSERT INTO product.products (id, code, name, slug, status, kind, tax_class, version, created_at)
-VALUES (md5('qa22:product')::uuid, 'QAPRR', 'QA ly nhap', 'qa-prr', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
+VALUES (md5('qa22:product')::uuid, 'QAPRR', 'QA ly nhap', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qa22:blank')::uuid, md5('qa22:product')::uuid, 'QA-PRR-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,

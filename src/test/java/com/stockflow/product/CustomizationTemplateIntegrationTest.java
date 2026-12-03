@@ -552,7 +552,7 @@ class CustomizationTemplateIntegrationTest {
             jdbc.update("""
                     UPDATE product.products SET status = 'PUBLISHED', submitted_by = md5('demo:user:editor')::uuid,
                            submitted_at = NOW(), approved_by = md5('demo:user:approver')::uuid, approved_at = NOW(),
-                           published_at = NOW(), seo_title = 'SEO', seo_description = 'SEO description'
+                           published_at = NOW()
                     WHERE id = ?""", product);
         });
         projection.project(product);
