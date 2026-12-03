@@ -83,10 +83,15 @@ public class CatalogCommerceService {
     @Auditable(action = AuditAction.APPROVE, resourceType = "catalog-listing", resourceId = "#id")
     public void publish(UUID id) {
         var product = products.lock(id);
-        var listing =
-                listings.find(id)
-                        .orElseThrow(
-                                () -> new BusinessException(ErrorCode.CATALOG_LISTING_REQUIRED));
+        // The product has no storefront content of its own any more (kltn-docs 13 chốt lại 2026-12-02, Q2): nobody has to
+        // save one before publishing, so the listing's bookkeeping row is made here when it is missing, as the
+        // projection's backfill makes it.
+        var listing = listings.find(id).orElseGet(() -> {
+            var source = products.ecommerce(id);
+            listings.save(new Listing(id, source.slug(), source.seoTitle(), source.seoDescription(), source.version(),
+                    -1, false, source.everPublished(), null, null, null, null));
+            return listings.find(id).orElseThrow();
+        });
         if (product.status() != ProductStatus.APPROVED
                 && product.status() != ProductStatus.PUBLISHED) {
             throw new BusinessException(ErrorCode.PRODUCT_NOT_APPROVED);
