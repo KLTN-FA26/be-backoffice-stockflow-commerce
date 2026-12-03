@@ -121,7 +121,7 @@ class ProductServiceImplTest {
     }
 
     private static ProductSummary summary(Product product, ProductStatus status) {
-        return new ProductSummary(product.id().value(), product.code(), product.name(), "cup-12oz", BRAND, "Brand",
+        return new ProductSummary(product.id().value(), product.code(), product.name(), BRAND, "Brand",
                 CATEGORY, null, null, TaxClass.STANDARD, ProductKind.CUSTOMIZABLE, status, NOW, "u", NOW, "u", null, null,
                 null, null, null, null, null, product.version() + 1, null, null, null, "Category");
     }

@@ -40,5 +40,5 @@ never appears.
   `UNSUPPORTED_PARAMETER`.
 - Search text is customer free text: never logged, never echoed in an error.
 - No new infrastructure, no new failure mode, nothing to back up or keep in sync. If search ever has to
-  scale past one database, an engine can be added behind `CatalogSearchRepository` without touching the
+  scale past one database, an engine can be added behind `CatalogVariantSearchRepository` without touching the
   API.

@@ -86,8 +86,8 @@ class SkuReservationAllocationIntegrationTest {
         today = LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
         tx.executeWithoutResult(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                    "Allocation fixture", sku.toLowerCase(Locale.ROOT));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                    "Allocation fixture");
             StockedSkus.customerSkuOn(jdbc, product, sku, "Allocation fixture");
             row("HCM-A01-1-A", 5, "2025-10-01T00:00:00Z");
             row("HCM-A01-1-B", 5, "2025-09-01T00:00:00Z");

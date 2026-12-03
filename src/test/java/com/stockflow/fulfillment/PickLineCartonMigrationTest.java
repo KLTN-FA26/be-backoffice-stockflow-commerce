@@ -58,8 +58,8 @@ class PickLineCartonMigrationTest {
         String number = "SO-20991227-%06d".formatted(ThreadLocalRandom.current().nextInt(1_000_000));
         tx.executeWithoutResult(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                    "Carton fixture", sku.toLowerCase(Locale.ROOT));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                    "Carton fixture");
             UUID variant = Identifiers.newId();
             StockedSkus.customerSkuOn(jdbc, product, variant, sku, "Carton fixture");
             item = jdbc.queryForObject("select id from inventory.inventory_items where sku = ?", UUID.class, sku);

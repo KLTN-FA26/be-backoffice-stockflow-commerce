@@ -235,9 +235,9 @@ class ProductLifecycleIntegrationTest {
         ProductSummary draft = draftProduct();
         UUID brandless = Identifiers.newId();
         assertThatThrownBy(() -> tx.executeWithoutResult(s -> jdbc.update("""
-                INSERT INTO product.products (id, code, name, slug, status, submitted_by, submitted_at, version, created_at)
-                VALUES (?, ?, 'x', ?, 'PENDING_APPROVAL', ?, NOW(), 0, NOW())""",
-                brandless, "NB-" + suffix, "nb-" + suffix.toLowerCase(Locale.ROOT), editorUser)))
+                INSERT INTO product.products (id, code, name, status, submitted_by, submitted_at, version, created_at)
+                VALUES (?, ?, 'x', 'PENDING_APPROVAL', ?, NOW(), 0, NOW())""",
+                brandless, "NB-" + suffix, editorUser)))
                 .hasMessageContaining("ck_products_brand_on_submit");
         assertThat(draft.brandId()).isNotNull();
     }
@@ -447,10 +447,10 @@ class ProductLifecycleIntegrationTest {
         String slug = tag.toLowerCase(Locale.ROOT) + "-" + suffix.toLowerCase(Locale.ROOT);
         tx.executeWithoutResult(s -> {
             jdbc.update("""
-                    INSERT INTO product.products (id, code, name, slug, status, brand_id, submitted_by, submitted_at,
-                        approved_by, approved_at, published_at, seo_title, seo_description, version, created_at)
-                    VALUES (?, ?, 'Published', ?, 'PUBLISHED', ?, ?, NOW(), ?, NOW(), NOW(), 'Seo', 'Seo text', 0, NOW())""",
-                    id, sku, slug, tax.brandId(), editorUser, approverUser);
+                    INSERT INTO product.products (id, code, name, status, brand_id, submitted_by, submitted_at,
+                        approved_by, approved_at, published_at, version, created_at)
+                    VALUES (?, ?, 'Published', 'PUBLISHED', ?, ?, NOW(), ?, NOW(), NOW(), 0, NOW())""",
+                    id, sku, tax.brandId(), editorUser, approverUser);
             jdbc.update("INSERT INTO product.product_categories (id, product_id, category_id, is_primary) VALUES (?, ?, ?, true)",
                     Identifiers.newId(), id, tax.categoryId());
             // Marked for the storefront (kltn-docs 13 BR-19), as a published product's variant is.

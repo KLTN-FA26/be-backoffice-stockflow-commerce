@@ -73,12 +73,11 @@ class InventoryCatalogSecurityIntegrationTest {
                 s ->
                         jdbc.update(
                                 """
-insert into product.products(id,code,name,slug,status)
-values (?,?,'Table',?,'DRAFT')
+insert into product.products(id,code,name,status)
+values (?,?,'Table','DRAFT')
 """,
                                 id,
-                                "SEC-" + id.toString().toUpperCase(java.util.Locale.ROOT),
-                                "sec-" + id));
+                                "SEC-" + id.toString().toUpperCase(java.util.Locale.ROOT)));
         return id;
     }
 
@@ -115,7 +114,7 @@ values (?,?,'Table',?,'DRAFT')
             jdbc.update("""
                     update product.products set status='PUBLISHED',submitted_by=md5('demo:user:editor')::uuid,
                     submitted_at=now(),approved_by=md5('demo:user:approver')::uuid,approved_at=now(),
-                    published_at=now(),seo_title='Canonical SEO',seo_description='Canonical description'
+                    published_at=now()
                     where id=?
                     """, id);
         });

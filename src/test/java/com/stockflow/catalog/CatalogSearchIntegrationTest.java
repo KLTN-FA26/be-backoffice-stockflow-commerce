@@ -71,9 +71,9 @@ class CatalogSearchIntegrationTest {
         created.add(id);
         tx.executeWithoutResult(s -> {
             jdbc.update("""
-                    insert into product.products(id,code,name,slug,status,description)
-                    values (?,?,?,?,'DRAFT',?)
-                    """, id, "SRCH-" + id.toString().toUpperCase(Locale.ROOT), name, "srch-" + id, description);
+                    insert into product.products(id,code,name,status,description)
+                    values (?,?,?,'DRAFT',?)
+                    """, id, "SRCH-" + id.toString().toUpperCase(Locale.ROOT), name, description);
             jdbc.update("insert into product.product_categories(id,product_id,category_id,is_primary)"
                     + " values (?,?,md5('demo:wf02:category:LY_GIAY')::uuid,true)", UUID.randomUUID(), id);
             // Marked for the storefront (kltn-docs 13 BR-19): an unmarked variant is not shown with its product.
@@ -88,7 +88,7 @@ class CatalogSearchIntegrationTest {
             jdbc.update("""
                     update product.products set status='PUBLISHED',submitted_by=md5('demo:user:editor')::uuid,
                     submitted_at=now(),approved_by=md5('demo:user:approver')::uuid,approved_at=now(),
-                    published_at=now(),seo_title='SEO',seo_description='SEO description'
+                    published_at=now()
                     where id=?
                     """, id);
         });
@@ -310,12 +310,12 @@ class CatalogSearchIntegrationTest {
         created.add(draftId);
         created.add(approvedId);
         tx.executeWithoutResult(s -> {
-            jdbc.update("insert into product.products(id,code,name,slug,status) values (?,?,?,?,'DRAFT')",
-                    draftId, "SRCH-" + draftId.toString().toUpperCase(Locale.ROOT), "Nháp " + other, "srch-" + draftId);
+            jdbc.update("insert into product.products(id,code,name,status) values (?,?,?,'DRAFT')",
+                    draftId, "SRCH-" + draftId.toString().toUpperCase(Locale.ROOT), "Nháp " + other);
             jdbc.update("""
-                    insert into product.products(id,code,name,slug,status,submitted_by,submitted_at,approved_by,approved_at)
-                    values (?,?,?,?,'APPROVED',md5('demo:user:editor')::uuid,now(),md5('demo:user:approver')::uuid,now())
-                    """, approvedId, "SRCH-" + approvedId.toString().toUpperCase(Locale.ROOT), "Duyệt " + other, "srch-" + approvedId);
+                    insert into product.products(id,code,name,status,submitted_by,submitted_at,approved_by,approved_at)
+                    values (?,?,?,'APPROVED',md5('demo:user:editor')::uuid,now(),md5('demo:user:approver')::uuid,now())
+                    """, approvedId, "SRCH-" + approvedId.toString().toUpperCase(Locale.ROOT), "Duyệt " + other);
         });
         assertThat(titles(asCustomer(LIST, "q", m))).containsExactly("Hiện " + m);
         assertThat(titles(asCustomer(LIST, "q", "nhap " + other))).isEmpty();
@@ -447,7 +447,7 @@ class CatalogSearchIntegrationTest {
         asCustomer(LIST, "q", "!!").andExpect(header().string("Cache-Control", "no-store"));
         var card = body(asCustomer(LIST, "q", m)).at("/data/items/0");
         assertThat(card.fieldNames()).toIterable()
-                .containsExactlyInAnyOrder("variantId", "productId", "sku", "slug", "title", "seoTitle", "primaryImageUrl");
+                .containsExactlyInAnyOrder("variantId", "productId", "sku", "slug", "title", "primaryImageUrl");
         assertThat(body(asCustomer(LIST, "q", m)).toString()).doesNotContain("price", "stock", "atp", "quantity");
     }
 
@@ -457,7 +457,7 @@ class CatalogSearchIntegrationTest {
     void theSearchDocumentIsGeneratedAndAccentFolded() {
         String m = marker();
         UUID id = publish("Bàn gỗ " + m, "Chất liệu đặc biệt", sku(m, 1));
-        String doc = jdbc.queryForObject("select search_document::text from catalog.product_listing where product_id=?",
+        String doc = jdbc.queryForObject("select search_document::text from catalog.catalog_entry where product_id=?",
                 String.class, id);
         assertThat(doc).contains("'ban':", "'go':", "'dac':", "'biet':").doesNotContain("bàn", "gỗ");
         assertThat(jdbc.queryForObject("select catalog.immutable_unaccent('Ly nhựa')", String.class)).isEqualTo("Ly nhua");
@@ -468,10 +468,10 @@ class CatalogSearchIntegrationTest {
         String plan = tx.execute(s -> {
             jdbc.execute("set local enable_seqscan = off");
             return String.join("\n", jdbc.queryForList("""
-                    explain select product_id from catalog.product_listing
+                    explain select product_id from catalog.catalog_entry
                     where search_document @@ to_tsquery('simple', 'ban:*')""", String.class));
         });
-        assertThat(plan).contains("ix_product_listing_search_document");
+        assertThat(plan).contains("ix_catalog_entry_search_document");
         String skuPlan = tx.execute(s -> {
             jdbc.execute("set local enable_seqscan = off");
             return String.join("\n", jdbc.queryForList("""
@@ -481,10 +481,10 @@ class CatalogSearchIntegrationTest {
         String titlePlan = tx.execute(s -> {
             jdbc.execute("set local enable_seqscan = off");
             return String.join("\n", jdbc.queryForList("""
-                    explain select product_id from catalog.product_listing
-                    where catalog.immutable_unaccent(lower(published_title)) operator(public.%) 'ban go'""", String.class));
+                    explain select product_id from catalog.catalog_entry
+                    where catalog.immutable_unaccent(lower(title)) operator(public.%) 'ban go'""", String.class));
         });
-        assertThat(titlePlan).contains("ix_product_listing_title_trgm");
+        assertThat(titlePlan).contains("ix_catalog_entry_title_trgm");
     }
 
     // ---- card fields: one card per variant, its own lead image (kltn-docs 13 chốt lại 2026-12-02) ---------
@@ -527,7 +527,7 @@ class CatalogSearchIntegrationTest {
         assertThat(big.get("primaryImageUrl").asText()).isEqualTo("https://example.test/primary.jpg");
         assertThat(big.get("title").asText()).isEqualTo("Cốc " + m + " · Cốc lớn");
         assertThat(big.fieldNames()).toIterable()
-                .containsExactlyInAnyOrder("variantId", "productId", "sku", "slug", "title", "seoTitle", "primaryImageUrl");
+                .containsExactlyInAnyOrder("variantId", "productId", "sku", "slug", "title", "primaryImageUrl");
     }
 
     @Test

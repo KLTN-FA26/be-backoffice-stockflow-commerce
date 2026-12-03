@@ -12,7 +12,6 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -40,19 +39,19 @@ public class CatalogProjectionService {
         var listing = listings.find(id).orElse(null);
         if (listing == null) return true;
         var product = products.read(id);
-        var source = products.ecommerce(id);
+        long revision = products.revision(id);
         return product.status() != ProductStatus.PUBLISHED
                 || !listing.enabled()
                 || listing.publishedTitle() == null
-                || listing.revision() != source.version()
-                || listing.projectedRevision() != source.version()
-                || !Objects.equals(listing.slug(), source.slug())
-                || !Objects.equals(listing.seoTitle(), source.seoTitle())
-                || !Objects.equals(listing.seoDescription(), source.seoDescription())
-                || !listings.projectedEntries(id, source.version()).equals(signatures(entries(product, listing)));
+                || listing.revision() != revision
+                || listing.projectedRevision() != revision
+                || !listings.projectedEntries(id, revision).equals(signatures(entries(product)));
     }
 
-    /** What one marked variant's entry holds (kltn-docs 13 BR-19): its own page, the product's text standing in. */
+    /**
+     * What one marked variant's entry holds (kltn-docs 13 BR-19): its own page, the product's description standing in
+     * for a variant with none. SEO is the variant's alone: a product has none (13 chốt lại 2026-12-02, Q2).
+     */
     record Entry(java.util.UUID variantId, String sku, String slug, String title, String description, String seoTitle,
                  String seoDescription) {
         String signature() {
@@ -61,13 +60,11 @@ public class CatalogProjectionService {
         }
     }
 
-    private static java.util.List<Entry> entries(com.stockflow.product.api.PublicationProduct product,
-                                                 com.stockflow.catalog.internal.domain.Listing listing) {
+    private static java.util.List<Entry> entries(com.stockflow.product.api.PublicationProduct product) {
         return product.skus().stream().map(sku -> new Entry(sku.skuId(), sku.sku(), sku.slug(),
                 variantTitle(product.name(), sku.name()),
                 sku.description() != null && !sku.description().isBlank() ? sku.description() : product.description(),
-                sku.seoTitle() != null ? sku.seoTitle() : listing.seoTitle(),
-                sku.seoDescription() != null ? sku.seoDescription() : listing.seoDescription())).toList();
+                sku.seoTitle(), sku.seoDescription())).toList();
     }
 
     private static java.util.Set<String> signatures(java.util.List<Entry> entries) {
@@ -80,35 +77,17 @@ public class CatalogProjectionService {
         var product = products.lock(id);
         var listing = listings.find(id).orElse(null);
         if (listing == null && product.status() != ProductStatus.PUBLISHED) return;
-        var source = products.ecommerce(id);
+        long revision = products.revision(id);
         if (listing == null) {
             // Backfill the snapshot, never the source publication.
-            if (!Listing.normalizeSlug(source.slug()).equals(source.slug()))
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED);
-            listings.save(new Listing(id, source.slug(), source.seoTitle(), source.seoDescription(),
-                    source.version(), -1, false, source.everPublished(), null, null, null, null));
+            listings.save(Listing.fresh(id, revision));
             listing = listings.find(id).orElseThrow();
         }
-        if (listing.revision() > source.version())
+        if (listing.revision() > revision)
             throw new BusinessException(ErrorCode.CONFLICT);
-        if (listing.revision() != source.version()
-                || !Objects.equals(listing.slug(), source.slug())
-                || !Objects.equals(listing.seoTitle(), source.seoTitle())
-                || !Objects.equals(listing.seoDescription(), source.seoDescription())) {
-            listings.save(
-                    new Listing(
-                            id,
-                            source.slug(),
-                            source.seoTitle(),
-                            source.seoDescription(),
-                            source.version(),
-                            listing.projectedRevision(),
-                            listing.enabled(),
-                            source.everPublished(),
-                            listing.publishedTitle(),
-                            listing.publishedDescription(),
-                            listing.publishedSeoTitle(),
-                            listing.publishedSeoDescription()));
+        if (listing.revision() != revision) {
+            listings.save(new Listing(id, revision, listing.projectedRevision(), listing.enabled(),
+                    listing.everPublished(), listing.publishedTitle(), listing.publishedDescription()));
             listing = listings.find(id).orElseThrow();
         }
         if (product.status() == ProductStatus.PUBLISHED) {
@@ -119,7 +98,7 @@ public class CatalogProjectionService {
             // Nothing to do when the product and every marked variant's page are as projected (a variant's slug, SEO
             // or description is edited apart from its product, kltn-docs 13 BR-18, so the entries are compared).
             if (listing.publishedTitle() != null && listing.revision() == listing.projectedRevision()
-                    && listings.projectedEntries(id, source.version()).equals(signatures(entries(product, listing))))
+                    && listings.projectedEntries(id, revision).equals(signatures(entries(product))))
                 return;
             if (product.categoryId() == null)
                 throw new BusinessException(ErrorCode.PRODUCT_CATEGORY_REQUIRED);
@@ -131,7 +110,7 @@ public class CatalogProjectionService {
             if (product.skus().isEmpty())
                 throw new BusinessException(ErrorCode.PRODUCT_SKU_REQUIRED);
             // No price is copied: the storefront shows none (kltn-docs 13 BR-04), so a SKU is listed without one.
-            for (var entry : entries(product, listing)) {
+            for (var entry : entries(product)) {
                 listings.projectSku(id, entry.variantId(), entry.sku(), entry.slug(), entry.title(),
                         entry.description(), entry.seoTitle(), entry.seoDescription(), listing.revision(),
                         clock.instant());

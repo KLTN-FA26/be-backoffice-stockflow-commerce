@@ -51,8 +51,8 @@ END $$;
 -- Fixtures: the first customer's own SKU in cartons of 50; an order of 20 cartons at 2,000 a piece with 10% VAT -
 -- 2,200,000 with tax - whose contract, in two batches of 10 cartons, pays half on signing (due 3 days later) and half
 -- before the second batch is handed over. Signed five days ago.
-INSERT INTO product.products (id, code, name, slug, status, kind, tax_class, version, created_at)
-VALUES (md5('qa29:product')::uuid, 'QADB', 'QA ly huy', 'qa-db', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
+VALUES (md5('qa29:product')::uuid, 'QADB', 'QA ly huy', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qa29:blank')::uuid, md5('qa29:product')::uuid, 'QA-DB-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,

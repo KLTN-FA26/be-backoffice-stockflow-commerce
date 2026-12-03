@@ -54,8 +54,8 @@ END $$;
 -- DRAFT order of 20 cartons at 2,000 a piece with 10% VAT (2,200,000 with tax) and its draft contract.
 INSERT INTO customer.customer (id, full_name, email, status, version, created_at)
 VALUES (md5('qacl:customer')::uuid, 'QA contract content customer', 'qacl@example.com', 'ACTIVE', 0, NOW());
-INSERT INTO product.products (id, code, name, slug, status, kind, tax_class, version, created_at)
-VALUES (md5('qacl:product')::uuid, 'QACL', 'QA ly noi dung hop dong', 'qa-cl', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
+VALUES (md5('qacl:product')::uuid, 'QACL', 'QA ly noi dung hop dong', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qacl:blank')::uuid, md5('qacl:product')::uuid, 'QA-CL-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,

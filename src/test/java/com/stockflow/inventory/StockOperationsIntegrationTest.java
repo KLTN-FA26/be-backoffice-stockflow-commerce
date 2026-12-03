@@ -34,7 +34,6 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -81,11 +80,10 @@ class StockOperationsIntegrationTest {
                 s -> {
                     UUID product = Identifiers.newId();
                     jdbc.update(
-                            "insert into product.products(id,code,name,slug) values (?,?,?,?)",
+                            "insert into product.products(id,code,name) values (?,?,?)",
                             product,
                             sku.code(),
-                            "Move fixture",
-                            sku.code().toLowerCase(Locale.ROOT));
+                            "Move fixture");
                     StockedSkus.customerSkuOn(jdbc, product, sku.code(), "Move fixture");
                 });
         tx.executeWithoutResult(s -> carton = CartonRows.stock(jdbc, sku.code(), BIN, 1, 10, lot,
