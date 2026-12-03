@@ -111,7 +111,6 @@ class ProductPimIntegrationTest {
         ProductSummary created = create(brand.id(), child.id());
 
         assertThat(created.code()).isEqualTo("CUP-" + suffix);
-        assertThat(created.slug()).isEqualTo("cup-" + suffix.toLowerCase());
         assertThat(created.brandName()).isEqualTo("Brand " + suffix);
         assertThat(created.categoryId()).isEqualTo(child.id());
         assertThat(created.kind()).isEqualTo(ProductKind.CUSTOMIZABLE);
@@ -142,7 +141,6 @@ class ProductPimIntegrationTest {
                 null, root.id(), null, null, TaxClass.REDUCED));
         assertThat(updated.categoryId()).isEqualTo(root.id());
         assertThat(updated.brandId()).isNull();
-        assertThat(updated.slug()).isEqualTo(created.slug());
         assertThat(jdbc.queryForObject("select count(*) from product.product_categories where product_id = ?",
                 Long.class, created.productId())).isOne();
     }

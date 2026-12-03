@@ -168,8 +168,8 @@ INSERT INTO ordering.production_order_line (id, production_order_id, order_line_
 VALUES (md5('qa61:prod:line')::uuid, md5('qa61:prod')::uuid, md5('qa61:ol')::uuid, 'LY-GIAY-DEMO-12OZ-XANH', 5, 10,
         md5('qa61:snap')::uuid, repeat('d', 64));
 -- An item nothing but a production order line names.
-INSERT INTO product.products (id, code, name, slug, status, kind, tax_class, version, created_at)
-VALUES (md5('qa61:product')::uuid, 'QA61', 'QA 61', 'qa-61', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
+VALUES (md5('qa61:product')::uuid, 'QA61', 'QA 61', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 SET LOCAL session_replication_role = origin;
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version, created_at)
 VALUES (md5('qa61:variant')::uuid, md5('qa61:product')::uuid, 'QA-61-BLANK', 'QA 61', 'DRAFT', TRUE, 'DEFAULT', 0, 0, NOW());

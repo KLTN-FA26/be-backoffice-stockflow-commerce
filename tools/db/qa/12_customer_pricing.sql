@@ -44,8 +44,8 @@ END $$;
 
 \echo '--- customer prices (catalog.customer_price, catalog.customer_price_tier)'
 -- The demo customer's own SKU (2F-7), drawn on a customizable product of this script's own.
-INSERT INTO product.products (id, code, name, slug, status, kind, version, created_at)
-VALUES (md5('qa:cp428:product')::uuid, 'QACP', 'QA ly giay', 'qa-cp', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, version, created_at)
+VALUES (md5('qa:cp428:product')::uuid, 'QACP', 'QA ly giay', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qa:cp428:blank')::uuid, md5('qa:cp428:product')::uuid, 'QA-CP-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,

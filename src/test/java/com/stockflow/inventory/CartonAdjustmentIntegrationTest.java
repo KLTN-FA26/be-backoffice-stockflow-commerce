@@ -77,8 +77,8 @@ class CartonAdjustmentIntegrationTest {
         manager = tx.execute(s -> ReferenceRows.user(entityManager));
         tx.executeWithoutResult(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                    "Carton adjustment fixture", sku.toLowerCase(Locale.ROOT));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                    "Carton adjustment fixture");
             StockedSkus.customerSkuOn(jdbc, product, sku, "Carton adjustment fixture");
         });
     }

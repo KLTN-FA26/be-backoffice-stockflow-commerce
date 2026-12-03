@@ -171,8 +171,8 @@ SELECT pg_temp.expect_true('CV19 ... the blue and red SKUs both see 50 x 40 x 45
 SELECT pg_temp.expect_fail_like('CV20 the blue cup''s item moved to another variant', 'never changes', $q$
     UPDATE inventory.inventory_items SET variant_id = (SELECT id FROM product.variants WHERE sku = 'HOP-GIAY-DEMO-GREY-PAPER')
      WHERE sku = 'LY-GIAY-DEMO-12OZ-XANH' $q$);
-INSERT INTO product.products (id, code, name, slug, status, kind, version, created_at)
-VALUES (md5('qa47:product')::uuid, 'QA47', 'QA 47', 'qa-47', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, version, created_at)
+VALUES (md5('qa47:product')::uuid, 'QA47', 'QA 47', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qa47:a')::uuid, md5('qa47:product')::uuid, 'QA47-A', 'QA 47 A', 'ACTIVE', TRUE, 'DEFAULT', 0, 0, NOW()),

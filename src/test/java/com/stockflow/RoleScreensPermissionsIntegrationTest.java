@@ -59,9 +59,8 @@ class RoleScreensPermissionsIntegrationTest {
     /** A DRAFT product, as InventoryCatalogSecurityIntegrationTest makes one for its listing. */
     private UUID product() {
         UUID id = UUID.randomUUID();
-        tx.executeWithoutResult(s -> jdbc.update("insert into product.products(id,code,name,slug,status) "
-                + "values (?,?,'Role screens',?,'DRAFT')", id, "RS-" + id.toString().toUpperCase(Locale.ROOT),
-                "rs-" + id));
+        tx.executeWithoutResult(s -> jdbc.update("insert into product.products(id,code,name,status) "
+                + "values (?,?,'Role screens','DRAFT')", id, "RS-" + id.toString().toUpperCase(Locale.ROOT)));
         return id;
     }
 

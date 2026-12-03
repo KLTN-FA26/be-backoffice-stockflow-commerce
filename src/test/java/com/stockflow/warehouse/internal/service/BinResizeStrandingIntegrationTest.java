@@ -67,8 +67,8 @@ class BinResizeStrandingIntegrationTest {
     void twoCartonsInTheBin() {
         sku = "BRS-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         UUID product = Identifiers.newId();
-        jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                "Stranding fixture", sku.toLowerCase(Locale.ROOT));
+        jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                "Stranding fixture");
         StockedSkus.customerSkuOn(jdbc, product, sku, "Stranding fixture");
         unit = CartonRows.unit(jdbc, sku, 10);
         jdbc.update("update inventory.uom_conversions set length_cm = 50, width_cm = 40, height_cm = 30 where id = ?",

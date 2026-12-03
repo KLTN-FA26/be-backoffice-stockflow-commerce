@@ -57,7 +57,7 @@ public class DesignWorkflowService {
     }
 
     /**
-     * A design as the API shows it. {@code productSlug} is null for a product since removed; {@code sku} and
+     * A design as the API shows it. {@code sku} and
      * {@code templateCode} are null for a design staff started before customers designed; {@code reviewNotes} is the
      * coordinator's reason when it was returned; {@code updatedAt} is when the design or its layout last changed;
      * {@code customerSku} is the customer's own SKU, issued at approval, so null until the design is approved;
@@ -66,7 +66,7 @@ public class DesignWorkflowService {
      */
     public record DraftView(UUID id, UUID customerId, UUID productId, UUID ownerUserId, String name, String spec,
             String status, UUID currentArtifactId, UUID reviewedBy, String reviewNotes, long version,
-            UUID parentSnapshotId, String productSlug, String sku, String templateCode, Instant reviewRequestedAt,
+            UUID parentSnapshotId, String sku, String templateCode, Instant reviewRequestedAt,
             Instant reviewedAt, Instant updatedAt, UUID projectId, String previewUrl, String variantName,
             String productName, String customerSku, String customerName, Integer unitsPerCarton,
             String projectName, String projectStatus, String reviewedByName, String printColor,

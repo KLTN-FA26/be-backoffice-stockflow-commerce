@@ -51,8 +51,8 @@ END $$;
 
 -- Fixtures: the first customer's own SKU in cartons of 50; an order of 20 cartons at 2,000 a piece; two shipments of it
 -- handed over (their delivery is the order module's business, not this script's).
-INSERT INTO product.products (id, code, name, slug, status, kind, tax_class, version, created_at)
-VALUES (md5('qa91:product')::uuid, 'QAEI', 'QA ly hoa don', 'qa-ei', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
+VALUES (md5('qa91:product')::uuid, 'QAEI', 'QA ly hoa don', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qa91:blank')::uuid, md5('qa91:product')::uuid, 'QA-EI-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,

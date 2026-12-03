@@ -54,7 +54,7 @@ SELECT pg_temp.expect_true('UT4 no SQL function body still names a dropped table
 \echo '--- inventory.item_in_use still answers'
 SELECT pg_temp.expect_true('UT5 an item in stock is in use',
     (SELECT inventory.item_in_use(id, sku) FROM inventory.inventory_items WHERE sku = 'LY-GIAY-DEMO-12OZ-XANH'));
-INSERT INTO product.products (id, code, name, slug) VALUES (md5('qa46:product')::uuid, 'QA46', 'QA 46', 'qa46');
+INSERT INTO product.products (id, code, name) VALUES (md5('qa46:product')::uuid, 'QA46', 'QA 46');
 -- Since V20270105000100 an item is a customer's SKU's, made when an order names it.
 INSERT INTO product.variants (id, product_id, sku, name, attribute_signature)
 VALUES (md5('qa46:variant')::uuid, md5('qa46:product')::uuid, 'QA46-BLANK', 'QA 46', '');

@@ -48,17 +48,11 @@ class InventoryItemHttpIntegrationTest {
     private UUID item(String sku, String barcode) {
         return tx.execute(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                    "Item fixture", slugOf(sku));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku, "Item fixture");
             StockedSkus.customerSkuOn(jdbc, product, sku, "Item fixture");
             jdbc.update("update inventory.inventory_items set barcode=? where sku=?", barcode, sku);
             return jdbc.queryForObject("select id from inventory.inventory_items where sku=?", UUID.class, sku);
         });
-    }
-
-    /** ck_products_slug: lowercase runs of [a-z0-9] separated by single hyphens. */
-    private static String slugOf(String sku) {
-        return sku.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
     }
 
     private long versionOf(UUID id) {

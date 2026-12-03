@@ -344,7 +344,7 @@ VARIANT = {}   # blank sku -> facts
 for pcode, pname, cat, taxc, model, axis, variants in PRODUCTS:
     pid = uid("product:" + pcode)
     ins("product.products", at(date(2026, 8, 22), 9), id=pid, brand_id=uid("brand:SFC"), code=pcode, name=pname,
-        slug=pcode.lower(), short_description=f"{pname}, in theo thiết kế của khách hàng.", tax_class=taxc,
+        short_description=f"{pname}, in theo thiết kế của khách hàng.", tax_class=taxc,
         kind="CUSTOMIZABLE", status="PUBLISHED", submitted_by=U["sales1"], submitted_at=at(date(2026, 8, 22), 10),
         approved_by=U["truongkd"], approved_at=at(date(2026, 8, 23), 9), published_at=at(date(2026, 8, 23), 9))
     ins("product.product_categories", id=uid("pc:" + pcode), product_id=pid, category_id=uid("cat:" + cat),
