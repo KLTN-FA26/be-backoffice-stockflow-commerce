@@ -190,6 +190,25 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
     }
 
     @Override
+    public void releasedStraightToCheck(UUID caseId) {
+        // A column the entity does not map: written here only, so a later save of the case leaves it as it is.
+        entityManager.flush();
+        entityManager.createNativeQuery("UPDATE ordering.delivery_failure_case SET straight_to_check = TRUE "
+                + "WHERE id = :id").setParameter("id", caseId).executeUpdate();
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public java.util.Set<UUID> straightToCheck(Collection<UUID> caseIds) {
+        if (caseIds.isEmpty()) {
+            return java.util.Set.of();
+        }
+        List<UUID> found = entityManager.createNativeQuery("SELECT id FROM ordering.delivery_failure_case "
+                + "WHERE id IN (:ids) AND straight_to_check", UUID.class).setParameter("ids", caseIds).getResultList();
+        return java.util.Set.copyOf(found);
+    }
+
+    @Override
     public int appendCartons(UUID caseId, List<DeliveryFailureCase.Carton> cartons) {
         int added = 0;
         for (DeliveryFailureCase.Carton carton : cartons) {

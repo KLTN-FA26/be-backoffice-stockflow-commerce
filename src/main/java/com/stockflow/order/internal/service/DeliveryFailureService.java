@@ -170,10 +170,23 @@ public class DeliveryFailureService {
                            boolean contractHasFailedDeliveryClause, NextBatch nextBatch, Integer travelsWithBatchSeq,
                            List<String> decisionOptions, boolean noticeAllowed,
                            java.math.BigDecimal terminationFee,
-                           com.stockflow.order.api.CancellationFeeBearer terminationFeeBearer) {
+                           com.stockflow.order.api.CancellationFeeBearer terminationFeeBearer,
+                           boolean straightToCheck) {
 
         public CaseView {
             decisionOptions = decisionOptions == null ? List.of() : List.copyOf(decisionOptions);
+        }
+
+        /** Before redeliveries skipped picking (2026-12-03): not straight at the carton check. */
+        public CaseView(DeliveryFailureCase failure, String orderNumber, UUID customerId, OrderStatus orderStatus,
+                        Map<UUID, Integer> heldUnits, boolean readyForRelease, boolean awaitingDecision,
+                        Integer replyDays, Instant decisionDueAt, boolean overdue,
+                        boolean contractHasFailedDeliveryClause, NextBatch nextBatch, Integer travelsWithBatchSeq,
+                        List<String> decisionOptions, boolean noticeAllowed, java.math.BigDecimal terminationFee,
+                        com.stockflow.order.api.CancellationFeeBearer terminationFeeBearer) {
+            this(failure, orderNumber, customerId, orderStatus, heldUnits, readyForRelease, awaitingDecision,
+                    replyDays, decisionDueAt, overdue, contractHasFailedDeliveryClause, nextBatch, travelsWithBatchSeq,
+                    decisionOptions, noticeAllowed, terminationFee, terminationFeeBearer, false);
         }
 
         /** Before the termination's footing and fee were shown. */
@@ -1265,7 +1278,9 @@ public class DeliveryFailureService {
                 awaiting, awaiting ? days.days() : null, due, due != null && !due.isAfter(clock.instant()),
                 days.printed(), next, travelsWithSeq, options,
                 awaiting && noticeAllowed(order, reads.undecided(order.id().value()), days),
-                terminated ? order.lastClosureFeeAmount() : null, terminated ? order.lastClosureFeeBearer() : null);
+                terminated ? order.lastClosureFeeAmount() : null, terminated ? order.lastClosureFeeBearer() : null,
+                // WF-05 2026-12-03: released straight to the carton check, and not handed over yet.
+                failure.released() && cases.straightToCheck(List.of(failure.id())).contains(failure.id()));
     }
 
     /**

@@ -740,6 +740,27 @@ public class ShippingWarehouseService {
         return more;
     }
 
+    /**
+     * WF-05 redelivery (team decision 2026-12-03): whether a redelivery skips picking - every unit it delivers again is
+     * in a carton of the case that still waits, free, in the dispatch area it came back to. Read before the release
+     * holds them (a held carton no longer counts as waiting); when it is true the release holds and allocates exactly
+     * those cartons ({@link #holdOwnReturnsForRelease}) and nothing from the bins.
+     */
+    public boolean allReturnedAtDispatch(Order order, com.stockflow.order.internal.domain.DeliveryFailureCase failure) {
+        if (failure.units().isEmpty()) {
+            return false;
+        }
+        Set<String> atDispatch = atDispatchCartons(order, List.of(failure));
+        if (atDispatch.isEmpty()) {
+            return false;
+        }
+        Map<UUID, OrderLine> lines = linesById(order);
+        return failure.units().entrySet().stream().allMatch(wanted -> {
+            OrderLine line = lines.get(wanted.getKey());
+            return line != null && unitsAt(failure, line.sku().code(), atDispatch) >= wanted.getValue();
+        });
+    }
+
     /** The LPNs of the cases' restocked cartons that wait for the order in a dispatch area (none to ask: empty). */
     private Set<String> atDispatchCartons(Order order,
                                           List<com.stockflow.order.internal.domain.DeliveryFailureCase> cases) {

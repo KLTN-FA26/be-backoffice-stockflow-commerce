@@ -354,6 +354,7 @@ class DeliveryFailureController {
                 view.decisionOptions(), view.noticeAllowed(), view.terminationFee(),
                 view.terminationFeeBearer(),
                 c.redeliveryFeeCancelledAt(), c.feeState() == null ? null : c.feeState().name(), c.feeRefundOwed(),
-                c.withdrawnReason() == null ? null : c.withdrawnReason().name(), c.withdrawnAt());
+                c.withdrawnReason() == null ? null : c.withdrawnReason().name(), c.withdrawnAt(),
+                view.straightToCheck());
     }
 }
