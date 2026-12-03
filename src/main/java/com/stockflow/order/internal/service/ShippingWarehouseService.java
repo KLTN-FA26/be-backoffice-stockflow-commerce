@@ -761,6 +761,20 @@ public class ShippingWarehouseService {
         });
     }
 
+    /**
+     * WF-05 redelivery (team decision 2026-12-03): nobody delivers the goods of {@code cases} again - Sales terminated,
+     * or they came back after the rest was closed - so their cartons still waiting, free, in a dispatch area go into
+     * quarantine ({@code CartonReturns.quarantineAtDispatch}), for the warehouse manager to release to a bin or write off.
+     * Nothing is put away from a dispatch area. Called on the order its caller locked.
+     */
+    public java.util.Set<String> quarantineReturnedAtDispatch(UUID orderId,
+            java.util.Collection<com.stockflow.order.internal.domain.DeliveryFailureCase> cases, UUID by) {
+        List<String> lpns = cases.stream().flatMap(failure -> failure.cartons().stream())
+                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase.Carton::restocked)
+                .map(com.stockflow.order.internal.domain.DeliveryFailureCase.Carton::lpn).distinct().toList();
+        return lpns.isEmpty() ? Set.of() : cartonReturns.quarantineAtDispatch(orderId, lpns, by);
+    }
+
     /** The LPNs of the cases' restocked cartons that wait for the order in a dispatch area (none to ask: empty). */
     private Set<String> atDispatchCartons(Order order,
                                           List<com.stockflow.order.internal.domain.DeliveryFailureCase> cases) {

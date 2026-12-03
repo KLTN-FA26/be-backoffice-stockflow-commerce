@@ -80,7 +80,18 @@ public record ReturnedGoodsReceived(
      * in publications stored before, which put every carton into stock.
      */
     public record Carton(String lpn, String sku, String lotNumber, int quantity, String condition,
-                         Integer countedQuantity, Boolean stockEntered) {
+                         Integer countedQuantity, Boolean stockEntered, Boolean quarantined) {
+
+        /** As published before the warehouse chose quarantine per carton (WF-05, 2026-12-03): where the receipt said. */
+        public Carton(String lpn, String sku, String lotNumber, int quantity, String condition,
+                      Integer countedQuantity, Boolean stockEntered) {
+            this(lpn, sku, lotNumber, quantity, condition, countedQuantity, stockEntered, null);
+        }
+
+        /** Whether the warehouse sent it into quarantine on a return that otherwise goes back to the dispatch areas. */
+        public boolean sentToQuarantine() {
+            return quarantined != null && quarantined;
+        }
 
         /** As published before cartons were counted: whole. */
         public Carton(String lpn, String sku, String lotNumber, int quantity, String condition) {

@@ -130,7 +130,8 @@ public class ReturnReceiptService {
      */
     public record CartonView(String lpn, String sku, String lotNumber, int quantity, String condition, UUID scannedBy,
                              Instant scannedAt, int countedQuantity, boolean opened, boolean stockEntered,
-                             UUID countedBy, boolean heldForCustomer, String scannedByName, String countedByName) {
+                             UUID countedBy, boolean heldForCustomer, String scannedByName, String countedByName,
+                             String quarantineLocationCode) {
     }
 
     /**
@@ -416,6 +417,36 @@ public class ReturnReceiptService {
         return view(receipts.save(receipt));
     }
 
+    /**
+     * WF-05 redelivery (team decision 2026-12-03): on a carrier's return for a reason Sales decide, the warehouse sends a
+     * carton it finds damaged into the QUARANTINE area {@code quarantineLocationCode} of the receipt's warehouse instead
+     * of back to its dispatch area - or, blank, back to the dispatch area again. Only on a draft; an opened carton goes
+     * into no stock at all.
+     *
+     * @throws BusinessException {@code GOODS_RECEIPT_NOT_FOUND}; 403; {@code VALIDATION_FAILED} (no LPN, a carton not
+     *         on it, or opened); {@code INVALID_RECEIPT_TRANSITION} (not a draft, or every carton goes into its quarantine
+     *         area already); {@code LOCATION_NOT_FOUND}, {@code LOCATION_NOT_USABLE}, {@code LOCATION_AREA_MISMATCH}
+     */
+    @Auditable(action = AuditAction.UPDATE, resourceType = "return-receipt", resourceId = "#receiptId",
+            details = "{lpn: #lpn, quarantine: #quarantineLocationCode}")
+    public ReturnReceiptView quarantineCarton(UUID receiptId, String lpn, String quarantineLocationCode, UUID userId) {
+        ReturnReceipt receipt = lock(receiptId);
+        String normal = StockPackageView.normalLpn(lpn);
+        if (normal == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Name the carton by its LPN",
+                    List.of(FieldError.of("lpn", "must not be blank")));
+        }
+        ReturnReceipt.Carton carton = receipt.carton(normal).orElseThrow(() -> new BusinessException(
+                ErrorCode.VALIDATION_FAILED, "Carton %s is not on return receipt %s; scan it first"
+                        .formatted(normal, receipt.number()), List.of(), Map.of("lpn", normal)));
+        UUID area = quarantineLocationCode == null || quarantineLocationCode.isBlank() ? null
+                : quarantineArea(quarantineLocationCode.strip(), receipt.warehouseId()).id();
+        receipt.quarantine(carton.stockPackageId(), area);
+        log.info("Return receipt {}: carton {} {}", receipt.number(), normal,
+                area == null ? "goes back to its dispatch area" : "goes into quarantine " + quarantineLocationCode);
+        return view(receipts.save(receipt));
+    }
+
     /** Loose units with no photo: refused (WF-05 Q-18, {@code RETURN_LOOSE_PHOTO_REQUIRED}). */
     public ReturnReceiptView recordLoose(UUID receiptId, String sku, String lotNumber, int quantity, UUID userId) {
         return recordLoose(receiptId, sku, lotNumber, quantity, null, userId);
@@ -575,10 +606,17 @@ public class ReturnReceiptService {
         }
         Instant now = clock.instant();
         receipt.confirm(userId, now, managerApproval);
-        // WF-05 redelivery (2026-12-02): no quarantine area - each carton back to the dispatch area it left from.
+        // WF-05 redelivery (2026-12-02): no quarantine area - each carton back to the dispatch area it left from, or
+        // (2026-12-03) into the quarantine area the warehouse chose for it when it found it damaged.
         Map<String, String> origins = receipt.quarantineLocationId() == null ? dispatchOrigins(receipt) : Map.of();
+        Map<String, String> quarantined = new java.util.HashMap<>();
+        if (receipt.quarantineLocationId() == null) {
+            receipt.cartons().stream().filter(on -> !on.opened() && on.quarantined()).forEach(on ->
+                    quarantined.put(on.lpn(), location(on.quarantineLocationId()).locationCode()));
+        }
         String area = receipt.quarantineLocationId() == null
-                ? origins.values().stream().distinct().sorted().collect(Collectors.joining(", "))
+                ? java.util.stream.Stream.concat(origins.values().stream(), quarantined.values().stream()).distinct()
+                        .sorted().collect(Collectors.joining(", "))
                 : location(receipt.quarantineLocationId()).locationCode();
         OrderSummary order = order(receipt.orderId());
         // CLOSED first: the return names only a confirmed receipt (check_return_request_goods_receipt). What it closes
@@ -597,7 +635,7 @@ public class ReturnReceiptService {
         List<ReturnedCarton> received = saved.cartons().isEmpty() ? List.of()
                 : cartonReturns.receive(saved.quarantineLocationId() == null
                         ? ReceiveReturnedCartonsCommand.toDispatchOrigins(saved.id(), saved.orderId(), lpns, userId,
-                                now, opened, origins)
+                                now, opened, origins, quarantined)
                         : new ReceiveReturnedCartonsCommand(saved.id(), saved.orderId(), area, lpns, userId, now,
                                 opened, saved.returnRequestId()));
         // A carrier's return names the cartons of its shipment on no confirmed receipt yet, this one now included.
@@ -620,7 +658,7 @@ public class ReturnReceiptService {
                 order.orderNumber(), order.customerId(), receipt.shipmentId(), receipt.returnRequestId(), area,
                 receipt.cartons().stream().map(on -> new ReturnedGoodsReceived.Carton(on.lpn(), on.sku(),
                         on.lotNumber(), on.quantity(), on.condition(), on.opened() ? on.countedQuantity() : null,
-                        on.stockEntered())).toList(), userId, now,
+                        on.stockEntered(), on.quarantined())).toList(), userId, now,
                 receipt.looseLines().stream().map(l -> new ReturnedGoodsReceived.LooseLine(l.sku(), l.lotNumber(),
                         l.quantity())).toList(), missing);
     }
@@ -731,10 +769,10 @@ public class ReturnReceiptService {
             }
         });
         requireDispatchOrigins(shipment, shipment.cartons().stream()
-                .filter(c -> receipt.cartons().stream().anyMatch(on -> !on.opened()
+                .filter(c -> receipt.cartons().stream().anyMatch(on -> !on.opened() && !on.quarantined()
                         && on.lpn().equals(StockPackageView.normalLpn(c.lpn())))).toList());
         Map<String, String> wanted = new java.util.HashMap<>();
-        receipt.cartons().stream().filter(on -> !on.opened() && origins.containsKey(on.lpn()))
+        receipt.cartons().stream().filter(on -> !on.opened() && !on.quarantined() && origins.containsKey(on.lpn()))
                 .forEach(on -> wanted.put(on.lpn(), origins.get(on.lpn())));
         return wanted;
     }
@@ -828,6 +866,10 @@ public class ReturnReceiptService {
     }
 
     private ReturnReceiptView view(ReturnReceipt receipt) {
+        // WF-05 2026-12-03: the quarantine area the warehouse chose per carton, by LPN.
+        Map<String, String> quarantineCodes = new java.util.HashMap<>();
+        receipt.cartons().stream().filter(ReturnReceipt.Carton::quarantined).forEach(c ->
+                quarantineCodes.put(c.lpn(), location(c.quarantineLocationId()).locationCode()));
         String shipmentCode = null;
         List<ShippedCarton> expected;
         String rmaNumber = null;
@@ -893,11 +935,12 @@ public class ReturnReceiptService {
                         c.condition(), c.scannedBy(), c.scannedAt(), c.countedQuantity(), c.opened(),
                         receipt.stockEntered(c),
                         c.countedBy(), customers.contains(c.lpn()), nameIn(names, c.scannedBy()),
-                        nameIn(names, c.countedBy()))).toList(),
+                        nameIn(names, c.countedBy()), quarantineCodes.get(c.lpn()))).toList(),
                 expected.stream().map(c -> new ExpectedCarton(c.lpn(), c.sku(), c.lotNumber(), c.quantity(),
                         scanned.contains(StockPackageView.normalLpn(c.lpn())),
                         earlier.contains(StockPackageView.normalLpn(c.lpn())),
-                        toDispatch ? c.dispatchLocationCode() : areaCode)).toList(),
+                        quarantineCodes.getOrDefault(StockPackageView.normalLpn(c.lpn()),
+                                toDispatch ? c.dispatchLocationCode() : areaCode))).toList(),
                 receipt.version(),
                 receipt.looseLines().stream().map(l -> new LooseLineView(l.id(), l.sku(), l.lotNumber(), l.quantity(),
                         l.recordedBy(), l.photoId(), nameIn(names, l.recordedBy()))).toList(),
