@@ -11,6 +11,7 @@ import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.domain.AttributeValueDetails;
 import com.stockflow.product.internal.domain.AxisSpec;
 import com.stockflow.product.internal.domain.DescriptiveSpec;
+import com.stockflow.product.internal.domain.DescriptiveValueSpec;
 import com.stockflow.product.internal.service.ProductAttributeService.AxisView;
 import com.stockflow.product.internal.service.ProductAttributeService.DescriptiveView;
 import com.stockflow.product.internal.service.ProductAttributeService.OptionView;
@@ -55,6 +56,7 @@ class ProductAttributeIntegrationTest {
     private static final UUID PAPER = demoId("demo:cups:attribute-value:MATERIAL:PAPER");
 
     @Autowired ProductAttributeService service;
+    @Autowired ProductVariantService variants;
     @Autowired ProductService products;
     @Autowired AttributeDictionaryService dictionary;
     @Autowired ProductTaxonomyService taxonomy;
@@ -94,8 +96,12 @@ class ProductAttributeIntegrationTest {
         return new AxisSpec(attribute, order, List.of(values));
     }
 
-    private static DescriptiveSpec select(UUID attribute, int order, UUID value) {
-        return new DescriptiveSpec(attribute, order, List.of(value), null, null, null);
+    private static DescriptiveSpec select(UUID attribute, int order, UUID ignored) {
+        return new DescriptiveSpec(attribute, order);
+    }
+
+    private static DescriptiveValueSpec value(UUID attribute, UUID value) {
+        return new DescriptiveValueSpec(attribute, List.of(value), null, null, null);
     }
 
     /** A length of 160 cm, rolled back with the test. */
@@ -166,7 +172,7 @@ class ProductAttributeIntegrationTest {
         assertThat(view.axes()).flatExtracting(AxisView::options).extracting(OptionView::usedByVariant)
                 .containsOnly(false);
         assertThat(view.descriptives()).extracting(DescriptiveView::code).containsExactly("MATERIAL");
-        assertThat(view.descriptives().getFirst().values()).extracting(ValueRef::code).containsExactly("PAPER");
+        assertThat(view.descriptives().getFirst().values()).as("values are each variant's own").isEmpty();
     }
 
     @Test
@@ -235,8 +241,52 @@ class ProductAttributeIntegrationTest {
         service.replaceAxes(product, List.of(axis(COLOR, 0, GREY, BLUE)));
         service.replaceDescriptives(product, List.of(select(MATERIAL, 0, PAPER)));
         service.replaceDescriptives(product, List.of(select(MATERIAL, 0, PAPER)));
-        service.replaceDescriptives(product, List.of(select(MATERIAL, 0, kraft)));
+        service.replaceDescriptives(product, List.of(select(MATERIAL, 1, kraft)));
 
         assertThat(updates(product)).containsExactly("axes", "axes", "descriptiveAttributes", "descriptiveAttributes");
+    }
+
+    /** kltn-docs 13 chốt lại 2026-12-04: the product declares the attributes, each variant holds its own values. */
+    @Test
+    void eachVariantHoldsItsOwnValues() {
+        UUID product = draftProduct();
+        UUID kraft = addKraft();
+        UUID first = jdbc.queryForObject("SELECT id FROM product.variants WHERE product_id = ? AND is_default",
+                UUID.class, product);
+        UUID second = variants.add(product, new ProductVariantService.NewVariant(
+                "V2-" + product.toString().substring(0, 6), "Ly 16oz", null, null)).id();
+        service.replaceDescriptives(product, List.of(select(MATERIAL, 0, null)));
+
+        service.replaceVariantValues(product, first, List.of(value(MATERIAL, PAPER)));
+        List<DescriptiveView> kraftView = service.replaceVariantValues(product, second, List.of(value(MATERIAL, kraft)));
+        assertThat(kraftView.getFirst().values()).extracting(ValueRef::code).containsExactly("KRAFT");
+        assertThat(service.variantValues(product, first).getFirst().values()).extracting(ValueRef::code)
+                .containsExactly("PAPER");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM product.product_change_log WHERE product_id = ? AND change_type = 'VARIANT_UPDATED'
+                AND 'descriptiveValues' = any(changed_fields)""", Long.class, product)).isEqualTo(2L);
+
+        // Unchanged: nothing recorded. Applied to all: both variants hold it.
+        service.replaceVariantValues(product, first, List.of(value(MATERIAL, PAPER)));
+        assertThat(service.applyToAllVariants(product, List.of(value(MATERIAL, PAPER)))).isEqualTo(2);
+        assertThat(service.variantValues(product, second).getFirst().values()).extracting(ValueRef::code)
+                .containsExactly("PAPER");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM product.product_change_log WHERE product_id = ? AND change_type = 'VARIANT_UPDATED'
+                AND 'descriptiveValues' = any(changed_fields)""", Long.class, product)).isEqualTo(3L);
+
+        // A left-out attribute has no value; an undeclared one is refused; a foreign variant is not found.
+        service.replaceVariantValues(product, first, List.of());
+        assertThat(service.variantValues(product, first).getFirst().values()).isEmpty();
+        assertThat(errorOf(() -> service.replaceVariantValues(product, first, List.of(value(COLOR, GREY)))))
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(errorOf(() -> service.replaceVariantValues(draftProduct(), second, List.of())))
+                .isEqualTo(ErrorCode.VARIANT_NOT_FOUND);
+
+        // Dropping the declaration takes the variants' values with it.
+        service.replaceDescriptives(product, List.of());
+        entityManager.flush();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM product.variant_descriptive_values WHERE variant_id IN (?, ?)",
+                Long.class, first, second)).isZero();
     }
 }

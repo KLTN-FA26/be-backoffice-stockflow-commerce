@@ -160,19 +160,28 @@ class ProductPublicationAdapter implements ProductPublication {
         var described = attributes.get(id);
         Map<UUID, String> axisNames = new HashMap<>();
         described.axes().forEach(a -> axisNames.put(a.attributeId(), a.name()));
-        var shown = described.descriptives().stream()
-                .map(d -> new StorefrontProduct.Attribute(d.code(), d.name(), d.dataType().name(), d.unit(),
-                        d.values().stream().map(ProductAttributeService.ValueRef::label).toList(), d.text(),
-                        d.number(), d.bool()))
-                .toList();
-        var sold = variants.active(id).stream()
+        var active = variants.active(id);
+        // Each variant's own values, two statements for every variant (kltn-docs 13 chốt lại 2026-12-04).
+        var values = attributes.variantValues(id, ProductStatus.PUBLISHED,
+                active.stream().map(v -> v.id()).toList());
+        var sold = active.stream()
                 .map(v -> new StorefrontProduct.Variant(v.id(), v.sku(), v.name(),
                         v.description() != null ? v.description() : facts.descriptionHtml(), v.description() != null,
                         v.options().stream().map(o -> new StorefrontProduct.Option(o.attributeCode(),
                                 axisNames.getOrDefault(o.attributeId(), o.attributeCode()), o.valueCode(), o.label()))
+                                .toList(),
+                        values.getOrDefault(v.id(), List.of()).stream().filter(ProductPublicationAdapter::held)
+                                .map(d -> new StorefrontProduct.Attribute(d.code(), d.name(), d.dataType().name(),
+                                        d.unit(), d.values().stream().map(ProductAttributeService.ValueRef::label)
+                                        .toList(), d.text(), d.number(), d.bool()))
                                 .toList()))
                 .toList();
-        return new StorefrontProduct(id, facts.descriptionHtml(), facts.brand(), facts.category(), shown, sold);
+        return new StorefrontProduct(id, facts.descriptionHtml(), facts.brand(), facts.category(), sold);
+    }
+
+    /** A declared attribute the variant has no value for is not shown. */
+    private static boolean held(ProductAttributeService.DescriptiveView d) {
+        return !d.values().isEmpty() || d.text() != null || d.number() != null || d.bool() != null;
     }
 
     public void publish(UUID id) {
