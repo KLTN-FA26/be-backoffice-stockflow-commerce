@@ -215,6 +215,13 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
         return OrderNumber.of(date, sequence.nextFor(date));
     }
 
+    /** The reason a shipment of the order failed or came back for; OTHER when none was recorded. */
+    private static com.stockflow.order.api.DeliveryFailureReason failureReasonOf(Order order) {
+        return order.shipments().stream().map(com.stockflow.order.internal.domain.OrderShipment::failureReason)
+                .filter(java.util.Objects::nonNull).findFirst()
+                .orElse(com.stockflow.order.api.DeliveryFailureReason.OTHER);
+    }
+
     @Override
     public Order save(Order order) {
         Optional<OrderJpaEntity> existing = jpa.findByIdWithLines(order.id().value());
@@ -235,14 +242,21 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
                 var finalHoldReason = managed.getHoldReason();
                 var finalStatusBeforeHold = managed.getStatusBeforeHold();
                 var finalHoldNote = managed.getHoldNote();
+                // The same for the failed delivery's reason: a step through DELIVERY_FAILED carries one, every other
+                // step none (ck_order_delivery_failure) - an order held at its failure passes DELIVERY_FAILED on its way
+                // to ON_HOLD, which carries none (WF-05 redelivery, 2026-12-02).
+                var finalFailureReason = managed.getDeliveryFailureReason();
                 for (int i = 0; i < steps.size() - 1; i++) {
                     OrderStatus step = steps.get(i).to();
                     managed.moveTo(step);
                     if (step != OrderStatus.ON_HOLD) {
                         managed.holdColumns(null, null, null);
                     }
+                    managed.deliveryFailureColumn(step != OrderStatus.DELIVERY_FAILED ? null
+                            : finalFailureReason != null ? finalFailureReason : failureReasonOf(order));
                     jpa.saveAndFlush(managed);
                 }
+                managed.deliveryFailureColumn(finalFailureReason);
                 managed.holdColumns(finalHoldReason, finalStatusBeforeHold, finalHoldNote);
                 managed.moveTo(order.status());
                 steps.forEach(step -> recordTransition(order, step));

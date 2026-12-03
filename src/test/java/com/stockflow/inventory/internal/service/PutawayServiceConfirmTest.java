@@ -629,4 +629,77 @@ class PutawayServiceConfirmTest {
                     assertThat(codeOf(() -> service.get(task.id()))).isEqualTo(ErrorCode.OUT_OF_DATA_SCOPE));
         }
     }
+
+    /**
+     * WF-05 redelivery (team decision 2026-12-02): a carton a carrier brought back for a reason Sales decide waits
+     * AVAILABLE in the dispatch area it left from; its CARRIER_RETURN task only moves it - no status changes, no receipt
+     * closes - and announces it as stock on a bin again, for the order it came back for to hold it first.
+     */
+    @Nested
+    @DisplayName("a carrier's return waiting in the dispatch area")
+    class CarrierReturn {
+
+        private static final String DSP = "HCM-DSP01";
+        private PutawayTaskView task;
+
+        @BeforeEach
+        void aReturnedCartonWaitsAtDispatch() {
+            StockPackage atDispatch = new StockPackage(carton, LPN, new Sku(SKU), UUID.randomUUID(), UUID.randomUUID(),
+                    CARTON_UNITS, NOW, new LocationId(DSP), StockPackageStatus.IN_STOCK, StockStatus.AVAILABLE, LOT,
+                    "L1", NOW, null, null, List.of(), 0L);
+            when(stockPackages.findAllById(anyCollection())).thenReturn(List.of(atDispatch));
+            when(stockPackages.findById(carton)).thenReturn(Optional.of(atDispatch));
+            when(warehouses.findLocation(DSP)).thenReturn(Optional.of(area(UUID.randomUUID(), DSP,
+                    StorageLocationView.AreaType.DISPATCH)));
+            task = stubbed(new PutawayTaskView(UUID.randomUUID(), null, null, SKU, CARTON_UNITS, carton.value(), null,
+                    "PENDING", com.stockflow.warehouse.api.PutawaySource.CARRIER_RETURN));
+            when(tasks.recordPutaway(eq(task.id()), anyInt(), anyInt(), any())).thenReturn(new PutawayTaskView(
+                    task.id(), null, null, SKU, CARTON_UNITS, carton.value(), binId, "DONE",
+                    com.stockflow.warehouse.api.PutawaySource.CARRIER_RETURN));
+        }
+
+        @Test
+        @DisplayName("is moved whole into the bin with its status - no reclassification, no receipt closed - and "
+                + "announced for the orders waiting for it")
+        void movedNotReclassified() {
+            service.confirm(task.id(), BIN, LPN, CLERK);
+
+            ArgumentCaptor<com.stockflow.inventory.api.MoveStockPackagesCommand> moved =
+                    ArgumentCaptor.forClass(com.stockflow.inventory.api.MoveStockPackagesCommand.class);
+            verify(operations).moveStockPackages(moved.capture());
+            assertThat(moved.getValue().lpns()).containsExactly(LPN);
+            assertThat(moved.getValue().toLocationCode()).isEqualTo(BIN);
+            assertThat(moved.getValue().reference()).isEqualTo(MoveReference.PUTAWAY_TASK);
+            assertThat(moved.getValue().referenceId()).isEqualTo(task.id());
+            verify(operations, never()).reclassifyStockPackages(any());
+            ArgumentCaptor<Object> published = ArgumentCaptor.forClass(Object.class);
+            verify(events).publishEvent(published.capture());
+            assertThat(published.getAllValues()).containsExactly(
+                    new com.stockflow.contracts.QuarantineStockReleased(task.id(), LPN, BIN));
+        }
+
+        @Test
+        @DisplayName("allocated to its order's redelivery, it is picked where it stands - STOCK_PACKAGE_HELD, nothing "
+                + "moves")
+        void allocatedIsNotPutAway() {
+            StockPackage held = org.mockito.Mockito.mock(StockPackage.class);
+            when(held.isHeld()).thenReturn(true);
+            when(held.lpn()).thenReturn(LPN);
+            when(stockPackages.findByLpn(LPN)).thenReturn(Optional.of(held));
+
+            assertThat(codeOf(() -> service.confirm(task.id(), BIN, LPN, CLERK)))
+                    .isEqualTo(ErrorCode.STOCK_PACKAGE_HELD);
+            verify(operations, never()).moveStockPackages(any());
+        }
+
+        @Test
+        @DisplayName("a full bin is refused like any putaway (LOCATION_CAPACITY_EXCEEDED), and nothing moves")
+        void fullBinRefused() {
+            occupied(Map.of(BIN, holding("0.190", "1")));
+
+            assertThat(codeOf(() -> service.confirm(task.id(), BIN, LPN, CLERK)))
+                    .isEqualTo(ErrorCode.LOCATION_CAPACITY_EXCEEDED);
+            verify(operations, never()).moveStockPackages(any());
+        }
+    }
 }

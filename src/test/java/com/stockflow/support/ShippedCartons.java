@@ -18,6 +18,12 @@ import java.util.UUID;
  */
 public final class ShippedCartons {
 
+    /**
+     * The demo HCM warehouse's dispatch area its tasks' cartons were brought to: where a carrier's return of them for a
+     * reason Sales decide goes back to (WF-05 redelivery, 2026-12-02; {@code fulfillment.pick.dispatch_location_code}).
+     */
+    public static final String DISPATCH_AREA = "HCM-DSP01";
+
     /** One shipped carton. */
     public record Carton(UUID id, String lpn, int quantity) {
     }
@@ -74,8 +80,10 @@ public final class ShippedCartons {
                     orderId);
             if (existing.isEmpty()) {
                 jdbc.update("""
-                        INSERT INTO fulfillment.pick (id, order_id, order_number, warehouse_id, status, created_at)
-                        VALUES (?, ?, ?, ?, 'PICKED', NOW())""", newPick, orderId, number, DemoData.WAREHOUSE_HCM);
+                        INSERT INTO fulfillment.pick (id, order_id, order_number, warehouse_id, status, created_at,
+                                                      dispatch_location_code)
+                        VALUES (?, ?, ?, ?, 'PICKED', NOW(), ?)""", newPick, orderId, number, DemoData.WAREHOUSE_HCM,
+                        DISPATCH_AREA);
                 jdbc.update("""
                         INSERT INTO fulfillment.pack (id, pick_id, status, started_at, started_by, packed_at, packed_by,
                                                       created_at)
@@ -149,8 +157,10 @@ public final class ShippedCartons {
             int held = jdbc.queryForObject("SELECT nominal_qty FROM inventory.stock_package WHERE lpn = ?",
                     Integer.class, lpn);
             jdbc.update("""
-                    INSERT INTO fulfillment.pick (id, order_id, order_number, warehouse_id, status, created_at)
-                    VALUES (?, ?, ?, ?, 'PICKED', NOW())""", pick, orderId, number, DemoData.WAREHOUSE_HCM);
+                    INSERT INTO fulfillment.pick (id, order_id, order_number, warehouse_id, status, created_at,
+                                                  dispatch_location_code)
+                    VALUES (?, ?, ?, ?, 'PICKED', NOW(), ?)""", pick, orderId, number, DemoData.WAREHOUSE_HCM,
+                    DISPATCH_AREA);
             jdbc.update("""
                     INSERT INTO fulfillment.pack (id, pick_id, status, started_at, started_by, packed_at, packed_by,
                                                   created_at)

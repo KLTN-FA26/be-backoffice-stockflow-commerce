@@ -125,9 +125,10 @@ class ReturnReceiptIntegrationTest {
     // ---- scenarios -------------------------------------------------------------------------------------------
 
     @Test
-    @DisplayName("an RTO shipment comes back: its cartons scanned by LPN, confirmed - every one is in stock again in "
-            + "quarantine, sealed, in its own lot, never available to promise; the receipt is CLOSED and announces "
-            + "the goods once, naming no return request")
+    @DisplayName("an RTO shipment comes back for a reason Sales decide: its cartons scanned by LPN, confirmed - every one "
+            + "is in stock again, AVAILABLE, in the dispatch area it left from (WF-05 redelivery 2026-12-02), sealed, in "
+            + "its own lot, never available to promise; an optional putaway waits; the receipt is CLOSED and "
+            + "announces the goods once, naming no return request")
     void aReturnedShipmentComesBackWhole() {
         UUID order = deliveredOrder();
         ShippedCartons.Shipped shipped = shipped(order, 3, "LOT-RTO-" + order.toString().substring(0, 8), "RETURNED");
@@ -143,7 +144,10 @@ class ReturnReceiptIntegrationTest {
         assertThat(draft.orderId()).isEqualTo(order);
         assertThat(draft.shipmentId()).isEqualTo(shipped.shipmentId());
         assertThat(draft.warehouseId()).isEqualTo(DemoData.WAREHOUSE_HCM);
-        assertThat(draft.quarantineLocationCode()).isEqualTo(QUARANTINE);
+        assertThat(draft.quarantineLocationCode()).as("no quarantine area: back to the dispatch area").isNull();
+        assertThat(draft.returnsToDispatchOrigin()).isTrue();
+        assertThat(draft.expectedCartons()).allSatisfy(c ->
+                assertThat(c.returnLocationCode()).isEqualTo(ShippedCartons.DISPATCH_AREA));
         assertThat(draft.expectedCartons()).extracting(ReturnReceiptService.ExpectedCarton::lpn)
                 .containsExactlyInAnyOrderElementsOf(shipped.lpns());
         assertThat(draft.expectedCartons()).noneMatch(ReturnReceiptService.ExpectedCarton::scanned);
@@ -178,17 +182,22 @@ class ReturnReceiptIntegrationTest {
         for (String lpn : shipped.lpns().subList(0, 2)) {
             Map<String, Object> back = carton(lpn);
             assertThat(back.get("package_status")).isEqualTo("IN_STOCK");
-            assertThat(back.get("package_location")).isEqualTo(QUARANTINE);
-            assertThat(back.get("row_status")).as("quarantine, not available").isEqualTo("QUARANTINE");
-            assertThat(back.get("location_code")).isEqualTo(QUARANTINE);
+            assertThat(back.get("package_location")).isEqualTo(ShippedCartons.DISPATCH_AREA);
+            assertThat(back.get("row_status")).as("sound goods, not quarantined").isEqualTo("AVAILABLE");
+            assertThat(back.get("location_code")).isEqualTo(ShippedCartons.DISPATCH_AREA);
+            assertThat(jdbc.queryForObject("""
+                    SELECT count(*) FROM warehouse.putaway_task t JOIN inventory.stock_package p
+                        ON p.id = t.stock_package_id
+                     WHERE p.lpn = ? AND t.source = 'CARRIER_RETURN' AND t.status = 'PENDING'""", Long.class, lpn))
+                    .as("an optional putaway waits").isEqualTo(1);
             assertThat(back.get("lot_number")).as("the lot it was received in (03 BR-03)").isEqualTo(lot);
             assertThat(((Number) back.get("on_hand")).intValue()).as("the count it left with")
                     .isEqualTo(shipped.cartons().getFirst().quantity());
         }
         assertThat(carton(shipped.lpns().get(2)).get("package_status")).as("not on the receipt: still out")
                 .isEqualTo("CONSUMED");
-        assertThat(inventory.availableToPromise(new Sku(sku))).as("returned goods are not sold until released")
-                .isEqualTo(atpBefore);
+        assertThat(inventory.availableToPromise(new Sku(sku))).as("a dispatch area is not pickable: promised to "
+                + "nobody while they wait").isEqualTo(atpBefore);
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM inventory.stock_movement WHERE reference_type = 'GOODS_RECEIPT' AND reference_id = ?
                    AND movement_type = 'RECEIPT'""", Long.class, draft.id())).isEqualTo(2);
@@ -259,12 +268,21 @@ class ReturnReceiptIntegrationTest {
     }
 
     @Test
-    @DisplayName("a shipment the carrier delivered is not received back (SHIPMENT_NOT_RETURNED); a receipt needs a "
-            + "QUARANTINE area of the warehouse the goods left from; the clerk of another warehouse is refused")
+    @DisplayName("a shipment the carrier delivered is not received back (SHIPMENT_NOT_RETURNED); a carrier's DAMAGED "
+            + "return needs a QUARANTINE area of the warehouse the goods left from, a return for a reason Sales decide "
+            + "none; the clerk of another warehouse is refused")
     void whatItIsOpenedFor() {
         UUID order = deliveredOrder();
         ShippedCartons.Shipped delivered = shipped(order, 1, "LOT-D", "DELIVERED");
         ShippedCartons.Shipped back = shipped(order, 1, "LOT-B", "RETURNED");
+        // The carrier's own fault: its goods still come back into quarantine (WF-05 redelivery 2026-12-02 kept it).
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.shipment SET failure_reason = 'DAMAGED' "
+                + "WHERE id = ?", back.shipmentId()));
+        ShippedCartons.Shipped toDispatch = shipped(order, 1, "LOT-S", "RETURNED");
+        ReturnReceiptView anyArea = asHcmStaff(() -> receipts.create(new ReturnReceiptService.Create(
+                toDispatch.shipmentId(), null, "HCM-A01-1-A", null), staff));
+        assertThat(anyArea.quarantineLocationCode()).as("a reason Sales decide: no area asked, none kept").isNull();
+        assertThat(anyArea.returnsToDispatchOrigin()).isTrue();
 
         assertThat(code(catchThrowable(() -> openForShipment(delivered)))).isEqualTo(ErrorCode.SHIPMENT_NOT_RETURNED);
         assertThat(code(catchThrowable(() -> asHcmStaff(() -> receipts.create(new ReturnReceiptService.Create(

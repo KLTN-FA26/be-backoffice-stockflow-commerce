@@ -48,7 +48,7 @@ public class ReturnReceiptJpaEntity extends BaseEntity {
     @Column(name = "return_request_id", updatable = false)
     private UUID returnRequestId;
 
-    @Column(name = "quarantine_location_id", nullable = false, updatable = false)
+    @Column(name = "quarantine_location_id", updatable = false)
     private UUID quarantineLocationId;
 
     @Enumerated(EnumType.STRING)
