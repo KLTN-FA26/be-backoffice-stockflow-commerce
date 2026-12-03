@@ -21,6 +21,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -67,6 +69,16 @@ public class VariantListingService {
                         .collect(Collectors.toMap(ProductSummary::productId, Function.identity()));
         return Pages.toResponse(found.map(v -> new VariantRow(v.getId(), v.getProductId(), v.getSku(), v.getName(), v.getStatus(),
                 v.isDefaultVariant(), v.getCreatedAt(), v.getLastModifiedAt(), owners.get(v.getProductId()))));
+    }
+
+    /**
+     * One variant as a list row, by its id alone - the back-office opens a variant's page from the variant list
+     * without its product's id; empty when there is no such variant.
+     */
+    public Optional<VariantRow> find(UUID variantId) {
+        return variants.findById(variantId).map(v -> new VariantRow(v.getId(), v.getProductId(), v.getSku(),
+                v.getName(), v.getStatus(), v.isDefaultVariant(), v.getCreatedAt(), v.getLastModifiedAt(),
+                products.summaries(Set.of(v.getProductId())).stream().findFirst().orElse(null)));
     }
 
     static Specification<VariantJpaEntity> specOf(VariantSearch c) {

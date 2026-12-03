@@ -117,6 +117,14 @@ class ProductVariantSecurityIntegrationTest {
                 .andExpect(status().isOk());
         mvc.perform(get("/api/v1/variants").header("Authorization", token("product-products:READ")))
                 .andExpect(status().isForbidden());
+        // One variant by its id alone: the same permission; an unknown id is VARIANT_NOT_FOUND.
+        mvc.perform(get("/api/v1/variants/{id}", UUID.randomUUID())).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/variants/{id}", UUID.randomUUID())
+                        .header("Authorization", token("product-products:READ")))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/variants/{id}", UUID.randomUUID())
+                        .header("Authorization", token("product-variants:READ")))
+                .andExpect(status().isNotFound());
     }
 
     @Test

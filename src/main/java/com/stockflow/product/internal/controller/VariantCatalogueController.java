@@ -2,6 +2,8 @@ package com.stockflow.product.internal.controller;
 
 import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.api.PageResponse;
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.security.Action;
 import com.stockflow.common.security.RequiresPermission;
@@ -13,6 +15,7 @@ import com.stockflow.product.internal.service.VariantListingService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -23,7 +26,8 @@ import java.util.UUID;
 /**
  * The catalogue variants of every product, paginated and filterable - the back-office variant list (plan
  * 2026-12-02 §5.2.1). A product's own variants stay on {@code /api/v1/products/{productId}/variants}; a row here
- * carries its {@code productId}, so the detail is opened there. Same permission as reading a product's variants.
+ * carries its {@code productId}, so the detail is opened there; {@code /{variantId}} gives that row for one variant,
+ * so the back-office can open a variant's page by its id alone. Same permission as reading a product's variants.
  * The handler is public so the permission proxy is certain to advise it.
  */
 @RestController
@@ -58,6 +62,14 @@ class VariantCatalogueController {
                 kind);
         var found = listing.list(criteria, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
         return ApiResponse.ok(found.map(VariantCatalogueController::response));
+    }
+
+    @GetMapping("/{variantId}")
+    @Operation(summary = "One catalogue variant with its product, by the variant's id alone")
+    @RequiresPermission(resource = ProductResources.VARIANTS, action = Action.READ)
+    public ApiResponse<VariantListItemResponse> get(@PathVariable UUID variantId) {
+        return ApiResponse.ok(listing.find(variantId).map(VariantCatalogueController::response)
+                .orElseThrow(() -> new BusinessException(ErrorCode.VARIANT_NOT_FOUND)));
     }
 
     private static VariantListItemResponse response(VariantListingService.VariantRow row) {

@@ -136,4 +136,16 @@ class VariantListingIntegrationTest {
         assertThat(page.items()).extracting(VariantRow::sku).containsExactly("LG-" + suffix + "-16", "LG-" + suffix);
         assertThat(page.totalElements()).isEqualTo(3);
     }
+
+    @Test
+    @DisplayName("finds one variant by its id alone, with its product; nothing for an unknown id")
+    void findsOneById() {
+        VariantRow extra = list(ofBrand()).get(2);
+        var found = listing.find(extra.variantId());
+        assertThat(found).isPresent();
+        assertThat(found.get().productId()).isEqualTo(paperCup.productId());
+        assertThat(found.get().sku()).isEqualTo("LG-" + suffix + "-16");
+        assertThat(found.get().product().name()).isEqualTo("Ly giấy " + suffix);
+        assertThat(listing.find(UUID.randomUUID())).isEmpty();
+    }
 }
