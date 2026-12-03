@@ -2,6 +2,7 @@ package com.stockflow.fulfillment.internal.controller;
 
 import com.stockflow.fulfillment.internal.controller.dto.CarrierResponse;
 import com.stockflow.fulfillment.internal.controller.dto.ControlledCancelResponse;
+import com.stockflow.fulfillment.internal.controller.dto.LoadOrderResponse;
 import com.stockflow.fulfillment.internal.controller.dto.LoadResponse;
 import com.stockflow.fulfillment.internal.controller.dto.LoadRowResponse;
 import com.stockflow.fulfillment.internal.controller.dto.ManifestResponse;
@@ -11,6 +12,9 @@ import com.stockflow.fulfillment.internal.service.Carriers;
 import com.stockflow.fulfillment.internal.service.Dispatching;
 import com.stockflow.fulfillment.internal.service.Shipments;
 import org.springframework.stereotype.Component;
+
+import java.util.Comparator;
+import java.util.List;
 
 /** Carriers, loads, manifests and shipments to their wire format (G4-2a). */
 @Component
@@ -25,7 +29,8 @@ class DispatchWebMapper {
         return new LoadRowResponse(r.loadId(), r.code(), r.warehouseId(), r.status(), r.carrierId(),
                 r.carrierName(), r.vehiclePlate(), r.driverName(), r.shipmentCount(), r.packageCount(),
                 r.loadingStartedAt(), r.dispatchedAt(), r.version(), r.loadPlanId(), r.loadPlanCode(), r.vehicleSeq(),
-                r.waybillNo(), r.warehouseCode(), r.warehouseName());
+                r.waybillNo(), r.warehouseCode(), r.warehouseName(),
+                r.orders().stream().map(o -> new LoadOrderResponse(o.orderId(), o.orderNumber())).toList());
     }
 
     LoadResponse toResponse(Dispatching.LoadDetail d) {
@@ -52,7 +57,21 @@ class DispatchWebMapper {
                         w.windowStart())).toList(), d.loadingStartedByName(), d.bookedByName(), d.warehouseCode(),
                 price == null ? null : price.price(), price == null ? null : price.at(),
                 d.trackingMilestones().stream().map(m -> new LoadResponse.TrackingMilestone(m.milestone(),
-                        m.reportedAt(), m.recordedAt(), m.recordedBy(), m.recordedByName())).toList());
+                        m.reportedAt(), m.recordedAt(), m.recordedBy(), m.recordedByName())).toList(),
+                ordersOf(d.shipments()));
+    }
+
+    /**
+     * The orders of a load's shipments, each once, by order number then id - as the load list gives them (a cancelled
+     * shipment does not carry its order).
+     */
+    private static List<LoadOrderResponse> ordersOf(List<Dispatching.LoadShipment> shipments) {
+        return shipments.stream().filter(s -> !"CANCELLED".equals(s.status()))
+                .map(s -> new LoadOrderResponse(s.orderId(), s.orderNumber())).distinct()
+                .sorted(Comparator.comparing(LoadOrderResponse::orderNumber,
+                                Comparator.nullsLast(Comparator.<String>naturalOrder()))
+                        .thenComparing(LoadOrderResponse::orderId))
+                .toList();
     }
 
     ControlledCancelResponse toResponse(Dispatching.ControlledCancelResult r) {
