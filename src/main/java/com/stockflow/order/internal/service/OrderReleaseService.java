@@ -92,9 +92,9 @@ class OrderReleaseService implements OrderReleases {
         // batch - passes the same two guards first.
         requireNoRedeliveryInFlight(order, cases);
         // Redelivery spec G1: goods reported back for a reason Sales decide will wait for that decision once received.
-        // The DELIVERY_FAILED hold refuses a release after the receipt (Order.release / releaseLaterBatch); this closes
-        // the time between the carrier's report and the receipt, when the order is not held yet - a later batch let go
-        // then would leave before Sales decided whether the customer still wants the order.
+        // Since the team decision of 2026-12-02 the DELIVERY_FAILED hold stands from the carrier's report too; this
+        // guard still comes first so the refusal names the decision Sales owe, before and after the receipt, rather than
+        // the hold - a later batch let go would leave before Sales decided whether the customer still wants the order.
         if (order.returnAwaitingDecision() || caseAwaitsSales(order, cases)) {
             throw new BusinessException(ErrorCode.DELIVERY_FAILURE_DECISION_PENDING, ("Order %s has goods that came back "
                     + "waiting for Sales' decision; nothing more of it is released until then")
@@ -314,6 +314,9 @@ class OrderReleaseService implements OrderReleases {
                     + "released to be delivered again once every delivery failure of the order is decided")
                     .formatted(order.orderNumber(), order.status()));
         }
+        // WF-05 redelivery (2026-12-02): its own cartons waiting in the dispatch area first - held and allocated here,
+        // in one transaction - then what is still missing from the bins.
+        shippingWarehouses.holdOwnReturnsForRelease(order, failure);
         shippingWarehouses.holdReturnedGoods(order);
         allocation.allocate(order, warehouseCode, shippingWarehouses.heldForRedelivery(order, failure));
         failure.release(releasedBy, now);
@@ -365,7 +368,13 @@ class OrderReleaseService implements OrderReleases {
                 return ReleaseReadiness.blocked(ReleaseReadiness.NOT_CONFIRMED);
             }
             case ON_HOLD -> {
-                return ReleaseReadiness.blocked(ReleaseReadiness.ON_HOLD);
+                // WF-05 redelivery (team decision 2026-12-02): a failed delivery holds the order at once. The release
+                // refuses with its first two guards before the hold (redelivery in flight, decision pending), so this
+                // answers them first too - the page and the button never disagree.
+                String guard = plan(order).blockedBy();
+                return ReleaseReadiness.blocked(ErrorCode.DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT.name().equals(guard)
+                        || ErrorCode.DELIVERY_FAILURE_DECISION_PENDING.name().equals(guard)
+                        ? guard : ReleaseReadiness.ON_HOLD);
             }
             case CONFIRMED, AWAITING_STOCK, READY_TO_FULFILL, PICKING, PACKED, PARTIALLY_FULFILLED -> {
                 // the release's own routing decides below

@@ -36,7 +36,7 @@ public class ShipmentCartonsService implements ShipmentCartons {
     @Override
     public Optional<ShippedCartons> ofShipment(UUID shipmentId) {
         return queries.shipment(shipmentId).map(s -> new ShippedCartons(s.id(), s.code(), s.orderId(), s.warehouseId(),
-                s.status(), cartons(queries.cartonsOn(s.orderId(), List.of(s.id())))));
+                s.status(), s.failureReason(), cartons(queries.cartonsOn(s.orderId(), List.of(s.id())))));
     }
 
     @Override
@@ -53,6 +53,7 @@ public class ShipmentCartonsService implements ShipmentCartons {
     }
 
     private static List<ShippedCarton> cartons(List<ShippedCartonQueries.Row> rows) {
-        return rows.stream().map(r -> new ShippedCarton(r.lpn(), r.sku(), r.lotNumber(), r.quantity())).toList();
+        return rows.stream().map(r -> new ShippedCarton(r.lpn(), r.sku(), r.lotNumber(), r.quantity(),
+                r.dispatchLocationCode())).toList();
     }
 }

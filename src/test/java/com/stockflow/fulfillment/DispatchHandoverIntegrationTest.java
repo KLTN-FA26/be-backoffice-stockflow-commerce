@@ -706,9 +706,11 @@ class DispatchHandoverIntegrationTest {
         outcome(first, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"CUSTOMER_ABSENT\",\"note\":"
                 + "\"gate locked, private note\"}").andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.shipment.failureReason").value("CUSTOMER_ABSENT"));
-        assertThat(statusOf(order)).as("one failed, one still out").isEqualTo(OrderStatus.SHIPPED);
+        assertThat(statusOf(order)).as("one failed, one still out: held at the failure (WF-05, 2026-12-02)")
+                .isEqualTo(OrderStatus.ON_HOLD);
         outcome(second, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"REFUSED\"}").andExpect(status().isOk());
-        assertThat(statusOf(order)).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        // WF-05 redelivery (team decision 2026-12-02): held at the first failure for Sales to decide.
+        assertThat(statusOf(order)).isEqualTo(OrderStatus.ON_HOLD);
         String view = as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.deliveryState").value("DELIVERY_FAILED"))
                 .andReturn().getResponse().getContentAsString();
@@ -840,7 +842,8 @@ class DispatchHandoverIntegrationTest {
 
         outcome(shipment, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"CUSTOMER_ABSENT\"}")
                 .andExpect(status().isOk());
-        assertThat(statusOf(order)).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        // WF-05 redelivery (team decision 2026-12-02): ON_HOLD from the failure.
+        assertThat(statusOf(order)).isEqualTo(OrderStatus.ON_HOLD);
         as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.shipments[0].status").value("DELIVERY_FAILED"))
                 .andExpect(jsonPath("$.data.shipments[0].failureReason").value("CUSTOMER_ABSENT"));
