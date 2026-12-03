@@ -2,6 +2,8 @@ package com.stockflow.inventory;
 
 import com.stockflow.common.security.DataScope;
 import com.stockflow.inventory.internal.service.CycleCounts;
+import com.stockflow.inventory.internal.service.InventoryItems;
+import com.stockflow.inventory.internal.service.StockPackageLookup;
 import com.stockflow.inventory.internal.service.StockOperations;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
@@ -36,6 +38,8 @@ class InventoryListsDefaultOrderIntegrationTest {
 
     @Autowired StockOperations adjustments;
     @Autowired CycleCounts cycleCounts;
+    @Autowired InventoryItems items;
+    @Autowired StockPackageLookup cartons;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
 
@@ -65,5 +69,22 @@ class InventoryListsDefaultOrderIntegrationTest {
         } finally {
             RowClones.delete(jdbc, tx, "inventory.cycle_count", ids);
         }
+    }
+
+    @Test
+    @DisplayName("GET /inventory/items and /inventory/stock-packages (SORT-DM-0303): changed last first; a sort asked for "
+            + "(a picker's sku, a lookup's lpn) wins")
+    void itemsAndCartons() {
+        SqlLog.assertUpdatedFirst("inventory.inventory_items", () -> asAdmin(() -> items.search(
+                new InventoryItems.ItemQuery(null, null, null, null, null, null, 0, 20, false))));
+        SqlLog.assertOrder("inventory.inventory_items", () -> asAdmin(() -> items.search(
+                new InventoryItems.ItemQuery(null, null, null, null, null, "sku,asc", 0, 20, false))),
+                Pattern.compile("i\\.sku asc nulls last, i\\.id asc"));
+        SqlLog.assertOrder("inventory.stock_package", () -> asAdmin(() -> cartons.cartons(
+                new StockPackageLookup.CartonQuery(null, null, java.util.List.of(), 0, 20, null))),
+                Pattern.compile("coalesce\\(b\\.last_modified_at, b\\.created_at\\) desc, b\\.stock_package_id desc"));
+        SqlLog.assertOrder("inventory.stock_package", () -> asAdmin(() -> cartons.cartons(
+                new StockPackageLookup.CartonQuery(null, null, java.util.List.of(), 0, 20, "lpn,asc"))),
+                Pattern.compile("b\\.lpn asc, b\\.stock_package_id asc"));
     }
 }

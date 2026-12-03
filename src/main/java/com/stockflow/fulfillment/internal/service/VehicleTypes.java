@@ -28,8 +28,17 @@ public interface VehicleTypes {
                            BigDecimal maxPayloadKg, Integer availableCount,
                            BigDecimal rentalPrice, String status, Long version) { }
 
-    /** Paged, by name; {@code status} ACTIVE / INACTIVE or null for both; {@code search} in code or name. */
-    PageResponse<VehicleTypeView> list(String status, String search, int page, int size);
+    /**
+     * Paged, the one changed last first (SORT-DM-0303); {@code status} ACTIVE / INACTIVE or null for both; {@code search} in
+     * code or name; {@code sort} {@code name}, {@code code}, {@code status}, {@code createdAt} or {@code lastModifiedAt} (a
+     * picker asks for {@code name,asc}).
+     */
+    PageResponse<VehicleTypeView> list(String status, String search, int page, int size, String sort);
+
+    /** The default order. */
+    default PageResponse<VehicleTypeView> list(String status, String search, int page, int size) {
+        return list(status, search, page, size, null);
+    }
 
     /** @throws com.stockflow.common.error.BusinessException {@code VEHICLE_TYPE_NOT_FOUND} */
     VehicleTypeView get(UUID id);

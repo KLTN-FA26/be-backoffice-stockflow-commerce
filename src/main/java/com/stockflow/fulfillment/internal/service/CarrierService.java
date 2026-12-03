@@ -6,10 +6,10 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.persistence.Pages;
+import com.stockflow.common.persistence.SortWhitelist;
 import com.stockflow.common.persistence.Specs;
 import com.stockflow.fulfillment.internal.entity.CarrierJpaEntity;
 import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +27,8 @@ class CarrierService implements Carriers {
     private static final Set<String> STATUSES = Set.of("ACTIVE", "INACTIVE");
     private static final java.util.regex.Pattern CODE = java.util.regex.Pattern.compile("^[A-Z0-9][A-Z0-9_-]{1,31}$");
 
+    private static final SortWhitelist SORT = SortWhitelist.of("name", "code", "status", "createdAt").withDefaultUpdated();
+
     private final CarrierJpaRepository carriers;
 
     CarrierService(CarrierJpaRepository carriers) {
@@ -35,7 +37,7 @@ class CarrierService implements Carriers {
 
     @Override
     @Transactional(readOnly = true)
-    public PageResponse<CarrierView> list(String status, String search, int page, int size) {
+    public PageResponse<CarrierView> list(String status, String search, int page, int size, String sort) {
         Specification<CarrierJpaEntity> spec = Specs.all();
         if (status != null && !status.isBlank()) {
             spec = spec.and(Specs.eq("status", status(status)));
@@ -44,7 +46,7 @@ class CarrierService implements Carriers {
             Specification<CarrierJpaEntity> byCode = Specs.contains("code", search.trim());
             spec = spec.and(byCode.or(Specs.contains("name", search.trim())));
         }
-        return Pages.toResponse(carriers.findAll(spec, Pages.of(page, size, Sort.by("name", "code"))),
+        return Pages.toResponse(carriers.findAll(spec, Pages.of(page, size, SORT.parse(sort))),
                 CarrierService::view);
     }
 

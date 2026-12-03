@@ -3,6 +3,7 @@ package com.stockflow.product;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.product.api.ListProductsQuery;
 import com.stockflow.product.api.ProductService;
+import com.stockflow.product.internal.service.ProductTaxonomyService;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.SqlLog;
@@ -36,6 +37,7 @@ import java.util.UUID;
 class ProductListDefaultOrderIntegrationTest {
 
     @Autowired ProductService products;
+    @Autowired ProductTaxonomyService taxonomy;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
@@ -82,5 +84,13 @@ class ProductListDefaultOrderIntegrationTest {
         UpdatedOrderProbe.assertDefault(five, listed.apply("lastModifiedAt,desc"));
         UpdatedOrderProbe.assertAscending(five, listed.apply("lastModifiedAt,asc"));
         five.restore();
+    }
+
+    @Test
+    @DisplayName("GET /brands (a catalog, SORT-DM-0303): changed last first; a picker asks for name,asc")
+    void brandList() {
+        SqlLog.assertUpdatedFirst("product.brands", () -> asAdmin(() -> taxonomy.brands(null, null, 0, 20, null)));
+        SqlLog.assertOrder("product.brands", () -> asAdmin(() -> taxonomy.brands(null, null, 0, 20, "name,asc")),
+                SqlLog.ascendingBy("name"));
     }
 }

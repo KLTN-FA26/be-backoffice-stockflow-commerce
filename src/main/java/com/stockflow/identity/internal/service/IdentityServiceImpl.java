@@ -30,7 +30,6 @@ import com.stockflow.common.persistence.SortWhitelist;
 import com.stockflow.common.security.Roles;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Sort;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.identity.api.SessionSummary;
 import com.stockflow.identity.api.LoginCommand;
@@ -145,7 +144,7 @@ class IdentityServiceImpl implements IdentityService {
 
     private static final SortWhitelist USER_SORT =
             SortWhitelist.of("username", "fullName", "status", "lastLoginAt", "createdAt")
-                    .withDefault("username", Sort.Direction.ASC);
+                    .withDefaultUpdated();
 
     /**
      * How long a token, and its session, lives. It was a fixed hour because nothing could end a token

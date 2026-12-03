@@ -46,12 +46,13 @@ class CarrierController {
     }
 
     @GetMapping
-    @Operation(summary = "Carriers, by name (paged); status ACTIVE / INACTIVE, search in code or name")
+    @Operation(summary = "Carriers, changed last first (paged; sort=name,asc for a picker); status ACTIVE / INACTIVE, search in "
+            + "code or name")
     @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
     public ApiResponse<PageResponse<CarrierResponse>> list(@RequestParam(required = false) String status,
             @RequestParam(required = false) String search, @RequestParam(defaultValue = "0") int page,
-            @RequestParam(required = false) Integer size) {
-        return ApiResponse.ok(carriers.list(status, search, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size)
+            @RequestParam(required = false) Integer size, @RequestParam(required = false) String sort) {
+        return ApiResponse.ok(carriers.list(status, search, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort)
                 .map(mapper::toResponse));
     }
 

@@ -6,11 +6,11 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.persistence.Pages;
+import com.stockflow.common.persistence.SortWhitelist;
 import com.stockflow.common.persistence.Specs;
 import com.stockflow.fulfillment.internal.entity.VehicleTypeJpaEntity;
 import com.stockflow.fulfillment.internal.repository.VehicleTypeJpaRepository;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,6 +41,8 @@ class VehicleTypeService implements VehicleTypes {
     private static final BigDecimal MAX_PAYLOAD_KG = new BigDecimal("100000");
     private static final int MAX_COUNT = 10_000;
 
+    private static final SortWhitelist SORT = SortWhitelist.of("name", "code", "status", "createdAt").withDefaultUpdated();
+
     private final VehicleTypeJpaRepository types;
 
     VehicleTypeService(VehicleTypeJpaRepository types) {
@@ -49,7 +51,7 @@ class VehicleTypeService implements VehicleTypes {
 
     @Override
     @Transactional(readOnly = true)
-    public PageResponse<VehicleTypeView> list(String status, String search, int page, int size) {
+    public PageResponse<VehicleTypeView> list(String status, String search, int page, int size, String sort) {
         Specification<VehicleTypeJpaEntity> spec = Specs.all();
         if (status != null && !status.isBlank()) {
             spec = spec.and(Specs.eq("status", status(status)));
@@ -58,7 +60,7 @@ class VehicleTypeService implements VehicleTypes {
             Specification<VehicleTypeJpaEntity> byCode = Specs.contains("code", search.trim());
             spec = spec.and(byCode.or(Specs.contains("name", search.trim())));
         }
-        return Pages.toResponse(types.findAll(spec, Pages.of(page, size, Sort.by("name", "code"))),
+        return Pages.toResponse(types.findAll(spec, Pages.of(page, size, SORT.parse(sort))),
                 VehicleTypeService::view);
     }
 

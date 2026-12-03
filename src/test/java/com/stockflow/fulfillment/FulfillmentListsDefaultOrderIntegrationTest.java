@@ -7,6 +7,8 @@ import com.stockflow.common.security.Role;
 import com.stockflow.fulfillment.api.FulfillmentService;
 import com.stockflow.fulfillment.api.FulfillmentTaskQuery;
 import com.stockflow.fulfillment.internal.service.CartonChecks;
+import com.stockflow.fulfillment.internal.service.Carriers;
+import com.stockflow.fulfillment.internal.service.VehicleTypes;
 import com.stockflow.fulfillment.internal.service.FulfillmentPermissions;
 import com.stockflow.fulfillment.internal.service.Dispatching;
 import com.stockflow.fulfillment.internal.service.LoadPlans;
@@ -50,6 +52,8 @@ class FulfillmentListsDefaultOrderIntegrationTest {
     @Autowired Shipments shipments;
     @Autowired WaybillImports waybillImports;
     @Autowired CartonChecks packingQueue;
+    @Autowired Carriers carriers;
+    @Autowired VehicleTypes vehicleTypes;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
 
@@ -117,5 +121,17 @@ class FulfillmentListsDefaultOrderIntegrationTest {
         } finally {
             RowClones.delete(jdbc, tx, "fulfillment.shipment", ids);
         }
+    }
+
+    @Test
+    @DisplayName("GET /fulfillment/carriers and /vehicle-types (catalogs, SORT-DM-0303): changed last first; a picker asks "
+            + "for name,asc")
+    void catalogs() {
+        SqlLog.assertUpdatedFirst("fulfillment.carrier", () -> asAdmin(() -> carriers.list(null, null, 0, 20)));
+        SqlLog.assertOrder("fulfillment.carrier", () -> asAdmin(() -> carriers.list(null, null, 0, 20, "name,asc")),
+                SqlLog.ascendingBy("name"));
+        SqlLog.assertUpdatedFirst("fulfillment.vehicle_type", () -> asAdmin(() -> vehicleTypes.list(null, null, 0, 20)));
+        SqlLog.assertOrder("fulfillment.vehicle_type", () -> asAdmin(() -> vehicleTypes.list(null, null, 0, 20,
+                "name,asc")), SqlLog.ascendingBy("name"));
     }
 }

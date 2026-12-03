@@ -17,7 +17,6 @@ import com.stockflow.warehouse.internal.domain.Zone;
 import com.stockflow.warehouse.internal.domain.ZoneRepository;
 import com.stockflow.warehouse.internal.repository.LayoutReadRepository;
 import com.stockflow.warehouse.internal.repository.WarehouseSearchRepository;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -42,7 +41,7 @@ class WarehouseLayoutServiceImpl implements WarehouseLayoutService {
 
     private static final SortWhitelist SORT = SortWhitelist
             .of("prefix", "name", "createdAt")
-            .withDefault("prefix", Sort.Direction.ASC);
+            .withDefaultUpdated();
 
     private final WarehouseRepository warehouses;
     private final WarehouseSearchRepository warehouseSearch;
