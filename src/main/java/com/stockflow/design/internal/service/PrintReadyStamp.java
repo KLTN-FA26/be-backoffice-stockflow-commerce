@@ -103,13 +103,16 @@ class PrintReadyStamp {
                 throw invalid(problem);
             }
             for (PDPage page : document.getPages()) {
-                // The page is the print area itself (PrintFileGeometry): trim, bleed and crop are all of it.
+                // The trim is the print area (PrintFileGeometry) and there is no bleed; the whole page, margin and
+                // guides included, is what a viewer shows.
                 PDRectangle media = page.getMediaBox();
-                PDRectangle whole = new PDRectangle(media.getLowerLeftX(), media.getLowerLeftY(), media.getWidth(),
-                        media.getHeight());
-                page.setCropBox(whole);
-                page.setBleedBox(whole);
-                page.setTrimBox(whole);
+                PDRectangle trim = PrintFileGeometry.trimOf(page);
+                page.setCropBox(new PDRectangle(media.getLowerLeftX(), media.getLowerLeftY(), media.getWidth(),
+                        media.getHeight()));
+                PDRectangle area = new PDRectangle(trim.getLowerLeftX(), trim.getLowerLeftY(), trim.getWidth(),
+                        trim.getHeight());
+                page.setTrimBox(area);
+                page.setBleedBox(area);
                 page.getCOSObject().removeItem(COSName.ART_BOX);
             }
             Instant stampedAt = Instant.now();

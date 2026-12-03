@@ -5,6 +5,7 @@ import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintConfig;
 import java.io.IOException;
 import java.util.List;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
@@ -15,9 +16,11 @@ import org.apache.pdfbox.pdmodel.common.PDRectangle;
  * before it is stamped ({@link PrintReadyStamp}).
  *
  * <p>The file describes the design: one page per print area, in the template's order - a bag's four sides each on its
- * own page - each page exactly the area's flat bounding box, the artwork where the customer placed it. No bleed, no
- * blank margin, no die-cut sheet: the producer builds the print file the press needs from this one (kltn-docs 01 §4.10,
- * 12 §3, owner decision 2026-12-01). The page is measured by its MediaBox.</p>
+ * own page - each page trimmed to exactly the area's flat bounding box, the artwork where the customer placed it. No
+ * bleed, no die-cut sheet: the producer builds the print file the press needs from this one (kltn-docs 01 §4.10, 12 §3,
+ * owner decision 2026-12-01). The page is measured by its TrimBox: the studio's page (MediaBox) reaches round the
+ * product's outline with a white margin so the guides show whole (2026-12-03); a file that declares no TrimBox is
+ * measured by its MediaBox, as before, so a file written before then still reads ({@link #trimOf}).</p>
  */
 final class PrintFileGeometry {
 
@@ -74,12 +77,20 @@ final class PrintFileGeometry {
     }
 
     private static String pageProblem(PDPage page, int number, PageFrame frame) {
-        PDRectangle media = page.getMediaBox();
-        if (!near(media.getWidth(), (float) frame.widthMm() * POINTS_PER_MM)
-                || !near(media.getHeight(), (float) frame.heightMm() * POINTS_PER_MM)) {
+        PDRectangle trim = trimOf(page);
+        if (!near(trim.getWidth(), (float) frame.widthMm() * POINTS_PER_MM)
+                || !near(trim.getHeight(), (float) frame.heightMm() * POINTS_PER_MM)) {
             return "Page " + number + " is not the size of " + frame.what();
         }
         return null;
+    }
+
+    /**
+     * The box the print area is: the page's own TrimBox when it declares one, else its MediaBox. Not PDFBox's
+     * {@code getTrimBox()}, which falls back to the CropBox - a crop narrower than the page is no trim.
+     */
+    static PDRectangle trimOf(PDPage page) {
+        return page.getCOSObject().containsKey(COSName.TRIM_BOX) ? page.getTrimBox() : page.getMediaBox();
     }
 
     private static boolean near(float actual, float expected) {
