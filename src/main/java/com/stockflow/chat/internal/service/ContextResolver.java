@@ -41,11 +41,13 @@ public class ContextResolver {
      * @param status            its own status, as its module names it
      * @param productId         the product of a PRODUCT or VARIANT context; null for any other document
      * @param sku               a VARIANT's SKU; null for any other document
+     * @param slug              a VARIANT's storefront slug, for the customer's link to its page; null otherwise
      */
-    public record Resolved(ContextRef ref, UUID customerId, String label, String status, UUID productId, String sku) {
+    public record Resolved(ContextRef ref, UUID customerId, String label, String status, UUID productId, String sku,
+                           String slug) {
         /** A document that is not a product or a variant: no product page to link to, no SKU. */
         public Resolved(ContextRef ref, UUID customerId, String label, String status) {
-            this(ref, customerId, label, status, null, null);
+            this(ref, customerId, label, status, null, null, null);
         }
     }
 
@@ -99,7 +101,7 @@ public class ContextResolver {
         UUID id = ref.id();
         return switch (ref.kind()) {
             case PRODUCT -> products.findById(id).map(p -> new Resolved(ref, null, p.name(),
-                    p.status() == null ? null : p.status().name(), id, null));
+                    p.status() == null ? null : p.status().name(), id, null, null));
             case CUSTOMER_SKU -> customerSkus.findById(id).map(s -> new Resolved(ref, s.ownerCustomerId(),
                     s.sku(), s.status()));
             case DESIGN -> designs.design(id).map(d -> new Resolved(ref, d.customerId(), d.name(), d.status()));
@@ -111,14 +113,31 @@ public class ContextResolver {
             case CONTRACT -> documents.contract(id).map(d -> resolved(ref, d));
             case PRODUCTION_ORDER -> documents.productionOrder(id).map(d -> resolved(ref, d));
             case EINVOICE -> einvoices.find(id).map(e -> new Resolved(ref, e.customerId(), e.code(), e.status()));
-            // Labelled "product · variant"; PUBLISHED while on the storefront (13 BR-19), else UNLISTED. The product id
-            // and SKU let the back-office open the variant's page (/products/{productId}/variants/{id}) and name it.
+            // Labelled by the variant's own name (it already starts with its product's); PUBLISHED while on the
+            // storefront (13 BR-19), else UNLISTED. The product id and SKU let the back-office open the variant's page
+            // (/products/{productId}/variants/{id}); the slug the customer's (/catalog/variants/{slug}).
             case VARIANT -> variants.variantCommerceOf(id).map(v -> new Resolved(ref, null,
-                    products.findById(v.productId()).map(p -> p.name() + " · " + v.name()).orElse(v.name()),
+                    variantLabel(products.findById(v.productId()).map(p -> p.name()).orElse(null), v.name()),
                     v.publishedAt() != null && "ACTIVE".equals(v.status())
                             && v.productStatus() == ProductStatus.PUBLISHED ? ProductStatus.PUBLISHED.name() : UNLISTED,
-                    v.productId(), v.sku()));
+                    v.productId(), v.sku(), v.slug()));
         };
+    }
+
+    /**
+     * A variant's chip: its name, which the product module makes "product - variant"; "product · name" only when the
+     * name does not start with the product's, so the product is never said twice.
+     */
+    static String variantLabel(String productName, String variantName) {
+        if (productName == null || productName.isBlank()) {
+            return variantName;
+        }
+        if (variantName == null || variantName.isBlank()) {
+            return productName;
+        }
+        return variantName.strip().toLowerCase(java.util.Locale.ROOT)
+                .startsWith(productName.strip().toLowerCase(java.util.Locale.ROOT))
+                ? variantName : productName + " · " + variantName;
     }
 
     private static boolean visibleToCustomer(Resolved found) {

@@ -136,8 +136,10 @@ public record ChatConversationView(UUID id, UUID customerId, String customerName
      * @param productId the product of a PRODUCT or VARIANT context - with {@code refId}, the back-office's variant page
      *                  {@code /products/{productId}/variants/{refId}}; null for other documents and in list rows
      * @param sku       a VARIANT's SKU, shown with its name; null otherwise and in list rows
+     * @param slug      a VARIANT's storefront slug: the customer's link {@code /catalog/variants/{slug}}; null otherwise
+     *                  and in list rows
      */
     public record Context(UUID id, ContextKind kind, UUID refId, boolean primary, String label, String status,
-                          UUID productId, String sku, Instant attachedAt) {
+                          UUID productId, String sku, String slug, Instant attachedAt) {
     }
 }
