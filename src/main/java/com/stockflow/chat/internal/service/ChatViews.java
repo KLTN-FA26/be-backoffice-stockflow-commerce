@@ -129,7 +129,7 @@ public class ChatViews {
             ChatMessage newest = last.get(c.id());
             List<ChatConversationView.Context> rows = about.getOrDefault(c.id(), List.of()).stream()
                     .map(x -> new ChatConversationView.Context(x.id(), x.ref().kind(), x.ref().id(), x.primary(), null,
-                            null, x.attachedAt())).toList();
+                            null, null, null, x.attachedAt())).toList();
             CustomerLabel label = labels.get(c.customerId());
             ChatConversationView row = view(c, staff, forViewer, label == null ? null : label.name(),
                     name(names, c.assignedAgentId()), now, newest == null ? null : message(newest, names),
@@ -175,7 +175,9 @@ public class ChatViews {
             Optional<ContextResolver.Resolved> found = contexts.find(x.ref(), staff == null);
             about.add(new ChatConversationView.Context(x.id(), x.ref().kind(), x.ref().id(), x.primary(),
                     found.map(ContextResolver.Resolved::label).orElse(null),
-                    found.map(ContextResolver.Resolved::status).orElse(null), x.attachedAt()));
+                    found.map(ContextResolver.Resolved::status).orElse(null),
+                    found.map(ContextResolver.Resolved::productId).orElse(null),
+                    found.map(ContextResolver.Resolved::sku).orElse(null), x.attachedAt()));
         }
         List<ChatReadMarkerView> read = markers.of(c.id()).stream()
                 .map(m -> new ChatReadMarkerView(c.id(), m.userId(), m.readerType(), m.seq(), m.at())).toList();

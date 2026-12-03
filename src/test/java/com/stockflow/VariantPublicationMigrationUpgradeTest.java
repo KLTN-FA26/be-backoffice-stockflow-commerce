@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class VariantPublicationMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270211000500";
+    private static final String BEFORE = "20270211000400";
     private static final String PUBLICATION = "20270220110100";
 
     private static final UUID ON_SALE = UUID.randomUUID();

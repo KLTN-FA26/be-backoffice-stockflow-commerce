@@ -2450,9 +2450,9 @@ Table ordering.delivery_failure_case [headercolor: #C0392B] {
   redelivery_withdrawn_reason      varchar(16)
   redelivery_withdrawn_at          timestamptz
   last_missed_ride_at              timestamptz
-  straight_to_check                boolean [not null, default: false]
   last_modified_at                 timestamptz
   last_modified_by                 varchar(100)
+  straight_to_check                boolean [not null, default: false]
 }
 
 Table ordering.delivery_failure_case_carton [headercolor: #C0392B] {
