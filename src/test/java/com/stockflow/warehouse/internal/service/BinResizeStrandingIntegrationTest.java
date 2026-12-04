@@ -129,6 +129,19 @@ class BinResizeStrandingIntegrationTest {
     }
 
     @Test
+    @DisplayName("a bin whose cartons did not pack before the change is not refused for a change that leaves it no worse")
+    void binOverFilledBeforeTheRule() {
+        // Filled under the volume rule: 0.5 x 0.4 m takes the 50 x 40 cm cartons by volume, not with the 10 mm gap.
+        jdbc.update("update warehouse.bin set width = 0.5, length = 0.4 where id = ?", bin);
+
+        resizeBin("0.505", "0.405");    // grown, still short of the gap: no worse than it was
+        clearHeight("1.3");             // the level's height, which leaves the bin as packed as it was
+
+        assertThat(jdbc.queryForObject("select width from warehouse.bin where id = ?", BigDecimal.class, bin))
+                .isEqualByComparingTo("0.505");
+    }
+
+    @Test
     @DisplayName("an area holding cartons can be shrunk: an area has no volume to strand them in")
     void areaIsNotJudged() {
         UUID qc01 = DemoData.area("QC01");

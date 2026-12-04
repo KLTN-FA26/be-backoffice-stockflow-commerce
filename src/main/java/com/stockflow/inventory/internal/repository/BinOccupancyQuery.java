@@ -70,6 +70,9 @@ public class BinOccupancyQuery {
      * {@code holdsSku} / {@code holdsLot} refer to the SKU (and lot number) being put away: the group of one carton,
      * read by {@link #contentsOf} and reduced by {@link BinContents#toOccupancy}.
      *
+     * <p>It lists no cartons ({@link Occupancy#cartons} is empty), so a room check on it would pack the new cartons
+     * into an empty bin: judge room with {@code BinSuggestionInputs.occupancy}, which lists them (2026-12-04).</p>
+     *
      * @param leaveOut a carton not to count, or null: the one being put away, when somebody already moved it into
      *                 the bin by hand. Counted, a carton that fills a bin exactly would not fit the bin it stands in
      */

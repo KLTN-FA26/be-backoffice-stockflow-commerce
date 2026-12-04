@@ -58,7 +58,11 @@ class BinStranding implements BinOccupants {
         if (newSizes.isEmpty()) {
             return List.of();
         }
-        return judge(space.cartonsIn(newSizes.keySet()), newSizes::get);
+        List<CartonIn> cartons = space.cartonsIn(newSizes.keySet());
+        Map<String, BinSize> before = warehouses.findLocations(newSizes.keySet()).stream()
+                .filter(location -> location.kind() == StorageLocationView.Kind.BIN && location.binSize() != null)
+                .collect(Collectors.toMap(StorageLocationView::locationCode, StorageLocationView::binSize));
+        return judge(cartons, newSizes::get, cartons, before::get);
     }
 
     /**
@@ -79,10 +83,20 @@ class BinStranding implements BinOccupants {
                 .map(c -> c.unitId().equals(unitId) ? new CartonIn(c.locationCode(), c.cartonId(), c.unitId(), c.lpn(),
                         new CartonFit.Carton(lengthCm, widthCm, heightCm, c.carton().rotatable())) : c)
                 .toList();
-        BinOccupants.refuse(judge(resized, bins::get), "the carton unit's new measures");
+        BinOccupants.refuse(judge(resized, bins::get, space.cartonsIn(bins.keySet()), bins::get),
+                "the carton unit's new measures");
     }
 
-    private List<Stranded> judge(List<CartonIn> cartons, Function<String, BinSize> sizeOf) {
+    /**
+     * @param before       the cartons as they stand now, and {@code sizeBefore} the bins' sizes now: a bin whose
+     *                     cartons do not pack even before the change (filled under the volume rule, before
+     *                     2026-12-04) is not stranded by it, so a change that leaves it no worse - a bin grown, an
+     *                     unrelated level's height, a carton unit made smaller - is not refused for it
+     */
+    private List<Stranded> judge(List<CartonIn> cartons, Function<String, BinSize> sizeOf, List<CartonIn> before,
+                                 Function<String, BinSize> sizeBefore) {
+        Map<String, List<CartonIn>> beforeByBin = before.stream()
+                .collect(Collectors.groupingBy(CartonIn::locationCode));
         Map<String, List<CartonIn>> byBin = cartons.stream()
                 .collect(Collectors.groupingBy(CartonIn::locationCode, LinkedHashMap::new, Collectors.toList()));
         List<Stranded> out = new ArrayList<>();
@@ -98,10 +112,21 @@ class BinStranding implements BinOccupants {
             // not the carton's fault, so the bin is named and no carton (OVER_VOLUME keeps its historical name).
             List<BinPacker.Item> fitting = inBin.stream().filter(c -> CartonFit.fits(c.carton(), bin))
                     .map(c -> new BinPacker.Item(c.lpn(), c.carton())).toList();
-            if (!packer.fits(bin, fitting)) {
+            if (!packer.fits(bin, fitting)
+                    && packs(sizeBefore.apply(code), beforeByBin.getOrDefault(code, List.of()))) {
                 out.add(new Stranded(code, null, Why.OVER_VOLUME));
             }
         });
         return out;
+    }
+
+    /** Whether the cartons that fit {@code size} pack together in it; an unknown size packs anything. */
+    private boolean packs(BinSize size, List<CartonIn> cartons) {
+        if (size == null) {
+            return true;
+        }
+        CartonFit.Space bin = CartonPlacement.spaceOf(size);
+        return packer.fits(bin, cartons.stream().filter(c -> CartonFit.fits(c.carton(), bin))
+                .map(c -> new BinPacker.Item(c.lpn(), c.carton())).toList());
     }
 }

@@ -170,8 +170,9 @@ public class PutawayService {
     }
 
     /**
-     * The bins of the warehouse that take the task's carton now, best first: it fits them dimension by dimension and
-     * their free volume and load take it (kltn-docs 06 §4.4). The carton is left out of every bin's occupancy, so one
+     * The bins of the warehouse that take the task's carton now, best first: it fits them dimension by dimension, a
+     * trial packing places it beside what stands there and what trips hold (owner decision 2026-12-04), and their load
+     * takes it (kltn-docs 06 §4.4). The carton is left out of every bin's occupancy, so one
      * somebody already moved into a bin by hand still finds that bin. Empty bins are ranked by the rest of the lot
      * (05 §4.2 step 4).
      */
