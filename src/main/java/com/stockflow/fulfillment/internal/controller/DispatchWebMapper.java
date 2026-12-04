@@ -5,11 +5,13 @@ import com.stockflow.fulfillment.internal.controller.dto.ControlledCancelRespons
 import com.stockflow.fulfillment.internal.controller.dto.LoadOrderResponse;
 import com.stockflow.fulfillment.internal.controller.dto.LoadResponse;
 import com.stockflow.fulfillment.internal.controller.dto.LoadRowResponse;
+import com.stockflow.fulfillment.internal.controller.dto.LoadScanPreviewResponse;
 import com.stockflow.fulfillment.internal.controller.dto.ManifestResponse;
 import com.stockflow.fulfillment.internal.controller.dto.ShipmentResponse;
 import com.stockflow.fulfillment.internal.controller.dto.ShipmentRowResponse;
 import com.stockflow.fulfillment.internal.service.Carriers;
 import com.stockflow.fulfillment.internal.service.Dispatching;
+import com.stockflow.fulfillment.internal.service.LoadScanPreviews;
 import com.stockflow.fulfillment.internal.service.Shipments;
 import org.springframework.stereotype.Component;
 
@@ -58,7 +60,19 @@ class DispatchWebMapper {
                 price == null ? null : price.price(), price == null ? null : price.at(),
                 d.trackingMilestones().stream().map(m -> new LoadResponse.TrackingMilestone(m.milestone(),
                         m.reportedAt(), m.recordedAt(), m.recordedBy(), m.recordedByName())).toList(),
-                ordersOf(d.shipments()));
+                ordersOf(d.shipments()), pack(d.documentPack()), d.missingForPack());
+    }
+
+    private static LoadResponse.DocumentPack pack(Dispatching.DocumentPack p) {
+        return p == null ? null : new LoadResponse.DocumentPack(p.printId(), p.printedAt(), p.printedBy(),
+                p.printedByName(), p.current(), p.documents().stream()
+                .map(d -> new LoadResponse.PackDocument(d.key(), d.kind(), d.refCode())).toList());
+    }
+
+    LoadScanPreviewResponse toResponse(LoadScanPreviews.Preview p) {
+        return new LoadScanPreviewResponse(p.kind(), p.code(), p.lpn(), p.labelCode(), p.scannedVersion(),
+                p.currentVersion(), p.current(), p.orderNumber(), p.packageNo(), p.sku(), p.quantity(),
+                p.cartonStatus(), p.shipmentCode(), p.loadCode(), p.inThisContext());
     }
 
     /**
@@ -87,7 +101,8 @@ class DispatchWebMapper {
                         s.shipmentCode(), s.orderNumber(), s.recipientName(), s.recipientPhone(), s.deliveryAddress(),
                         s.packageCount(), s.weightKg(),
                         s.packages().stream().map(p -> new ManifestResponse.Parcel(p.labelCode(), p.weightKg(),
-                                p.lengthCm(), p.widthCm(), p.heightCm(), p.loaded()))
+                                p.lengthCm(), p.widthCm(), p.heightCm(), p.loaded(), p.labelBarcode(), p.lpn(),
+                                p.sku(), p.units()))
                                 .toList())).toList(),
                 m.shipmentCount(), m.packageCount(), m.totalWeightKg(), m.printedAt(), m.loadPlanCode(),
                 m.vehicleSeq(), m.vehicleTypeCode(), m.waybillNo());

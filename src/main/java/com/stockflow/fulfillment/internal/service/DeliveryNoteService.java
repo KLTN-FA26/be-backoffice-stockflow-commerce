@@ -112,6 +112,16 @@ public class DeliveryNoteService {
      *         warehouse; {@code SHIPMENT_STATE_CONFLICT} for a cancelled one
      */
     public Pdf deliveryNote(UUID shipmentId) {
+        return deliveryNote(shipmentId, null);
+    }
+
+    /**
+     * The note of the cartons {@code onlyLpns} names (by LPN), for the vehicle's document pack: the pack is printed
+     * before the first vehicle of a plan is handed over, when a shipment may still hold the parcels the plan left
+     * behind (they become a shipment of their own at that handover), and a note that listed them would hand the
+     * customer goods this vehicle does not carry. A null set lists every carton of the shipment.
+     */
+    public Pdf deliveryNote(UUID shipmentId, Set<String> onlyLpns) {
         ShipmentJpaEntity shipment = shipments.findById(shipmentId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.SHIPMENT_NOT_FOUND));
         WarehouseScope.requireWarehouse(shipment.getWarehouseId());
@@ -121,30 +131,45 @@ public class DeliveryNoteService {
         }
         OrderSummary order = orders.findById(shipment.getOrderId()).orElseThrow(() -> new IllegalStateException(
                 "Shipment " + shipment.getCode() + " names an order that does not exist"));
-        Optional<PickJpaEntity> pick = Optional.ofNullable(context.tasks(List.of(shipment)).get(shipment.getId()))
-                .flatMap(picks::findById);
-        UUID caseId = pick.map(PickJpaEntity::getRedeliveryCaseId).orElse(null);
-        UUID batchId = caseId != null
-                ? orders.redelivery(caseId).map(RedeliveryToPick::deliveryBatchId).orElse(null)
-                : pick.map(PickJpaEntity::getDeliveryBatchId).orElse(null);
-        Optional<DeliveryBatchReferences.Reference> batch = batches.of(order.orderId(), batchId);
+        Optional<DeliveryBatchReferences.Reference> batch = batchOf(shipment, order);
+        boolean redelivery = isRedelivery(shipment);
         Optional<WarehouseView> warehouse = warehouses.findWarehouse(shipment.getWarehouseId());
         OrderSummary.AddressSummary address = order.shippingAddress();
         List<ShippedCarton> carried = cartons.ofShipment(shipment.getId()).map(ShippedCartons::cartons)
-                .orElse(List.of());
+                .orElse(List.of()).stream().filter(c -> onlyLpns == null || onlyLpns.contains(c.lpn())).toList();
         Set<String> skus = new HashSet<>();
         carried.forEach(carton -> skus.add(carton.sku()));
         Map<String, String> names = skus.isEmpty() ? Map.of() : products.variantNamesOf(skus);
 
         DeliveryNoteDocument.Facts facts = new DeliveryNoteDocument.Facts(shipment.getCode(), order.orderNumber(),
                 batch.map(DeliveryBatchReferences.Reference::contractNumber).orElse(null),
-                batch.map(DeliveryBatchReferences.Reference::seq).orElse(null), caseId != null,
+                batch.map(DeliveryBatchReferences.Reference::seq).orElse(null), redelivery,
                 warehouse.map(WarehouseView::name).orElse(null), warehouse.map(WarehouseView::address).orElse(null),
                 customerName(order.customerId()), address == null ? null : address(address),
                 address == null ? null : recipient(address), vehicles(shipment), shipment.getHandedOverAt(),
                 DeliveryNoteDocument.bySku(carried, names),
                 LocalDate.ofInstant(clock.instant(), VIETNAM));
         return new Pdf(shipment.getCode() + "-delivery-note.pdf", document.render(facts));
+    }
+
+    /**
+     * The delivery batch (contract number and place in its schedule) the shipment's goods belong to: its pick's, or - a
+     * redelivery's pick - the delivery failure case's. Empty for an order shipped without a delivery schedule. The vehicle's
+     * stock-issue voucher names it as the delivery note does.
+     */
+    Optional<DeliveryBatchReferences.Reference> batchOf(ShipmentJpaEntity shipment, OrderSummary order) {
+        Optional<PickJpaEntity> pick = Optional.ofNullable(context.tasks(List.of(shipment)).get(shipment.getId()))
+                .flatMap(picks::findById);
+        UUID caseId = pick.map(PickJpaEntity::getRedeliveryCaseId).orElse(null);
+        UUID batchId = caseId != null
+                ? orders.redelivery(caseId).map(RedeliveryToPick::deliveryBatchId).orElse(null)
+                : pick.map(PickJpaEntity::getDeliveryBatchId).orElse(null);
+        return batches.of(order.orderId(), batchId);
+    }
+
+    private boolean isRedelivery(ShipmentJpaEntity shipment) {
+        return Optional.ofNullable(context.tasks(List.of(shipment)).get(shipment.getId())).flatMap(picks::findById)
+                .map(PickJpaEntity::getRedeliveryCaseId).isPresent();
     }
 
     /** The company the contract names as the buyer, or the customer's name while its legal profile is not recorded. */

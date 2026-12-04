@@ -321,7 +321,7 @@ SELECT pg_temp.expect_fail('F39 one shipment on the vehicles of two plans at onc
     INSERT INTO fulfillment.dispatch_load_shipment (id, load_id, shipment_id, added_at, added_by)
     VALUES (gen_random_uuid(), md5('qa:load:f39')::uuid, md5('qa:ship:f26')::uuid, NOW(),
             md5('demo:user:editor')::uuid) $q$);
-SELECT pg_temp.expect_fail('F40 dispatched without who signed for the carrier and the plate', $q$
+SELECT pg_temp.expect_fail('F40 dispatched without the plate (nobody signs for the carrier any more: V20270222000200)', $q$
     UPDATE fulfillment.dispatch_load SET status = 'DISPATCHED', dispatched_at = NOW(),
            dispatched_by = md5('demo:user:editor')::uuid, shipment_count = 1, package_count = 1
      WHERE id = md5('qa:load:f35')::uuid $q$);

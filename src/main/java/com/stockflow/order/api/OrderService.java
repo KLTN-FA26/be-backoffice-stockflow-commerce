@@ -112,8 +112,9 @@ public interface OrderService {
     void recordGoodsLeft(UUID orderId, java.time.Instant at, java.util.List<ShipmentHandover.Line> inPlan);
 
     /**
-     * The partial-shipment check of {@link #recordGoodsLeft} alone, when a vehicle of a load plan starts loading: a
-     * plan that would leave part of an order that may not ship in parts is refused before anything is on board.
+     * The partial-shipment check of {@link #recordGoodsLeft} alone, when a vehicle of a load plan is handed over (before
+     * 04/12/2026: when it started loading): a plan that would leave part of an order that may not ship in parts is
+     * refused before anything leaves, and when shipments are taken off a booked vehicle.
      *
      * @throws com.stockflow.common.error.BusinessException {@code ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED},
      *         {@code ORDER_CANCELLED}, {@code NOT_FOUND}
@@ -262,7 +263,9 @@ public interface OrderService {
 
     /**
      * The first carton of the order was scanned onto a truck (LC-HUY / LC-SAUXEP): from now the order is not cancelled and
-     * its delivery address does not change. In the caller's transaction, under the order's row lock; idempotent.
+     * its delivery address does not change. In the caller's transaction, under the order's row lock; idempotent. Not
+     * called any more (decision 04/12/2026): nobody scans a carton onto a truck, and the order locks when the first
+     * vehicle carrying it is handed over ({@link #recordGoodsLeft}). Kept until the scanning endpoints go.
      *
      * @throws com.stockflow.common.error.BusinessException {@code ORDER_CANCELLED}, {@code NOT_FOUND}
      */

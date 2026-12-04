@@ -421,6 +421,23 @@ hand. There is no carrier API, webhook, carrier event list, delivery outcome fil
 old rows the integration wrote keep their historical values (`shipment_event.source` CARRIER_WEBHOOK,
 `waybill_change.source` WEBHOOK/API, POD files and milestones with no recorder).
 
+**A vehicle leaves by its documents, not by scanning** (decisions XUAT4-XEP / XUAT4-TICK / XUAT5-GOLO, 04/12/2026): there is
+no "start loading" step and nobody scans a parcel onto a vehicle - it carries what its plan placed on it. A booked vehicle
+(`VEHICLE_BOOKED`) with its driver, plate and waybill number gets its pack printed, ONE PDF
+(`POST /loads/{id}/document-pack`, `DocumentPackService`): a phiếu xuất kho 02-VT per order, the manifest, a delivery note
+per shipment, the loading sheet. The print is a row (`dispatch_load_document_print` + items) holding the SHA-256 of what the
+paper says (`HandoverDocuments.hash`: shipments, parcels placed here, delivery addresses, driver, plate, waybill number - not
+label versions); the pack is *current* while the load still hashes to it, else `LOAD_DOCUMENTS_OUTDATED` and it is printed
+again. `POST /loads/{id}/handover` takes `printId` and the key of every document ticked and does, in ONE transaction, what
+`startLoading` did (partial-shipment check, `loading_started_at`, `LeftBehindParcels.splitOff` BEFORE the shipments are read)
+and then hands the vehicle over as before; `package_count` is the parcels placed, `carrier_representative` / `signature_ref`
+stay null. The order locks (no cancel, no address change) at the first vehicle carrying it handed over
+(`Order.recordGoodsLeft`), not at a scan. "Gỡ lô khỏi xe" (`POST /loads/{id}/shipment-removals`) takes shipments off a booked
+vehicle with the controlled cancel's own pieces (`removal`, a layout calculated with no transaction open,
+`PlanVehicles.removeFromVehicle`, `requireRestOfOrdersCarried`) but without cancelling the vehicle. "Thử quét" at a load is
+`GET /loads/{id}/scan-preview` (writes nothing). `LOADING`, the scan / unload / controlled-cancel endpoints and
+`loading-start` stay for the vehicles that were scanned before the change, until they are removed.
+
 ### Cycle count — by carton, a thin document over the adjustment (SCRUM-146, 4C-3)
 
 The count lives in `inventory`: aggregate `CycleCount` (`PLANNED → IN_PROGRESS → COMPLETED`, `CANCELLED`)
