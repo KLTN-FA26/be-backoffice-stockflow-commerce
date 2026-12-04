@@ -6,20 +6,19 @@ import java.util.UUID;
 
 /**
  * What a storefront product page shows of a published product beyond its title and SEO (ADR-0013): the description as
- * HTML, the brand, the primary category, the descriptive attributes, and the variants a customer is shown - each with
- * its options and its own description. Never a price or a stock figure (kltn-docs 13 BR-04, BR-11).
+ * HTML, the brand, the primary category, and the variants a customer is shown - each with its options, its own
+ * description and its own descriptive attributes (kltn-docs 13 chốt lại 2026-12-04: what a variant says of itself is
+ * its own, not its product's). Never a price or a stock figure (kltn-docs 13 BR-04, BR-11).
  *
  * @param descriptionHtml the product's description: HTML the server cleaned to its allow-list; null when none
  * @param brand           null when the product has none
  * @param category        the primary category; null when none
- * @param attributes      the descriptive attributes, in their order
  * @param variants        the ACTIVE variants, in display order
  */
 public record StorefrontProduct(UUID productId, String descriptionHtml, Brand brand, Category category,
-                                List<Attribute> attributes, List<Variant> variants) {
+                                List<Variant> variants) {
 
     public StorefrontProduct {
-        attributes = List.copyOf(attributes);
         variants = List.copyOf(variants);
     }
 
@@ -45,11 +44,14 @@ public record StorefrontProduct(UUID productId, String descriptionHtml, Brand br
      *
      * @param descriptionHtml the variant's own description, else the product's: what the page shows for it
      * @param ownDescription  whether {@code descriptionHtml} is the variant's own
+     * @param attributes      the variant's values of its product's descriptive attributes, in their order; an
+     *                        attribute the variant has no value for is left out
      */
     public record Variant(UUID variantId, String sku, String name, String descriptionHtml, boolean ownDescription,
-                          List<Option> options) {
+                          List<Option> options, List<Attribute> attributes) {
         public Variant {
             options = List.copyOf(options);
+            attributes = List.copyOf(attributes);
         }
     }
 

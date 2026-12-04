@@ -920,6 +920,19 @@ Enum fulfillment.dispatch_load_status {
   CANCELLED
 }
 
+Enum fulfillment.dispatch_load_document_print_load_status {
+  VEHICLE_BOOKED
+  LOADING
+  DISPATCHED
+}
+
+Enum fulfillment.dispatch_load_document_print_item_kind {
+  ISSUE_VOUCHER
+  MANIFEST
+  DELIVERY_NOTE
+  LOADING_SHEET
+}
+
 Enum fulfillment.dispatch_load_unload_reason_code {
   XE_HONG
   SAI_XE
@@ -2129,23 +2142,24 @@ Table procurement.goods_receipt_photos [headercolor: #7D5BA6] {
 }
 
 Table procurement.goods_receipt_return_cartons [headercolor: #7D5BA6] {
-  id               uuid [pk]
-  receipt_id       uuid [not null]
-  stock_package_id uuid [not null]
-  lpn              varchar(30) [not null]
-  sku              varchar(64) [not null]
-  lot_number       varchar(64)
-  quantity         int [not null]
-  condition_note   varchar(500)
-  scanned_by       uuid [not null]
-  version          bigint [not null, default: 0]
-  created_at       timestamptz [not null, default: `now()`]
-  created_by       varchar(100)
-  last_modified_at timestamptz
-  last_modified_by varchar(100)
-  counted_qty      int [not null]
-  stock_entered    boolean [not null]
-  counted_by       uuid [not null]
+  id                     uuid [pk]
+  receipt_id             uuid [not null]
+  stock_package_id       uuid [not null]
+  lpn                    varchar(30) [not null]
+  sku                    varchar(64) [not null]
+  lot_number             varchar(64)
+  quantity               int [not null]
+  condition_note         varchar(500)
+  scanned_by             uuid [not null]
+  version                bigint [not null, default: 0]
+  created_at             timestamptz [not null, default: `now()`]
+  created_by             varchar(100)
+  last_modified_at       timestamptz
+  last_modified_by       varchar(100)
+  counted_qty            int [not null]
+  stock_entered          boolean [not null]
+  counted_by             uuid [not null]
+  quarantine_location_id uuid
   indexes {
     (receipt_id, stock_package_id) [unique]
   }
@@ -3767,8 +3781,8 @@ Table payment.bank_transaction [headercolor: #B8860B] {
   last_modified_at        timestamptz
   last_modified_by        varchar(100)
   indexes {
-    (provider, provider_transaction_id) [unique]
     (provider, dedupe_key) [unique]
+    (provider, provider_transaction_id) [unique]
   }
 }
 
@@ -4559,6 +4573,54 @@ Table fulfillment.dispatch_load [headercolor: #2C7873] {
   booked_price_at        timestamptz
 }
 
+Table fulfillment.dispatch_load_document_confirmation [headercolor: #2C7873] {
+  id               uuid [pk]
+  print_id         uuid [not null]
+  doc_key          varchar(80) [not null]
+  confirmed_by     uuid [not null]
+  confirmed_at     timestamptz [not null]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+  indexes {
+    (print_id, doc_key) [unique]
+  }
+}
+
+Table fulfillment.dispatch_load_document_print [headercolor: #2C7873] {
+  id               uuid [pk]
+  load_id          uuid [not null]
+  printed_at       timestamptz [not null]
+  printed_by       uuid [not null]
+  load_status      fulfillment.dispatch_load_document_print_load_status [not null]
+  content_hash     varchar(64) [not null]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+}
+
+Table fulfillment.dispatch_load_document_print_item [headercolor: #2C7873] {
+  id               uuid [pk]
+  print_id         uuid [not null]
+  seq              int [not null]
+  doc_key          varchar(80) [not null]
+  kind             fulfillment.dispatch_load_document_print_item_kind [not null]
+  ref_code         varchar(80) [not null]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+  indexes {
+    (print_id, doc_key) [unique]
+    (print_id, seq) [unique]
+  }
+}
+
 Table fulfillment.dispatch_load_package [headercolor: #2C7873] {
   id                    uuid [pk]
   load_id               uuid [not null]
@@ -4854,6 +4916,19 @@ Table fulfillment.pack [headercolor: #2C7873] {
 }
 
 Table fulfillment.package [headercolor: #2C7873] {
+Table fulfillment.pack_print_set [headercolor: #2C7873] {
+  id               uuid [pk]
+  pack_id          uuid [not null]
+  printed_at       timestamptz [not null]
+  printed_by       uuid [not null]
+  carton_count     int [not null]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+}
+
   id                     uuid [pk]
   pack_id                uuid [not null]
   shipment_id            uuid
@@ -4893,6 +4968,9 @@ Table fulfillment.package [headercolor: #2C7873] {
   label_verified_by      uuid
   legacy_label           boolean [not null, default: false]
   indexes {
+  label_printed_version  int
+  label_printed_at       timestamptz
+  label_printed_by       uuid
     (pack_id, package_no) [unique]
   }
 }
@@ -5398,9 +5476,9 @@ Table chat.message [headercolor: #4C93A8] {
   deleted_at        timestamptz
   deleted_by        uuid
   indexes {
-    (conversation_id, seq) [unique]
-    (id, kind) [unique]
     (id, conversation_id) [unique]
+    (id, kind) [unique]
+    (conversation_id, seq) [unique]
   }
 }
 
@@ -5923,6 +6001,7 @@ Ref: procurement.goods_receipt_photos.receipt_id > procurement.goods_receipts.id
 Ref: procurement.goods_receipt_photos.receipt_line_id > procurement.goods_receipt_lines.id [delete: set null]
 Ref: procurement.goods_receipt_photos.taken_by > identity.app_user.id
 Ref: procurement.goods_receipt_return_cartons.counted_by > identity.app_user.id
+Ref: procurement.goods_receipt_return_cartons.quarantine_location_id > warehouse.storage_location.id
 Ref: procurement.goods_receipt_return_cartons.receipt_id > procurement.goods_receipts.id [delete: restrict]
 Ref: procurement.goods_receipt_return_cartons.scanned_by > identity.app_user.id
 Ref: procurement.goods_receipt_return_cartons.stock_package_id > inventory.stock_package.id [delete: restrict]
@@ -6285,6 +6364,11 @@ Ref: fulfillment.dispatch_load.dispatched_by > identity.app_user.id
 Ref: fulfillment.dispatch_load.load_plan_vehicle_id > fulfillment.load_plan_vehicle.id [delete: restrict]
 Ref: fulfillment.dispatch_load.loading_started_by > identity.app_user.id
 Ref: fulfillment.dispatch_load.warehouse_id > warehouse.warehouse.id
+Ref: fulfillment.dispatch_load_document_confirmation.confirmed_by > identity.app_user.id
+Ref: fulfillment.dispatch_load_document_confirmation.(print_id, doc_key) > fulfillment.dispatch_load_document_print_item.(print_id, doc_key)
+Ref: fulfillment.dispatch_load_document_print.load_id > fulfillment.dispatch_load.id
+Ref: fulfillment.dispatch_load_document_print.printed_by > identity.app_user.id
+Ref: fulfillment.dispatch_load_document_print_item.print_id > fulfillment.dispatch_load_document_print.id
 Ref: fulfillment.dispatch_load_package.load_id > fulfillment.dispatch_load.id [delete: restrict]
 Ref: fulfillment.dispatch_load_package.(load_id, shipment_id) > fulfillment.dispatch_load_shipment.(load_id, shipment_id) [delete: restrict]
 Ref: fulfillment.dispatch_load_package.loaded_by > identity.app_user.id
@@ -6333,7 +6417,10 @@ Ref: fulfillment.pack.pick_id > fulfillment.pick.id
 Ref: fulfillment.pack.started_by > identity.app_user.id
 Ref: fulfillment.package.checked_by > identity.app_user.id
 Ref: fulfillment.package.label_verified_by > identity.app_user.id
+Ref: fulfillment.pack_print_set.pack_id > fulfillment.pack.id [delete: restrict]
+Ref: fulfillment.pack_print_set.printed_by > identity.app_user.id
 Ref: fulfillment.package.labeled_by > identity.app_user.id
+Ref: fulfillment.package.label_printed_by > identity.app_user.id
 Ref: fulfillment.package.lpn > inventory.stock_package.lpn
 Ref: fulfillment.package.pack_id > fulfillment.pack.id [delete: restrict]
 Ref: fulfillment.package.pick_line_id > fulfillment.pick_line.id [delete: restrict]
@@ -6671,6 +6758,9 @@ TableGroup fulfillment_group [color: #2C7873] {
   fulfillment.consolidation_setting_change
   fulfillment.delivery_outcome_correction
   fulfillment.dispatch_load
+  fulfillment.dispatch_load_document_confirmation
+  fulfillment.dispatch_load_document_print
+  fulfillment.dispatch_load_document_print_item
   fulfillment.dispatch_load_package
   fulfillment.dispatch_load_shipment
   fulfillment.dispatch_load_unload
@@ -6687,6 +6777,7 @@ TableGroup fulfillment_group [color: #2C7873] {
   fulfillment.pack
   fulfillment.package
   fulfillment.package_label_print
+  fulfillment.pack_print_set
   fulfillment.pick
   fulfillment.pick_line
   fulfillment.shipment

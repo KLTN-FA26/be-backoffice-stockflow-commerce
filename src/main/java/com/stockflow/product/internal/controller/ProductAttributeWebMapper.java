@@ -3,8 +3,10 @@ package com.stockflow.product.internal.controller;
 import com.stockflow.product.internal.controller.dto.ProductAttributesResponse;
 import com.stockflow.product.internal.controller.dto.ReplaceAxesRequest;
 import com.stockflow.product.internal.controller.dto.ReplaceDescriptiveAttributesRequest;
+import com.stockflow.product.internal.controller.dto.ReplaceDescriptiveValuesRequest;
 import com.stockflow.product.internal.domain.AxisSpec;
 import com.stockflow.product.internal.domain.DescriptiveSpec;
+import com.stockflow.product.internal.domain.DescriptiveValueSpec;
 import com.stockflow.product.internal.service.ProductAttributeService.AxisView;
 import com.stockflow.product.internal.service.ProductAttributeService.DescriptiveView;
 import com.stockflow.product.internal.service.ProductAttributeService.OptionView;
@@ -34,9 +36,18 @@ class ProductAttributeWebMapper {
         List<ReplaceDescriptiveAttributesRequest.Entry> entries = r.attributes();
         return IntStream.range(0, entries.size()).mapToObj(i -> {
             ReplaceDescriptiveAttributesRequest.Entry e = entries.get(i);
-            return new DescriptiveSpec(e.attributeId(), e.sortOrder() != null ? e.sortOrder() : i, e.valueIds(),
-                    e.text(), e.number(), e.bool());
+            return new DescriptiveSpec(e.attributeId(), e.sortOrder() != null ? e.sortOrder() : i);
         }).toList();
+    }
+
+    List<DescriptiveValueSpec> toValueSpecs(ReplaceDescriptiveValuesRequest r) {
+        return r.values().stream()
+                .map(e -> new DescriptiveValueSpec(e.attributeId(), e.valueIds(), e.text(), e.number(), e.bool()))
+                .toList();
+    }
+
+    List<ProductAttributesResponse.Descriptive> toResponse(List<DescriptiveView> views) {
+        return views.stream().map(this::toResponse).toList();
     }
 
     ProductAttributesResponse toResponse(ProductAttributesView v) {

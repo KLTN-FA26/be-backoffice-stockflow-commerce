@@ -16,6 +16,7 @@ import com.stockflow.support.ChatRows;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
+import com.stockflow.support.HandoverFlow;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
@@ -1463,10 +1464,9 @@ class RedeliveryIntegrationTest {
         }
     }
 
+    /** Prints the load's document pack and confirms the handover, every document ticked (09 §4.2 step 8). */
     private ResultActions handOver(String loadId) throws Exception {
-        long version = load(loadId).path("version").asLong();
-        return dispatch(body(post(LOADS + "/" + loadId + "/handover"), "{\"version\":" + version
-                + ",\"carrierRepresentative\":\"Nguyen Van Tai\",\"signed\":true}"));
+        return HandoverFlow.confirm(this::dispatch, LOADS, loadId);
     }
 
     private UUID[] handedOver(OrderSummary order, UUID carrier) throws Exception {

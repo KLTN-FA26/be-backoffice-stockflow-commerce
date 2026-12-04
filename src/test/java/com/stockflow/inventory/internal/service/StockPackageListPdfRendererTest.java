@@ -81,7 +81,7 @@ class StockPackageListPdfRendererTest {
     void itIsHeadedByTheCompanyDatedAndNumberedAndEndsWithTheTotalAndSignatures() throws IOException {
         try (PDDocument doc = Loader.loadPDF(renderer.render(cartons(20), "RCV01", "Nguyễn Văn A"))) {
             String first = text(doc, 1, 1);
-            assertThat(first).contains("PHIẾU DANH SÁCH THÙNG HÀNG", "Ngày 01 tháng 12 năm 2026",
+            assertThat(first).contains("CÔNG TY TNHH SẢN XUẤT BAO BÌ AN PHÁT", "PHIẾU DANH SÁCH THÙNG HÀNG", "Ngày 01 tháng 12 năm 2026",
                     "DS-20261201-143005", "01/12/2026 14:30", "SF-KHO-03",
                     "Số 268 Đường số 7, Phường Tân Tạo, Thành phố Hồ Chí Minh", "MST: 0312345678",
                     "(028) 3765 0000", "kinhdoanh@baobianphat.example", "Vị trí RCV01", "Nguyễn Văn A",

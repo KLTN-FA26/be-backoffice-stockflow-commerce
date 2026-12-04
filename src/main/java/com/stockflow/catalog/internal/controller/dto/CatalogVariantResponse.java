@@ -8,6 +8,7 @@ import java.util.UUID;
  * its own options, and the other variants of that product on the storefront to switch to. No price and no stock.
  *
  * @param descriptionHtml the variant's own description, else its product's
+ * @param attributes      the variant's own descriptive values (13 chốt lại 2026-12-04), not its product's
  * @param siblings        every variant of the product on the storefront, this one included, in SKU order
  */
 public record CatalogVariantResponse(UUID variantId, UUID productId, String sku, String slug, String title,

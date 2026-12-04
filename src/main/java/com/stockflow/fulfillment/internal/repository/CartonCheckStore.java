@@ -5,6 +5,7 @@ import com.stockflow.fulfillment.internal.domain.CartonCheck;
 import com.stockflow.fulfillment.internal.entity.PackageLabelPrintJpaEntity;
 import com.stockflow.fulfillment.internal.domain.PickLineStatus;
 import com.stockflow.fulfillment.internal.entity.PackJpaEntity;
+import com.stockflow.fulfillment.internal.entity.PackPrintSetJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PickLineJpaEntity;
 import org.springframework.stereotype.Component;
@@ -21,6 +22,9 @@ import java.util.stream.Collectors;
  * pick lines, and writes back what changed (team plan 4C-6). What a carton holds - order line, SKU, lot, units - is the
  * pick line's, never copied onto the carton row: the line is what took the carton, and the two cannot disagree.
  *
+ * <p>It also reads the latest print of the session's set ({@code fulfillment.pack_print_set}) and writes the one a call
+ * made (XUAT3-KT): the session's {@link CartonCheck#lastPrintSet()}.</p>
+ *
  * <p>The repack station's parcels of the same pack ({@code pick_line_id} null) are not part of the check and are left
  * out. The caller holds the pick's lock, so two writers of one session are serialised before they reach here.</p>
  */
@@ -31,27 +35,15 @@ public class CartonCheckStore {
     private final PackJpaRepository packs;
     private final PickLineJpaRepository pickLines;
     private final PackageLabelPrintJpaRepository prints;
+    private final PackPrintSetJpaRepository printSets;
 
     CartonCheckStore(PackageJpaRepository packages, PackJpaRepository packs, PickLineJpaRepository pickLines,
-                     PackageLabelPrintJpaRepository prints) {
+                     PackageLabelPrintJpaRepository prints, PackPrintSetJpaRepository printSets) {
         this.prints = prints;
+        this.printSets = printSets;
         this.packages = packages;
         this.packs = packs;
         this.pickLines = pickLines;
-    }
-
-    /**
-     * The cartons whose current label was printed again because the order's delivery address changed (LC-DOIDC) - keyed by
-     * package id, with the version of that label. The label is to be printed and stuck, then scanned.
-     */
-    public Map<UUID, Integer> addressChangedLabels(java.util.Collection<UUID> packageIds) {
-        if (packageIds.isEmpty()) {
-            return Map.of();
-        }
-        Map<UUID, Integer> latest = new java.util.HashMap<>();
-        prints.findByPackageIdInAndReason(packageIds, CartonCheck.ReprintReason.SPEC_CHANGED.name())
-                .forEach(row -> latest.merge(row.getPackageId(), row.getLabelVersion(), Math::max));
-        return latest;
     }
 
     /** The session of {@code pack}, for order {@code orderId} numbered {@code orderNumber}. */
@@ -67,12 +59,17 @@ public class CartonCheckStore {
             cartons.add(new CartonCheck.Carton(row.getId(), row.getPackageNo(), row.getLabelCode(), picked(line),
                     row.getStatus(), row.getCheckedAt(), row.getCheckedBy(), row.getLabeledAt(), row.getLabeledBy(),
                     row.getLabelVersion(), row.getLabelVerifiedVersion(), row.getLabelVerifiedAt(),
-                    row.getLabelVerifiedBy(), row.isLegacyLabel(), row.getLengthCm(), row.getWidthCm(), row.getHeightCm(), row.getWeightKg(),
+                    row.getLabelVerifiedBy(), row.isLegacyLabel(), row.getLabelPrintedVersion(),
+                    row.getLabelPrintedAt(), row.getLabelPrintedBy(), row.getLengthCm(), row.getWidthCm(),
+                    row.getHeightCm(), row.getWeightKg(),
                     row.getDimWeightKg(), row.isRotatable(), row.getShipmentId(), row.getRemovedAt(),
                     row.getRemovedBy(), row.getRemovalReason(), row.getRemovalNote()));
         }
+        CartonCheck.PrintSet lastPrintSet = printSets.findFirstByPackIdOrderByPrintedAtDescIdDesc(pack.getId())
+                .map(row -> new CartonCheck.PrintSet(row.getPrintedAt(), row.getPrintedBy(), row.getCartonCount()))
+                .orElse(null);
         return new CartonCheck(pack.getId(), orderNumber, pack.getStatus(), pack.getStartedAt(), pack.getStartedBy(),
-                pack.getPackedAt(), pack.getPackedBy(), cartons, packages.lastPackageNoOfOrder(orderId));
+                pack.getPackedAt(), pack.getPackedBy(), cartons, packages.lastPackageNoOfOrder(orderId), lastPrintSet);
     }
 
     /**
@@ -94,6 +91,7 @@ public class CartonCheckStore {
         }
         List<CartonCheck.Carton> changed = check.changedCartons();
         if (changed.isEmpty()) {
+            savePrintSet(check);
             check.saved();
             return;
         }
@@ -119,7 +117,8 @@ public class CartonCheckStore {
                     carton.heightCm(), carton.dimWeightKg(), carton.rotatable(), carton.shipmentId(),
                     carton.removedAt(), carton.removedBy(), carton.removalReason(), carton.removalNote(),
                     carton.labelVerifiedVersion(), carton.labelVerifiedAt(), carton.labelVerifiedBy(),
-                    carton.legacyLabel());
+                    carton.legacyLabel(), carton.labelPrintedVersion(), carton.labelPrintedAt(),
+                    carton.labelPrintedBy());
             written.add(row);
         }
         // Flushed here so a database rule (tg_package_carton, the unique LPN being checked) refuses inside the call.
@@ -127,7 +126,17 @@ public class CartonCheckStore {
         check.printsMade().forEach(print -> prints.save(new PackageLabelPrintJpaEntity(Identifiers.newId(),
                 print.packageId(), print.labelCode(), print.labelVersion(), print.printedAt(), print.printedBy(),
                 print.kind().name(), print.reason() == null ? null : print.reason().name())));
+        savePrintSet(check);
         check.saved();
+    }
+
+    /** The print of the session's set made in this call, once: it is history, never changed. */
+    private void savePrintSet(CartonCheck check) {
+        CartonCheck.PrintSet printSet = check.printSetMade();
+        if (printSet != null) {
+            printSets.save(new PackPrintSetJpaEntity(Identifiers.newId(), check.sessionId(), printSet.printedAt(),
+                    printSet.printedBy(), printSet.cartonCount()));
+        }
     }
 
     private static CartonCheck.PickedCarton picked(PickLineJpaEntity line) {

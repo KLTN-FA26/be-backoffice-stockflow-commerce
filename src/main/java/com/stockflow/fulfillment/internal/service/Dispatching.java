@@ -9,12 +9,15 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Loading and handover (SCRUM-288/292/293, SCRUM-392; kltn-docs 09 §4.2): a load is one vehicle of a confirmed load
+ * Booking and handover (SCRUM-288/292/293, SCRUM-392; kltn-docs 09 §4.2): a load is one vehicle of a confirmed load
  * plan at one warehouse - every order ships as a full truckload (09 BR-08, 2026-11-05). The dispatcher books the
- * vehicle, starts loading when it arrives, scans each parcel the plan placed on it, and both sides sign the manifest.
- * The signature hands the shipments over - each with all its parcels (BR-03) - and tells the order in the same
- * transaction, so the order turns PARTIALLY_FULFILLED or SHIPPED and a prepaid order not fully paid is refused (G3-Q4).
- * Nothing is collected on delivery: there is no COD.
+ * vehicle, prints the vehicle's document pack ({@link DocumentPackService}: a phiếu xuất kho per order, the manifest,
+ * a delivery note per shipment, the loading sheet), ticks every document and confirms: nobody scans a parcel onto the
+ * vehicle (decision 04/12/2026), the signatures are on the paper. The confirmation hands the shipments over - each
+ * with all its parcels (BR-03) - and tells the order in the same transaction, so the order turns PARTIALLY_FULFILLED
+ * or SHIPPED and a prepaid order not fully paid is refused (G3-Q4). Nothing is collected on delivery: there is no COD.
+ * The scanning, "loading started" and controlled-cancel calls below are for the loads that were scanned before the
+ * change and go with the removal of those endpoints.
  *
  * <p>Inside {@code internal}: only this module's web layer calls it. Every write locks the load's row first, then the
  * shipments' rows in id order, then (through {@code OrderService}) the orders': two dispatchers on one load queue up,
@@ -79,11 +82,13 @@ public interface Dispatching {
                       boolean carrierBookingToCancel, String cancelReasonCode, UUID replacementLoadId,
                       String replacementLoadCode, String waybillNo, List<HandoverWarning> handoverWarnings,
                       String loadingStartedByName, String bookedByName, String warehouseCode,
-                      BookedPriceView bookedPrice, List<TrackingMilestoneView> trackingMilestones) {
+                      BookedPriceView bookedPrice, List<TrackingMilestoneView> trackingMilestones,
+                      DocumentPack documentPack, List<String> missingForPack) {
 
         public LoadDetail {
             handoverWarnings = handoverWarnings == null ? List.of() : List.copyOf(handoverWarnings);
             trackingMilestones = trackingMilestones == null ? List.of() : List.copyOf(trackingMilestones);
+            missingForPack = missingForPack == null ? List.of() : List.copyOf(missingForPack);
         }
 
         /** Without handover warnings: every answer but the start of loading. */
@@ -104,10 +109,10 @@ public interface Dispatching {
                     expectedPackageCount, loadedPackageCount, version, shipments, loadPlanId, loadPlanCode, vehicleSeq,
                     vehicleTypeCode, bookedAt, bookedBy, bookingCancelledAt, bookingCancelReason, pendingUnloads,
                     carrierBookingToCancel, cancelReasonCode, replacementLoadId, replacementLoadCode, waybillNo,
-                    List.of(), null, null, null, null, List.of());
+                    List.of(), null, null, null, null, List.of(), null, List.of());
         }
 
-        /** The same load with the warnings the start of loading found. */
+        /** The same load with the warnings found for the orders on the vehicle. */
         public LoadDetail withHandoverWarnings(List<HandoverWarning> warnings) {
             return new LoadDetail(loadId, code, warehouseId, warehouseName, status, carrierId, carrierCode, carrierName, vehiclePlate,
                     driverName, driverPhone, loadingStartedAt, loadingStartedBy, dispatchedAt, dispatchedBy,
@@ -116,9 +121,31 @@ public interface Dispatching {
                     loadPlanCode, vehicleSeq, vehicleTypeCode, bookedAt, bookedBy, bookingCancelledAt,
                     bookingCancelReason, pendingUnloads, carrierBookingToCancel, cancelReasonCode, replacementLoadId,
                     replacementLoadCode, waybillNo, warnings, loadingStartedByName, bookedByName, warehouseCode,
-                    bookedPrice, trackingMilestones);
+                    bookedPrice, trackingMilestones, documentPack, missingForPack);
         }
     }
+
+    /**
+     * The latest print of a vehicle's handover document pack (09 BR-37).
+     *
+     * @param current   the load still says what the paper says: no shipment, parcel, delivery address, driver, plate or
+     *                  waybill number changed since it was printed. When false the handover is refused
+     *                  ({@code LOAD_DOCUMENTS_OUTDATED}) until it is printed again
+     * @param documents the documents of that print in page order: what the handover must tick
+     */
+    record DocumentPack(UUID printId, Instant printedAt, UUID printedBy, String printedByName, boolean current,
+                        List<PackDocument> documents) {
+        public DocumentPack {
+            documents = documents == null ? List.of() : List.copyOf(documents);
+        }
+    }
+
+    /**
+     * One document of a print: {@code key} is what the handover sends back ({@code ISSUE_VOUCHER:<orderId>},
+     * {@code MANIFEST}, {@code DELIVERY_NOTE:<shipmentId>}, {@code LOADING_SHEET}), {@code refCode} the number or code the
+     * screen names it by.
+     */
+    record PackDocument(String key, String kind, String refCode) { }
 
     /**
      * What the load's booking cost (VC-11): the price agreed with the carrier, excluding VAT, and when it was recorded;
@@ -140,7 +167,8 @@ public interface Dispatching {
 
     /**
      * 4B-8 (kltn-docs 08 BR-11, 17 §4.4 step 17, 09 BR-18): an order on the vehicle whose goods may not leave yet, found
-     * when loading starts - loading goes ahead; the handover will refuse the vehicle until the order may leave.
+     * on every read of a booked vehicle (decision 04/12/2026: there is no "start loading" any more) - the handover
+     * will refuse the vehicle until the order may leave.
      *
      * @param reasonCode  the first of {@code reasonCodes} (ORDER_BALANCE_NOT_PAID, ORDER_ON_HOLD, ...)
      * @param reasonCodes every reason the order's goods may not leave now, the same list the handover's refusal gives
@@ -173,8 +201,15 @@ public interface Dispatching {
                             String deliveryAddress, int packageCount, BigDecimal weightKg,
                             List<ManifestParcel> packages) { }
 
-    record ManifestParcel(String labelCode, BigDecimal weightKg, BigDecimal lengthCm, BigDecimal widthCm,
-                          BigDecimal heightCm, boolean loaded) { }
+    /**
+     * @param labelBarcode the code its label carries, {@code <label code>-V<version>}; null while it has no label
+     * @param sku          what the carton holds (one SKU, whole); null for a parcel that records no contents
+     * @param units        the pieces in it
+     * @param loaded       scanned onto the vehicle: only a load scanned before 04/12/2026 has any
+     */
+    record ManifestParcel(String labelCode, String labelBarcode, String lpn, String sku, int units,
+                          BigDecimal weightKg, BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
+                          boolean loaded) { }
 
     /**
      * A load plan's vehicle booked with a carrier outside the system (09 §4.2 step 6); plate, driver and the carrier's
@@ -220,9 +255,17 @@ public interface Dispatching {
     record WaybillChange(String oldWaybillNo, String newWaybillNo, String source, UUID changedBy,
                          String changedByName, Instant changedAt, String reason) { }
 
-    /** @param version the load's version as the dispatcher saw it when the driver signed */
-    record Handover(Long version, String carrierRepresentative, String vehiclePlate, String driverPhone,
-                    String signatureRef, Boolean signed, String note) { }
+    /**
+     * The warehouse confirms the handover of a vehicle (09 §4.2 step 8, decision XUAT4-TICK 04/12/2026).
+     *
+     * @param version            the load's version as the dispatcher saw it
+     * @param printId            the print of the document pack that was ticked: it must be the latest and current
+     * @param confirmedDocuments the keys of every document of that print, ticked - all of them, no more
+     */
+    record Handover(Long version, UUID printId, java.util.Collection<String> confirmedDocuments, String note) { }
+
+    /** A shipment taken off a booked vehicle ({@link #removeShipments}). */
+    record ShipmentRemoval(Long expectedVersion, java.util.Collection<UUID> shipmentIds, String note) { }
 
     /**
      * Loads of the caller's warehouses, changed last first; filters optional ({@code search}: load code, plate, waybill
@@ -250,14 +293,18 @@ public interface Dispatching {
     LoadDetail unscan(UUID loadId, UUID packageId, CurrentUser actor);
 
     /**
-     * Both sides sign: DISPATCHED; every shipment on it HANDED_OVER; the orders move (PARTIALLY_FULFILLED / SHIPPED).
-     * All or nothing: one shipment the order refuses (unpaid, on hold) refuses the handover, naming it. Already
-     * dispatched: answered as it is.
+     * The documents are confirmed: DISPATCHED; every shipment on it HANDED_OVER; the orders move (PARTIALLY_FULFILLED /
+     * SHIPPED). One transaction, all or nothing: the checks of a vehicle that is not loaded by scanning (partial
+     * shipment, left-behind parcels split into a new shipment, what {@code startLoading} did) run here too, and one
+     * shipment the order refuses (unpaid, on hold) refuses the handover, naming it. Already dispatched: answered as it
+     * is. A booked vehicle and one that was LOADING before the change are handed over the same way.
      *
-     * @throws com.stockflow.common.error.BusinessException {@code HANDOVER_NOT_SIGNED}, {@code VALIDATION_FAILED},
-     *         {@code LOAD_EMPTY}, {@code LOAD_NOT_FULLY_LOADED}, {@code OPTIMISTIC_LOCK} (the load changed since
-     *         {@code version}), {@code ORDER_BALANCE_NOT_PAID}, {@code ORDER_INVALID_TRANSITION},
-     *         {@code ORDER_CANCELLED}, {@code INVALID_LOAD_TRANSITION}
+     * @throws com.stockflow.common.error.BusinessException {@code INVALID_LOAD_TRANSITION}, {@code OPTIMISTIC_LOCK}
+     *         (the load changed since {@code version}), {@code LOAD_UNLOAD_PENDING}, {@code LOAD_WAYBILL_MISSING},
+     *         {@code LOAD_DRIVER_MISSING}, {@code LOAD_PLATE_MISSING}, {@code LOAD_EMPTY},
+     *         {@code LOAD_DOCUMENTS_NOT_PRINTED}, {@code LOAD_DOCUMENTS_OUTDATED}, {@code LOAD_DOCUMENTS_NOT_CONFIRMED},
+     *         {@code LABEL_REPRINT_NEEDED}, {@code ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED}, {@code ORDER_BALANCE_NOT_PAID}
+     *         / {@code LOAD_HANDOVER_BLOCKED}, {@code ORDER_INVALID_TRANSITION}, {@code ORDER_CANCELLED}
      */
     LoadDetail handOver(UUID loadId, Handover handover, CurrentUser actor);
 
@@ -359,6 +406,23 @@ public interface Dispatching {
     ControlledCancelResult cancelControlled(UUID loadId, com.stockflow.fulfillment.internal.domain.UnloadReasonCode code,
                                             String note, java.util.Collection<UUID> removedShipmentIds,
                                             CurrentUser actor);
+
+    /**
+     * <b>"Gỡ lô khỏi xe"</b> (decision XUAT5-GOLO 04/12/2026; 09 BR-40): takes shipments off a booked vehicle of a
+     * confirmed plan before its handover, without calling the vehicle off. Each shipment leaves the vehicle and the plan
+     * ({@code REMOVED_FROM_VEHICLE}); its cartons wait at the dispatch area for another plan; only this vehicle is laid
+     * out again; the booking and the status stay; the document pack becomes outdated (its parcels changed).
+     *
+     * <p>Built from the pieces of the controlled cancel: the kept parcels are laid out again with no transaction open
+     * (SOLVER-TX), and the writes follow in a second transaction that checks the load and the plan did not change meanwhile
+     * ({@code OPTIMISTIC_LOCK}).</p>
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code LOAD_NOT_FOUND}; {@code INVALID_LOAD_TRANSITION} (not
+     *         VEHICLE_BOOKED); {@code INVALID_LOAD_PLAN_TRANSITION}; {@code VALIDATION_FAILED} (a shipment not on the
+     *         manifest, or every shipment of it); {@code LOAD_REMOVAL_SPLITS_SHIPMENT}; {@code OPTIMISTIC_LOCK};
+     *         {@code LOAD_PLAN_RELAYOUT_INCOMPLETE}; {@code ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED}
+     */
+    LoadDetail removeShipments(UUID loadId, ShipmentRemoval removal, CurrentUser actor);
 
     /**
      * SCRUM-474 UNLOAD-DROP: drops a vehicle that has not loaded - its load still PLANNED, no truck booked - from its

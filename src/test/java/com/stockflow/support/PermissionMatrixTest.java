@@ -228,6 +228,9 @@ class PermissionMatrixTest {
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/cartons/{lpn}/label-reprint", "fulfillment-packing:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/cartons/{lpn}/removal", "fulfillment-packing:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/shipping-labels", "fulfillment-packing:READ"),
+            // XUAT3-KT (V20270222000100): the whole set printed as one PDF, and the test scan that writes nothing
+            Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/print-set", "fulfillment-packing:UPDATE"),
+            Map.entry("GET /api/v1/fulfillment/tasks/{taskId}/scan-preview", "fulfillment-packages:READ"),
             Map.entry("POST /api/v1/fulfillment/carriers", "fulfillment-carriers:UPDATE"),
             Map.entry("PUT /api/v1/fulfillment/carriers/{carrierId}", "fulfillment-carriers:UPDATE"),
             // SCRUM-287 PR B (V20261022000700): born permission-guarded; listed so the guards cannot drift.
@@ -273,6 +276,14 @@ class PermissionMatrixTest {
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/scans", "fulfillment-dispatch:UPDATE"),
             Map.entry("DELETE /api/v1/fulfillment/loads/{loadId}/scans/{packageId}", "fulfillment-dispatch:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/handover", "fulfillment-dispatch:UPDATE"),
+            // 04/12/2026 (V20270222000200): a vehicle is handed over by its printed documents; no new permission code.
+            Map.entry("POST /api/v1/fulfillment/loads/{loadId}/document-pack", "fulfillment-dispatch:UPDATE"),
+            Map.entry("POST /api/v1/fulfillment/loads/{loadId}/shipment-removals", "fulfillment-dispatch:UPDATE"),
+            Map.entry("GET /api/v1/fulfillment/loads/{loadId}/manifest.pdf", "fulfillment-shipments:READ"),
+            Map.entry("GET /api/v1/fulfillment/loads/{loadId}/manifest.xlsx", "fulfillment-shipments:READ"),
+            Map.entry("GET /api/v1/fulfillment/loads/{loadId}/orders/{orderId}/issue-voucher",
+                    "fulfillment-shipments:READ"),
+            Map.entry("GET /api/v1/fulfillment/loads/{loadId}/scan-preview", "fulfillment-shipments:READ"),
             // 3-2 (V20261108001400): the waybill number and files are loading work; a correction after the vehicle
             // left also needs fulfillment-waybill-corrections, checked by the service.
             Map.entry("PUT /api/v1/fulfillment/loads/{loadId}/waybill", "fulfillment-dispatch:UPDATE"),

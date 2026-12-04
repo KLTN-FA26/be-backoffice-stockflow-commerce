@@ -174,9 +174,10 @@ public final class Order extends AggregateRoot {
      */
     private Instant firstLabeledAt;
     /**
-     * LC-HUY / LC-SAUXEP (owner decisions, 2026-12-02): when the first carton of the order was scanned onto a truck.
-     * Until then the order is cancelled and its delivery address changes, even once packed; from then on neither
-     * ({@link #recordLoadingStarted}). Not cleared by unloading.
+     * LC-HUY / LC-SAUXEP (owner decisions, 2026-12-02; moved on 04/12/2026): when the first vehicle carrying goods of the
+     * order was handed over ({@link #recordGoodsLeft}) - the column name is from the time it was the first carton scanned
+     * onto a truck, and orders loaded before 04/12/2026 keep that earlier moment. Until then the order is cancelled and
+     * its delivery address changes, even once packed and labelled; from then on neither. Not cleared by unloading.
      */
     private Instant loadingStartedAt;
     private final List<OrderShipment> shipments = new ArrayList<>();
@@ -958,7 +959,9 @@ public final class Order extends AggregateRoot {
 
     /**
      * The first carton of the order is scanned onto a truck (LC-HUY / LC-SAUXEP): from now the order is not cancelled and
-     * its delivery address does not change. Idempotent; only a live order is loaded.
+     * its delivery address does not change. Idempotent; only a live order is loaded. Nothing calls it any more: since
+     * 04/12/2026 nobody scans a carton onto a truck, and the order locks when the first vehicle carrying it is handed over
+     * ({@link #recordGoodsLeft}). Kept until the scanning endpoints are removed.
      *
      * @return whether this was the first carton
      * @throws BusinessException {@code ORDER_CANCELLED}
@@ -975,7 +978,7 @@ public final class Order extends AggregateRoot {
 
     public Instant loadingStartedAt() { return loadingStartedAt; }
 
-    /** Rehydration of when the first carton was scanned onto a truck. */
+    /** Rehydration of when the order was locked: its first vehicle handed over (or, before 04/12/2026, its first carton scanned). */
     public void restoreLoadingStarted(Instant at) {
         this.loadingStartedAt = at;
     }
@@ -983,7 +986,7 @@ public final class Order extends AggregateRoot {
     /** @throws BusinessException {@code ORDER_ALREADY_LOADING} once a carton of the order is on a truck */
     private void requireNotLoading(String what) {
         if (loadingStartedAt != null) {
-            throw new BusinessException(ErrorCode.ORDER_ALREADY_LOADING, ("Order %s has a carton on a truck since %s; "
+            throw new BusinessException(ErrorCode.ORDER_ALREADY_LOADING, ("Order %s was handed to a carrier (a carton on a truck) since %s; "
                     + "%s").formatted(orderNumber, loadingStartedAt, what));
         }
     }
@@ -3056,7 +3059,7 @@ public final class Order extends AggregateRoot {
     }
 
     /**
-     * LC-HUY (owner decision, 2026-12-02): an order is cancelled until its first carton is scanned onto a truck, even
+     * LC-HUY (owner decision, 2026-12-02; 04/12/2026: until the first vehicle carrying it is handed over), even
      * once packed and labelled; after that it goes through a return (RMA).
      *
      * @throws BusinessException {@code ORDER_ALREADY_LOADING}
@@ -3200,7 +3203,7 @@ public final class Order extends AggregateRoot {
         requireHandoverAllowed(installmentsDue, batch, day);
         requirePlanCarriesTheRest(inPlan, batch);
         if (loadingStartedAt == null) {
-            loadingStartedAt = at; // goods on a vehicle mean a carton was scanned onto it (LC-HUY)
+            loadingStartedAt = at; // the first vehicle carrying goods of the order is handed over: the order locks (LC-HUY)
         }
         if (goodsLeftAt != null) {
             return false;
@@ -3211,7 +3214,8 @@ public final class Order extends AggregateRoot {
 
     /**
      * PACK-PARTIAL at a load plan (review of #162): an order that does not allow partial shipments leaves whole with
-     * the plan - checked when a vehicle starts loading and when it leaves, so no vehicle is stuck half way.
+     * the plan - checked when a vehicle is handed over (before 04/12/2026 also when it started loading), so no vehicle
+     * is stuck half way.
      *
      * @param inPlan as for {@link #recordGoodsLeft}; null: not checked
      */

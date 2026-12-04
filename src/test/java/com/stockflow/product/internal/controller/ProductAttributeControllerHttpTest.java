@@ -4,6 +4,7 @@ import com.stockflow.common.security.Action;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.product.internal.domain.AxisSpec;
 import com.stockflow.product.internal.domain.DescriptiveSpec;
+import com.stockflow.product.internal.domain.DescriptiveValueSpec;
 import com.stockflow.product.internal.service.ProductAttributeService;
 import com.stockflow.product.internal.service.ProductAttributeService.ProductAttributesView;
 import org.junit.jupiter.api.Test;
@@ -76,20 +77,46 @@ class ProductAttributeControllerHttpTest {
 
         mvc.perform(put("/api/v1/products/{id}/descriptive-attributes", PRODUCT)
                         .contentType("application/json").content("""
-                                {"attributes":[{"attributeId":"%s","text":"hello"}]}""".formatted(ATTR_A)))
+                                {"attributes":[{"attributeId":"%s"}]}""".formatted(ATTR_A)))
                 .andExpect(status().isOk());
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<DescriptiveSpec>> specs = ArgumentCaptor.forClass(List.class);
         verify(service).replaceDescriptives(eq(PRODUCT), specs.capture());
-        assertThat(specs.getValue()).containsExactly(new DescriptiveSpec(ATTR_A, 0, null, "hello", null, null));
+        assertThat(specs.getValue()).containsExactly(new DescriptiveSpec(ATTR_A, 0));
+    }
+
+    @Test
+    void putVariantValuesMapsEntries() throws Exception {
+        UUID variant = UUID.randomUUID();
+        when(service.replaceVariantValues(eq(PRODUCT), eq(variant), any())).thenReturn(List.of());
+
+        mvc.perform(put("/api/v1/products/{id}/variants/{variantId}/descriptive-values", PRODUCT, variant)
+                        .contentType("application/json").content("""
+                                {"values":[{"attributeId":"%s","text":"hello"}]}""".formatted(ATTR_A)))
+                .andExpect(status().isOk());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<DescriptiveValueSpec>> specs = ArgumentCaptor.forClass(List.class);
+        verify(service).replaceVariantValues(eq(PRODUCT), eq(variant), specs.capture());
+        assertThat(specs.getValue()).containsExactly(new DescriptiveValueSpec(ATTR_A, null, "hello", null, null));
+    }
+
+    @Test
+    void applyToAllAnswersHowManyVariants() throws Exception {
+        when(service.applyToAllVariants(eq(PRODUCT), any())).thenReturn(3);
+        mvc.perform(put("/api/v1/products/{id}/descriptive-values", PRODUCT).contentType("application/json")
+                        .content("""
+                                {"values":[]}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.variants").value(3));
     }
 
     @Test
     void aNumberWithFifteenIntegerDigitsIsABadRequest() throws Exception {
-        mvc.perform(put("/api/v1/products/{id}/descriptive-attributes", PRODUCT)
+        mvc.perform(put("/api/v1/products/{id}/variants/{variantId}/descriptive-values", PRODUCT, UUID.randomUUID())
                         .contentType("application/json").content("""
-                                {"attributes":[{"attributeId":"%s","number":123456789012345}]}""".formatted(ATTR_A)))
+                                {"values":[{"attributeId":"%s","number":123456789012345}]}""".formatted(ATTR_A)))
                 .andExpect(status().isBadRequest());
         verifyNoInteractions(service);
     }
@@ -109,13 +136,14 @@ class ProductAttributeControllerHttpTest {
             if (Modifier.isPublic(m.getModifiers()) && !m.isSynthetic()) {
                 RequiresPermission p = m.getAnnotation(RequiresPermission.class);
                 assertThat(p).as(m.getName()).isNotNull();
+                boolean content = !m.getName().equals("get") && !m.getName().equals("replaceAxes");
                 assertThat(p.resource()).as(m.getName())
-                        .isEqualTo(m.getName().equals("replaceDescriptives") ? "product-products" : "product-variants");
-                assertThat(p.action()).as(m.getName() + " action")
-                        .isEqualTo(m.getName().equals("get") ? Action.READ : Action.UPDATE);
+                        .isEqualTo(content ? "product-products" : "product-variants");
+                assertThat(p.action()).as(m.getName() + " action").isEqualTo(
+                        m.getName().equals("get") || m.getName().equals("variantValues") ? Action.READ : Action.UPDATE);
                 guarded++;
             }
         }
-        assertThat(guarded).isEqualTo(3);
+        assertThat(guarded).isEqualTo(6);
     }
 }

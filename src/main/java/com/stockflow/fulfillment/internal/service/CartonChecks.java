@@ -11,9 +11,10 @@ import java.util.UUID;
 
 /**
  * The carton check and labelling station (team plan 4C-6; kltn-docs 08): the queue of picked orders waiting at the
- * dispatch area, the check session of one task - scan each carton's LPN, label it with its carton spec's size and
- * weight, or remove it when damaged - and the shipping labels themselves. Completing is
- * {@code FulfillmentService.completePacking}: the labelled cartons become one shipment.
+ * dispatch area, the check session of one task - its cartons get a label with their carton spec's size and weight, are
+ * printed as one set, or removed when damaged - and the shipping labels themselves. Nobody scans a carton to check it
+ * (XUAT3-KT, 04/12/2026): "Đã kiểm thùng", {@code FulfillmentService.completePacking}, needs the set printed and makes
+ * the labelled cartons one shipment.
  *
  * <p>Inside {@code internal} on purpose, like {@link PickLists}: only this module's web layer calls it.</p>
  *
@@ -65,7 +66,8 @@ public interface CartonChecks {
 
     /**
      * The LPN of a carton is scanned (08 §4.2 step 3): a carton picked for this task becomes CHECKED; scanned again,
-     * nothing changes (BR-05).
+     * nothing changes (BR-05). The scans are on their way out (XUAT3-KT: the check is the printed set and "Đã kiểm
+     * thùng"; "Thử quét" is {@code ScanPreviews}); the endpoints stay until the mobile app no longer calls them.
      *
      * @throws com.stockflow.common.error.BusinessException {@code CARTON_NOT_IN_TASK} for any other LPN (08 edge:
      *         refused, the warehouse manager checks); {@code PACK_STATE_CONFLICT} for a removed carton or a session not
@@ -88,8 +90,8 @@ public interface CartonChecks {
     Session label(UUID taskId, List<String> lpns, CurrentUser actor);
 
     /**
-     * The second scan of the check (owner decisions LC-KHOP-0212, LC-Q1): the code on the label of the carton whose LPN
-     * is given, after {@link #check}. It must be the label of that exact carton, at its latest version
+     * The second scan of the check (owner decisions LC-KHOP-0212, LC-Q1; on its way out, see {@link #check}): the code on
+     * the label of the carton whose LPN is given, after {@link #check}. It must be the label of that exact carton, at its latest version
      * ({@link com.stockflow.fulfillment.internal.domain.CartonCheck#verifyLabel} lists what is refused and how); then
      * the carton is LABELED - checked. The first one of the order locks it against cancellation and a change of delivery
      * address (08 BR-04). The same label again answers the session as it is.
@@ -98,7 +100,8 @@ public interface CartonChecks {
 
     /**
      * A label torn or lost is printed again (08 §4.3 step 7, BR-08), for any carton that has a label: its version goes up,
-     * voiding the old one, and the carton is scanned against the new one again; its measures follow the carton spec
+     * voiding the old one, and the carton needs the new label printed ({@link #labels}) before "Đã kiểm thùng" - nothing
+     * is scanned again (XUAT3-KT); its measures follow the carton spec
      * unless a load plan or a vehicle holds it. Also once the session is completed, until the carton leaves; only by the
      * worker who started the session or a warehouse manager (BR-06).
      *
@@ -124,13 +127,30 @@ public interface CartonChecks {
 
     /**
      * What the shipping labels of the cartons named - or of every carton that has a label, is not removed and is in no
-     * shipment yet when none is - print, at their current version, in carton order. Changes nothing: a reprint is
-     * {@link #reprint}.
+     * shipment yet when none is - print, at their current version, in carton order. Printing is recorded: each of those
+     * cartons now has that version of its label printed, by {@code actor}, now (XUAT3-KT) - what "Đã kiểm thùng" asks of
+     * a carton added after the set, or whose label was printed again. A reprint itself is {@link #reprint}.
      *
      * @throws com.stockflow.common.error.BusinessException {@code LABEL_NOT_PRINTED} for a carton with no label, or
      *         nothing to print; {@code CARTON_NOT_IN_TASK}
      */
     List<ShippingLabelSheet.ShippingLabel> labels(UUID taskId, List<String> lpns, CurrentUser actor);
+
+    /**
+     * Prints the session's set (XUAT3-KT): issues the labels of the cartons that have none, then draws ONE PDF - every
+     * 100 x 150 mm label of the cartons not removed and in no shipment, at their current version, and the print-all
+     * sheet - and records the print: the set (who, when, how many) and, on each of those cartons, the version printed.
+     * One transaction: if the drawing fails nothing is recorded. Anyone who works at the station may print it, not only
+     * who started the session. Printed again, it is another print of the set, with the cartons received since.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code PACK_STATE_CONFLICT} while PENDING or once CANCELLED;
+     *         {@code PACK_ORDER_ON_HOLD}; {@code CARTON_SPEC_UNMEASURED} naming the SKUs (BR-07);
+     *         {@code LABEL_NOT_PRINTED} when no carton qualifies
+     */
+    PrintedSet printSet(UUID taskId, CurrentUser actor);
+
+    /** The set as printed: the order it is for (the file's name) and the PDF. */
+    record PrintedSet(String orderNumber, byte[] pdf) { }
 
     /**
      * The print-all sheet of the session (owner decisions LC-SHEET-0212, LC-INALL2): for every carton that has a label, is
@@ -184,7 +204,10 @@ public interface CartonChecks {
                   int labelVersion, BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm, BigDecimal weightKg,
                   BigDecimal dimWeightKg, boolean rotatable, UUID shipmentId, String removalReason,
                   String removalNote, String labelBarcode, boolean labelVerified, Instant labelVerifiedAt,
-                  boolean needsReprint) { }
+                  boolean needsReprint, Instant labelPrintedAt) { }
+
+    /** The latest print of the session's set: when, by whom (their display name, null if unknown) and how many labels. */
+    record PrintSet(Instant printedAt, String printedByName, int count) { }
 
     record ShipmentSummary(UUID shipmentId, String code, String status, int packageCount, boolean partial,
                            String partialNote, Instant readyAt) { }
@@ -204,9 +227,12 @@ public interface CartonChecks {
      * @param labelsToPrint          cartons not removed that have no label yet: the client offers "print labels"
      * @param labelMatch             always {@code EXACT}: a scanned label must be the label of the carton just scanned
      *                               (owner decision LC-Q1)
+     * @param printSet               the latest print of the session's set; null while it was never printed: "Đã kiểm
+     *                               thùng" is refused (XUAT3-KT)
      */
     record Session(UUID taskId, UUID orderId, String orderNumber, UUID warehouseId, String status, UUID startedBy,
                    String startedByName, Instant startedAt, Instant completedAt, boolean orderLocked,
                    List<Line> lines, List<Carton> cartons, List<ShipmentSummary> shipments, PaymentDue paymentDue,
-                   List<String> skusWithoutCartonSpec, String holdReason, int labelsToPrint, String labelMatch) { }
+                   List<String> skusWithoutCartonSpec, String holdReason, int labelsToPrint, String labelMatch,
+                   PrintSet printSet) { }
 }

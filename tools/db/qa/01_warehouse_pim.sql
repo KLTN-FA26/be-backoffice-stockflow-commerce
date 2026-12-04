@@ -129,14 +129,15 @@ INSERT INTO product.attributes (id, code, name, data_type) VALUES (md5('qa:attr:
 INSERT INTO product.attribute_values (id, attribute_id, code, label, hex_color)
 VALUES (md5('qa:val:BEIGE')::uuid, md5('demo:attr:COLOR')::uuid, 'BEIGE', 'Be', '#D8C8A8');
 -- The demo box has its axes, COLOR and MATERIAL; no demo product has a DESCRIPTIVE attribute any more (the furniture's
--- MATERIAL was one), so the cup gets one here, with a value, to try the descriptive rules on: rolled back with the rest.
+-- MATERIAL was one), so the cup gets one here, and its 12oz variant a value (values are each variant's own since
+-- V20270222000100), to try the descriptive rules on: rolled back with the rest.
 INSERT INTO product.attribute_values (id, attribute_id, code, label)
 VALUES (md5('qa:val:KRAFT')::uuid, md5('demo:attr:MATERIAL')::uuid, 'KRAFT', 'Giấy kraft');
 INSERT INTO product.product_attributes (id, product_id, attribute_id, role)
 VALUES (md5('qa:pa:LY-GIAY-DEMO:MATERIAL')::uuid, md5('demo:wf02:product:LY-GIAY-DEMO')::uuid,
         md5('demo:attr:MATERIAL')::uuid, 'DESCRIPTIVE');
-INSERT INTO product.product_descriptive_values (id, product_attribute_id, attribute_value_id)
-VALUES (md5('qa:pd:LY-GIAY-DEMO:PAPER')::uuid, md5('qa:pa:LY-GIAY-DEMO:MATERIAL')::uuid,
+INSERT INTO product.variant_descriptive_values (id, variant_id, product_attribute_id, attribute_value_id)
+VALUES (md5('qa:pd:LY-GIAY-DEMO:PAPER')::uuid, md5('demo:wf02:variant:LY-GIAY-DEMO-12OZ')::uuid, md5('qa:pa:LY-GIAY-DEMO:MATERIAL')::uuid,
         md5('demo:cups:attribute-value:MATERIAL:PAPER')::uuid);
 
 SELECT pg_temp.expect_fail('P1 variant axis on a TEXT attribute', $q$
@@ -158,15 +159,20 @@ SELECT pg_temp.expect_fail('P5 variant takes two options on one axis', $q$
     INSERT INTO product.variant_attribute_values (id, variant_id, product_attribute_option_id)
     VALUES (gen_random_uuid(), md5('demo:cups:variant:HOP-GIAY-DEMO-GREY-PAPER')::uuid, md5('qa:po:beige')::uuid) $q$);
 SELECT pg_temp.expect_fail('P6 a second value for a single SELECT attribute', $q$
-    INSERT INTO product.product_descriptive_values (id, product_attribute_id, attribute_value_id)
-    VALUES (gen_random_uuid(), md5('qa:pa:LY-GIAY-DEMO:MATERIAL')::uuid, md5('qa:val:KRAFT')::uuid) $q$);
+    INSERT INTO product.variant_descriptive_values (id, variant_id, product_attribute_id, attribute_value_id)
+    VALUES (gen_random_uuid(), md5('demo:wf02:variant:LY-GIAY-DEMO-12OZ')::uuid, md5('qa:pa:LY-GIAY-DEMO:MATERIAL')::uuid,
+            md5('qa:val:KRAFT')::uuid) $q$);
 SELECT pg_temp.expect_fail('P7 free text on a SELECT attribute', $q$
-    DELETE FROM product.product_descriptive_values WHERE id = md5('qa:pd:LY-GIAY-DEMO:PAPER')::uuid;
-    INSERT INTO product.product_descriptive_values (id, product_attribute_id, value_text)
-    VALUES (gen_random_uuid(), md5('qa:pa:LY-GIAY-DEMO:MATERIAL')::uuid, 'Giấy') $q$);
+    DELETE FROM product.variant_descriptive_values WHERE id = md5('qa:pd:LY-GIAY-DEMO:PAPER')::uuid;
+    INSERT INTO product.variant_descriptive_values (id, variant_id, product_attribute_id, value_text)
+    VALUES (gen_random_uuid(), md5('demo:wf02:variant:LY-GIAY-DEMO-12OZ')::uuid, md5('qa:pa:LY-GIAY-DEMO:MATERIAL')::uuid, 'Giấy') $q$);
 SELECT pg_temp.expect_fail('P8 descriptive value with two value columns', $q$
-    INSERT INTO product.product_descriptive_values (id, product_attribute_id, value_text, value_number)
-    VALUES (gen_random_uuid(), md5('qa:pa:LY-GIAY-DEMO:MATERIAL')::uuid, 'x', 1) $q$);
+    INSERT INTO product.variant_descriptive_values (id, variant_id, product_attribute_id, value_text, value_number)
+    VALUES (gen_random_uuid(), md5('demo:wf02:variant:LY-GIAY-DEMO-12OZ')::uuid, md5('qa:pa:LY-GIAY-DEMO:MATERIAL')::uuid, 'x', 1) $q$);
+SELECT pg_temp.expect_fail('P8b a variant takes a value of another product''s descriptive attribute', $q$
+    INSERT INTO product.variant_descriptive_values (id, variant_id, product_attribute_id, attribute_value_id)
+    VALUES (gen_random_uuid(), md5('demo:cups:variant:HOP-GIAY-DEMO-GREY-PAPER')::uuid,
+            md5('qa:pa:LY-GIAY-DEMO:MATERIAL')::uuid, md5('qa:val:KRAFT')::uuid) $q$);
 SELECT pg_temp.expect_fail('P9 approved by the submitter (BR-PRD-003)', $q$
     UPDATE product.products SET approved_by = submitted_by WHERE code = 'HOP-GIAY-DEMO' $q$);
 SELECT pg_temp.expect_fail('P10 PUBLISHED without published_at', $q$

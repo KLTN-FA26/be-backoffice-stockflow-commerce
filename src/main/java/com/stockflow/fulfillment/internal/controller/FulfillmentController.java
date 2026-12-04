@@ -286,13 +286,18 @@ class FulfillmentController {
     }
 
     /**
-     * Completes the carton check (team plan 4C-6, kltn-docs 08 §4.4 steps 8-9), checked in the order of step 8: every
-     * carton of the session LABELED or REMOVED, at least one labelled, and a shortfall against what the task's delivery
-     * batch wants only with {@code partial} and a note on an order Sales allowed to ship in parts. The labelled cartons
-     * not shipped yet then become one shipment READY_TO_DISPATCH ({@code shipmentId} in the answer); an installment
+     * "Đã kiểm thùng" (team plan 4C-6, kltn-docs 08 §4.4 steps 8-9; XUAT3-KT, 04/12/2026: nobody scans a carton), checked
+     * in the order of step 8: the session IN_PROGRESS and the caller the worker who started it or a manager (08 BR-06), the
+     * order not on hold; the session's set of labels printed once ({@code print-set}, else 409
+     * PACK_PRINT_SET_NOT_PRINTED); every carton not removed and in no shipment has a label (409 LABEL_NOT_PRINTED) of which
+     * the current version was printed - none labelled the old way, none whose label a reprint or an address change
+     * replaced and nobody printed (409 LABEL_REPRINT_NEEDED); at least one such carton (409 PACK_NOTHING_TO_SHIP); and a
+     * shortfall against what the task's delivery batch wants only with {@code partial} and a note on an order Sales
+     * allowed to ship in parts (409 PACKING_INCOMPLETE otherwise). Those cartons are then LABELED - checked, the print
+     * being the check - and become one shipment READY_TO_DISPATCH ({@code shipmentId} in the answer); an installment
      * BEFORE_DELIVERY still unpaid comes back as a warning ({@code paymentDue}), not a refusal (08 BR-11). Without a
-     * body the whole of it must be labelled (409 PACKING_INCOMPLETE); {@code partial} ships what is labelled and leaves
-     * the rest for the cartons picked later. Completed again, or the same {@code requestId} again, it answers as it is.
+     * body the whole of it must be there; {@code partial} ships what is there and leaves the rest for the cartons picked
+     * later. Completed again, or the same {@code requestId} again, it answers as it is.
      */
     @PostMapping("/tasks/{taskId}/packing-completion")
     @RequiresPermission(resource = FulfillmentResources.PACKING, action = Action.UPDATE)

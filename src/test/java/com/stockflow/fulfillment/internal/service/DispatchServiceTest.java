@@ -266,8 +266,9 @@ class DispatchServiceTest {
             assertThat(detail.loadedPackageCount()).isEqualTo(1);
             assertThat(load.activeParcels()).extracting(DispatchLoad.Loaded::packageId).containsExactly(parcel.getId());
             verify(store).save(load, header);
-            // LC-HUY / LC-SAUXEP: the order of the parcel is told its first carton is on a truck
-            verify(orders).recordLoadingStarted(row.getOrderId());
+            // Scanning no longer locks the order (decision 04/12/2026): it locks when the first vehicle carrying it
+            // is handed over.
+            verify(orders, never()).recordLoadingStarted(any());
         }
 
         @Test
@@ -443,7 +444,7 @@ class DispatchServiceTest {
         void neverHandedOverAgain() {
             DispatchLoad dispatched = history(LoadStatus.DISPATCHED);
             DispatchLoad cancelled = history(LoadStatus.CANCELLED);
-            Dispatching.Handover signed = new Dispatching.Handover(3L, "Mr Hung", null, null, "sig-1", true, null);
+            Dispatching.Handover signed = new Dispatching.Handover(3L, UUID.randomUUID(), List.of(), null);
 
             assertThat(service.handOver(dispatched.id(), signed, actor).status()).isEqualTo("DISPATCHED");
             assertThat(refusal(() -> service.handOver(cancelled.id(), signed, actor)).errorCode())

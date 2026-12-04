@@ -116,7 +116,8 @@ public record OrderSummary(
      *                               shipment of it is handed over - from then it is not cancelled (review of #162)
      * @param firstLabeledAt         4C-6: when the order's first shipping carton was labelled; no longer a lock
      *                               (owner decision LC-KHOA2-0212): kept for history
-     * @param loadingStartedAt       LC-HUY / LC-SAUXEP: when the first carton of the order was scanned onto a truck -
+     * @param loadingStartedAt       LC-HUY / LC-SAUXEP: when the first vehicle carrying the order was handed over (before
+     *                               04/12/2026: its first carton scanned onto a truck) -
      *                               from then it is not cancelled and its delivery address does not change
      */
     public record Lifecycle(HoldReason holdReason, OrderStatus statusBeforeHold, String holdNote, Instant packedAt,
@@ -131,7 +132,7 @@ public record OrderSummary(
             shipments = shipments == null ? List.of() : List.copyOf(shipments);
         }
 
-        /** Without loadingStartedAt (callers written before LC-HUY): no carton on a truck yet. */
+        /** Without loadingStartedAt (callers written before LC-HUY): nothing of the order handed over yet. */
         public Lifecycle(HoldReason holdReason, OrderStatus statusBeforeHold, String holdNote, Instant packedAt,
                          Instant shippedAt, Instant deliveredAt, DeliveryFailureReason deliveryFailureReason,
                          Instant completedAt, Instant closedAt, BigDecimal effectiveTotal,

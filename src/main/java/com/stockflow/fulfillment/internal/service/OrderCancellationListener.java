@@ -19,8 +19,11 @@ import java.time.Clock;
  * (their cartons in the staging area, the allocation released by the cancellation - team plan 4C-5), and both show up
  * in the put-back queue (SCRUM-275, kltn-docs 07 §4.5 step 13). The check station's cartons not shipped are REMOVED and
  * its session CANCELLED (kltn-docs 08 BR-04, team plan 4C-6), and a shipment still waiting for dispatch is cancelled
- * (G4-5) - an order with a labelled carton is not cancelled at
- * all (08 BR-04, 17 BR-12). An order that never reached fulfillment has nothing here.
+ * (G4-5). An order is cancelled until the first vehicle carrying it is handed over, even with labelled cartons or cartons
+ * on a booked vehicle (08 BR-04, 17 BR-12, LC-HUY-0212, decision 04/12/2026): a shipment on a booked vehicle leaves it
+ * and its plan directly - nothing was loaded, so no parcel waits to be unloaded - and the vehicle's document pack
+ * is outdated; on a confirmed plan with no vehicle gone the whole plan reopens. An order that never reached fulfillment
+ * has nothing here.
  *
  * <p>The pick is locked before anything changes, the same lock a pick confirmation takes first, so a
  * confirmation and this listener never interleave on one task.</p>

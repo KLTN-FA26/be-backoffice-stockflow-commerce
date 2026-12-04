@@ -66,7 +66,11 @@ public class DispatchLoadStore {
                 header.getCancelReason(), header.getVersion(), onManifest, onVehicle, header.getBookedAt(),
                 header.getBookedBy(), header.getBookingCancelledAt(), header.getBookingCancelledBy(),
                 header.getBookingCancelReason(), toUnload, header.getCancelReasonCode(), header.getWaybillNo(),
-                header.bookedPrice()));
+                header.bookedPrice(),
+                // Once handed over the count is the parcels placed on the vehicle (ck_dispatch_load_dispatched needs it
+                // above zero on a load nobody scanned): a later save - a waybill corrected - must keep it.
+                header.getStatus() == com.stockflow.fulfillment.internal.domain.LoadStatus.DISPATCHED
+                        ? header.getPackageCount() : null));
     }
 
     /** Inserts a new load (header first: the manifest rows reference it). */

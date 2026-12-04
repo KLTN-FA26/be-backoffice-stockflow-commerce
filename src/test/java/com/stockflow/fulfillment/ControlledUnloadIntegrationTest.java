@@ -11,6 +11,7 @@ import com.stockflow.order.internal.service.SalesContracts;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
+import com.stockflow.support.HandoverFlow;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
@@ -302,10 +303,9 @@ class ControlledUnloadIntegrationTest {
                 + "\",\"packageCode\":\"" + label + "\"}"));
     }
 
+    /** Prints the load's document pack and confirms the handover, every document ticked (09 §4.2 step 8). */
     private ResultActions handOver(String loadId) throws Exception {
-        long version = load(loadId).path("version").asLong();
-        return dispatch(body(post(LOADS + "/" + loadId + "/handover"), "{\"version\":" + version
-                + ",\"carrierRepresentative\":\"Nguyen Van Tai\",\"signed\":true}"));
+        return HandoverFlow.confirm(this::dispatch, LOADS, loadId);
     }
 
     /** The labels of the parcels a load shows (those its plan placed on the vehicle). */

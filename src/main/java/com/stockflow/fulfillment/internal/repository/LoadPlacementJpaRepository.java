@@ -9,4 +9,7 @@ import java.util.UUID;
 public interface LoadPlacementJpaRepository extends BaseJpaRepository<LoadPlacementJpaEntity> {
 
     List<LoadPlacementJpaEntity> findByLoadPlanId(UUID loadPlanId);
+
+    /** Where the plan placed this parcel (one row per parcel and plan): which vehicle carries it. */
+    java.util.Optional<LoadPlacementJpaEntity> findByLoadPlanIdAndPackageId(UUID loadPlanId, UUID packageId);
 }

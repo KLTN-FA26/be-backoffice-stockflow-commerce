@@ -389,9 +389,16 @@ implementation; nothing in the repo calls it — picking never goes over HTTP.
 The LPN carton is the shipping carton (08 BR-02): nothing is packed again, and the design is not checked (printed goods
 arrive carrying it). `CartonCheckService` works a task's `fulfillment.pack` row as the check session (`PENDING →
 IN_PROGRESS → COMPLETED`, `CANCELLED`) and one `fulfillment.package` row per PICKED pick line as its carton (`TO_CHECK →
-CHECKED → LABELED`, or `REMOVED`); the rules are on the pure `CartonCheck`. Labelling takes the SKU's carton spec
-(`InventoryControlService.cartonSpec`) and volumetric weight; the first label calls `OrderService.recordFirstLabel`,
-which locks cancellation and the delivery address. Completion makes the LABELED cartons one shipment. A carton removed
+LABELED`, or `REMOVED`; `CHECKED` only for a carton scanned by the mobile app of before); the rules are on the pure
+`CartonCheck`. Labelling takes the SKU's carton spec (`InventoryControlService.cartonSpec`) and volumetric weight; no
+label locks the order any more (LC-KHOA2-0212). **Nobody scans a carton to check it** (XUAT3-KT, 04/12/2026): starting
+issues the labels, `POST /tasks/{id}/print-set` prints them as ONE PDF (every label + the "In toàn bộ" sheet) and
+records it (`fulfillment.pack_print_set`, and `label_printed_version/at/by` on each carton), and "Đã kiểm thùng"
+(`packing-completion`) is refused until the set was printed once (`PACK_PRINT_SET_NOT_PRINTED`) and the current version of
+every unshipped carton's label was (`LABEL_REPRINT_NEEDED`; a reprint or an address change raises the version past what
+was printed). Completion then makes the cartons LABELED - `checked_at/by` set by it - and one shipment. "Thử quét"
+(`GET /tasks/{id}/scan-preview`, `ScanPreviews`) says what a code is and writes nothing. The scan endpoints
+(`carton-checks`, `carton-label-scans`) stay only until the mobile app stops calling them. A carton removed
 as damaged goes whole into a QUARANTINE area (`PickConsumption.putBackToQuarantine`). The repack station (parcels, kits,
 `package_line`) went with 4C-7. The warehouse manager may cancel a READY_TO_DISPATCH shipment out of any plan or load
 (`POST /fulfillment/shipments/{id}/cancellation`, RTM-RTDCANCEL): its cartons are REMOVED (DAMAGED to quarantine,
@@ -423,6 +430,23 @@ the same domain methods the direct path uses, in one transaction, in this lock o
 only), the plan row with `expectedVersion`, then `base_version == version` (else `LOAD_PLAN_PREVIEW_STALE`). Only the
 preview's creator accepts it, within `stockflow.fulfillment.load-planning.preview-ttl` (PT30M); an hourly job deletes
 the expired. `/calculation`, `/vehicles/{seq}/recalculation` and `PUT /inputs` still store at once (owner answer XT-6).
+
+**A vehicle leaves by its documents, not by scanning** (decisions XUAT4-XEP / XUAT4-TICK / XUAT5-GOLO, 04/12/2026): there is
+no "start loading" step and nobody scans a parcel onto a vehicle - it carries what its plan placed on it. A booked vehicle
+(`VEHICLE_BOOKED`) with its driver, plate and waybill number gets its pack printed, ONE PDF
+(`POST /loads/{id}/document-pack`, `DocumentPackService`): a phiếu xuất kho 02-VT per order, the manifest, a delivery note
+per shipment, the loading sheet. The print is a row (`dispatch_load_document_print` + items) holding the SHA-256 of what the
+paper says (`HandoverDocuments.hash`: shipments, parcels placed here, delivery addresses, driver, plate, waybill number - not
+label versions); the pack is *current* while the load still hashes to it, else `LOAD_DOCUMENTS_OUTDATED` and it is printed
+again. `POST /loads/{id}/handover` takes `printId` and the key of every document ticked and does, in ONE transaction, what
+`startLoading` did (partial-shipment check, `loading_started_at`, `LeftBehindParcels.splitOff` BEFORE the shipments are read)
+and then hands the vehicle over as before; `package_count` is the parcels placed, `carrier_representative` / `signature_ref`
+stay null. The order locks (no cancel, no address change) at the first vehicle carrying it handed over
+(`Order.recordGoodsLeft`), not at a scan. "Gỡ lô khỏi xe" (`POST /loads/{id}/shipment-removals`) takes shipments off a booked
+vehicle with the controlled cancel's own pieces (`removal`, a layout calculated with no transaction open,
+`PlanVehicles.removeFromVehicle`, `requireRestOfOrdersCarried`) but without cancelling the vehicle. "Thử quét" at a load is
+`GET /loads/{id}/scan-preview` (writes nothing). `LOADING`, the scan / unload / controlled-cancel endpoints and
+`loading-start` stay for the vehicles that were scanned before the change, until they are removed.
 
 ### Cycle count — by carton, a thin document over the adjustment (SCRUM-146, 4C-3)
 

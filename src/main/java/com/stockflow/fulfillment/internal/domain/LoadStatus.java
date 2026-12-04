@@ -6,8 +6,9 @@ package com.stockflow.fulfillment.internal.domain;
  * (V20261108000400) are only ever DISPATCHED or CANCELLED.
  *
  * <pre>
- *   PLANNED ─vehicle booked─▶ VEHICLE_BOOKED ─vehicle arrives─▶ LOADING ─both sides sign─▶ DISPATCHED   (G4-1 / G4-2b)
+ *   PLANNED ─vehicle booked─▶ VEHICLE_BOOKED ─documents printed, ticked and confirmed─▶ DISPATCHED   (decision 04/12/2026)
  *   any open status ─▶ CANCELLED (plan reopened or cancelled, nothing left on it: its parcels go back untouched)
+ *   LOADING (history, and vehicles being scanned when this changed) ─documents confirmed─▶ DISPATCHED
  *   LOADING ─controlled cancel (SCRUM-474)─▶ CANCELLED, its scanned parcels locked (pending unloads) until scanned off;
  *             a new PLANNED load of the same plan vehicle takes its place
  * </pre>

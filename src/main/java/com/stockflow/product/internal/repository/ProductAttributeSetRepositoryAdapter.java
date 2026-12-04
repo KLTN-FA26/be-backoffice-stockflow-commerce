@@ -14,16 +14,15 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Implements the {@link ProductAttributeSetRepository} port. Loading is two statements (options,
- * then descriptive values) because two bags cannot be fetch-joined at once; both land on the same
- * managed rows, so the mapper sees them fully initialised.
+ * Implements the {@link ProductAttributeSetRepository} port. Loading is one statement, the rows with
+ * their options; a descriptive attribute's values are each variant's own
+ * ({@link VariantDescriptiveValueRepository}).
  *
  * <p>Saving is in two flushed phases (see {@link ProductAttributeSetPersistenceMapper}) as a
  * defensive measure: Hibernate runs inserts before deletes, so a save in which an attribute leaves
  * one role and enters the other would insert its new row while the old one still holds
- * {@code uk_product_attributes_pair}, and a single descriptive value written as a new row would
- * meet the old one at the scalar trigger / {@code uk_product_descriptive_values_scalar}. Both
- * flushes go through the Spring Data repository so a database exception arrives translated.</p>
+ * {@code uk_product_attributes_pair}. Both flushes go through the Spring Data repository so a
+ * database exception arrives translated.</p>
  */
 @Repository
 class ProductAttributeSetRepositoryAdapter implements ProductAttributeSetRepository {
@@ -59,9 +58,7 @@ class ProductAttributeSetRepositoryAdapter implements ProductAttributeSetReposit
     }
 
     private List<ProductAttributeJpaEntity> rows(UUID productId) {
-        List<ProductAttributeJpaEntity> rows = jpa.findWithOptionsByProductId(productId);
-        jpa.findWithDescriptiveValuesByProductId(productId);
-        return rows;
+        return jpa.findWithOptionsByProductId(productId);
     }
 
     /**
