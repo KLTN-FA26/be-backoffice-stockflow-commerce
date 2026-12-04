@@ -1,6 +1,5 @@
 package com.stockflow.fulfillment.internal.controller;
 
-import com.stockflow.fulfillment.internal.controller.dto.CarrierResponse;
 import com.stockflow.fulfillment.internal.controller.dto.ControlledCancelResponse;
 import com.stockflow.fulfillment.internal.controller.dto.LoadOrderResponse;
 import com.stockflow.fulfillment.internal.controller.dto.LoadResponse;
@@ -9,7 +8,6 @@ import com.stockflow.fulfillment.internal.controller.dto.LoadScanPreviewResponse
 import com.stockflow.fulfillment.internal.controller.dto.ManifestResponse;
 import com.stockflow.fulfillment.internal.controller.dto.ShipmentResponse;
 import com.stockflow.fulfillment.internal.controller.dto.ShipmentRowResponse;
-import com.stockflow.fulfillment.internal.service.Carriers;
 import com.stockflow.fulfillment.internal.service.Dispatching;
 import com.stockflow.fulfillment.internal.service.LoadScanPreviews;
 import com.stockflow.fulfillment.internal.service.Shipments;
@@ -18,18 +16,13 @@ import org.springframework.stereotype.Component;
 import java.util.Comparator;
 import java.util.List;
 
-/** Carriers, loads, manifests and shipments to their wire format (G4-2a). */
+/** Loads, manifests and shipments to their wire format (G4-2a). */
 @Component
 class DispatchWebMapper {
 
-    CarrierResponse toResponse(Carriers.CarrierView c) {
-        return new CarrierResponse(c.id(), c.code(), c.name(), c.contactName(), c.contactPhone(), c.status(),
-                c.version());
-    }
-
     LoadRowResponse toResponse(Dispatching.LoadRow r) {
-        return new LoadRowResponse(r.loadId(), r.code(), r.warehouseId(), r.status(), r.carrierId(),
-                r.carrierName(), r.vehiclePlate(), r.driverName(), r.shipmentCount(), r.packageCount(),
+        return new LoadRowResponse(r.loadId(), r.code(), r.warehouseId(), r.status(),
+                r.vehiclePlate(), r.driverName(), r.shipmentCount(), r.packageCount(),
                 r.loadingStartedAt(), r.dispatchedAt(), r.version(), r.loadPlanId(), r.loadPlanCode(), r.vehicleSeq(),
                 r.waybillNo(), r.warehouseCode(), r.warehouseName(),
                 r.orders().stream().map(o -> new LoadOrderResponse(o.orderId(), o.orderNumber())).toList());
@@ -37,8 +30,8 @@ class DispatchWebMapper {
 
     LoadResponse toResponse(Dispatching.LoadDetail d) {
         Dispatching.BookedPriceView price = d.bookedPrice();
-        return new LoadResponse(d.loadId(), d.code(), d.warehouseId(), d.warehouseName(), d.status(), d.carrierId(),
-                d.carrierCode(), d.carrierName(), d.vehiclePlate(), d.driverName(), d.driverPhone(),
+        return new LoadResponse(d.loadId(), d.code(), d.warehouseId(), d.warehouseName(), d.status(),
+                d.vehiclePlate(), d.driverName(), d.driverPhone(),
                 d.loadingStartedAt(), d.loadingStartedBy(), d.dispatchedAt(), d.dispatchedBy(), d.dispatchedByName(),
                 d.carrierRepresentative(), d.signatureRef(), d.handoverNote(), d.cancelledAt(), d.cancelReason(),
                 d.shipmentCount(), d.expectedPackageCount(), d.loadedPackageCount(),
@@ -60,7 +53,12 @@ class DispatchWebMapper {
                 price == null ? null : price.price(), price == null ? null : price.at(),
                 d.trackingMilestones().stream().map(m -> new LoadResponse.TrackingMilestone(m.milestone(),
                         m.reportedAt(), m.recordedAt(), m.recordedBy(), m.recordedByName())).toList(),
-                ordersOf(d.shipments()), pack(d.documentPack()), d.missingForPack());
+                ordersOf(d.shipments()), pack(d.documentPack()), d.missingForPack(), d.bookingNote(), vehicle(d.vehicle()));
+    }
+
+    private static LoadResponse.Vehicle vehicle(Dispatching.VehicleView v) {
+        return v == null ? null : new LoadResponse.Vehicle(v.typeId(), v.typeCode(), v.typeName(), v.kind(),
+                v.boxLengthMm(), v.boxWidthMm(), v.boxHeightMm(), v.maxPayloadKg());
     }
 
     private static LoadResponse.DocumentPack pack(Dispatching.DocumentPack p) {
@@ -95,8 +93,7 @@ class DispatchWebMapper {
 
     ManifestResponse toResponse(Dispatching.Manifest m) {
         return new ManifestResponse(m.loadCode(), m.status(), m.warehouseName(), m.warehouseAddress(),
-                m.carrierCode(), m.carrierName(), m.carrierContactName(), m.carrierContactPhone(), m.vehiclePlate(),
-                m.driverName(), m.driverPhone(), m.carrierRepresentative(), m.signatureRef(), m.handoverNote(),
+                m.vehiclePlate(), m.driverName(), m.driverPhone(), m.carrierRepresentative(), m.signatureRef(), m.handoverNote(),
                 m.dispatchedAt(), m.dispatchedByName(), m.shipments().stream().map(s -> new ManifestResponse.Shipment(
                         s.shipmentCode(), s.orderNumber(), s.recipientName(), s.recipientPhone(), s.deliveryAddress(),
                         s.packageCount(), s.weightKg(),
@@ -110,8 +107,8 @@ class DispatchWebMapper {
 
     ShipmentRowResponse toResponse(Shipments.ShipmentRow r) {
         return new ShipmentRowResponse(r.shipmentId(), r.code(), r.orderId(), r.orderNumber(), r.taskId(),
-                r.warehouseId(), r.status(), r.packageCount(), r.carrierId(), r.carrierName(),
-                r.carrierCode(), r.loadId(), r.loadCode(), r.partial(), r.readyAt(), r.handedOverAt(), r.outcomeAt(),
+                r.warehouseId(), r.status(), r.packageCount(),
+                r.loadId(), r.loadCode(), r.partial(), r.readyAt(), r.handedOverAt(), r.outcomeAt(),
                 r.failureReason(), r.wholeOrderHandover(), r.version(), r.loadPlanId(), r.loadPlanCode());
     }
 

@@ -212,7 +212,7 @@ class P8ToolsTest {
 
         private ShipmentSummary shipment(String code, String status, String failure) {
             return new ShipmentSummary(UUID.randomUUID(), code, UUID.randomUUID(), code.substring(0, code.indexOf("-S")),
-                    hcm, status, 2, "Ahamove", "LD-1", false, NOW.minusSeconds(7_200),
+                    hcm, status, 2, "LD-1", false, NOW.minusSeconds(7_200),
                     NOW.minusSeconds(3_600), "DELIVERY_FAILED".equals(status) ? NOW : null, failure);
         }
 
@@ -240,7 +240,7 @@ class P8ToolsTest {
             for (int i = 0; i < FindShipmentsTool.MAX_ROWS; i++) {
                 rows.add(new ShipmentSummary(UUID.randomUUID(), longest("SO-20261105-000123-S" + i, 48),
                         UUID.randomUUID(), longest("SO-20261105-000123", 32), hcm, "DELIVERY_FAILED",
-                        999, longest("Hãng vận chuyển ", 120), longest("LD-", 30), true, NOW, NOW, NOW,
+                        999, longest("LD-", 30), true, NOW, NOW, NOW,
                         "WRONG_ADDRESS"));
             }
             when(queries.shipments(any(), any(), org.mockito.ArgumentMatchers.anyBoolean(), eq(0), eq(30)))
@@ -251,18 +251,17 @@ class P8ToolsTest {
         }
 
         @Test
-        @DisplayName("each row names its warehouse by code, looked up once per warehouse, and its truckload; the "
-                + "carrier's name cut")
+        @DisplayName("each row names its warehouse by code, looked up once per warehouse, and its truckload")
         void rows() {
             when(warehouses.findWarehouse(hcm)).thenReturn(Optional.of(new WarehouseView(hcm, "HCM", "Kho HCM",
                     "Q7", true)));
-            ShipmentSummary longName = new ShipmentSummary(UUID.randomUUID(), "SO-20261105-000103-S1",
-                    UUID.randomUUID(), "SO-20261105-000103", hcm, "READY_TO_DISPATCH", 1,
-                    "Công ty Cổ phần Giao Nhận Vận Tải Liên Tỉnh Miền Nam", null, false, NOW, null, null, null);
+            ShipmentSummary noLoad = new ShipmentSummary(UUID.randomUUID(), "SO-20261105-000103-S1",
+                    UUID.randomUUID(), "SO-20261105-000103", hcm, "READY_TO_DISPATCH", 1, null, false, NOW, null, null,
+                    null);
             when(queries.shipments(any(), any(), org.mockito.ArgumentMatchers.anyBoolean(), eq(0), eq(30)))
                     .thenReturn(PageResponse.of(List.of(
                             shipment("SO-20261105-000101-S1", "DELIVERY_FAILED", "CUSTOMER_ABSENT"),
-                            shipment("SO-20261105-000102-S1", "HANDED_OVER", null), longName),
+                            shipment("SO-20261105-000102-S1", "HANDED_OVER", null), noLoad),
                             0, 30, 3));
 
             FindShipmentsTool.Answer answer = tool.run(arguments("{\"status\":\"ANY\",\"search\":\"\",\"limit\":30}"));
@@ -275,7 +274,7 @@ class P8ToolsTest {
             assertThat(failed.failureReason()).isEqualTo("CUSTOMER_ABSENT");
             assertThat(failed.loadCode()).isEqualTo("LD-1");
             assertThat(failed.outcomeAt()).isEqualTo(NOW);
-            assertThat(answer.shipments().get(2).carrierName()).hasSizeLessThanOrEqualTo(41).endsWith("…");
+            assertThat(answer.shipments().get(2).loadCode()).isNull();
             verify(warehouses, times(1)).findWarehouse(hcm);
         }
 

@@ -99,7 +99,7 @@ class ChatProjectConversationIntegrationTest {
         documentCards.projectQuoteRequested(requestId);
         UUID order = order(alice);
         documentCards.shipmentChanged(new ShipmentStatusChanged(Identifiers.newId(), Identifiers.newId(), "SH-1",
-                order, "SO-1", alice.customer(), null, null, "HANDED_OVER", null, 2, "Xe tai", null, null,
+                order, "SO-1", alice.customer(), null, null, "HANDED_OVER", null, 2, null, null,
                 Instant.now()));
 
         UUID requestConversation = jdbc.queryForObject("SELECT conversation_id FROM chat.message WHERE card_kind ="

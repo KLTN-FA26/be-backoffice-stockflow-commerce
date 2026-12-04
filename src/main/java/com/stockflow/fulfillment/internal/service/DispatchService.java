@@ -19,7 +19,6 @@ import com.stockflow.fulfillment.internal.domain.Shipment;
 import com.stockflow.fulfillment.internal.domain.ShipmentStatus;
 import com.stockflow.fulfillment.internal.domain.UnloadReasonCode;
 import com.stockflow.fulfillment.internal.domain.loadplanning.LoadPlanResult;
-import com.stockflow.fulfillment.internal.entity.CarrierJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadDocumentPrintJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadPackageJpaEntity;
@@ -29,7 +28,7 @@ import com.stockflow.fulfillment.internal.entity.LoadPlanVehicleJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PickJpaEntity;
 import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
-import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
+import com.stockflow.fulfillment.internal.repository.VehicleTypeJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
@@ -99,7 +98,7 @@ class DispatchService implements Dispatching {
     private final PackageJpaRepository packages;
     private final ParcelContents contents;
     private final PickJpaRepository picks;
-    private final CarrierJpaRepository carriers;
+    private final VehicleTypeJpaRepository vehicleTypes;
     private final ShipmentTimeline timeline;
     private final ShipmentContext context;
     private final OrderService orders;
@@ -119,7 +118,7 @@ class DispatchService implements Dispatching {
                     DispatchLoadPackageJpaRepository loaded, DispatchLoadStore store, LoadNumbers numbers,
                     ShipmentJpaRepository shipments, com.stockflow.fulfillment.internal.repository.ShipmentLocks locks,
                     PackageJpaRepository packages,
-                    ParcelContents contents, PickJpaRepository picks, CarrierJpaRepository carriers,
+                    ParcelContents contents, PickJpaRepository picks, VehicleTypeJpaRepository vehicleTypes,
                     ShipmentTimeline timeline, ShipmentContext context, OrderService orders,
                     WarehouseService warehouses,
                     IdentityService identities, PlanVehicles planVehicles, LeftBehindParcels leftBehind,
@@ -137,7 +136,7 @@ class DispatchService implements Dispatching {
         this.packages = packages;
         this.contents = contents;
         this.picks = picks;
-        this.carriers = carriers;
+        this.vehicleTypes = vehicleTypes;
         this.timeline = timeline;
         this.context = context;
         this.orders = orders;
@@ -157,8 +156,7 @@ class DispatchService implements Dispatching {
 
     @Override
     @Transactional(readOnly = true)
-    public PageResponse<LoadRow> list(UUID warehouseId, String status, UUID carrierId, String search, int page,
-                                      int size) {
+    public PageResponse<LoadRow> list(UUID warehouseId, String status, String search, int page, int size) {
         if (warehouseId != null) {
             WarehouseScope.requireWarehouse(warehouseId);
         }
@@ -170,10 +168,9 @@ class DispatchService implements Dispatching {
         if (status != null && !status.isBlank()) {
             filters.add(Specs.eq("status", loadStatus(status)));
         }
-        if (carrierId != null) {
-            filters.add(Specs.eq("carrierId", carrierId));
-        }
         if (search != null && !search.isBlank()) {
+            // A waybill number typed or scanned in the system's layout with a wrong check digit is refused (NC-2c).
+            Waybills.requireCheckDigit(search);
             Specification<DispatchLoadJpaEntity> byCode = Specs.contains("code", search.trim());
             filters.add(byCode.or(Specs.contains("vehiclePlate", search.trim()))
                     .or(Specs.contains("waybillNo", search.trim())).or(inPlanCode(search.trim()))
@@ -181,8 +178,6 @@ class DispatchService implements Dispatching {
         }
         var found = loads.findAll(Specification.allOf(filters),
                 Pages.of(page, size, com.stockflow.common.persistence.SortWhitelist.updatedFirst()));
-        Map<UUID, CarrierJpaEntity> carrierById = carriersOf(found.getContent().stream()
-                .map(DispatchLoadJpaEntity::getCarrierId).filter(Objects::nonNull).collect(Collectors.toSet()));
         Map<UUID, PlanVehicles.VehicleRef> vehicleOf = planVehicles.describe(found.getContent().stream()
                 .map(DispatchLoadJpaEntity::getLoadPlanVehicleId).filter(Objects::nonNull).collect(Collectors.toSet()));
         Map<UUID, com.stockflow.warehouse.api.WarehouseView> warehouseById = warehouses.findWarehouses(
@@ -194,8 +189,6 @@ class DispatchService implements Dispatching {
                     : vehicleOf.get(row.getLoadPlanVehicleId());
             var warehouse = warehouseById.get(row.getWarehouseId());
             return new LoadRow(row.getId(), row.getCode(), row.getWarehouseId(), row.getStatus().name(),
-                    row.getCarrierId(),
-                    Optional.ofNullable(carrierById.get(row.getCarrierId())).map(CarrierJpaEntity::getName).orElse(null),
                     row.getVehiclePlate(), row.getDriverName(), row.getShipmentCount(), row.getPackageCount(),
                     row.getLoadingStartedAt(), row.getDispatchedAt(), row.getVersion(),
                     vehicle == null ? null : vehicle.loadPlanId(), vehicle == null ? null : vehicle.loadPlanCode(),
@@ -354,13 +347,13 @@ class DispatchService implements Dispatching {
 
     /**
      * One shipment leaves: the order is told in this transaction (A1) - which units, and what the customer may read of
-     * it; the shipment takes its carrier and its load.
+     * it; the shipment takes its load.
      *
      * <p>A shipment whose parcels record no contents (packed before #136; V20261021000300 made its shipment) leaves as
      * the whole order ({@code OrderService.markShipped}), as long as the order records no shipment: it is then marked
      * {@code wholeOrderHandover}, and its outcomes are the order's own.</p>
      */
-    private void handOver(ShipmentJpaEntity row, UUID loadId, String loadCode, CarrierJpaEntity carrier,
+    private void handOver(ShipmentJpaEntity row, UUID loadId, String loadCode,
                           List<ShipmentHandover.Line> lines, List<ShipmentHandover.Line> leavingWith, int parcels,
                           UUID by, Instant at) {
         Shipment shipment = row.toDomain();
@@ -375,10 +368,10 @@ class DispatchService implements Dispatching {
                 UUID redeliveryCase = row.getPackId() == null ? null
                         : picks.redeliveryCaseOfPack(row.getPackId()).orElse(null);
                 order = orders.recordHandover(row.getOrderId(), new ShipmentHandover(row.getId(), lines, at, by,
-                        new ShipmentHandover.Carriage(row.getCode(), parcels, carrier.getName()), leavingWith,
+                        new ShipmentHandover.Carriage(row.getCode(), parcels), leavingWith,
                         redeliveryCase));
             }
-            shipment.handOver(loadId, carrier.getId(), wholeOrder, by, at);
+            shipment.handOver(loadId, wholeOrder, by, at);
         } catch (BusinessException refused) {
             // The order's refusal, naming the shipment; its code, message and fields kept.
             List<com.stockflow.common.api.FieldError> fields = new ArrayList<>(refused.fieldErrors());
@@ -391,7 +384,7 @@ class DispatchService implements Dispatching {
         }
         row.apply(shipment);
         shipments.saveAndFlush(row);
-        timeline.record(shipment, ShipmentStatus.READY_TO_DISPATCH, order, null, carrier.getName(), loadCode);
+        timeline.record(shipment, ShipmentStatus.READY_TO_DISPATCH, order, null, loadCode);
     }
 
     /**
@@ -516,46 +509,82 @@ class DispatchService implements Dispatching {
 
     @Override
     public LoadDetail book(UUID loadId, Booking booking, CurrentUser actor) {
+        Booked booked = bookLoad(loadId, booking, actor);
+        return detail(booked.header(), booked.load());
+    }
+
+    @Override
+    public BookedLoad bookInBatch(UUID loadId, Booking booking, CurrentUser actor) {
+        Booked booked = bookLoad(loadId, booking, actor);
+        return new BookedLoad(booked.load().waybillNo(), booked.changed());
+    }
+
+    /** What {@link #bookLoad} leaves: the load as saved, and whether the booking changed it. */
+    private record Booked(DispatchLoadJpaEntity header, DispatchLoad load, boolean changed) { }
+
+    private Booked bookLoad(UUID loadId, Booking booking, CurrentUser actor) {
         Locked locked = lockForChange(loadId);
         DispatchLoad load = locked.load();
         if (locked.plan() != null && (load.status() == LoadStatus.PLANNED
                 || load.status() == LoadStatus.VEHICLE_BOOKED)) {
             PlanVehicles.requireConfirmed(locked.plan());
         }
-        CarrierJpaEntity carrier = carriers.findById(booking.carrierId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.CARRIER_NOT_FOUND));
-        if (!carrier.isActive()) {
-            throw new BusinessException(ErrorCode.CARRIER_INACTIVE,
-                    "Carrier %s is no longer in use".formatted(carrier.getCode()));
-        }
-        String given = booking.waybillNo() == null || booking.waybillNo().isBlank() ? null : booking.waybillNo();
         DispatchLoadJpaEntity header = locked.header();
+        UUID warehouseId = header.getWarehouseId();
         String before = load.waybillNo();
         Instant now = clock.instant();
-        load.requireBookable(carrier.getId());
-        // VC-11: the price agreed with the carrier, recorded on the load; a re-book replaces it.
+        load.requireBookable();
+        requireBookingDetails(booking);
+        // VC-11: the price agreed, recorded on the load; a re-book replaces it.
         DispatchLoad.BookedPrice price = new DispatchLoad.BookedPrice(agreedPrice(booking.agreedPrice()), now);
-        if (load.book(carrier.getId(), booking.vehiclePlate(), booking.driverName(), booking.driverPhone(),
-                given, actor.userId(), now, price)) {
-            waybills.requireUnique(carrier.getId(), load.waybillNo(), load.id());
+        // The waybill number is the system's, made here, once, under the load's lock (the counter row is the last lock).
+        boolean changed = load.book(booking.vehiclePlate(), booking.driverName(), booking.driverPhone(),
+                booking.note(), actor.userId(), now, price, () -> newWaybill(warehouseId, now));
+        if (changed) {
             DispatchLoadJpaEntity current = header;
             header = waybills.saving(() -> store.save(load, current));
-            waybills.record(load.id(), before, load.waybillNo(), WaybillSource.MANUAL, actor.userId(), now,
-                    load.waybillNo() == null ? "Booked with carrier " + carrier.getCode() : null);
-            log.info("Load {} booked with carrier {}", load.code(), carrier.getCode());
+            waybills.record(load.id(), before, load.waybillNo(), WaybillSource.SYSTEM, actor.userId(), now,
+                    "Made by the system when the vehicle was booked");
+            log.info("Load {} booked (plate {}, waybill {})", load.code(), load.snapshot().vehiclePlate(),
+                    load.waybillNo());
         }
-        return detail(header, load);
+        return new Booked(header, load, changed);
+    }
+
+    /** The next waybill number of the load's warehouse (its prefix is the number's warehouse code). */
+    private String newWaybill(UUID warehouseId, Instant at) {
+        String prefix = warehouses.findWarehouse(warehouseId).map(w -> w.prefix())
+                .orElseThrow(() -> new BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND));
+        return waybills.issue(warehouseId, prefix, at);
+    }
+
+    /** NC-1: the plate, the driver's name and phone are required with the booking. */
+    private static void requireBookingDetails(Booking booking) {
+        List<FieldError> missing = new ArrayList<>();
+        if (booking.vehiclePlate() == null || booking.vehiclePlate().isBlank()) {
+            missing.add(FieldError.of("vehiclePlate", "required"));
+        }
+        if (booking.driverName() == null || booking.driverName().isBlank()) {
+            missing.add(FieldError.of("driverName", "required"));
+        }
+        if (booking.driverPhone() == null || booking.driverPhone().isBlank()) {
+            missing.add(FieldError.of("driverPhone", "required"));
+        }
+        if (!missing.isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "A booking needs the vehicle's plate and the driver's name and phone", missing);
+        }
     }
 
     /**
-     * O-8: the price agreed with the carrier, whole VND excluding VAT - required (VC-11: a booking records
+     * O-8: the price agreed for the vehicle, whole VND excluding VAT - required (VC-11: a booking records
      * what it costs), 4 decimals as the column.
      */
     private static BigDecimal agreedPrice(BigDecimal agreed) {
         if (agreed == null || agreed.signum() < 0 || agreed.stripTrailingZeros().scale() > 0) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A booking needs the price agreed with the "
-                    + "carrier, whole VND excluding VAT", List.of(FieldError.localized("agreedPrice",
-                    "required: the price agreed with the carrier, whole VND excluding VAT", null,
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A booking needs the price agreed for "
+                    + "the vehicle, whole VND excluding VAT", List.of(FieldError.localized("agreedPrice",
+                    "required: the price agreed for the vehicle, whole VND excluding VAT", null,
                     "refusal.freight.agreedPriceRequired"))).localized("refusal.freight.agreedPriceRequired");
         }
         return agreed.setScale(4, java.math.RoundingMode.UNNECESSARY);
@@ -573,31 +602,6 @@ class DispatchService implements Dispatching {
             waybills.record(load.id(), before, null, WaybillSource.MANUAL, actor.userId(), now,
                     "Booking cancelled: " + reason.strip());
             log.info("Load {}: booking cancelled ({})", load.code(), reason.trim());
-        }
-        return detail(header, load);
-    }
-
-    @Override
-    public LoadDetail recordWaybill(UUID loadId, WaybillEntry entry, CurrentUser actor) {
-        Locked locked = lockForChange(loadId);
-        DispatchLoad load = locked.load();
-        load.requireWaybillRecordable();
-        if (load.status() == LoadStatus.DISPATCHED) {
-            // BR-24: after the vehicle left only the warehouse manager corrects it - a permission, never a role.
-            actor.require(FulfillmentPermissions.WAYBILL_CORRECTIONS, com.stockflow.common.security.Action.UPDATE);
-        }
-        DispatchLoadJpaEntity header = locked.header();
-        String before = load.waybillNo();
-        if (load.recordWaybill(entry.waybillNo(), entry.vehiclePlate(), entry.driverName(), entry.driverPhone(),
-                entry.reason())) {
-            waybills.requireUnique(load.carrierId(), load.waybillNo(), load.id());
-            Instant now = clock.instant();
-            DispatchLoadJpaEntity current = header;
-            header = waybills.saving(() -> store.save(load, current));
-            waybills.record(load.id(), before, load.waybillNo(), WaybillSource.MANUAL, actor.userId(), now,
-                    entry.reason());
-            log.info("Load {}: waybill {} recorded{}", load.code(), load.waybillNo(),
-                    load.status() == LoadStatus.DISPATCHED ? " (correction after dispatch)" : "");
         }
         return detail(header, load);
     }
@@ -1276,11 +1280,9 @@ class DispatchService implements Dispatching {
                         .map(rows::get).filter(row -> row.getOrderId().equals(orderId)).findFirst().orElseThrow());
                 // 17 BR-27 / E23: the customer hears of each vehicle with goods of the order, in the portal's inbox.
                 if (order != null) {
-                    String carrierName = carriers.findById(load.carrierId()).map(CarrierJpaEntity::getName)
-                            .orElse(null);
                     timeline.vehicleLeft(new com.stockflow.contracts.VehicleHandedOver(Identifiers.newId(), load.id(),
                             load.code(), load.warehouseId(), orderId, order.orderNumber(), order.customerId(),
-                            carrierName, load.waybillNo(), load.snapshot().vehiclePlate(), now));
+                            load.waybillNo(), load.snapshot().vehiclePlate(), now));
                 }
             }
             if (completing.isEmpty()) {
@@ -1302,10 +1304,7 @@ class DispatchService implements Dispatching {
                         : vehiclesOfShipment.get(row.getId()).stream().map(live::get).filter(Objects::nonNull)
                         .max(Comparator.comparing(DispatchLoadJpaEntity::getDispatchedAt,
                                 Comparator.nullsLast(Comparator.naturalOrder()))).orElse(header);
-                boolean thisOne = lastLoad == header;
-                CarrierJpaEntity carrier = carriers.findById(thisOne ? load.carrierId() : lastLoad.getCarrierId())
-                        .orElseThrow();
-                handOver(row, lastLoad.getId(), lastLoad.getCode(), carrier,
+                handOver(row, lastLoad.getId(), lastLoad.getCode(),
                         linesByShipment.getOrDefault(row.getId(), List.of()), leavingWith,
                         parcelCount.getOrDefault(row.getId(), 0L).intValue(), by, now);
                 handedOver++;
@@ -1507,16 +1506,12 @@ class DispatchService implements Dispatching {
                                 onVehicle.contains(p.getId()));
                     }).toList()));
         }
-        CarrierJpaEntity carrier = header.getCarrierId() == null ? null
-                : carriers.findById(header.getCarrierId()).orElse(null);
         var warehouse = warehouses.findWarehouse(header.getWarehouseId());
         String dispatcher = header.getDispatchedBy() == null ? null
                 : identities.displayNames(List.of(header.getDispatchedBy())).get(header.getDispatchedBy());
         return new Manifest(header.getCode(), header.getStatus().name(), warehouse.map(w -> w.name()).orElse(null),
-                warehouse.map(w -> w.address()).orElse(null), carrier == null ? null : carrier.getCode(),
-                carrier == null ? null : carrier.getName(), carrier == null ? null : carrier.getContactName(),
-                carrier == null ? null : carrier.getContactPhone(), header.getVehiclePlate(), header.getDriverName(),
-                header.getDriverPhone(), header.getCarrierRepresentative(), header.getSignatureRef(),
+                warehouse.map(w -> w.address()).orElse(null),
+                header.getVehiclePlate(), header.getDriverName(), header.getDriverPhone(), header.getCarrierRepresentative(), header.getSignatureRef(),
                 header.getHandoverNote(), header.getDispatchedAt(), dispatcher, lines, lines.size(), parcelCount,
                 weight, clock.instant(), ctx == null ? null : ctx.plan().code(), ctx == null || ctx.vehicle() == null ? null : ctx.vehicle().seq(),
                 ctx == null || ctx.vehicle() == null ? null : ctx.vehicle().spec().code(), header.getWaybillNo());
@@ -1553,12 +1548,6 @@ class DispatchService implements Dispatching {
     private static DispatchLoad.ShipmentFacts facts(ShipmentJpaEntity row, String otherLoadCode) {
         return new DispatchLoad.ShipmentFacts(row.getId(), row.getCode(), row.getWarehouseId(), row.getStatus(),
                 otherLoadCode);
-    }
-
-    private Map<UUID, CarrierJpaEntity> carriersOf(Set<UUID> ids) {
-        // A HashMap: a load without a carrier (still PLANNED) looks up null.
-        return ids.isEmpty() ? new HashMap<>() : carriers.findAllById(ids).stream()
-                .collect(Collectors.toMap(CarrierJpaEntity::getId, Function.identity(), (a, b) -> a, HashMap::new));
     }
 
     private LoadDetail detail(DispatchLoadJpaEntity header, DispatchLoad load) {
@@ -1609,16 +1598,12 @@ class DispatchService implements Dispatching {
                     (int) own.stream().filter(LoadParcel::loaded).count(), own,
                     together.getOrDefault(row.getId(), List.of())));
         }
-        CarrierJpaEntity carrier = header.getCarrierId() == null ? null
-                : carriers.findById(header.getCarrierId()).orElse(null);
         DispatchLoadJpaEntity replacement = replacementOf(header, ctx);
         PackView pack = packOf(header, load, ctx);
         var warehouse = warehouses.findWarehouse(header.getWarehouseId()).orElse(null);
         String warehouseName = warehouse == null ? null : warehouse.name();
         return new LoadDetail(header.getId(), header.getCode(), header.getWarehouseId(), warehouseName,
-                header.getStatus().name(),
-                header.getCarrierId(), carrier == null ? null : carrier.getCode(),
-                carrier == null ? null : carrier.getName(), header.getVehiclePlate(), header.getDriverName(),
+                header.getStatus().name(), header.getVehiclePlate(), header.getDriverName(),
                 header.getDriverPhone(), header.getLoadingStartedAt(), header.getLoadingStartedBy(),
                 header.getDispatchedAt(), header.getDispatchedBy(), names.get(header.getDispatchedBy()),
                 header.getCarrierRepresentative(), header.getSignatureRef(), header.getHandoverNote(),
@@ -1632,7 +1617,20 @@ class DispatchService implements Dispatching {
                 replacement == null ? null : replacement.getId(), replacement == null ? null : replacement.getCode(),
                 header.getWaybillNo(), List.of(), names.get(header.getLoadingStartedBy()),
                 names.get(header.getBookedBy()), warehouse == null ? null : warehouse.prefix(), bookedPrice(load),
-                trackingMilestones(header.getId()), pack.documentPack(), pack.missing());
+                trackingMilestones(header.getId()), pack.documentPack(), pack.missing(), header.getBookingNote(),
+                vehicleOf(ctx));
+    }
+
+    /** NC-1b: the plan vehicle's type name and cargo box (inner length × width × height, mm) and payload, as the plan has them. */
+    private VehicleView vehicleOf(PlanVehicles.PlanOfLoad ctx) {
+        if (ctx == null || ctx.vehicle() == null) {
+            return null;
+        }
+        var spec = ctx.vehicle().spec();
+        String name = vehicleTypes.findById(spec.typeId())
+                .map(com.stockflow.fulfillment.internal.entity.VehicleTypeJpaEntity::getName).orElse(spec.code());
+        return new VehicleView(spec.typeId(), spec.code(), name, spec.kind().name(), spec.innerLengthMm(),
+                spec.innerWidthMm(), spec.innerHeightMm(), spec.maxPayloadKg());
     }
 
     /** The handover document pack of the vehicle as the screen shows it: the latest print and what is still missing. */

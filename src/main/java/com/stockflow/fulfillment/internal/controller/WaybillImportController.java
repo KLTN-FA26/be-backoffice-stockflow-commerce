@@ -37,8 +37,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 /**
- * Waybill numbers imported from the system's file template (3-3; kltn-docs 09 §4.4 "Nhập hàng loạt từ file", BR-25,
- * E18, QD-17). {@code fulfillment-waybill-imports:READ} for the template and past imports; {@code :CREATE} to preview
+ * Vehicles booked in bulk from the system's file template (3-3; kltn-docs 09 §4.4 "Nhập hàng loạt từ file", BR-25,
+ * E18, QD-17; 04/12/2026: a line is a booking, the system makes the waybill number). {@code fulfillment-waybill-imports:READ} for the template and past imports; {@code :CREATE} to preview
  * and import a file. Every line is limited to the caller's warehouses: a load of another warehouse is a refused line,
  * not a refused file.
  */
@@ -54,8 +54,8 @@ class WaybillImportController {
     }
 
     @GetMapping("/template")
-    @Operation(summary = "The import template: CSV UTF-8 with a byte-order mark; load code, waybill number, plate, "
-            + "driver name, driver phone")
+    @Operation(summary = "The import template: CSV UTF-8 with a byte-order mark; load code, plate, driver name, "
+            + "driver phone, agreed price (whole VND excluding VAT). No waybill column: the system makes the number")
     @RequiresPermission(resource = FulfillmentResources.WAYBILL_IMPORTS, action = Action.READ)
     public ResponseEntity<byte[]> template() {
         return ResponseEntity.ok()
@@ -67,7 +67,7 @@ class WaybillImportController {
     }
 
     @GetMapping("/warehouses")
-    @Operation(summary = "The warehouses the caller may import waybill numbers for: the active ones, limited to the "
+    @Operation(summary = "The warehouses the caller may import bookings for: the active ones, limited to the "
             + "caller's assigned warehouses")
     @RequiresPermission(resource = FulfillmentResources.WAYBILL_IMPORTS, action = Action.CREATE)
     public ApiResponse<java.util.List<WaybillImports.WarehouseOption>> warehouses() {
@@ -90,9 +90,9 @@ class WaybillImportController {
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Import a file (CSV UTF-8 or .xlsx): its valid lines are applied, the others kept with their reason, the file kept "
-            + "with every load a line changed. A line overwriting a load's number applies only when its line number is "
-            + "in overwriteLines (the overwrites the preview showed and the dispatcher confirmed). 400 "
+    @Operation(summary = "Import a file (CSV UTF-8 or .xlsx): its valid lines are applied as bookings, the others kept with their reason, the "
+            + "file kept with every load a line changed. A line replacing a booked vehicle's details applies only when its "
+            + "line number is in overwriteLines (the overwrites the preview showed and the dispatcher confirmed). 400 "
             + "WAYBILL_IMPORT_INVALID_FILE")
     @RequiresPermission(resource = FulfillmentResources.WAYBILL_IMPORTS, action = Action.CREATE)
     public ApiResponse<WaybillImportResponse> importFile(@RequestPart("file") MultipartFile file,
@@ -144,6 +144,6 @@ class WaybillImportController {
 
     private static WaybillImportResponse.Line toResponse(WaybillImports.Line l) {
         return new WaybillImportResponse.Line(l.line(), l.loadCode(), l.waybillNo(), l.vehiclePlate(), l.driverName(),
-                l.driverPhone(), l.loadId(), l.outcome(), l.problem(), l.holderCode());
+                l.driverPhone(), l.agreedPrice(), l.loadId(), l.outcome(), l.problem());
     }
 }

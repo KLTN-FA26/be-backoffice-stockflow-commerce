@@ -8,7 +8,6 @@ import com.stockflow.common.security.PermissionDeniedException;
 import com.stockflow.common.security.Role;
 import com.stockflow.fulfillment.internal.domain.ShipmentStatus;
 import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
-import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.PackageJpaRepository;
@@ -46,7 +45,7 @@ class ShipmentReturnedPermissionTest {
     private final OrderService orders = mock(OrderService.class);
     private final ShipmentService service = new ShipmentService(mock(ShipmentJpaRepository.class), locks,
             mock(ShipmentEventJpaRepository.class), mock(PackageJpaRepository.class), mock(PickJpaRepository.class),
-            mock(CarrierJpaRepository.class), mock(DispatchLoadJpaRepository.class),
+            mock(DispatchLoadJpaRepository.class),
             mock(DispatchLoadShipmentJpaRepository.class), mock(ShipmentTimeline.class), mock(ShipmentContext.class),
             orders, mock(IdentityService.class),
             mock(com.stockflow.fulfillment.internal.repository.DeliveryOutcomeCorrectionJpaRepository.class),

@@ -93,7 +93,7 @@ class LeftBehindParcels {
             row.apply(stays);
             shipments.saveAndFlush(row);
             shipments.saveAndFlush(ShipmentJpaEntity.of(rest));
-            timeline.record(rest, null, order, orderNumber, null, null);
+            timeline.record(rest, null, order, orderNumber, null);
             for (PackageJpaEntity parcel : moving) {
                 parcel.moveToShipment(rest.id());
                 packages.save(parcel);

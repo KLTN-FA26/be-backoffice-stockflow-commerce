@@ -12,7 +12,7 @@
 --   - ck_dispatch_load_dispatched no longer asks who signed for the carrier: a DISPATCHED load needs who dispatched it, the
 --     plate, a shipment and a parcel - and still refuses without any of them.
 -- Each rule is attacked by the statement that breaks only it (expect_fail_by names the rule). Needs the demo seed's editor,
--- warehouse HCM, carrier GHN and the vehicle type TRUCK-2T5. Rolled back at the end.
+-- warehouse HCM and the vehicle type TRUCK-2T5. Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
@@ -56,7 +56,7 @@ INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, statu
 VALUES (md5('qa99hd:load')::uuid, 'LD-QA-HD', gen_random_uuid(), md5('demo:wh:HCM')::uuid, 'PLANNED',
         md5('qa99hd:veh')::uuid);
 UPDATE fulfillment.dispatch_load
-   SET status = 'VEHICLE_BOOKED', carrier_id = md5('carrier:GHN')::uuid, booked_at = NOW(),
+   SET status = 'VEHICLE_BOOKED', booked_at = NOW(),
        booked_by = md5('demo:user:editor')::uuid, vehicle_plate = '51C-123.45', driver_name = 'Tai', waybill_no = 'WB-QA-HD'
  WHERE id = md5('qa99hd:load')::uuid;
 
@@ -148,7 +148,7 @@ SELECT pg_temp.expect_fail_by('H22 dispatched by nobody', 'ck_dispatch_load_disp
 SELECT pg_temp.expect_fail_by('H23 dispatched with no plate', 'ck_dispatch_load_dispatched',
     pg_temp.dispatch_sql($e$dispatched_by = md5('demo:user:editor')::uuid, shipment_count = 1, package_count = 2,
         vehicle_plate = NULL$e$));
-SELECT pg_temp.expect_ok('H24 dispatched with nobody signing for the carrier',
+SELECT pg_temp.expect_ok('H24 dispatched with nobody signing for the vehicle',
     pg_temp.dispatch_sql($e$dispatched_by = md5('demo:user:editor')::uuid, shipment_count = 1, package_count = 2$e$));
 SELECT pg_temp.expect_ok('H25 a pack copy printed after the handover is a print of a DISPATCHED load', $q$
     INSERT INTO fulfillment.dispatch_load_document_print (id, load_id, printed_at, printed_by, load_status, content_hash)

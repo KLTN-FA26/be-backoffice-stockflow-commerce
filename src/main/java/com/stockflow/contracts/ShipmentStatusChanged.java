@@ -21,7 +21,6 @@ import java.util.UUID;
  *                        RETURNED or CANCELLED
  * @param failureReasonCode set with DELIVERY_FAILED: CUSTOMER_ABSENT, REFUSED, WRONG_ADDRESS, LOST, DAMAGED, OTHER
  *                        (the note staff wrote stays in fulfillment)
- * @param carrierName     null until the shipment is handed over (its vehicle's carrier)
  * @param loadCode        the manifest it left on; null before the handover and for shipments handed over before loads
  * @param customerId      whom the customer's message is for: the listener looks the contact up when it delivers
  *                        (no personal data is kept in the event publication table)
@@ -31,7 +30,7 @@ import java.util.UUID;
  * Modulith's event publication registry. See {@code package-info.java} for the rules on changing this contract: its
  * {@code deliveryMode} went with parcel shipping (every order ships as a full truckload, 09 BR-08), and
  * V20261108000400 took the field out of the publications still waiting, so none of them carries a field this record
- * no longer has.
+ * no longer has; V20270311000200 did the same for {@code carrierName} (no carrier is named any more).
  */
 public record ShipmentStatusChanged(
         UUID eventId,
@@ -45,7 +44,6 @@ public record ShipmentStatusChanged(
         String status,
         String failureReasonCode,
         int packageCount,
-        String carrierName,
         String loadCode,
         UUID recordedBy,
         Instant occurredAt

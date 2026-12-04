@@ -586,7 +586,7 @@ class ChatCardsIntegrationTest {
 
     private static ShipmentStatusChanged shipment(UUID order, Portal who, String status) {
         return new ShipmentStatusChanged(Identifiers.newId(), Identifiers.newId(), "SH-1", order, "SO-1",
-                who.customer(), null, null, status, null, 2, "Xe tai", null, null, Instant.now());
+                who.customer(), null, null, status, null, 2, null, null, Instant.now());
     }
 
     private UUID systemCard(UUID conversation, CardKind kind, String payload) {

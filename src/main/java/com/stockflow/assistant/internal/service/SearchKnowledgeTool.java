@@ -59,7 +59,7 @@ class SearchKnowledgeTool implements AssistantTool {
                 + (flows ? ", the steps of each process in order" : "")
                 + ", and the glossary (terms, statuses, roles, and terms no longer used). Chapters: 01 products, SKUs "
                 + "and carton specs; 03 receiving finished goods and returned goods; 05 putaway; 06 warehouse map, bins and "
-                + "capacity; 07 picking; 08 carton check and shipping labels; 09 shipping, load plans and carriers; 11 "
+                + "capacity; 07 picking; 08 carton check and shipping labels; 09 shipping and load plans; 11 "
                 + "moves inside a warehouse; 20 inventory control, counts and adjustments; 14 quotes, orders and sales "
                 + "contracts; 15 contract payments and receivables; 17 order management, production orders, holds, "
                 + "cancellation and returns; 18 wholesale customers; 21 e-invoices. Search with Vietnamese keywords. "

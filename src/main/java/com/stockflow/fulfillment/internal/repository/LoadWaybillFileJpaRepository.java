@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-/** The carrier's waybill documents kept with each load (3-2). */
+/** The waybill documents kept with each load (3-2). */
 public interface LoadWaybillFileJpaRepository extends BaseJpaRepository<LoadWaybillFileJpaEntity> {
 
     List<LoadWaybillFileJpaEntity> findByLoadIdOrderByUploadedAtAscIdAsc(UUID loadId);

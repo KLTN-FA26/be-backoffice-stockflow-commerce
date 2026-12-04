@@ -19,18 +19,14 @@ import com.stockflow.common.storage.PreparedFiles;
 import com.stockflow.common.storage.StagedUploads;
 import com.stockflow.common.storage.StoredFile;
 import com.stockflow.warehouse.api.WarehouseService;
-import com.stockflow.fulfillment.internal.domain.DispatchLoad;
 import com.stockflow.fulfillment.internal.domain.ImportCsv;
 import com.stockflow.fulfillment.internal.domain.WaybillImportCheck;
 import com.stockflow.fulfillment.internal.domain.WaybillImportFile;
-import com.stockflow.fulfillment.internal.entity.CarrierJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadWaybillFileJpaEntity;
 import com.stockflow.fulfillment.internal.entity.WaybillImportJpaEntity;
 import com.stockflow.fulfillment.internal.entity.WaybillImportRowJpaEntity;
-import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
-import com.stockflow.fulfillment.internal.repository.DispatchLoadStore;
 import com.stockflow.fulfillment.internal.repository.LoadWaybillFileJpaRepository;
 import com.stockflow.fulfillment.internal.repository.WaybillImportJpaRepository;
 import com.stockflow.fulfillment.internal.repository.WaybillImportRowJpaRepository;
@@ -54,20 +50,18 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
  * See {@link WaybillImports}.
  *
- * <p>An import keeps the file first, with no transaction held, then applies it in one short transaction: the loads the
- * file names in the importer's warehouses are locked in id order (the order load-plan operations lock them in, so the
- * two cannot deadlock) - a load of another warehouse is never locked by someone who cannot act on it - then the
- * advisory locks of the file's numbers (as every path giving a number takes them: a number taken meanwhile is a refused
- * line, not a refused file); the loads are read again, checked again, and the valid lines applied through the load
- * itself ({@code DispatchLoad.recordWaybill}) - the same rules as a number typed on the load's screen. One transaction, not one per line: the import record, its
- * lines, the loads' numbers, their history and their waybill files are all there or none is. A line refused here may
- * have passed the preview: the preview is a picture of a moment.</p>
+ * <p>An import keeps the file first, with no transaction held, then applies it in one short transaction: the lines are
+ * read again and checked again against the loads as they are then, and the valid lines applied in load-id order through
+ * the booking itself ({@link Dispatching#bookInBatch}: the plan's lock, then the load's, then the warehouse's waybill
+ * counter - the order a single booking takes them in) - a load of another warehouse is never touched by someone who
+ * cannot act on it. One transaction, not one per line: the import record, its lines, the loads' bookings and numbers,
+ * their history and their files are all there or none is. A line refused here may have passed the preview: the preview
+ * is a picture of a moment.</p>
  */
 @Service
 @Transactional
@@ -77,12 +71,11 @@ class WaybillImportService implements WaybillImports {
 
     private final com.stockflow.identity.api.IdentityService identities;
     private final DispatchLoadJpaRepository loads;
-    private final DispatchLoadStore store;
-    private final CarrierJpaRepository carriers;
+    private final Dispatching dispatching;
+    private final PlanVehicles planVehicles;
     private final WaybillImportJpaRepository imports;
     private final WaybillImportRowJpaRepository importRows;
     private final LoadWaybillFileJpaRepository waybillFiles;
-    private final Waybills waybills;
     private final FileTransfers transfers;
     private final StagedUploads staged;
     private final Messages messages;
@@ -91,20 +84,19 @@ class WaybillImportService implements WaybillImports {
     private final Clock clock;
 
     @SuppressWarnings("java:S107")
-    WaybillImportService(DispatchLoadJpaRepository loads, DispatchLoadStore store, CarrierJpaRepository carriers,
+    WaybillImportService(DispatchLoadJpaRepository loads, Dispatching dispatching, PlanVehicles planVehicles,
                          WaybillImportJpaRepository imports, WaybillImportRowJpaRepository importRows,
-                         LoadWaybillFileJpaRepository waybillFiles, Waybills waybills, FileTransfers transfers,
+                         LoadWaybillFileJpaRepository waybillFiles, FileTransfers transfers,
                          StagedUploads staged, Messages messages, WarehouseService warehouses,
                          TransactionOperations tx, Clock clock,
                          com.stockflow.identity.api.IdentityService identities) {
         this.identities = identities;
         this.loads = loads;
-        this.store = store;
-        this.carriers = carriers;
+        this.dispatching = dispatching;
+        this.planVehicles = planVehicles;
         this.imports = imports;
         this.importRows = importRows;
         this.waybillFiles = waybillFiles;
-        this.waybills = waybills;
         this.transfers = transfers;
         this.staged = staged;
         this.messages = messages;
@@ -118,10 +110,10 @@ class WaybillImportService implements WaybillImports {
     public byte[] template() {
         return WaybillImportFile.template(List.of(
                 messages.get("fulfillment.waybill-import.loadCode", "Load code"),
-                messages.get("fulfillment.waybill-import.waybillNo", "Waybill number"),
                 messages.get("fulfillment.waybill-import.vehiclePlate", "Vehicle plate"),
                 messages.get("fulfillment.waybill-import.driverName", "Driver name"),
-                messages.get("fulfillment.waybill-import.driverPhone", "Driver phone")));
+                messages.get("fulfillment.waybill-import.driverPhone", "Driver phone"),
+                messages.get("fulfillment.waybill-import.agreedPrice", "Agreed price (VND, excluding VAT)")));
     }
 
     @Override
@@ -142,7 +134,7 @@ class WaybillImportService implements WaybillImports {
                 : loads.findByCodeIn(codes), warehouseId, null);
         int applicable = (int) verdicts.stream().filter(WaybillImportCheck.Verdict::applies).count();
         return new Preview(rows.size(), applicable, rows.size() - applicable,
-                verdicts.stream().map(WaybillImportService::line).toList());
+                verdicts.stream().map(v -> line(v, null)).toList());
     }
 
     @Override
@@ -218,63 +210,42 @@ class WaybillImportService implements WaybillImports {
                              Optional<AssignedWarehouses> restriction, UUID warehouseId, StoredFile original,
                              Map<UUID, StoredFile> fileOf, String name, String type, Set<Integer> confirmed,
                              CurrentUser actor) {
-        List<DispatchLoadJpaEntity> locked = new ArrayList<>();
-        places.stream().filter(pl -> inImportScope(restriction, warehouseId, pl.getWarehouseId()))
-                .map(DispatchLoadJpaRepository.LoadPlace::getId).sorted()
-                .forEach(id -> loads.lockById(id).ifPresent(locked::add));
-        Map<UUID, DispatchLoadJpaEntity> byId = locked.stream()
-                .collect(Collectors.toMap(DispatchLoadJpaEntity::getId, Function.identity()));
-        Map<String, DispatchLoadJpaEntity> byCode = locked.stream()
-                .collect(Collectors.toMap(DispatchLoadJpaEntity::getCode, Function.identity()));
-        List<Waybills.Number> numbers = new ArrayList<>();
-        for (WaybillImportFile.Row row : rows) {
-            DispatchLoadJpaEntity load = row.loadCode() == null ? null : byCode.get(row.loadCode());
-            if (load != null && load.getCarrierId() != null && row.waybillNo() != null) {
-                numbers.add(new Waybills.Number(load.getCarrierId(), row.waybillNo()));
-            }
-        }
-        waybills.lock(numbers);
-        // A load outside the chosen warehouse (or the caller's) is not locked - nobody here may act on it - but it is
-        // read, so the line is refused for what it is (LOAD_OUT_OF_SCOPE), as in the preview, not as "no such load".
-        Set<String> lockedCodes = byCode.keySet();
-        Set<String> others = codes(rows).stream().filter(c -> !lockedCodes.contains(c)).collect(Collectors.toSet());
-        List<DispatchLoadJpaEntity> checked = new ArrayList<>(locked);
-        if (!others.isEmpty()) {
-            checked.addAll(loads.findByCodeIn(others));
-        }
+        // The loads the file names are read as they are now (the bookings below take the locks).
+        List<DispatchLoadJpaEntity> checked = new ArrayList<>(codes(rows).isEmpty() ? List.<DispatchLoadJpaEntity>of()
+                : loads.findByCodeIn(codes(rows)));
         List<WaybillImportCheck.Verdict> verdicts = check(rows, checked, warehouseId, confirmed);
         Instant now = clock.instant();
         UUID importId = Identifiers.newId();
         int applied = 0;
         List<LoadWaybillFileJpaEntity> files = new ArrayList<>();
-        for (WaybillImportCheck.Verdict verdict : verdicts) {
-            if (!verdict.applies()) {
-                continue;
-            }
+        // In load-id order: two imports queue up behind each other's locks instead of crossing them.
+        List<WaybillImportCheck.Verdict> inOrder = verdicts.stream().filter(WaybillImportCheck.Verdict::applies)
+                .sorted(java.util.Comparator.comparing(v -> v.load().loadId())).toList();
+        Map<Integer, String> numberOf = new HashMap<>();
+        for (WaybillImportCheck.Verdict verdict : inOrder) {
             applied++;
-            DispatchLoadJpaEntity header = byId.get(verdict.load().loadId());
-            DispatchLoad load = store.load(header);
-            String before = load.waybillNo();
             WaybillImportFile.Row row = verdict.row();
-            if (load.recordWaybill(row.waybillNo(), row.vehiclePlate(), row.driverName(), row.driverPhone(), null)) {
-                waybills.saving(() -> store.save(load, header));
-                waybills.record(load.id(), before, load.waybillNo(), WaybillSource.FILE, actor.userId(), now,
-                        "File " + name + ", line " + row.line());
+            Dispatching.BookedLoad booked = dispatching.bookInBatch(verdict.load().loadId(),
+                    new Dispatching.Booking(row.vehiclePlate(), row.driverName(), row.driverPhone(), verdict.price(),
+                            null), actor);
+            numberOf.put(row.line(), booked.waybillNo());
+            if (booked.changed()) {
                 // Kept with a load the file changed: a line that changed nothing adds no copy.
-                StoredFile kept = fileOf.getOrDefault(header.getWarehouseId(), original);
-                files.add(new LoadWaybillFileJpaEntity(Identifiers.newId(), load.id(), kept.key(), name, type,
-                        kept.sizeBytes(), actor.userId(), now, importId));
+                StoredFile kept = fileOf.getOrDefault(warehouseOf(checked, verdict.load().loadId()), original);
+                files.add(new LoadWaybillFileJpaEntity(Identifiers.newId(), verdict.load().loadId(), kept.key(), name,
+                        type, kept.sizeBytes(), actor.userId(), now, importId));
             }
         }
         WaybillImportJpaEntity record = imports.saveAndFlush(new WaybillImportJpaEntity(importId, name,
                 original.key(), actor.userId(), now, rows.size(), applied, rows.size() - applied, warehouseId));
         importRows.saveAll(verdicts.stream().map(v -> new WaybillImportRowJpaEntity(Identifiers.newId(), importId,
-                v.row().line(), v.row().loadCode(), v.row().waybillNo(), v.row().vehiclePlate(), v.row().driverName(),
-                v.row().driverPhone(), v.load() == null ? null : v.load().loadId(), v.outcome().name(),
+                v.row().line(), v.row().loadCode(), numberOf.get(v.row().line()), v.row().vehiclePlate(),
+                v.row().driverName(), v.row().driverPhone(), v.row().agreedPrice(),
+                v.load() == null ? null : v.load().loadId(), v.outcome().name(),
                 v.problem() == null ? null : v.problem().name())).toList());
         importRows.flush();
         waybillFiles.saveAllAndFlush(files);
-        return view(record, verdicts.stream().map(WaybillImportService::line).toList());
+        return view(record, verdicts.stream().map(v -> line(v, numberOf.get(v.row().line()))).toList());
     }
 
     @Override
@@ -311,8 +282,8 @@ class WaybillImportService implements WaybillImports {
             }
         }
         return view(record, rows.stream().map(r -> new Line(r.getLineNo(), r.getLoadCode(), r.getWaybillNo(),
-                r.getVehiclePlate(), r.getDriverName(), r.getDriverPhone(), r.getLoadId(), r.getOutcome(),
-                r.getProblem(), null)).toList());
+                r.getVehiclePlate(), r.getDriverName(), r.getDriverPhone(), r.getAgreedPrice(), r.getLoadId(),
+                r.getOutcome(), r.getProblem())).toList());
     }
 
     // ------------------------------------------------------------------ internals
@@ -343,40 +314,37 @@ class WaybillImportService implements WaybillImports {
                 .collect(Collectors.toSet());
     }
 
-    /**
-     * The lines checked against {@code found} - the loads the file names - and the numbers live loads hold; a holder of
-     * another warehouse is not named.
-     */
+    /** The lines checked against {@code found} - the loads the file names, as they are now. */
     private List<WaybillImportCheck.Verdict> check(List<WaybillImportFile.Row> rows,
                                                    Collection<DispatchLoadJpaEntity> found, UUID warehouseId,
                                                    Set<Integer> confirmed) {
         Optional<AssignedWarehouses> restriction = WarehouseScope.restriction();
-        Map<UUID, CarrierJpaEntity> carrierById = found.stream().map(DispatchLoadJpaEntity::getCarrierId)
-                .filter(Objects::nonNull).distinct().collect(Collectors.collectingAndThen(Collectors.toSet(),
-                        ids -> ids.isEmpty() ? Map.<UUID, CarrierJpaEntity>of() : carriers.findAllById(ids).stream()
-                                .collect(Collectors.toMap(CarrierJpaEntity::getId, Function.identity()))));
+        Set<UUID> confirmedVehicles = planVehicles.ofConfirmedPlans(found.stream()
+                .map(DispatchLoadJpaEntity::getLoadPlanVehicleId).filter(Objects::nonNull)
+                .collect(Collectors.toSet()));
         Map<String, WaybillImportCheck.LoadFacts> facts = new HashMap<>();
         for (DispatchLoadJpaEntity l : found) {
             facts.put(l.getCode(), new WaybillImportCheck.LoadFacts(l.getId(), l.getCode(), l.getStatus(),
-                    l.getCarrierId(), l.getWaybillNo(), inImportScope(restriction, warehouseId, l.getWarehouseId())));
+                    l.getVehiclePlate(), l.getDriverName(), l.getDriverPhone(),
+                    l.bookedPrice() == null ? null : l.bookedPrice().price(), l.getWaybillNo(),
+                    l.getLoadPlanVehicleId() != null && confirmedVehicles.contains(l.getLoadPlanVehicleId()),
+                    inImportScope(restriction, warehouseId, l.getWarehouseId())));
         }
-        Set<String> numbers = rows.stream().map(WaybillImportFile.Row::waybillNo).filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-        Map<UUID, Map<String, WaybillImportCheck.Holder>> taken = new HashMap<>();
-        if (!numbers.isEmpty() && !carrierById.isEmpty()) {
-            for (DispatchLoadJpaEntity holder : loads.findLiveByCarriersAndWaybills(carrierById.keySet(), numbers)) {
-                taken.computeIfAbsent(holder.getCarrierId(), c -> new HashMap<>()).put(holder.getWaybillNo(),
-                        new WaybillImportCheck.Holder(holder.getCode(), visible(restriction, holder.getWarehouseId())));
-            }
-        }
-        return WaybillImportCheck.check(rows, facts, taken, confirmed);
+        return WaybillImportCheck.check(rows, facts, confirmed);
     }
 
-    private static Line line(WaybillImportCheck.Verdict v) {
+    private static UUID warehouseOf(Collection<DispatchLoadJpaEntity> found, UUID loadId) {
+        return found.stream().filter(l -> l.getId().equals(loadId)).map(DispatchLoadJpaEntity::getWarehouseId)
+                .findFirst().orElse(null);
+    }
+
+    /** A line as the answer shows it; {@code waybillNo}: the number the load has now (null: it is made when applied). */
+    private static Line line(WaybillImportCheck.Verdict v, String made) {
         WaybillImportFile.Row r = v.row();
-        return new Line(r.line(), r.loadCode(), r.waybillNo(), r.vehiclePlate(), r.driverName(), r.driverPhone(),
-                v.load() == null ? null : v.load().loadId(), v.outcome().name(),
-                v.problem() == null ? null : v.problem().name(), v.holder());
+        String number = made != null ? made : v.load() == null ? null : v.load().waybillNo();
+        return new Line(r.line(), r.loadCode(), number, r.vehiclePlate(), r.driverName(), r.driverPhone(),
+                r.agreedPrice(), v.load() == null ? null : v.load().loadId(), v.outcome().name(),
+                v.problem() == null ? null : v.problem().name());
     }
 
     private ImportView view(WaybillImportJpaEntity i, List<Line> lines) {

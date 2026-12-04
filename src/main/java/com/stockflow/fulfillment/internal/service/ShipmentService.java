@@ -9,15 +9,12 @@ import com.stockflow.common.persistence.Specs;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.fulfillment.internal.domain.DeliveryFailureReason;
-import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.domain.Shipment;
 import com.stockflow.fulfillment.internal.domain.ShipmentStatus;
-import com.stockflow.fulfillment.internal.entity.CarrierJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PickJpaEntity;
 import com.stockflow.fulfillment.internal.entity.ShipmentEventJpaEntity;
 import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
-import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.PackageJpaRepository;
@@ -62,7 +59,6 @@ class ShipmentService implements Shipments {
     private final ShipmentEventJpaRepository events;
     private final PackageJpaRepository packages;
     private final PickJpaRepository picks;
-    private final CarrierJpaRepository carriers;
     private final DispatchLoadJpaRepository loads;
     private final DispatchLoadShipmentJpaRepository members;
     private final ShipmentTimeline timeline;
@@ -76,7 +72,7 @@ class ShipmentService implements Shipments {
     @SuppressWarnings("java:S107")
     ShipmentService(ShipmentJpaRepository shipments, com.stockflow.fulfillment.internal.repository.ShipmentLocks locks,
                     ShipmentEventJpaRepository events, PackageJpaRepository packages,
-                    PickJpaRepository picks, CarrierJpaRepository carriers, DispatchLoadJpaRepository loads,
+                    PickJpaRepository picks, DispatchLoadJpaRepository loads,
                     DispatchLoadShipmentJpaRepository members, ShipmentTimeline timeline, ShipmentContext context,
                     OrderService orders,
                     IdentityService identities,
@@ -88,7 +84,6 @@ class ShipmentService implements Shipments {
         this.events = events;
         this.packages = packages;
         this.picks = picks;
-        this.carriers = carriers;
         this.loads = loads;
         this.members = members;
         this.timeline = timeline;
@@ -102,15 +97,15 @@ class ShipmentService implements Shipments {
 
     @Override
     @Transactional(readOnly = true)
-    public PageResponse<ShipmentRow> list(UUID warehouseId, String status, UUID orderId, UUID carrierId,
+    public PageResponse<ShipmentRow> list(UUID warehouseId, String status, UUID orderId,
                                           String search, int page, int size) {
         // Inside this method's transaction: the call below reaches this object directly, past its proxy.
-        return list(warehouseId, status, orderId, carrierId, search, page, size, false);
+        return list(warehouseId, status, orderId, search, page, size, false);
     }
 
     @Override
     @Transactional(readOnly = true)
-    public PageResponse<ShipmentRow> list(UUID warehouseId, String status, UUID orderId, UUID carrierId,
+    public PageResponse<ShipmentRow> list(UUID warehouseId, String status, UUID orderId,
                                           String search, int page, int size, boolean oldestFirst) {
         if (warehouseId != null) {
             WarehouseScope.requireWarehouse(warehouseId);
@@ -125,9 +120,6 @@ class ShipmentService implements Shipments {
         }
         if (orderId != null) {
             filters.add(Specs.eq("orderId", orderId));
-        }
-        if (carrierId != null) {
-            filters.add(Specs.eq("carrierId", carrierId));
         }
         if (search != null && !search.isBlank()) {
             filters.add(Specs.contains("code", search.trim()));
@@ -187,11 +179,9 @@ class ShipmentService implements Shipments {
         OrderSummary order = tellOrder(row, target, reason, note, by, at);
         row.apply(shipment);
         shipments.saveAndFlush(row);
-        String carrierName = row.getCarrierId() == null ? null
-                : carriers.findById(row.getCarrierId()).map(CarrierJpaEntity::getName).orElse(null);
         String loadCode = row.getLoadId() == null ? null
                 : loads.findById(row.getLoadId()).map(DispatchLoadJpaEntity::getCode).orElse(null);
-        timeline.record(shipment, before, order, null, carrierName, loadCode);
+        timeline.record(shipment, before, order, null, loadCode);
         log.info("Shipment {}: {} -> {} (order now {})", row.getCode(), before, target,
                 order == null ? "?" : order.status());
         return detail(row);
@@ -256,11 +246,9 @@ class ShipmentService implements Shipments {
                 reason == null ? null : reason.name(), note, why, by, now, undone));
         row.apply(shipment);
         shipments.saveAndFlush(row);
-        String carrierName = row.getCarrierId() == null ? null
-                : carriers.findById(row.getCarrierId()).map(CarrierJpaEntity::getName).orElse(null);
         String loadCode = row.getLoadId() == null ? null
                 : loads.findById(row.getLoadId()).map(DispatchLoadJpaEntity::getCode).orElse(null);
-        timeline.record(shipment, before, order, null, carrierName, loadCode);
+        timeline.record(shipment, before, order, null, loadCode);
         log.info("Shipment {}: {} corrected to {} by hand ({})", row.getCode(), before, target, why);
         return detail(row);
     }
@@ -406,7 +394,7 @@ class ShipmentService implements Shipments {
                 row.getStatus() == ShipmentStatus.DELIVERY_FAILED ? undoneDelivery(row.getId()) : null);
     }
 
-    /** Rows with their order numbers, carriers and loads, read in one query each. */
+    /** Rows with their order numbers and loads, read in one query each. */
     private List<ShipmentRow> rows(Collection<ShipmentJpaEntity> found) {
         if (found.isEmpty()) {
             return List.of();
@@ -424,46 +412,17 @@ class ShipmentService implements Shipments {
         if (!loadOf.isEmpty()) {
             loads.findByIdIn(Set.copyOf(loadOf.values())).forEach(l -> loadRows.put(l.getId(), l));
         }
-        // The carrier booked on its live load: a shipment waiting for dispatch has none of its own yet, but its load
-        // may already be booked (a cancelled booking clears the load's carrier; a cancelled load has none to show).
-        Map<UUID, UUID> bookedCarrierOf = new java.util.HashMap<>();
-        for (ShipmentJpaEntity s : found) {
-            DispatchLoadJpaEntity load = loadRows.get(loadOf.get(s.getId()));
-            if (s.getCarrierId() == null && load != null && load.getCarrierId() != null
-                    && load.getStatus() != LoadStatus.CANCELLED) {
-                bookedCarrierOf.put(s.getId(), load.getCarrierId());
-            }
-        }
-        Set<UUID> carrierIds = new java.util.HashSet<>(bookedCarrierOf.values());
-        found.stream().map(ShipmentJpaEntity::getCarrierId).filter(Objects::nonNull).forEach(carrierIds::add);
-        // HashMaps throughout: a shipment without a carrier or a load looks up null, which Map.of() refuses.
-        Map<UUID, CarrierJpaEntity> carrierRows = new java.util.HashMap<>();
-        carriers.findAllById(carrierIds).forEach(c -> carrierRows.put(c.getId(), c));
         Map<UUID, String> loadCodes = new java.util.HashMap<>();
         loadRows.values().forEach(l -> loadCodes.put(l.getId(), l.getCode()));
         Map<UUID, UUID> tasks = context.tasks(found);
         Map<UUID, ShipmentContext.PlanRef> planOf = context.loadPlans(found);
         return found.stream().map(s -> new ShipmentRow(s.getId(), s.getCode(), s.getOrderId(),
                 numbers.get(s.getOrderId()), tasks.get(s.getId()), s.getWarehouseId(), s.getStatus().name(),
-                s.getPackageCount(), s.getCarrierId(), carrierName(carrierRows, s, bookedCarrierOf),
-                carrierCode(carrierRows, s, bookedCarrierOf), loadOf.get(s.getId()), loadCodes.get(loadOf.get(s.getId())), s.isPartial(), s.getReadyAt(),
+                s.getPackageCount(), loadOf.get(s.getId()), loadCodes.get(loadOf.get(s.getId())), s.isPartial(), s.getReadyAt(),
                 s.getHandedOverAt(), s.getOutcomeAt(), s.getFailureReason() == null ? null : s.getFailureReason().name(),
                 s.isWholeOrderHandover(), s.getVersion(),
                 planOf.containsKey(s.getId()) ? planOf.get(s.getId()).planId() : null,
                 planOf.containsKey(s.getId()) ? planOf.get(s.getId()).planCode() : null)).toList();
-    }
-
-    /** The carrier the shipment was handed to, else the one booked on its live load; null for neither. */
-    private static String carrierName(Map<UUID, CarrierJpaEntity> carriers, ShipmentJpaEntity s,
-                                      Map<UUID, UUID> booked) {
-        CarrierJpaEntity c = carriers.get(s.getCarrierId() != null ? s.getCarrierId() : booked.get(s.getId()));
-        return c == null ? null : c.getName();
-    }
-
-    private static String carrierCode(Map<UUID, CarrierJpaEntity> carriers, ShipmentJpaEntity s,
-                                      Map<UUID, UUID> booked) {
-        CarrierJpaEntity c = carriers.get(s.getCarrierId() != null ? s.getCarrierId() : booked.get(s.getId()));
-        return c == null ? null : c.getCode();
     }
 
     private static ShipmentStatus status(String raw) {

@@ -120,7 +120,7 @@ class LeftBehindParcelsTest {
         leftBehind.splitOff(scenario.plan(), by, NOW);
 
         ArgumentCaptor<Shipment> rest = ArgumentCaptor.forClass(Shipment.class);
-        verify(timeline).record(rest.capture(), eq(null), eq(null), eq("SO-0042"), eq(null), eq(null));
+        verify(timeline).record(rest.capture(), eq(null), eq(null), eq("SO-0042"), eq(null));
         assertThat(rest.getValue().packageCount()).isEqualTo(1);
     }
 

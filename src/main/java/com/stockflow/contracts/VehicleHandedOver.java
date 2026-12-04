@@ -9,14 +9,15 @@ import java.util.UUID;
  * order on two vehicles hears twice, each with its own vehicle. The <b>notification</b> module tells the customer in
  * the portal's inbox, not by e-mail (E23).
  *
- * <p>What the customer is shown and nothing more: the carrier's name, the waybill number and the plate. Never the
- * driver's name or phone. Consumers receive it in-process through {@code @ApplicationModuleListener}; see
+ * <p>What the customer is shown and nothing more: the waybill number and the plate (decision NC-7, 04/12/2026: no
+ * carrier is named any more). Never the driver's name or phone. {@code carrierName} went with the carrier; the
+ * publications still waiting were cut by V20270311000200. Consumers receive it in-process through {@code @ApplicationModuleListener}; see
  * {@code package-info.java} for the rules on changing this contract.</p>
  *
- * @param waybillNo    the carrier's waybill number of the vehicle
+ * @param waybillNo    the waybill number of the vehicle, made by the system when it was booked
  * @param vehiclePlate the plate on the signed manifest
  */
 public record VehicleHandedOver(UUID eventId, UUID loadId, String loadCode, UUID warehouseId, UUID orderId,
-                                String orderNumber, UUID customerId, String carrierName, String waybillNo,
+                                String orderNumber, UUID customerId, String waybillNo,
                                 String vehiclePlate, Instant handedOverAt) {
 }

@@ -1126,7 +1126,7 @@ class CartonCheckServiceTest {
             assertThat(waiting.getStatus()).isEqualTo(com.stockflow.fulfillment.internal.domain.ShipmentStatus.CANCELLED);
             verify(shipments).save(waiting);
             verify(timeline).record(any(), eq(com.stockflow.fulfillment.internal.domain.ShipmentStatus.READY_TO_DISPATCH),
-                    any(), eq(pick.getOrderNumber()), any(), any());
+                    any(), eq(pick.getOrderNumber()), any());
             assertThat(check.carton("LPN-1").orElseThrow().status())
                     .isEqualTo(com.stockflow.fulfillment.internal.domain.PackageStatus.REMOVED);
             assertThat(check.status()).isEqualTo(PackStatus.CANCELLED);

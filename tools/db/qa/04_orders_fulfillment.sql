@@ -97,8 +97,8 @@ SELECT pg_temp.expect_ok('O11 picked in full', $q$
 
 \echo '--- packing and shipping (docs 08, 09)'
 INSERT INTO fulfillment.pack (id, pick_id, status, started_at, created_at) VALUES (md5('qa:pack:1')::uuid, md5('qa:pick:1')::uuid, 'IN_PROGRESS', NOW(), NOW());
-INSERT INTO fulfillment.shipment (id, pack_id, order_id, carrier, status, code, warehouse_id, ready_at, created_at)
-VALUES (md5('qa:ship:1')::uuid, md5('qa:pack:1')::uuid, md5('qa:order:1')::uuid, 'GHN', 'READY_TO_DISPATCH', 'SO-QA-1-S1', md5('demo:wh:HCM')::uuid, NOW(), NOW());
+INSERT INTO fulfillment.shipment (id, pack_id, order_id, status, code, warehouse_id, ready_at, created_at)
+VALUES (md5('qa:ship:1')::uuid, md5('qa:pack:1')::uuid, md5('qa:order:1')::uuid, 'READY_TO_DISPATCH', 'SO-QA-1-S1', md5('demo:wh:HCM')::uuid, NOW(), NOW());
 SELECT pg_temp.expect_fail('O12 a carton of the shipment that was never weighed and measured (labelled without them)', $q$
     INSERT INTO fulfillment.package (id, pack_id, package_no, label_code, status, pick_line_id, lpn, checked_at, checked_by, labeled_at, labeled_by, label_version)
     SELECT gen_random_uuid(), md5('qa:pack:1')::uuid, 1, 'PKG-QA-1-1', 'LABELED', md5('qa:pl:1')::uuid, l.lpn, NOW(), md5('demo:user:editor')::uuid, NOW(), md5('demo:user:editor')::uuid, 1

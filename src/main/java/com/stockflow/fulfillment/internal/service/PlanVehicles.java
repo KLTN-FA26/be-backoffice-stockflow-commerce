@@ -326,6 +326,22 @@ class PlanVehicles {
                         completeIfDispatched(header, planStore.load(header), at, by)));
     }
 
+    /**
+     * Of these plan vehicles, the ids of those whose plan is CONFIRMED - the only vehicles that are booked (read, not
+     * locked: a booking checks again under the locks).
+     */
+    Set<UUID> ofConfirmedPlans(Collection<UUID> vehicleIds) {
+        if (vehicleIds.isEmpty()) {
+            return Set.of();
+        }
+        List<LoadPlanVehicleJpaEntity> rows = vehicles.findAllById(vehicleIds);
+        Set<UUID> confirmed = plans.findByIdIn(rows.stream().map(LoadPlanVehicleJpaEntity::getLoadPlanId)
+                        .collect(Collectors.toSet())).stream().filter(p -> p.getStatus() == LoadPlanStatus.CONFIRMED)
+                .map(LoadPlanJpaEntity::getId).collect(Collectors.toSet());
+        return rows.stream().filter(v -> confirmed.contains(v.getLoadPlanId())).map(LoadPlanVehicleJpaEntity::getId)
+                .collect(Collectors.toSet());
+    }
+
     /** A load's vehicle in a plan, as lists show it. */
     record VehicleRef(UUID loadPlanId, String loadPlanCode, int seq, String vehicleCode) { }
 

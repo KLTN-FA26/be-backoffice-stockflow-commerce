@@ -35,7 +35,7 @@ public interface Dispatching {
      * @param orders     the orders of the shipments on the load now (cancelled or taken-off shipments left out), each
      *                   once, by order number; empty when the manifest is
      */
-    record LoadRow(UUID loadId, String code, UUID warehouseId, String status, UUID carrierId, String carrierName,
+    record LoadRow(UUID loadId, String code, UUID warehouseId, String status,
                    String vehiclePlate, String driverName, int shipmentCount, int packageCount,
                    Instant loadingStartedAt, Instant dispatchedAt, long version, UUID loadPlanId, String loadPlanCode,
                    Integer vehicleSeq, String waybillNo, String warehouseCode, String warehouseName,
@@ -71,8 +71,8 @@ public interface Dispatching {
                         int packageCount, int loadedCount, List<LoadParcel> packages,
                         List<UUID> ridesWithShipmentIds) { }
 
-    record LoadDetail(UUID loadId, String code, UUID warehouseId, String warehouseName, String status, UUID carrierId,
-                      String carrierCode, String carrierName, String vehiclePlate, String driverName,
+    record LoadDetail(UUID loadId, String code, UUID warehouseId, String warehouseName, String status,
+                      String vehiclePlate, String driverName,
                       String driverPhone, Instant loadingStartedAt, UUID loadingStartedBy, Instant dispatchedAt,
                       UUID dispatchedBy, String dispatchedByName, String carrierRepresentative, String signatureRef,
                       String handoverNote, Instant cancelledAt, String cancelReason, int shipmentCount,
@@ -83,7 +83,8 @@ public interface Dispatching {
                       String replacementLoadCode, String waybillNo, List<HandoverWarning> handoverWarnings,
                       String loadingStartedByName, String bookedByName, String warehouseCode,
                       BookedPriceView bookedPrice, List<TrackingMilestoneView> trackingMilestones,
-                      DocumentPack documentPack, List<String> missingForPack) {
+                      DocumentPack documentPack, List<String> missingForPack, String bookingNote,
+                      VehicleView vehicle) {
 
         public LoadDetail {
             handoverWarnings = handoverWarnings == null ? List.of() : List.copyOf(handoverWarnings);
@@ -93,8 +94,7 @@ public interface Dispatching {
 
         /** Without handover warnings: every answer but the start of loading. */
         public LoadDetail(UUID loadId, String code, UUID warehouseId, String warehouseName, String status,
-                          UUID carrierId,
-                          String carrierCode, String carrierName, String vehiclePlate, String driverName,
+                          String vehiclePlate, String driverName,
                           String driverPhone, Instant loadingStartedAt, UUID loadingStartedBy, Instant dispatchedAt,
                           UUID dispatchedBy, String dispatchedByName, String carrierRepresentative, String signatureRef,
                           String handoverNote, Instant cancelledAt, String cancelReason, int shipmentCount,
@@ -103,27 +103,35 @@ public interface Dispatching {
                           Instant bookedAt, UUID bookedBy, Instant bookingCancelledAt, String bookingCancelReason,
                           List<PendingUnload> pendingUnloads, boolean carrierBookingToCancel, String cancelReasonCode,
                           UUID replacementLoadId, String replacementLoadCode, String waybillNo) {
-            this(loadId, code, warehouseId, warehouseName, status, carrierId, carrierCode, carrierName, vehiclePlate, driverName,
+            this(loadId, code, warehouseId, warehouseName, status, vehiclePlate, driverName,
                     driverPhone, loadingStartedAt, loadingStartedBy, dispatchedAt, dispatchedBy, dispatchedByName,
                     carrierRepresentative, signatureRef, handoverNote, cancelledAt, cancelReason, shipmentCount,
                     expectedPackageCount, loadedPackageCount, version, shipments, loadPlanId, loadPlanCode, vehicleSeq,
                     vehicleTypeCode, bookedAt, bookedBy, bookingCancelledAt, bookingCancelReason, pendingUnloads,
                     carrierBookingToCancel, cancelReasonCode, replacementLoadId, replacementLoadCode, waybillNo,
-                    List.of(), null, null, null, null, List.of(), null, List.of());
+                    List.of(), null, null, null, null, List.of(), null, List.of(), null, null);
         }
 
         /** The same load with the warnings found for the orders on the vehicle. */
         public LoadDetail withHandoverWarnings(List<HandoverWarning> warnings) {
-            return new LoadDetail(loadId, code, warehouseId, warehouseName, status, carrierId, carrierCode, carrierName, vehiclePlate,
+            return new LoadDetail(loadId, code, warehouseId, warehouseName, status, vehiclePlate,
                     driverName, driverPhone, loadingStartedAt, loadingStartedBy, dispatchedAt, dispatchedBy,
                     dispatchedByName, carrierRepresentative, signatureRef, handoverNote, cancelledAt, cancelReason,
                     shipmentCount, expectedPackageCount, loadedPackageCount, version, shipments, loadPlanId,
                     loadPlanCode, vehicleSeq, vehicleTypeCode, bookedAt, bookedBy, bookingCancelledAt,
                     bookingCancelReason, pendingUnloads, carrierBookingToCancel, cancelReasonCode, replacementLoadId,
                     replacementLoadCode, waybillNo, warnings, loadingStartedByName, bookedByName, warehouseCode,
-                    bookedPrice, trackingMilestones, documentPack, missingForPack);
+                    bookedPrice, trackingMilestones, documentPack, missingForPack, bookingNote, vehicle);
         }
     }
+
+    /**
+     * The vehicle the load plan put this load on, as the booking shows it (decision NC-1b): its type and the cargo box
+     * the plan was calculated for - inside length, width and height in mm - and the payload in kg. They are the plan
+     * vehicle's own copy; changing them is "Đổi loại xe" in the plan, never in the booking.
+     */
+    record VehicleView(UUID typeId, String typeCode, String typeName, String kind, int boxLengthMm, int boxWidthMm,
+                       int boxHeightMm, BigDecimal maxPayloadKg) { }
 
     /**
      * The latest print of a vehicle's handover document pack (09 BR-37).
@@ -190,9 +198,9 @@ public interface Dispatching {
     record ControlledCancelResult(LoadDetail cancelled, LoadDetail replacement) { }
 
     /** The printable manifest (09 §3 Output "Biên bản bàn giao"): what both sides sign. */
-    record Manifest(String loadCode, String status, String warehouseName, String warehouseAddress, String carrierCode,
-                    String carrierName, String carrierContactName, String carrierContactPhone, String vehiclePlate,
-                    String driverName, String driverPhone, String carrierRepresentative, String signatureRef,
+    record Manifest(String loadCode, String status, String warehouseName, String warehouseAddress,
+                    String vehiclePlate, String driverName, String driverPhone, String carrierRepresentative,
+                    String signatureRef,
                     String handoverNote, Instant dispatchedAt, String dispatchedByName, List<ManifestShipment> shipments,
                     int shipmentCount, int packageCount, BigDecimal totalWeightKg, Instant printedAt,
                     String loadPlanCode, Integer vehicleSeq, String vehicleTypeCode, String waybillNo) { }
@@ -212,30 +220,13 @@ public interface Dispatching {
                           boolean loaded) { }
 
     /**
-     * A load plan's vehicle booked with a carrier outside the system (09 §4.2 step 6); plate, driver and the carrier's
-     * waybill number optional ("nhập biển số / tài xế / mã vận đơn nếu đã có").
-     */
-    record Booking(UUID carrierId, String vehiclePlate, String driverName, String driverPhone, String waybillNo,
-                   BigDecimal agreedPrice) {
-
-        /** Without the price: refused by {@link #book} - kept for the callers that test what is refused before it. */
-        public Booking(UUID carrierId, String vehiclePlate, String driverName, String driverPhone, String waybillNo) {
-            this(carrierId, vehiclePlate, driverName, driverPhone, waybillNo, null);
-        }
-
-        /** Without the waybill number (given later, 3-2) nor the price. */
-        public Booking(UUID carrierId, String vehiclePlate, String driverName, String driverPhone) {
-            this(carrierId, vehiclePlate, driverName, driverPhone, null, null);
-        }
-    }
-
-    /**
-     * The carrier's waybill number for a load, typed (09 §4.4 "(3) Nhập tay"), with the vehicle's plate and driver when
-     * known (null keeps what the load has).
+     * A load plan's vehicle booked outside the system and recorded here (09 §4.2 step 6; decisions NC-1, NC-2): no
+     * carrier is named. The plate, the driver's name and phone and the agreed price are required; the note is optional.
+     * The waybill number is not here: the system makes it.
      *
-     * @param reason required once the vehicle left: the change is then a correction (BR-24)
+     * @param agreedPrice the price agreed for the vehicle, whole VND excluding VAT (VC-11, O-8)
      */
-    record WaybillEntry(String waybillNo, String vehiclePlate, String driverName, String driverPhone, String reason) { }
+    record Booking(String vehiclePlate, String driverName, String driverPhone, BigDecimal agreedPrice, String note) { }
 
     /**
      * The driver of a booked or loading vehicle, typed by the dispatcher (WF4-DRIVER; 09 §4.2 steps 6 and 8).
@@ -274,7 +265,7 @@ public interface Dispatching {
      *
      * @throws com.stockflow.common.error.BusinessException {@code UNSUPPORTED_PARAMETER} for an unknown status
      */
-    PageResponse<LoadRow> list(UUID warehouseId, String status, UUID carrierId, String search, int page, int size);
+    PageResponse<LoadRow> list(UUID warehouseId, String status, String search, int page, int size);
 
     /** @throws com.stockflow.common.error.BusinessException {@code LOAD_NOT_FOUND}; {@code OUT_OF_DATA_SCOPE} */
     LoadDetail get(UUID loadId);
@@ -314,51 +305,49 @@ public interface Dispatching {
     // ---- the vehicle's booking, loading and controlled cancel (SCRUM-392; 09 §4.2 step 5, BR-14, BR-15) ----------
 
     /**
-     * A confirmed plan's vehicle booked with a carrier: PLANNED → VEHICLE_BOOKED; again before loading, the booking's
-     * details are replaced. A waybill number given is recorded (and must be the carrier's only); none given keeps the
-     * number while the carrier stays the same and drops it when the carrier changes.
+     * A confirmed plan's vehicle booked outside the system: PLANNED → VEHICLE_BOOKED; again before loading, the
+     * booking's details are replaced. The system makes the waybill number here (once: a vehicle booked again keeps it),
+     * {@code <company>-<warehouse prefix>-<YYMMDD>-<sequence>-<check digit>}; nobody types it.
      *
-     * <p>VC-11: the price agreed with the carrier, excluding VAT (O-8), is required and recorded on the load; booked
-     * again, it is replaced. Every carrier is booked outside the system and declared by hand (decision 2026-12-02).</p>
+     * <p>VC-11: the price agreed, excluding VAT (O-8), is required and recorded on the load; booked again, it is
+     * replaced. Every vehicle is booked outside the system and declared by hand (decision 2026-12-02).</p>
      *
      * @throws com.stockflow.common.error.BusinessException {@code INVALID_LOAD_TRANSITION} (loading started),
-     *         {@code INVALID_LOAD_PLAN_TRANSITION} (the plan is not CONFIRMED), {@code CARRIER_NOT_FOUND},
-     *         {@code CARRIER_INACTIVE}, {@code WAYBILL_DUPLICATE}, {@code VALIDATION_FAILED} (no agreed price)
+     *         {@code INVALID_LOAD_PLAN_TRANSITION} (the plan is not CONFIRMED), {@code WAYBILL_DUPLICATE},
+     *         {@code VALIDATION_FAILED} (no agreed price)
      */
     LoadDetail book(UUID loadId, Booking booking, CurrentUser actor);
 
+    /** What {@link #bookInBatch} answers: the waybill number the load has now, and whether the booking changed it. */
+    record BookedLoad(String waybillNo, boolean changed) { }
+
     /**
-     * The booking fell through before loading: back to PLANNED with the reason, the carrier, vehicle and waybill number
-     * cleared (the waybill history keeps the number); {@code INVALID_LOAD_TRANSITION} once loading. The booking made
-     * with the carrier outside the system is cancelled there by the warehouse.
+     * {@link #book} for a file of bookings (one transaction for the whole file): the same rules and locks, the answer
+     * only what a line records. A refusal throws, as {@link #book} does - the import checks its lines first, so a line
+     * that would be refused is not sent here.
+     */
+    BookedLoad bookInBatch(UUID loadId, Booking booking, CurrentUser actor);
+
+    /**
+     * The booking fell through before loading: back to PLANNED with the reason, the vehicle, price, note and waybill
+     * number cleared (the waybill history keeps the number); {@code INVALID_LOAD_TRANSITION} once loading. The vehicle
+     * booked outside the system is cancelled there by the warehouse.
      */
     LoadDetail cancelBooking(UUID loadId, String reason, CurrentUser actor);
 
     // ---- the waybill number (3-2; 09 §4.4, BR-23, BR-24) --------------------------------------------------------------
 
-    /**
-     * Records the carrier's waybill number for a booked load, with its plate and driver when known. Before the vehicle
-     * left the dispatcher may change it; after, it is a correction: it needs {@code fulfillment-waybill-corrections}
-     * and a reason. Every change is in {@link #waybillHistory}. The same values again change nothing.
-     *
-     * @throws com.stockflow.common.error.BusinessException {@code LOAD_NOT_FOUND}; {@code OUT_OF_DATA_SCOPE};
-     *         {@code INVALID_LOAD_TRANSITION} (no carrier booked, or cancelled); {@code WAYBILL_DUPLICATE};
-     *         {@code VALIDATION_FAILED}; 403 for a
-     *         correction without the permission
-     */
-    LoadDetail recordWaybill(UUID loadId, WaybillEntry entry, CurrentUser actor);
-
     /** Every change of the load's waybill number, oldest first. */
     List<WaybillChange> waybillHistory(UUID loadId);
 
     /**
-     * Records the driver's name (and phone) on a booked or loading load, when the carrier names the driver after the
-     * booking; without one the handover is refused ({@code LOAD_DRIVER_MISSING}). Only the driver changes, never the
+     * Records the driver's name (and phone) on a booked or loading load, when the driver is named after the
+     * booking (a vehicle booked before the booking asked for it); without one the handover is refused ({@code LOAD_DRIVER_MISSING}). Only the driver changes, never the
      * waybill number. The same values again change nothing. Who and when are in the audit log, as for every dispatch
      * call.
      *
      * @throws com.stockflow.common.error.BusinessException {@code LOAD_NOT_FOUND}; {@code OUT_OF_DATA_SCOPE};
-     *         {@code INVALID_LOAD_TRANSITION} (no carrier booked, cancelled, or the vehicle left: the driver is on the
+     *         {@code INVALID_LOAD_TRANSITION} (no vehicle booked, cancelled, or the vehicle left: the driver is on the
      *         signed manifest); {@code VALIDATION_FAILED} (blank name)
      */
     LoadDetail recordDriver(UUID loadId, DriverEntry entry, CurrentUser actor);

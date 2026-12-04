@@ -11,7 +11,7 @@ import java.util.UUID;
 
 /**
  * A booking taken off a load (table {@code fulfillment.load_booking_cancellation}; kltn-docs 09 §4.2 step 6: the
- * carrier, waybill number, plate and driver leave the load "nhưng vẫn lưu trong lịch sử"). Append-only: every column
+ * waybill number, plate, driver and note leave the load "nhưng vẫn lưu trong lịch sử"). Append-only: every column
  * is insert-only. {@code cancelledBy} is null when the system cancelled it.
  */
 @Entity
@@ -19,7 +19,6 @@ import java.util.UUID;
 public class LoadBookingCancellationJpaEntity extends BaseEntity {
 
     @Column(name = "load_id", nullable = false, updatable = false) private UUID loadId;
-    @Column(name = "carrier_id", nullable = false, updatable = false) private UUID carrierId;
     @Column(name = "waybill_no", length = 64, updatable = false) private String waybillNo;
     @Column(name = "vehicle_plate", length = 20, updatable = false) private String vehiclePlate;
     @Column(name = "driver_name", length = 120, updatable = false) private String driverName;
@@ -29,6 +28,7 @@ public class LoadBookingCancellationJpaEntity extends BaseEntity {
     @Column(name = "cancelled_at", nullable = false, updatable = false) private Instant cancelledAt;
     @Column(name = "cancelled_by", updatable = false) private UUID cancelledBy;
     @Column(name = "reason", nullable = false, length = 500, updatable = false) private String reason;
+    @Column(name = "booking_note", length = 500, updatable = false) private String bookingNote;
     /** VC-11: the price of the booking taken off, as the load had it. */
     @Column(name = "booked_price", precision = 19, scale = 4, updatable = false) private java.math.BigDecimal bookedPrice;
 
@@ -38,7 +38,7 @@ public class LoadBookingCancellationJpaEntity extends BaseEntity {
     public LoadBookingCancellationJpaEntity(UUID id, UUID loadId, DispatchLoad.CancelledBooking b) {
         super(id);
         this.loadId = loadId;
-        this.carrierId = b.carrierId();
+        this.bookingNote = b.bookingNote();
         this.waybillNo = b.waybillNo();
         this.vehiclePlate = b.vehiclePlate();
         this.driverName = b.driverName();

@@ -752,7 +752,7 @@ A **load** is one vehicle (truck or container) and the parcels placed on it:
 ```mermaid
 stateDiagram-v2
     [*] --> PLANNED: load plan accepted
-    PLANNED --> VEHICLE_BOOKED: vehicle booked with the carrier (outside the system)
+    PLANNED --> VEHICLE_BOOKED: vehicle booked outside the system (plate, driver, price; no carrier named; the system makes the waybill number)
     PLANNED --> CANCELLED: parcels go back to READY_TO_DISPATCH
     VEHICLE_BOOKED --> LOADING: vehicle arrived
     LOADING --> DISPATCHED: every planned parcel scanned on, manifest signed

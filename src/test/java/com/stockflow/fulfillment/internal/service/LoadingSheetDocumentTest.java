@@ -76,7 +76,7 @@ class LoadingSheetDocumentTest {
 
     private LoadingSheetDocument.Facts booked(Layout layout) {
         return new LoadingSheetDocument.Facts("LP-20261117-0004", "Xe tải 5 tấn", "Kho Hồ Chí Minh",
-                "LD-20261117-0006", "Xe tải Thăng Long", "WB-778899", "51C-246.80", "Nguyễn Văn Tài", "0912345678",
+                "LD-20261117-0006", "WB-778899", "51C-246.80", "Nguyễn Văn Tài", "0912345678",
                 layout, orders(layout), PRINTED);
     }
 
@@ -93,7 +93,7 @@ class LoadingSheetDocumentTest {
     }
 
     @Test
-    @DisplayName("a booked vehicle: plan, load, type, warehouse, carrier, waybill, plate, driver, the fills, every LPN "
+    @DisplayName("a booked vehicle: plan, load, type, warehouse, waybill, plate, driver, the fills, every LPN "
             + "with its order, SKU, size, weight, position and orientation, the three places to sign - Vietnamese diacritics "
             + "intact")
     void theWholeSheet() throws Exception {
@@ -107,7 +107,7 @@ class LoadingSheetDocumentTest {
         String text = text(pdf);
         assertThat(text).contains("CÔNG TY TNHH SẢN XUẤT BAO BÌ AN PHÁT", "PHIẾU XẾP HÀNG", "LP-20261117-0004",
                 "Xe #1 (TRUCK-5T)", "LD-20261117-0006",
-                "Xe tải 5 tấn", "Kho Hồ Chí Minh", "Hãng vận chuyển", "Xe tải Thăng Long", "WB-778899", "51C-246.80",
+                "Xe tải 5 tấn", "Kho Hồ Chí Minh", "Mã vận đơn", "WB-778899", "51C-246.80",
                 "Nguyễn Văn Tài - 0912345678", "520 × 205 × 205 cm", "5.000 kg", "10:30 ngày 18/11/2026",
                 "ĐIỀU PHỐI KHO", "NGƯỜI XẾP HÀNG", "TÀI XẾ", "(Ký, ghi rõ họ tên)",
                 "TỔNG KẾT: 3 kiện", "Lấp đầy thể tích: 0,22 / 21,85 m³ 1%", "Lấp đầy khối lượng: 60 / 5.000 kg 1,2%",
@@ -128,7 +128,7 @@ class LoadingSheetDocumentTest {
         for (Layout.Box box : layout.boxes()) {
             lpns.put(box.ref(), "LPN-X-" + box.loadSequence());
         }
-        LoadingSheetDocument.Facts facts = new LoadingSheetDocument.Facts("LP-1", null, null, null, null, null, null,
+        LoadingSheetDocument.Facts facts = new LoadingSheetDocument.Facts("LP-1", null, null, null, null, null,
                 null, null, layout, orders(layout), lpns, PRINTED);
         String text = text(document.render(facts));
         assertThat(text).contains("LPN-X-1", "LPN-X-2", layout.boxes().get(0).label());
@@ -145,10 +145,10 @@ class LoadingSheetDocumentTest {
     @Test
     @DisplayName("not booked yet: the load and the booking are dashes or 'no load', the vehicle type falls back to its code")
     void beforeBooking() throws Exception {
-        LoadingSheetDocument.Facts facts = new LoadingSheetDocument.Facts("LP-20261117-0004", null, null, null, null,
+        LoadingSheetDocument.Facts facts = new LoadingSheetDocument.Facts("LP-20261117-0004", null, null, null,
                 null, null, null, null, truck(2), Map.of(), PRINTED);
         String text = text(document.render(facts));
-        assertThat(text).contains("Mã chuyến Chưa có chuyến", "Hãng vận chuyển —", "Mã vận đơn —", "Biển số —",
+        assertThat(text).contains("Mã chuyến Chưa có chuyến", "Mã vận đơn —", "Biển số —",
                 "Tài xế —", "Loại xe TRUCK-5T", "Kho xuất —");
     }
 
@@ -268,15 +268,15 @@ class LoadingSheetDocumentTest {
     }
 
     @Test
-    @DisplayName("a name with a tab or an emoji and a very long carrier name still print: nothing throws, the text "
+    @DisplayName("a name with a tab or an emoji and a very long warehouse name still print: nothing throws, the text "
             + "is cut inside its column")
     void awkwardText() throws Exception {
         LoadingSheetDocument.Facts facts = new LoadingSheetDocument.Facts("LP-1", "Xe\t5 tấn 🚚",
-                "Kho " + "Hồ Chí Minh ".repeat(20), "LD-1", "Công ty vận tải ".repeat(15), "WB-1", "51C-1", "Tài xế 😀",
+                "Kho " + "Hồ Chí Minh ".repeat(20), "LD-1", "WB-1", "51C-1", "Tài xế 😀",
                 null, truck(2), Map.of(), PRINTED);
         byte[] pdf = document.render(facts);
         assertThat(pages(pdf)).isLessThanOrEqualTo(2);
-        assertThat(text(pdf)).contains("Xe 5 tấn ?", "Công ty vận tải").contains("...");
+        assertThat(text(pdf)).contains("Xe 5 tấn ?", "Hồ Chí Minh").contains("...");
         assertThat(DocumentSamples.within(pdf, 20, 15)).as("cut inside its column").isTrue();
     }
 

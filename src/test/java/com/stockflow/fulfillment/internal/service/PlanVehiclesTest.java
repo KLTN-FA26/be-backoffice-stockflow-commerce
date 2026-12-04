@@ -1,5 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
+import com.stockflow.support.Bookings;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.fulfillment.internal.domain.DispatchLoad;
 import com.stockflow.fulfillment.internal.domain.LoadPlan;
@@ -435,7 +436,7 @@ class PlanVehiclesTest {
             UUID other = UUID.randomUUID();
             load.addShipment(new DispatchLoad.ShipmentFacts(other, "SO-2-S1", WAREHOUSE,
                     ShipmentStatus.READY_TO_DISPATCH, null), UUID.randomUUID(), NOW);
-            load.book(UUID.randomUUID(), "51C-1", "An", null, "WB-1", UUID.randomUUID(), NOW);
+            Bookings.book(load, "51C-1", "An", null, "WB-1", UUID.randomUUID(), NOW);
             DispatchLoadJpaEntity row = stored(load);
 
             planVehicles.withdraw(shipmentId, NOW);

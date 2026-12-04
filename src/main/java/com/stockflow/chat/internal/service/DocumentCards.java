@@ -562,7 +562,6 @@ public class DocumentCards {
         payload.put("shipmentCode", event.shipmentCode());
         payload.put("status", event.status());
         payload.put("failureReasonCode", event.failureReasonCode());
-        payload.put("carrierName", event.carrierName());
         payload.put("packageCount", event.packageCount());
         payload.putPOJO("occurredAt", event.occurredAt());
         UUID posted = cards.post(new ChatCards.NewCard(event.customerId(), ref, List.of(), CardKind.ORDER_STATUS,

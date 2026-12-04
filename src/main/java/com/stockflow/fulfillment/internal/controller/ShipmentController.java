@@ -70,14 +70,14 @@ class ShipmentController {
 
     @GetMapping
     @Operation(summary = "Shipments of the caller's warehouses, changed last first; filters warehouseId, status "
-            + "(READY_TO_DISPATCH, HANDED_OVER, DELIVERED, DELIVERY_FAILED, RETURNED, CANCELLED), orderId, carrierId, "
+            + "(READY_TO_DISPATCH, HANDED_OVER, DELIVERED, DELIVERY_FAILED, RETURNED, CANCELLED), orderId, "
             + "search (code)")
     @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
     public ApiResponse<PageResponse<ShipmentRowResponse>> list(@RequestParam(required = false) UUID warehouseId,
             @RequestParam(required = false) String status, @RequestParam(required = false) UUID orderId,
-            @RequestParam(required = false) UUID carrierId, @RequestParam(required = false) String search,
+            @RequestParam(required = false) String search,
             @RequestParam(defaultValue = "0") int page, @RequestParam(required = false) Integer size) {
-        return ApiResponse.ok(shipments.list(warehouseId, status, orderId, carrierId, search, page,
+        return ApiResponse.ok(shipments.list(warehouseId, status, orderId, search, page,
                 size == null ? Pages.DEFAULT_PAGE_SIZE : size).map(mapper::toResponse));
     }
 

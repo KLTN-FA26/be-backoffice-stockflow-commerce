@@ -79,7 +79,7 @@ class DeliveryNoteDocument {
     }
 
     /** A vehicle the shipment is on; any field may be unknown yet (null). */
-    record Vehicle(String loadCode, String carrierName, String plate, String driverName, String driverPhone,
+    record Vehicle(String loadCode, String plate, String driverName, String driverPhone,
                    String waybillNo) {
     }
 
@@ -183,7 +183,7 @@ class DeliveryNoteDocument {
         }
         for (Vehicle v : f.vehicles()) {
             blocks.add(point(t.getString("delivery-note.pdf.vehicle").formatted(v.loadCode(),
-                    DocumentParts.orBlank(t, v.carrierName()), DocumentParts.orBlank(t, v.plate()),
+                    DocumentParts.orBlank(t, v.plate()),
                     DocumentParts.orBlank(t, v.driverName()), DocumentParts.orBlank(t, v.driverPhone()),
                     DocumentParts.orBlank(t, v.waybillNo()))));
         }

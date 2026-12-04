@@ -10,7 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The waybill import template (kltn-docs 09 §4.4; QD-17: CSV UTF-8 with a byte-order mark): what Excel saves in a
+ * The vehicle import template (kltn-docs 09 §4.4; QD-17: CSV UTF-8 with a byte-order mark): what Excel saves in a
  * Vietnamese or another locale is read, a file that is not such a table is refused whole, and a line's content is left
  * to the row check.
  */
@@ -33,12 +33,12 @@ class WaybillImportFileTest {
     @Test
     @DisplayName("the template is the byte-order mark and the five headings, a heading with a comma quoted")
     void template() {
-        byte[] bytes = WaybillImportFile.template(List.of("Mã chuyến", "Mã vận đơn", "Biển số", "Tên, tài xế",
-                "Điện thoại"));
+        byte[] bytes = WaybillImportFile.template(List.of("Mã chuyến", "Biển số", "Tên, tài xế", "Điện thoại",
+                "Giá"));
 
         assertThat(bytes[0]).isEqualTo((byte) 0xEF);
         assertThat(new String(bytes, 3, bytes.length - 3, StandardCharsets.UTF_8))
-                .isEqualTo("Mã chuyến,Mã vận đơn,Biển số,\"Tên, tài xế\",Điện thoại\r\n");
+                .isEqualTo("Mã chuyến,Biển số,\"Tên, tài xế\",Điện thoại,Giá\r\n");
         assertThatThrownBy(() -> WaybillImportFile.template(List.of("a"))).isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -46,38 +46,38 @@ class WaybillImportFileTest {
     @DisplayName("lines are read by position after the heading, trimmed; blank cells are null and blank lines skipped")
     void readsByPosition() {
         List<WaybillImportFile.Row> rows = WaybillImportFile.parse(withBom("""
-                Mã chuyến,Mã vận đơn,Biển số,Tên tài xế,Điện thoại tài xế\r
-                 LD-1 , WB-1 ,51C-1,Tài,0900\r
+                Mã chuyến,Biển số,Tên tài xế,Điện thoại tài xế,Giá\r
+                 LD-1 , 51C-1 ,Tài,0900,1500000\r
                 \r
-                LD-2,WB-2\r
+                LD-2,51C-2\r
                 ,,,,\r
-                LD-3,WB-3,,  ,\r
+                LD-3,51C-3,,  ,\r
                 """));
 
         assertThat(rows).containsExactly(
-                new WaybillImportFile.Row(2, "LD-1", "WB-1", "51C-1", "Tài", "0900"),
-                new WaybillImportFile.Row(4, "LD-2", "WB-2", null, null, null),
-                new WaybillImportFile.Row(6, "LD-3", "WB-3", null, null, null));
+                new WaybillImportFile.Row(2, "LD-1", "51C-1", "Tài", "0900", "1500000"),
+                new WaybillImportFile.Row(4, "LD-2", "51C-2", null, null, null),
+                new WaybillImportFile.Row(6, "LD-3", "51C-3", null, null, null));
     }
 
     @Test
     @DisplayName("a semicolon or tab file - a spreadsheet in another locale - is read with its own delimiter")
     void otherDelimiters() {
-        assertThat(WaybillImportFile.parse(utf8("a;b;c;d;e\nLD-1;WB-1;51C-1;An;09\n")))
-                .containsExactly(new WaybillImportFile.Row(2, "LD-1", "WB-1", "51C-1", "An", "09"));
-        assertThat(WaybillImportFile.parse(utf8("a\tb\tc\nLD-1\tWB,1\n")))
-                .containsExactly(new WaybillImportFile.Row(2, "LD-1", "WB,1", null, null, null));
+        assertThat(WaybillImportFile.parse(utf8("a;b;c;d;e\nLD-1;51C-1;An;09;1500000\n")))
+                .containsExactly(new WaybillImportFile.Row(2, "LD-1", "51C-1", "An", "09", "1500000"));
+        assertThat(WaybillImportFile.parse(utf8("a\tb\tc\nLD-1\t51C,1\n")))
+                .containsExactly(new WaybillImportFile.Row(2, "LD-1", "51C,1", null, null, null));
     }
 
     @Test
     @DisplayName("Excel set to the Vietnamese region: the comma heading kept in one cell, the lines with semicolons")
     void vietnameseRegionExcel() {
         List<WaybillImportFile.Row> rows = WaybillImportFile.parse(withBom(
-                "Mã chuyến,Mã vận đơn,Biển số,Tên tài xế,Điện thoại tài xế;;;;\r\nLD-1;WB-1;51C-1;Tài;0900\r\n"
-                        + "LD-2;WB-2;;;\r\n"));
+                "Mã chuyến,Biển số,Tên tài xế,Điện thoại tài xế,Giá;;;;\r\nLD-1;51C-1;Tài;0900;1500000\r\n"
+                        + "LD-2;51C-2;;;\r\n"));
 
-        assertThat(rows).containsExactly(new WaybillImportFile.Row(2, "LD-1", "WB-1", "51C-1", "Tài", "0900"),
-                new WaybillImportFile.Row(3, "LD-2", "WB-2", null, null, null));
+        assertThat(rows).containsExactly(new WaybillImportFile.Row(2, "LD-1", "51C-1", "Tài", "0900", "1500000"),
+                new WaybillImportFile.Row(3, "LD-2", "51C-2", null, null, null));
     }
 
     @Test
@@ -90,26 +90,26 @@ class WaybillImportFileTest {
     @Test
     @DisplayName("the extract keeps the heading and only the lines asked for, each where the parse finds it again")
     void extract() {
-        byte[] file = withBom("Mã chuyến,Mã vận đơn\r\nLD-1,WB-1\r\nLD-2,\"WB,2\"\r\nLD-3,WB-3\r\n");
+        byte[] file = withBom("Mã chuyến,Biển số\r\nLD-1,51C-1\r\nLD-2,\"51C,2\"\r\nLD-3,51C-3\r\n");
 
         byte[] extract = WaybillImportFile.extract(file, java.util.Set.of(3));
 
-        assertThat(new String(extract, StandardCharsets.UTF_8)).startsWith("\uFEFFMã chuyến,Mã vận đơn\r\n")
+        assertThat(new String(extract, StandardCharsets.UTF_8)).startsWith("\uFEFFMã chuyến,Biển số\r\n")
                 .doesNotContain("LD-1").doesNotContain("LD-3");
         assertThat(WaybillImportFile.parse(extract)).singleElement()
-                .satisfies(r -> assertThat(r.waybillNo()).isEqualTo("WB,2"));
+                .satisfies(r -> assertThat(r.vehiclePlate()).isEqualTo("51C,2"));
     }
 
     @Test
     @DisplayName("quoted cells keep the delimiter, doubled quotes and line breaks")
     void quoting() {
         List<WaybillImportFile.Row> rows = WaybillImportFile.parse(utf8("h1,h2,h3,h4\n"
-                + "\"LD-1\",\"WB \"\"X\"\"\",\"51C,1\",\"Nguyễn\nVăn\"\n"));
+                + "\"LD-1\",\"51C \"\"X\"\"\",\"Nguyễn\nVăn\",\"09,00\"\n"));
 
         assertThat(rows).singleElement().satisfies(r -> {
-            assertThat(r.waybillNo()).isEqualTo("WB \"X\"");
-            assertThat(r.vehiclePlate()).isEqualTo("51C,1");
+            assertThat(r.vehiclePlate()).isEqualTo("51C \"X\"");
             assertThat(r.driverName()).isEqualTo("Nguyễn\nVăn");
+            assertThat(r.driverPhone()).isEqualTo("09,00");
         });
     }
 

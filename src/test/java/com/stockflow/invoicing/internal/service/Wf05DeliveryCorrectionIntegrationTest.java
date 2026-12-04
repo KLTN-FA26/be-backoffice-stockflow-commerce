@@ -194,7 +194,7 @@ class Wf05DeliveryCorrectionIntegrationTest {
                     Instant.now(), staff);
             publisher.publishEvent(new ShipmentStatusChanged(UUID.randomUUID(), shipment, "T-" + shipment, orderId,
                     orders.findById(orderId).orElseThrow().orderNumber(), customer, DemoData.WAREHOUSE_HCM,
-                    "DELIVERED", "DELIVERY_FAILED", "CUSTOMER_ABSENT", 1, "Truck Co", null, staff, Instant.now()));
+                    "DELIVERED", "DELIVERY_FAILED", "CUSTOMER_ABSENT", 1, null, staff, Instant.now()));
         });
     }
 
@@ -411,7 +411,7 @@ class Wf05DeliveryCorrectionIntegrationTest {
             orders.recordShipmentDelivered(orderId, shipment, staff);
             publisher.publishEvent(new ShipmentStatusChanged(UUID.randomUUID(), shipment, "T-" + shipment, orderId,
                     orders.findById(orderId).orElseThrow().orderNumber(), customer, DemoData.WAREHOUSE_HCM,
-                    "DELIVERY_FAILED", "DELIVERED", null, 1, "Truck Co", null, staff, Instant.now()));
+                    "DELIVERY_FAILED", "DELIVERED", null, 1, null, staff, Instant.now()));
         });
     }
 

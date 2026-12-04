@@ -58,8 +58,11 @@ class VehicleHandoverNotificationListener {
 
     static InboxMessage message(VehicleHandedOver event) {
         ResourceBundle texts = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"));
-        String body = texts.getString("inbox.order.vehicle.left.body").formatted(
-                orDash(event.carrierName()), orDash(event.waybillNo()), orDash(event.vehiclePlate()));
+        // NC-7: the customer is told the waybill number (when there is one) and the plate - no carrier is named.
+        String body = event.waybillNo() == null || event.waybillNo().isBlank()
+                ? texts.getString("inbox.order.vehicle.left.body.noWaybill").formatted(orDash(event.vehiclePlate()))
+                : texts.getString("inbox.order.vehicle.left.body").formatted(event.waybillNo(),
+                        orDash(event.vehiclePlate()));
         return new InboxMessage(CATEGORY, InboxSeverity.INFO,
                 texts.getString("inbox.order.vehicle.left.title").formatted(event.orderNumber()),
                 body.length() <= InboxMessage.BODY_MAX ? body : body.substring(0, InboxMessage.BODY_MAX),

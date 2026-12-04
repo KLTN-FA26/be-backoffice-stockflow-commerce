@@ -97,8 +97,6 @@ class ControlledUnloadIntegrationTest {
     private UUID truck5t;
     private UUID truck1t25;
     private UUID truck2t5;
-    private UUID ghn;
-    private UUID ghtk;
 
     @BeforeEach
     void setUp() {
@@ -113,9 +111,6 @@ class ControlledUnloadIntegrationTest {
         truck1t25 = jdbc.queryForObject("SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-1T25'",
                 UUID.class);
         truck2t5 = jdbc.queryForObject("SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-2T5'", UUID.class);
-        // Truck hirers of the test's own: the parcel carriers are retired (V20261108001300).
-        ghn = tx.execute(s -> ReferenceRows.truckCarrier(entityManager, "Xe tải Nhanh"));
-        ghtk = tx.execute(s -> ReferenceRows.truckCarrier(entityManager, "Xe tải Tiết Kiệm"));
     }
 
     // ---- fixtures ----------------------------------------------------------------------------
@@ -291,8 +286,8 @@ class ControlledUnloadIntegrationTest {
     }
 
     /** Booked with the carrier's waybill number (3-2: required before the handover), one per load. */
-    private JsonNode book(String loadId, UUID carrier, String plate) throws Exception {
-        return data(dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier + "\""
+    private JsonNode book(String loadId, String plate) throws Exception {
+        return data(dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"vehiclePlate\":\"51C-000.00\",\"driverName\":\"Tai\",\"driverPhone\":\"0900000000\""
                 + (plate == null ? "" : ",\"vehiclePlate\":\"" + plate + "\"") + ",\"driverName\":\"Tai\""
                 + ",\"waybillNo\":\"WB-" + loadId + "\"}"))
                 .andExpect(status().isOk()));
@@ -382,8 +377,8 @@ class ControlledUnloadIntegrationTest {
         throw new AssertionError("no vehicle carries " + shipment);
     }
 
-    private void loadAll(String loadId, UUID carrier) throws Exception {
-        book(loadId, carrier, "51C-" + loadId.substring(0, 6));
+    private void loadAll(String loadId) throws Exception {
+        book(loadId, "51C-" + loadId.substring(0, 6));
         dispatch(post(LOADS + "/" + loadId + "/loading-start")).andExpect(status().isOk());
         for (String label : labels(load(loadId))) {
             scanOnto(loadId, label).andExpect(status().isOk());
@@ -411,8 +406,8 @@ class ControlledUnloadIntegrationTest {
         JsonNode layoutBefore = data(dispatch(get(PLANS + "/" + planId + "/vehicles/1/layout")).andExpect(status().isOk()));
         List<String> parcels = labels(load(v1));
         assertThat(parcels).hasSize(2);
-        book(v2, ghn, "51C-222.22");
-        loadAll(v1, ghn);
+        book(v2, "51C-222.22");
+        loadAll(v1);
         assertThat(load(v1).path("loadedPackageCount").asInt()).isEqualTo(2);
 
         // The dispatcher may not: this is the warehouse manager's permission.
@@ -473,7 +468,7 @@ class ControlledUnloadIntegrationTest {
 
         // Locked: the replacement is booked and loading, but the parcels are still on the broken truck.
         String vehicle = replacement.path("loadId").asText();
-        book(vehicle, ghtk, "51C-333.33");
+        book(vehicle, "51C-333.33");
         dispatch(post(LOADS + "/" + vehicle + "/loading-start")).andExpect(status().isOk());
         JsonNode refused = body(scanOnto(vehicle, parcels.getFirst()).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("PACKAGE_UNLOAD_PENDING")));
@@ -532,9 +527,9 @@ class ControlledUnloadIntegrationTest {
         JsonNode plan = confirmed(List.of(shipment), truck1t25);
         String v1 = loadOf(plan, 1);
         String v2 = loadOf(plan, 2);
-        loadAll(v1, ghn);
+        loadAll(v1);
         handOver(v1).andExpect(status().isOk());
-        loadAll(v2, ghtk);
+        loadAll(v2);
 
         cancelPlan(plan, "SAI_XE", "the wrong truck came").andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_VEHICLE_DISPATCHED"));
@@ -567,12 +562,12 @@ class ControlledUnloadIntegrationTest {
     private String historyLoad(String plate) {
         UUID id = Identifiers.newId();
         tx.executeWithoutResult(s -> jdbc.update("""
-                INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, carrier_id, vehicle_plate,
+                INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, vehicle_plate,
                     status, loading_started_at, dispatched_at, dispatched_by, carrier_representative, shipment_count,
                     package_count, waybill_no)
-                VALUES (?, ?, gen_random_uuid(), ?, ?, ?, 'DISPATCHED', NOW(), NOW(), ?, 'Tai', 1, 1,
+                VALUES (?, ?, gen_random_uuid(), ?, ?, 'DISPATCHED', NOW(), NOW(), ?, 'Tai', 1, 1,
                         'WB-' || gen_random_uuid())""",
-                id, "LD-UL-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(), HCM, ghn, plate,
+                id, "LD-UL-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(), HCM, plate,
                 dispatcher));
         return id.toString();
     }
@@ -601,7 +596,7 @@ class ControlledUnloadIntegrationTest {
         assertThat(plan.path("vehicles")).hasSize(1);
         String planId = plan.path("loadPlanId").asText();
         String v1 = loadOf(plan, 1);
-        loadAll(v1, ghn);
+        loadAll(v1);
         List<String> everything = labels(load(v1));
         assertThat(everything).hasSize(3);
 
@@ -650,8 +645,8 @@ class ControlledUnloadIntegrationTest {
         assertThat(plan.path("vehicles")).hasSize(2);
         String vA = loadCarrying(plan, shipmentA);
         String vB = loadCarrying(plan, shipmentB);
-        loadAll(vA, ghn);
-        loadAll(vB, ghtk);
+        loadAll(vA);
+        loadAll(vB);
         handOver(vB).andExpect(status().isOk());
 
         JsonNode result = data(cancelVehicle(vA, takingOff(shipmentA)).andExpect(status().isOk()));
@@ -676,8 +671,8 @@ class ControlledUnloadIntegrationTest {
         String vA = loadCarrying(plan, shipmentA);
         String vB = loadCarrying(plan, shipmentB);
         assertThat(vA).isNotEqualTo(vB);
-        loadAll(vA, ghn);
-        loadAll(vB, ghtk);
+        loadAll(vA);
+        loadAll(vB);
         List<String> parcelsOfA = labels(load(vA));
         handOver(vB).andExpect(status().isOk());
         assertThat(planStatus(plan)).isEqualTo("CONFIRMED");
@@ -734,8 +729,8 @@ class ControlledUnloadIntegrationTest {
         String v1 = loadOf(plan, 1);
         String v2 = loadOf(plan, 2);
         List<String> onTruck = labels(load(v1));
-        loadAll(v1, ghn);
-        book(v2, ghtk, "51C-777.77");
+        loadAll(v1);
+        book(v2, "51C-777.77");
 
         JsonNode cancelled = data(cancelPlan(plan, "KHAC", "the customer moved the pickup").andExpect(status().isOk()));
         assertThat(cancelled.path("status").asText()).isEqualTo("CANCELLED");
@@ -874,7 +869,7 @@ class ControlledUnloadIntegrationTest {
                 + ",\"note\":\"next truck\"}");
         plan = step(plan, "/confirmation", version(plan));
         String loadId = loadOf(plan, 1);
-        book(loadId, ghn, "51C-555.55");
+        book(loadId, "51C-555.55");
         dispatch(post(LOADS + "/" + loadId + "/loading-start")).andExpect(status().isOk());
         UUID rest = jdbc.queryForObject("SELECT shipment_id FROM fulfillment.package WHERE id = ?::uuid", UUID.class,
                 stays);
@@ -885,7 +880,7 @@ class ControlledUnloadIntegrationTest {
         JsonNode result = data(cancelVehicle(loadId, XE_HONG).andExpect(status().isOk()));
         assertThat(result.path("replacement").path("status").asText()).isEqualTo("PLANNED");
         String again = result.path("replacement").path("loadId").asText();
-        book(again, ghtk, "51C-666.66");
+        book(again, "51C-666.66");
         dispatch(post(LOADS + "/" + again + "/loading-start")).andExpect(status().isOk());
 
         assertThat(jdbc.queryForObject("SELECT shipment_id FROM fulfillment.package WHERE id = ?::uuid", UUID.class,
@@ -922,7 +917,7 @@ class ControlledUnloadIntegrationTest {
         JsonNode plan = confirmed(List.of(doomed, later, kept), truck5t);
         assertThat(plan.path("vehicles")).hasSize(1);
         String v1 = loadOf(plan, 1);
-        loadAll(v1, ghn);
+        loadAll(v1);
         String doomedLabel = jdbc.queryForObject("SELECT label_code FROM fulfillment.package WHERE shipment_id = ?",
                 String.class, doomed);
         String laterLabel = jdbc.queryForObject("SELECT label_code FROM fulfillment.package WHERE shipment_id = ?",
@@ -975,7 +970,7 @@ class ControlledUnloadIntegrationTest {
         JsonNode plan = confirmed(List.of(shipment), truck1t25);
         assertThat(planOf(plan).path("controlledCancelled").asBoolean()).isFalse();
         String v1 = loadOf(plan, 1);
-        loadAll(v1, ghn);
+        loadAll(v1);
         data(cancelVehicle(v1, XE_HONG).andExpect(status().isOk()));
         // The loading truck was called off: nothing loads now, nothing left - a replacement is only PLANNED.
         JsonNode now = planOf(plan);
@@ -1018,7 +1013,7 @@ class ControlledUnloadIntegrationTest {
         // Another vehicle has not left yet.
         dropVehicle(v2, note).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_OTHER_VEHICLES_NOT_LEFT"));
-        loadAll(v1, ghn);
+        loadAll(v1);
         handOver(v1).andExpect(status().isOk());
         assertThat(planStatus(plan)).isEqualTo("CONFIRMED");
 
@@ -1074,7 +1069,7 @@ class ControlledUnloadIntegrationTest {
         String v1 = loadOf(plan, 1);
         String v2 = loadOf(plan, 2);
         String note = "{\"reasonCode\":\"KHAC\",\"note\":\"no truck is free today\"}";
-        loadAll(v1, ghn);
+        loadAll(v1);
         handOver(v1).andExpect(status().isOk());
 
         // The shipment's parcels are on both vehicles; the one on v1 left.
@@ -1084,7 +1079,7 @@ class ControlledUnloadIntegrationTest {
         assertThat(planStatus(plan)).isEqualTo("CONFIRMED");
         assertThat(planOf(plan).path("vehicles")).hasSize(2);
 
-        book(v2, ghtk, "51C-333.33");
+        book(v2, "51C-333.33");
         dropVehicle(v2, note).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
         dispatch(post(LOADS + "/" + v2 + "/loading-start")).andExpect(status().isOk());

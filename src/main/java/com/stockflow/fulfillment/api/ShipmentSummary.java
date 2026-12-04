@@ -9,7 +9,6 @@ import java.util.UUID;
  *
  * @param code          {@code <order number>-S<n>}
  * @param status        READY_TO_DISPATCH, HANDED_OVER, DELIVERED, DELIVERY_FAILED, RETURNED or CANCELLED
- * @param carrierName   the carrier chosen; null while none is
  * @param loadCode      the load it is on; null when on none
  * @param partial       part of an order shipped while the rest waits
  * @param outcomeAt     when the carrier's outcome was recorded: delivered, not delivered or back at the warehouse
@@ -17,7 +16,7 @@ import java.util.UUID;
  *                      OTHER. It stays once the shipment is delivered or back after a retry; null if none failed
  */
 public record ShipmentSummary(UUID shipmentId, String code, UUID orderId, String orderNumber, UUID warehouseId,
-                              String status, int packageCount, String carrierName, String loadCode, boolean partial,
+                              String status, int packageCount, String loadCode, boolean partial,
                               Instant readyAt,
                               Instant handedOverAt, Instant outcomeAt, String failureReason) {
 }

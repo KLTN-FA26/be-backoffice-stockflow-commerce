@@ -5,9 +5,7 @@ import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.fulfillment.internal.domain.Shipment;
 import com.stockflow.fulfillment.internal.domain.ShipmentStatus;
-import com.stockflow.fulfillment.internal.entity.CarrierJpaEntity;
 import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
-import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.PackageJpaRepository;
@@ -57,7 +55,6 @@ class ShipmentServiceTest {
     private final ShipmentEventJpaRepository events = mock(ShipmentEventJpaRepository.class);
     private final PackageJpaRepository packages = mock(PackageJpaRepository.class);
     private final PickJpaRepository picks = mock(PickJpaRepository.class);
-    private final CarrierJpaRepository carriers = mock(CarrierJpaRepository.class);
     private final DispatchLoadJpaRepository loads = mock(DispatchLoadJpaRepository.class);
     private final DispatchLoadShipmentJpaRepository members = mock(DispatchLoadShipmentJpaRepository.class);
     private final ShipmentTimeline timeline = mock(ShipmentTimeline.class);
@@ -66,7 +63,7 @@ class ShipmentServiceTest {
     private final IdentityService identities = mock(IdentityService.class);
     private final com.stockflow.fulfillment.internal.repository.DeliveryOutcomeCorrectionJpaRepository corrections =
             mock(com.stockflow.fulfillment.internal.repository.DeliveryOutcomeCorrectionJpaRepository.class);
-    private final ShipmentService service = new ShipmentService(shipments, locks, events, packages, picks, carriers,
+    private final ShipmentService service = new ShipmentService(shipments, locks, events, packages, picks,
             loads, members, timeline, context, orders, identities, corrections,
             mock(com.stockflow.fulfillment.internal.repository.FailureReasonCorrectionJpaRepository.class),
             Clock.fixed(NOW, ZoneOffset.UTC));
@@ -116,52 +113,14 @@ class ShipmentServiceTest {
         }
 
         @Test
-        @DisplayName("a shipment waiting for dispatch shows the carrier booked on its live load; none for a cancelled load")
-        void bookedCarrierShowsBeforeHandover() {
-            Shipment s = FulfillmentFixtures.readyShipment(1);
-            ShipmentJpaEntity row = FulfillmentFixtures.row(s);
-            UUID carrierId = UUID.randomUUID();
-            UUID loadId = UUID.randomUUID();
-            when(shipments.findById(row.getId())).thenReturn(Optional.of(row));
-            var member = mock(com.stockflow.fulfillment.internal.entity.DispatchLoadShipmentJpaEntity.class);
-            when(member.getShipmentId()).thenReturn(row.getId());
-            when(member.getLoadId()).thenReturn(loadId);
-            when(members.findByShipmentIdInAndActiveTrue(Set.of(row.getId()))).thenReturn(List.of(member));
-            CarrierJpaEntity ghn = new CarrierJpaEntity(carrierId, "GHN");
-            ghn.apply("GHN", "GHN Express", null, null, "ACTIVE");
-            when(carriers.findAllById(Set.of(carrierId))).thenReturn(List.of(ghn));
-            var load = mock(com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity.class);
-            when(load.getId()).thenReturn(loadId);
-            when(load.getCode()).thenReturn("LD-0002");
-            when(load.getCarrierId()).thenReturn(carrierId);
-            when(load.getStatus()).thenReturn(com.stockflow.fulfillment.internal.domain.LoadStatus.VEHICLE_BOOKED);
-            when(loads.findByIdIn(Set.of(loadId))).thenReturn(List.of(load));
-
-            var shown = service.get(row.getId()).shipment();
-            assertThat(shown.carrierName()).isEqualTo("GHN Express");
-            assertThat(shown.carrierCode()).isEqualTo("GHN");
-            assertThat(shown.carrierId()).isNull();
-
-            when(load.getStatus()).thenReturn(com.stockflow.fulfillment.internal.domain.LoadStatus.CANCELLED);
-            var none = service.get(row.getId()).shipment();
-            assertThat(none.carrierName()).isNull();
-            assertThat(none.carrierCode()).isNull();
-        }
-
-        @Test
-        @DisplayName("the detail names its parcels, carrier, load and the people who recorded each step")
+        @DisplayName("the detail names its parcels, load and the people who recorded each step")
         void detailAssemblesTheView() {
             Shipment s = FulfillmentFixtures.readyShipment(2);
-            UUID carrierId = UUID.randomUUID();
             UUID loadId = UUID.randomUUID();
             UUID by = UUID.randomUUID();
-            s.handOver(loadId, carrierId, false, by, NOW);
+            s.handOver(loadId, false, by, NOW);
             ShipmentJpaEntity row = FulfillmentFixtures.row(s);
             when(shipments.findById(row.getId())).thenReturn(Optional.of(row));
-            CarrierJpaEntity ghn = new CarrierJpaEntity(carrierId, "GHN");
-            ghn.apply("GHN", "GHN Express", null, null, "ACTIVE");
-            when(carriers.findById(carrierId)).thenReturn(Optional.of(ghn));
-            when(carriers.findAllById(Set.of(carrierId))).thenReturn(List.of(ghn));
             var load = mock(com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity.class);
             when(load.getId()).thenReturn(loadId);
             when(load.getCode()).thenReturn("LD-0001");
@@ -174,7 +133,6 @@ class ShipmentServiceTest {
             Shipments.ShipmentDetail detail = service.get(row.getId());
 
             assertThat(detail.shipment().status()).isEqualTo("HANDED_OVER");
-            assertThat(detail.shipment().carrierName()).isEqualTo("GHN Express");
             assertThat(detail.shipment().loadCode()).isEqualTo("LD-0001");
             assertThat(detail.shipment().packageCount()).isEqualTo(2);
             assertThat(detail.timeline()).singleElement().satisfies(t -> {
@@ -186,7 +144,7 @@ class ShipmentServiceTest {
         @Test
         @DisplayName("a list filtered by an unknown status is UNSUPPORTED_PARAMETER")
         void listRejectsUnknownStatus() {
-            assertThat(refusal(() -> service.list(null, "SHIPPED", null, null, null, 0, 20)).errorCode())
+            assertThat(refusal(() -> service.list(null, "SHIPPED", null, null, 0, 20)).errorCode())
                     .isEqualTo(ErrorCode.UNSUPPORTED_PARAMETER);
         }
 
@@ -194,7 +152,7 @@ class ShipmentServiceTest {
         @DisplayName("a list asked for a warehouse the caller is not assigned to is OUT_OF_DATA_SCOPE")
         void listRejectsOtherWarehouse() {
             WithCurrentUser.run(FulfillmentFixtures.userOf(WAREHOUSE), DataScope.WAREHOUSE, () ->
-                    assertThat(refusal(() -> service.list(OTHER_WAREHOUSE, null, null, null, null, 0, 20)).errorCode())
+                    assertThat(refusal(() -> service.list(OTHER_WAREHOUSE, null, null, null, 0, 20)).errorCode())
                             .isEqualTo(ErrorCode.OUT_OF_DATA_SCOPE));
         }
 
@@ -211,7 +169,7 @@ class ShipmentServiceTest {
             when(pick.getOrderNumber()).thenReturn("SO-0042");
             when(picks.findByOrderIdIn(Set.of(row.getOrderId()))).thenReturn(List.of(pick));
 
-            var page = service.list(WAREHOUSE, "ready_to_dispatch", row.getOrderId(), null, " S0 ", 0, 20);
+            var page = service.list(WAREHOUSE, "ready_to_dispatch", row.getOrderId(), " S0 ", 0, 20);
 
             assertThat(page.items()).singleElement().satisfies(r -> {
                 assertThat(r.orderNumber()).isEqualTo("SO-0042");
@@ -291,7 +249,7 @@ class ShipmentServiceTest {
             verify(orders).recordShipmentDelivered(eq(row.getOrderId()), eq(row.getId()), any(java.time.Instant.class),
                     eq(actor.userId()));
             verify(shipments).saveAndFlush(row);
-            verify(timeline).record(any(Shipment.class), eq(ShipmentStatus.HANDED_OVER), eq(order), eq(null), any(),
+            verify(timeline).record(any(Shipment.class), eq(ShipmentStatus.HANDED_OVER), eq(order), eq(null),
                     any());
         }
 
@@ -385,7 +343,7 @@ class ShipmentServiceTest {
         @DisplayName("a shipment handed over as the whole order, unknown to the order, delivers the order itself")
         void wholeOrderPath() {
             Shipment s = FulfillmentFixtures.readyShipment();
-            s.handOver(UUID.randomUUID(), UUID.randomUUID(), true, UUID.randomUUID(), NOW);
+            s.handOver(UUID.randomUUID(), true, UUID.randomUUID(), NOW);
             ShipmentJpaEntity row = locked(FulfillmentFixtures.row(s));
             OrderSummary order = FulfillmentFixtures.order(row.getOrderId(), null);
             when(orders.findById(row.getOrderId())).thenReturn(Optional.of(order));
@@ -402,7 +360,7 @@ class ShipmentServiceTest {
         @DisplayName("the whole-order path maps a failure and a return to the order's own outcomes")
         void wholeOrderFailureAndReturn() {
             Shipment s = FulfillmentFixtures.readyShipment();
-            s.handOver(UUID.randomUUID(), UUID.randomUUID(), true, UUID.randomUUID(), NOW);
+            s.handOver(UUID.randomUUID(), true, UUID.randomUUID(), NOW);
             ShipmentJpaEntity row = locked(FulfillmentFixtures.row(s));
             OrderSummary order = FulfillmentFixtures.order(row.getOrderId(), List.of());
             when(orders.findById(row.getOrderId())).thenReturn(Optional.of(order));
@@ -423,7 +381,7 @@ class ShipmentServiceTest {
         @DisplayName("a whole-order shipment beside another live shipment is SHIPMENT_STATE_CONFLICT: record by hand")
         void wholeOrderBesideOthersIsRefused() {
             Shipment s = FulfillmentFixtures.readyShipment();
-            s.handOver(UUID.randomUUID(), UUID.randomUUID(), true, UUID.randomUUID(), NOW);
+            s.handOver(UUID.randomUUID(), true, UUID.randomUUID(), NOW);
             ShipmentJpaEntity row = locked(FulfillmentFixtures.row(s));
             OrderSummary order = FulfillmentFixtures.order(row.getOrderId(), List.of());
             when(orders.findById(row.getOrderId())).thenReturn(Optional.of(order));
@@ -442,7 +400,7 @@ class ShipmentServiceTest {
         @DisplayName("a cancelled sibling does not block the whole-order outcome")
         void cancelledSiblingsDoNotCount() {
             Shipment s = FulfillmentFixtures.readyShipment();
-            s.handOver(UUID.randomUUID(), UUID.randomUUID(), true, UUID.randomUUID(), NOW);
+            s.handOver(UUID.randomUUID(), true, UUID.randomUUID(), NOW);
             ShipmentJpaEntity row = locked(FulfillmentFixtures.row(s));
             OrderSummary order = FulfillmentFixtures.order(row.getOrderId(), List.of());
             when(orders.findById(row.getOrderId())).thenReturn(Optional.of(order));
@@ -466,7 +424,7 @@ class ShipmentServiceTest {
         private ShipmentJpaEntity handedOver(ShipmentStatus status) {
             Shipment s = FulfillmentFixtures.readyShipment();
             UUID by = UUID.randomUUID();
-            s.handOver(UUID.randomUUID(), UUID.randomUUID(), false, by, handedOverAt);
+            s.handOver(UUID.randomUUID(), false, by, handedOverAt);
             if (status == ShipmentStatus.DELIVERY_FAILED) {
                 s.recordFailed(com.stockflow.fulfillment.internal.domain.DeliveryFailureReason.REFUSED, null, by,
                         handedOverAt.plusSeconds(60));
@@ -496,7 +454,7 @@ class ShipmentServiceTest {
             assertThat(row.getOutcomeAt()).isEqualTo(at);
             verify(orders).recordShipmentDelivered(row.getOrderId(), row.getId(), at, actor.userId());
             var recorded = org.mockito.ArgumentCaptor.forClass(Shipment.class);
-            verify(timeline).record(recorded.capture(), eq(ShipmentStatus.HANDED_OVER), eq(order), eq(null), any(),
+            verify(timeline).record(recorded.capture(), eq(ShipmentStatus.HANDED_OVER), eq(order), eq(null),
                     any());
             assertThat(recorded.getValue().pullRecorded()).singleElement()
                     .satisfies(step -> assertThat(step.at()).isEqualTo(at));

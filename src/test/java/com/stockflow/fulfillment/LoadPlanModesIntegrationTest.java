@@ -420,18 +420,15 @@ class LoadPlanModesIntegrationTest {
 
         // A booking of its first load, then cancelled: the load is cleared, its history keeps the booking.
         String loadId = confirmed.path("vehicles").get(0).path("load").path("loadId").asText();
-        UUID carrier = tx.execute(s -> ReferenceRows.truckCarrier(entityManager, "Xe tải Nhanh"));
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
-                + "\",\"vehiclePlate\":\"51C-123.45\",\"driverName\":\"Lê Văn Lài\",\"driverPhone\":\"0901234567\""
-                + ",\"waybillNo\":\"WB-P4-0001\"}")).andExpect(status().isOk());
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"vehiclePlate\":\"51C-000.00\",\"driverName\":\"Tai\",\"driverPhone\":\"0900000000\",\"vehiclePlate\":\"51C-123.45\",\"driverName\":\"Lê Văn Lài\",\"driverPhone\":\"0901234567\""
+                + "}")).andExpect(status().isOk());
         dispatch(body(post(LOADS + "/" + loadId + "/booking-cancellation"), "{\"reason\":\"Xe không tới\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PLANNED"))
                 .andExpect(jsonPath("$.data.waybillNo").doesNotExist());
         Map<String, Object> kept = jdbc.queryForMap("""
-                SELECT carrier_id, waybill_no, vehicle_plate, driver_name, driver_phone, booked_at, cancelled_by, reason
+                SELECT waybill_no, vehicle_plate, driver_name, driver_phone, booked_at, cancelled_by, reason
                   FROM fulfillment.load_booking_cancellation WHERE load_id = ?::uuid""", loadId);
-        assertThat(kept.get("carrier_id")).isEqualTo(carrier);
-        assertThat(kept.get("waybill_no")).isEqualTo("WB-P4-0001");
+        assertThat((String) kept.get("waybill_no")).matches("SFC-[A-Z0-9]+-\\d{6}-\\d{3}-\\d");
         assertThat(kept.get("vehicle_plate")).isEqualTo("51C-123.45");
         assertThat(kept.get("driver_name")).isEqualTo("Lê Văn Lài");
         assertThat(kept.get("driver_phone")).isEqualTo("0901234567");

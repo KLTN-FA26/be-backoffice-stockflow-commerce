@@ -87,15 +87,16 @@ class DispatchController {
     @GetMapping
     @Operation(summary = "Loads of the caller's warehouses, changed last first; status PLANNED, VEHICLE_BOOKED, LOADING, "
             + "DISPATCHED, CANCELLED (400 UNSUPPORTED_PARAMETER otherwise); search (case-insensitive, partial) in load "
-            + "code, plate, waybill number, the load plan's code, the number of an order on the load or the code of a "
+            + "code, plate, waybill number (one in the system's own layout with a wrong check digit is 400 "
+            + "WAYBILL_CHECK_DIGIT_INVALID), the load plan's code, the number of an order on the load or the code of a "
             + "shipment on it; each row lists its orders: orders[{orderId, orderNumber}], each order once, by order "
             + "number, from the shipments on the load now (taken off or cancelled ones left out)")
     @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
     public ApiResponse<PageResponse<LoadRowResponse>> list(@RequestParam(required = false) UUID warehouseId,
-            @RequestParam(required = false) String status, @RequestParam(required = false) UUID carrierId,
+            @RequestParam(required = false) String status,
             @RequestParam(required = false) String search, @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size) {
-        return ApiResponse.ok(dispatching.list(warehouseId, status, carrierId, search, page,
+        return ApiResponse.ok(dispatching.list(warehouseId, status, search, page,
                 size == null ? Pages.DEFAULT_PAGE_SIZE : size).map(mapper::toResponse));
     }
 
@@ -115,9 +116,9 @@ class DispatchController {
     }
 
     @GetMapping(value = "/{loadId}/manifest.pdf", produces = MediaType.APPLICATION_PDF_VALUE)
-    @Operation(summary = "The vehicle's manifest - biên bản bàn giao hàng cho hãng vận chuyển - as a PDF (09 BR-39): trip, "
-            + "plan and vehicle, warehouse, carrier, plate, driver, waybill; the cartons grouped by order with the code "
-            + "their label carries, SKU, pieces, weight and size; totals; the signatures of the warehouse, the carrier "
+    @Operation(summary = "The vehicle's manifest - BIÊN BẢN BÀN GIAO VẬN CHUYỂN - as a PDF (09 BR-39): trip, "
+            + "plan and vehicle, warehouse, plate, driver, waybill (with its barcode); the cartons grouped by order with "
+            + "the code their label carries, SKU, pieces, weight and size; totals; the signature boxes of the warehouse "
             + "and the driver. A cancelled trip says so. 404 LOAD_NOT_FOUND; 403 for another warehouse's load")
     @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
     public ResponseEntity<byte[]> manifestPdf(@PathVariable UUID loadId) {
@@ -137,7 +138,7 @@ class DispatchController {
 
     @GetMapping(value = "/{loadId}/orders/{orderId}/issue-voucher", produces = MediaType.APPLICATION_PDF_VALUE)
     @Operation(summary = "The phiếu xuất kho (Mẫu số 02 - VT, Thông tư 99/2025/TT-BTC) of one order on this vehicle as a "
-            + "PDF (09 BR-38): number <load code>/<order number>, the driver as receiver, the carrier and plate as "
+            + "PDF (09 BR-38): number <load code>/<order number>, the driver as receiver, \"Xe <plate>\" as "
             + "department, one line per SKU of the cartons placed on the vehicle; price and amount left blank. 404 "
             + "LOAD_NOT_FOUND; 404 NOT_FOUND (the order has no carton on this vehicle)")
     @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
@@ -165,7 +166,8 @@ class DispatchController {
 
     @GetMapping("/{loadId}/scan-preview")
     @Operation(summary = "\"Thử quét\": what a code is, writing nothing (no lock, not audited): kind LPN, LABEL "
-            + "(its version, whether it is the newest) or UNKNOWN (no such carton, or of a warehouse the caller is not "
+            + "(its version, whether it is the newest), WAYBILL (a waybill number in the system's layout; a wrong check "
+            + "digit is 400 WAYBILL_CHECK_DIGIT_INVALID; loadCode is the load holding it) or UNKNOWN (no such carton, or of a warehouse the caller is not "
             + "assigned to), with the carton's order, number, SKU, pieces, status, shipment, the live load whose plan "
             + "places it and inThisContext (placed on this vehicle). 400 VALIDATION_FAILED for a blank code or one "
             + "over 64 characters; 404 LOAD_NOT_FOUND")
@@ -198,9 +200,9 @@ class DispatchController {
     }
 
     @PutMapping("/{loadId}/driver")
-    @Operation(summary = "Record the driver's name (and phone) on a booked or loading vehicle, when the carrier names the "
-            + "driver after the booking. The driver only, never the waybill number. 409 INVALID_LOAD_TRANSITION (no "
-            + "carrier booked, cancelled, or the vehicle left)")
+    @Operation(summary = "Record the driver's name (and phone) on a booked or loading vehicle booked before the booking "
+            + "asked for the driver. The driver only. 409 INVALID_LOAD_TRANSITION (no vehicle booked, cancelled, or the "
+            + "vehicle left)")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.UPDATE, resourceType = "dispatch-load", resourceId = "#loadId",
             details = "{driverName: #request.driverName()}")
@@ -265,23 +267,24 @@ class DispatchController {
     // ---- a load plan's vehicle (SCRUM-392; 09 §4.2 step 5) --------------------------------------------------------
 
     @PostMapping("/{loadId}/booking")
-    @Operation(summary = "A confirmed load plan's vehicle booked with a carrier outside the system and declared here: "
-            + "PLANNED -> VEHICLE_BOOKED; again before loading replaces the booking. agreedPrice, the price agreed with "
-            + "the carrier in whole VND excluding VAT, is required (400 VALIDATION_FAILED). 404 CARRIER_NOT_FOUND; 409 "
-            + "INVALID_LOAD_TRANSITION (loading started), INVALID_LOAD_PLAN_TRANSITION (plan not CONFIRMED), "
-            + "CARRIER_INACTIVE, WAYBILL_DUPLICATE (the waybill number, if given)")
+    @Operation(summary = "A confirmed load plan's vehicle booked outside the system and declared here (no carrier is "
+            + "named): PLANNED -> VEHICLE_BOOKED; again before loading replaces the booking. vehiclePlate, driverName, "
+            + "driverPhone and agreedPrice (whole VND excluding VAT) are required (400 VALIDATION_FAILED), note is "
+            + "optional. The system makes the waybill number here (once; a vehicle booked again keeps it): the answer's "
+            + "waybillNo, with the vehicle type, cargo box (mm) and payload of the plan in vehicle. 409 "
+            + "INVALID_LOAD_TRANSITION (loading started), INVALID_LOAD_PLAN_TRANSITION (plan not CONFIRMED)")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "dispatch-load", resourceId = "#loadId")
     public ApiResponse<LoadResponse> book(@PathVariable UUID loadId, @Valid @RequestBody BookingRequest request,
                                           @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(mapper.toResponse(dispatching.book(loadId, new Dispatching.Booking(request.carrierId(),
-                request.vehiclePlate(), request.driverName(), request.driverPhone(), request.waybillNo(),
-                request.agreedPrice()), actor)));
+        return ApiResponse.ok(mapper.toResponse(dispatching.book(loadId, new Dispatching.Booking(
+                request.vehiclePlate(), request.driverName(), request.driverPhone(), request.agreedPrice(),
+                request.note()), actor)));
     }
 
     @PostMapping("/{loadId}/booking-cancellation")
     @Operation(summary = "The booking fell through before loading: back to PLANNED with the reason, to book again (the "
-            + "booking made with the carrier is cancelled with it outside the system). 409 INVALID_LOAD_TRANSITION "
+            + "vehicle booked outside the system is cancelled there by the warehouse). 409 INVALID_LOAD_TRANSITION "
             + "once loading started")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "dispatch-load", resourceId = "#loadId")

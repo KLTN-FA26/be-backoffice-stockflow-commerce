@@ -1,8 +1,6 @@
 package com.stockflow.fulfillment.internal.controller;
 
 import com.stockflow.common.api.ApiResponse;
-import com.stockflow.common.audit.AuditAction;
-import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.security.Action;
 import com.stockflow.common.security.AuthenticatedUser;
 import com.stockflow.common.security.CurrentUser;
@@ -12,10 +10,8 @@ import com.stockflow.common.storage.IncomingFiles;
 import com.stockflow.common.storage.StorageException;
 import com.stockflow.common.storage.UploadSlot;
 import com.stockflow.common.storage.UploadSlotRequest;
-import com.stockflow.fulfillment.internal.controller.dto.LoadResponse;
 import com.stockflow.fulfillment.internal.controller.dto.WaybillChangeResponse;
 import com.stockflow.fulfillment.internal.controller.dto.WaybillFileResponse;
-import com.stockflow.fulfillment.internal.controller.dto.WaybillRequest;
 import com.stockflow.fulfillment.internal.service.Dispatching;
 import com.stockflow.fulfillment.internal.service.LoadWaybillFiles;
 import io.swagger.v3.oas.annotations.Operation;
@@ -28,7 +24,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
@@ -42,10 +37,10 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * A load's waybill number, its history and the carrier's waybill files (3-2; kltn-docs 09 §4.4, BR-23, BR-24, BR-28).
- * Recording the number and attaching a file is the dispatcher's loading work ({@code fulfillment-dispatch:UPDATE});
- * correcting the number after the vehicle left also needs {@code fulfillment-waybill-corrections:UPDATE}, which the
- * service checks. Reading is {@code fulfillment-shipments:READ}, as the load is. Customers never see the files.
+ * A load's waybill history and its waybill files (kltn-docs 09 §4.4, BR-24, BR-28). The number itself is the system's,
+ * made when the vehicle is booked (decisions NC-2, NC-2b): there is no call that sets or corrects it. Attaching a file is
+ * the dispatcher's loading work ({@code fulfillment-dispatch:UPDATE}); reading is {@code fulfillment-shipments:READ}, as
+ * the load is. Customers never see the files.
  */
 @RestController
 @RequestMapping("/api/v1/fulfillment/loads/{loadId}")
@@ -60,21 +55,6 @@ class LoadWaybillController {
         this.dispatching = dispatching;
         this.files = files;
         this.mapper = mapper;
-    }
-
-    @PutMapping("/waybill")
-    @Operation(summary = "Record the carrier's waybill number (and the plate, driver when known) on a booked load. After "
-            + "the vehicle left: a correction, with a reason and fulfillment-waybill-corrections. 409 "
-            + "INVALID_LOAD_TRANSITION (no carrier booked, or cancelled), WAYBILL_DUPLICATE")
-    @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
-    @Auditable(action = AuditAction.UPDATE, resourceType = "dispatch-load", resourceId = "#loadId",
-            details = "{waybillNo: #request.waybillNo()}")
-    public ApiResponse<LoadResponse> recordWaybill(@PathVariable UUID loadId,
-                                                   @Valid @RequestBody WaybillRequest request,
-                                                   @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(mapper.toResponse(dispatching.recordWaybill(loadId, new Dispatching.WaybillEntry(
-                request.waybillNo(), request.vehiclePlate(), request.driverName(), request.driverPhone(),
-                request.reason()), actor)));
     }
 
     @GetMapping("/waybill-history")

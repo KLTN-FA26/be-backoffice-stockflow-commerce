@@ -41,7 +41,7 @@ class ShipmentTimelineTest {
     void newShipmentHasNoPreviousStatus() {
         Shipment shipment = FulfillmentFixtures.readyShipment(3);
 
-        timeline.record(shipment, null, null, "SO-0042", null, null);
+        timeline.record(shipment, null, null, "SO-0042", null);
 
         ShipmentStatusChanged event = published(1)[0];
         assertThat(event.previousStatus()).isNull();
@@ -59,7 +59,7 @@ class ShipmentTimelineTest {
         Shipment shipment = FulfillmentFixtures.readyShipment();
         OrderSummary order = FulfillmentFixtures.order(shipment.orderId(), null);
 
-        timeline.record(shipment, null, order, "ignored", null, null);
+        timeline.record(shipment, null, order, "ignored", null);
 
         ShipmentStatusChanged event = published(1)[0];
         assertThat(event.orderNumber()).isEqualTo(order.orderNumber());
@@ -67,22 +67,21 @@ class ShipmentTimelineTest {
     }
 
     @Test
-    @DisplayName("steps taken together are announced in order, each from the status before it, with carrier and load")
+    @DisplayName("steps taken together are announced in order, each from the status before it, with the load")
     void severalStepsChainTheirPreviousStatus() {
         Shipment shipment = FulfillmentFixtures.readyShipment();
         shipment.pullRecorded();
         UUID by = UUID.randomUUID();
-        shipment.handOver(UUID.randomUUID(), UUID.randomUUID(), false, by, NOW);
+        shipment.handOver(UUID.randomUUID(), false, by, NOW);
         shipment.recordDelivered(by, NOW.plusSeconds(60));
 
-        timeline.record(shipment, ShipmentStatus.READY_TO_DISPATCH, null, "SO-1", "GHN Express", "LD-7");
+        timeline.record(shipment, ShipmentStatus.READY_TO_DISPATCH, null, "SO-1", "LD-7");
 
         ShipmentStatusChanged[] sent = published(2);
         assertThat(sent[0].previousStatus()).isEqualTo("READY_TO_DISPATCH");
         assertThat(sent[0].status()).isEqualTo("HANDED_OVER");
         assertThat(sent[1].previousStatus()).isEqualTo("HANDED_OVER");
         assertThat(sent[1].status()).isEqualTo("DELIVERED");
-        assertThat(sent[1].carrierName()).isEqualTo("GHN Express");
         assertThat(sent[1].loadCode()).isEqualTo("LD-7");
         assertThat(sent[1].recordedBy()).isEqualTo(by);
         verify(events, times(2)).save(any(ShipmentEventJpaEntity.class));
@@ -95,10 +94,10 @@ class ShipmentTimelineTest {
         Shipment shipment = FulfillmentFixtures.readyShipment();
         shipment.pullRecorded();
         UUID by = UUID.randomUUID();
-        shipment.handOver(UUID.randomUUID(), UUID.randomUUID(), false, by, NOW);
+        shipment.handOver(UUID.randomUUID(), false, by, NOW);
         shipment.recordFailed(DeliveryFailureReason.REFUSED, "no", by, NOW.plusSeconds(5));
 
-        timeline.record(shipment, ShipmentStatus.READY_TO_DISPATCH, null, "SO-1", null, null);
+        timeline.record(shipment, ShipmentStatus.READY_TO_DISPATCH, null, "SO-1", null);
 
         ShipmentStatusChanged[] sent = published(2);
         assertThat(sent[0].failureReasonCode()).isNull();
@@ -111,7 +110,7 @@ class ShipmentTimelineTest {
         Shipment shipment = FulfillmentFixtures.readyShipment();
         shipment.pullRecorded();
 
-        timeline.record(shipment, ShipmentStatus.READY_TO_DISPATCH, null, null, null, null);
+        timeline.record(shipment, ShipmentStatus.READY_TO_DISPATCH, null, null, null);
 
         verify(events, never()).save(any());
         verify(publisher, never()).publishEvent(any(Object.class));

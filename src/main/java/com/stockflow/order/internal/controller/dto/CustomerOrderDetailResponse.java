@@ -166,8 +166,6 @@ public record CustomerOrderDetailResponse(
             String status,
             @Schema(example = "2", description = "Parcels in it; 0 when not recorded")
             int packageCount,
-            @Schema(example = "Giao Hàng Nhanh")
-            String carrierName,
             Instant handedOverAt,
             @Schema(description = "When staff recorded the latest outcome; null while with the carrier")
             Instant outcomeAt,

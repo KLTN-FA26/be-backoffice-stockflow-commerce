@@ -74,15 +74,15 @@ SELECT md5('qa99m:veh')::uuid, md5('qa99m:plan')::uuid, 1, t.id, t.code, t.kind,
 INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, status, load_plan_vehicle_id)
 VALUES (md5('qa99m:load')::uuid, 'LD-QA-99M', gen_random_uuid(), md5('demo:wh:HCM')::uuid, 'PLANNED',
         md5('qa99m:veh')::uuid);
-INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, carrier_id, status, cancelled_at, cancel_reason)
-VALUES (md5('qa99m:load2')::uuid, 'LD-QA-99M2', gen_random_uuid(), md5('demo:wh:HCM')::uuid, md5('carrier:GHN')::uuid,
+INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, status, cancelled_at, cancel_reason)
+VALUES (md5('qa99m:load2')::uuid, 'LD-QA-99M2', gen_random_uuid(), md5('demo:wh:HCM')::uuid,
         'CANCELLED', NOW(), 'qa');
 
 \echo '--- the booked price of a load (ck_dispatch_load_booked_price, ck_dispatch_load_price_planned)'
 SELECT pg_temp.expect_fail_by('M1 a price on a load still PLANNED', 'ck_dispatch_load_price_planned', $q$
     UPDATE fulfillment.dispatch_load SET booked_price = 1900000, booked_price_at = NOW()
      WHERE id = md5('qa99m:load')::uuid $q$);
-UPDATE fulfillment.dispatch_load SET status = 'VEHICLE_BOOKED', carrier_id = md5('carrier:GHN')::uuid,
+UPDATE fulfillment.dispatch_load SET status = 'VEHICLE_BOOKED',
        booked_at = NOW(), booked_by = md5('demo:user:editor')::uuid WHERE id = md5('qa99m:load')::uuid;
 SELECT pg_temp.expect_fail_by('M2 a price without the time it was recorded', 'ck_dispatch_load_booked_price', $q$
     UPDATE fulfillment.dispatch_load SET booked_price = 1900000 WHERE id = md5('qa99m:load')::uuid $q$);
@@ -100,19 +100,19 @@ SELECT pg_temp.expect_ok('M6 the agreed price with the time it was recorded', $q
 SELECT pg_temp.expect_ok('M7 a price of zero (a free trip) is a price', $q$
     UPDATE fulfillment.dispatch_load SET booked_price = 0 WHERE id = md5('qa99m:load')::uuid $q$);
 SELECT pg_temp.expect_fail_by('M8 back to PLANNED keeping the price', 'ck_dispatch_load_price_planned', $q$
-    UPDATE fulfillment.dispatch_load SET status = 'PLANNED', carrier_id = NULL, booked_at = NULL, booked_by = NULL
+    UPDATE fulfillment.dispatch_load SET status = 'PLANNED', booked_at = NULL, booked_by = NULL
      WHERE id = md5('qa99m:load')::uuid $q$);
 
 \echo '--- the price of a cancelled booking (ck_load_booking_cancellation_price)'
 SELECT pg_temp.expect_fail_by('C1 a cancelled booking with a negative price', 'ck_load_booking_cancellation_price', $q$
-    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, carrier_id, cancelled_at, reason, booked_price)
-    VALUES (gen_random_uuid(), md5('qa99m:load')::uuid, md5('carrier:GHN')::uuid, NOW(), 'Xe không tới', -1) $q$);
+    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, cancelled_at, reason, booked_price)
+    VALUES (gen_random_uuid(), md5('qa99m:load')::uuid, NOW(), 'Xe không tới', -1) $q$);
 SELECT pg_temp.expect_ok('C2 a cancelled booking keeps its price', $q$
-    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, carrier_id, cancelled_at, reason, booked_price)
-    VALUES (gen_random_uuid(), md5('qa99m:load')::uuid, md5('carrier:GHN')::uuid, NOW(), 'Xe không tới', 1900000) $q$);
+    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, cancelled_at, reason, booked_price)
+    VALUES (gen_random_uuid(), md5('qa99m:load')::uuid, NOW(), 'Xe không tới', 1900000) $q$);
 SELECT pg_temp.expect_ok('C3 a cancelled booking that had no price', $q$
-    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, carrier_id, cancelled_at, reason)
-    VALUES (gen_random_uuid(), md5('qa99m:load')::uuid, md5('carrier:GHN')::uuid, NOW(), 'Xe không tới') $q$);
+    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, cancelled_at, reason)
+    VALUES (gen_random_uuid(), md5('qa99m:load')::uuid, NOW(), 'Xe không tới') $q$);
 
 \echo '--- the journey milestones typed by the warehouse manager (09 §4.5)'
 SELECT pg_temp.expect_ok('T1 a vehicle picked up, typed by the warehouse manager', $q$
@@ -174,11 +174,8 @@ SELECT pg_temp.expect_true('G3 none of its columns exists', NOT EXISTS (
          ('ordering', 'order_line', 'freight_budget_per_carton'),
          ('ordering', 'delivery_failure_case', 'fee_suggestion_id'),
          ('ordering', 'delivery_failure_case', 'redelivery_fee_suggested'))));
-SELECT pg_temp.expect_true('G4 a carrier is a catalogue entry: code, name, contact, phone, status and the audit columns',
-    (SELECT array_agg(column_name::text ORDER BY column_name) FROM information_schema.columns
-      WHERE table_schema = 'fulfillment' AND table_name = 'carrier')
-    = ARRAY['code', 'contact_name', 'contact_phone', 'created_at', 'created_by', 'id', 'last_modified_at',
-            'last_modified_by', 'name', 'status', 'version']);
+SELECT pg_temp.expect_true('G4 the carrier catalogue is gone too (V20270311000200: a booking names no carrier)', NOT EXISTS (
+    SELECT 1 FROM information_schema.tables WHERE table_schema = 'fulfillment' AND table_name = 'carrier'));
 SELECT pg_temp.expect_true('G5 the milestone has recorded_by and keeps only the two kinds', EXISTS (
     SELECT 1 FROM information_schema.columns
      WHERE table_schema = 'fulfillment' AND table_name = 'tracking_milestone' AND column_name = 'recorded_by')

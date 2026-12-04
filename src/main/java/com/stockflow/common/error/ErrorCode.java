@@ -1147,14 +1147,11 @@ public enum ErrorCode {
     // ---- G4-2a loading and handover (kltn-docs 09 §4.1, §5): 404 / 400 / 409 kept together with the flow
     /** G4-2a: a load (manifest) of a warehouse outside the caller's scope is OUT_OF_DATA_SCOPE, not this. */
     LOAD_NOT_FOUND("Load not found", 404),
-    CARRIER_NOT_FOUND("Carrier not found", 404),
     /**
      * No longer thrown: the signatures are on the printed documents and the system records none (decision 04/12/2026,
      * XUAT4-KY / XUAT4-TICK). Kept for the clients that know it.
      */
     HANDOVER_NOT_SIGNED("Both sides must sign the manifest", 400),
-    CARRIER_CODE_EXISTS("Carrier code already exists", 409),
-    CARRIER_INACTIVE("This carrier is no longer in use", 409),
     /** SCRUM-287 load planning: the vehicle-type catalogue (kltn-docs 09 §3). */
     VEHICLE_TYPE_NOT_FOUND("Vehicle type not found", 404),
     VEHICLE_TYPE_CODE_EXISTS("Vehicle type code already exists", 409),
@@ -1269,8 +1266,8 @@ public enum ErrorCode {
      */
     LOAD_NOT_FULLY_LOADED("Some packages on the manifest are not scanned yet", 409),
     LOAD_EMPTY("Nothing is on this load's manifest", 409),
-    /** 3-2 (kltn-docs 09 BR-23): documents are printed and the vehicle leaves only once the load carries the carrier's waybill number. */
-    LOAD_WAYBILL_MISSING("Record the carrier's waybill number before the handover", 409),
+    /** 3-2 (kltn-docs 09 BR-23): documents are printed and the vehicle leaves only once the load carries its waybill number (the system makes it at the booking). */
+    LOAD_WAYBILL_MISSING("The load has no waybill number: book the vehicle first", 409),
     /** 09 §4.5 (decision 2026-12-02): a milestone of the journey is typed once the vehicle has left. */
     TRACKING_MILESTONE_LOAD_NOT_DISPATCHED("A milestone of the journey is recorded once the vehicle has left", 409),
     /** 09 §4.5: each milestone is recorded once per load, append-only. */
@@ -1289,8 +1286,10 @@ public enum ErrorCode {
     LOAD_DOCUMENTS_OUTDATED("The vehicle changed after its documents were printed: print them again", 409),
     /** 09 §4.2 step 8 (XUAT4-TICK): every document of the printed pack is ticked at the handover. {@code details.missing}: their keys. */
     LOAD_DOCUMENTS_NOT_CONFIRMED("Tick every document of the printed pack before the handover", 409),
-    /** 3-2 (09 BR-23, E19): a waybill number is unique within its carrier among loads not cancelled. */
-    WAYBILL_DUPLICATE("Another load of this carrier has this waybill number", 409),
+    /** 3-2 (09 BR-23): a waybill number is unique among loads not cancelled (the system makes them; this is the index's word). */
+    WAYBILL_DUPLICATE("Another load has this waybill number", 409),
+    /** NC-2c: a waybill number typed or scanned in the system's own layout whose check digit does not match: mistyped or misread. */
+    WAYBILL_CHECK_DIGIT_INVALID("The waybill number's check digit does not match: check it and try again", 400),
     /**
      * 3-6 (09 §4.3 step 5, E17): a delivery is corrected while its order is not completed, and only one that billed
      * nothing (a billed delivery's receivable is taken back by the instalments, not here).
@@ -1308,8 +1307,8 @@ public enum ErrorCode {
      */
     PAYMENT_SCHEDULE_NEEDS_CREDIT("Paying after delivery needs credit approved by accounting", 409),
     /** 3-3 (09 §4.4): the file is not the system's template table; the message says why. */
-    WAYBILL_IMPORT_INVALID_FILE("This file cannot be read as the waybill import template", 400),
-    WAYBILL_IMPORT_NOT_FOUND("Waybill import not found", 404),
+    WAYBILL_IMPORT_INVALID_FILE("This file cannot be read as the import template", 400),
+    WAYBILL_IMPORT_NOT_FOUND("Import not found", 404),
     LOAD_SCAN_ID_CONFLICT("This scan id was already used for another package or load", 409),
     /** SCRUM-392: parcels of a cancelled order are still on the vehicle; unload them before it is handed over. */
     LOAD_UNLOAD_PENDING("Parcels of a cancelled order are still on this vehicle; unload them first", 409),
@@ -1334,10 +1333,8 @@ public enum ErrorCode {
      */
     LOAD_PLAN_VEHICLE_SHARES_ORDER("This vehicle carries parcels of an order that also left on another "
             + "vehicle: it cannot be dropped from the plan", 409),
-    /** 09 §4.4 (RTM-WAYBILLFILE): a waybill file is attached to a load booked with a carrier, not cancelled. */
-    LOAD_NOT_BOOKED("This load has no carrier booked: a waybill file is attached once the vehicle is booked", 409),
-    /** 09 BR-16: a booked load changes carrier only through a cancelled booking (with its reason) and a new one. */
-    LOAD_CARRIER_CHANGE_NEEDS_CANCEL("This load is booked with another carrier: cancel that booking first", 409),
+    /** 09 §4.4 (RTM-WAYBILLFILE): a waybill file is attached to a booked load, not cancelled. */
+    LOAD_NOT_BOOKED("This load has no vehicle booked: a waybill file is attached once the vehicle is booked", 409),
     /**
      * 09 §4.2 step 9, BR-09, BR-14: a shipment taken off a vehicle under a controlled cancel goes whole - one with
      * parcels on another vehicle of the plan would be left half in it.

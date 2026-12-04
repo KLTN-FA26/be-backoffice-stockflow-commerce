@@ -14,7 +14,6 @@ import com.stockflow.fulfillment.internal.domain.ShipmentStatus;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PickJpaEntity;
 import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
-import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.PickJpaRepository;
@@ -33,11 +32,9 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
@@ -72,7 +69,6 @@ public class DeliveryNoteService {
     private final PickJpaRepository picks;
     private final DispatchLoadJpaRepository loads;
     private final DispatchLoadShipmentJpaRepository members;
-    private final CarrierJpaRepository carriers;
     private final ShipmentCartons cartons;
     private final OrderService orders;
     private final DeliveryBatchReferences batches;
@@ -86,7 +82,7 @@ public class DeliveryNoteService {
     @SuppressWarnings("java:S107")
     DeliveryNoteService(ShipmentJpaRepository shipments, ShipmentContext context, PickJpaRepository picks,
                         DispatchLoadJpaRepository loads, DispatchLoadShipmentJpaRepository members,
-                        CarrierJpaRepository carriers, ShipmentCartons cartons, OrderService orders,
+                        ShipmentCartons cartons, OrderService orders,
                         DeliveryBatchReferences batches, CustomerLegalProfiles legalProfiles,
                         CustomerService customers, WarehouseService warehouses, ProductService products,
                         DeliveryNoteDocument document, Clock clock) {
@@ -95,7 +91,6 @@ public class DeliveryNoteService {
         this.picks = picks;
         this.loads = loads;
         this.members = members;
-        this.carriers = carriers;
         this.cartons = cartons;
         this.orders = orders;
         this.batches = batches;
@@ -192,13 +187,8 @@ public class DeliveryNoteService {
                 .filter(load -> load.getStatus() != LoadStatus.CANCELLED)
                 .sorted(Comparator.comparing(DispatchLoadJpaEntity::getCode))
                 .toList();
-        Map<UUID, String> carrierNames = new HashMap<>();
-        carriers.findAllById(found.stream().map(DispatchLoadJpaEntity::getCarrierId)
-                .filter(Objects::nonNull).distinct().toList())
-                .forEach(carrier -> carrierNames.put(carrier.getId(), carrier.getName()));
-        return found.stream().map(load -> new DeliveryNoteDocument.Vehicle(load.getCode(),
-                carrierNames.get(load.getCarrierId()), load.getVehiclePlate(), load.getDriverName(),
-                load.getDriverPhone(), load.getWaybillNo())).toList();
+        return found.stream().map(load -> new DeliveryNoteDocument.Vehicle(load.getCode(), load.getVehiclePlate(),
+                load.getDriverName(), load.getDriverPhone(), load.getWaybillNo())).toList();
     }
 
     private static String address(OrderSummary.AddressSummary a) {

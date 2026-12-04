@@ -1,5 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
+import com.stockflow.support.Bookings;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.domain.Money;
 import com.stockflow.common.error.ErrorCode;
@@ -9,13 +10,12 @@ import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.domain.PackageStatus;
 import com.stockflow.fulfillment.internal.domain.Shipment;
 import com.stockflow.fulfillment.internal.domain.ShipmentStatus;
-import com.stockflow.fulfillment.internal.entity.CarrierJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadDocumentPrintJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadPlanJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
-import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
+import com.stockflow.fulfillment.internal.repository.VehicleTypeJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
@@ -74,7 +74,6 @@ class DispatchVehicleHandoverTest {
     private final ShipmentLocks locks = mock(ShipmentLocks.class);
     private final PackageJpaRepository packages = mock(PackageJpaRepository.class);
     private final ParcelContents packageLines = mock(ParcelContents.class);
-    private final CarrierJpaRepository carriers = mock(CarrierJpaRepository.class);
     private final ShipmentTimeline timeline = mock(ShipmentTimeline.class);
     private final OrderService orders = mock(OrderService.class);
     private final PlanVehicles planVehicles = mock(PlanVehicles.class);
@@ -83,24 +82,20 @@ class DispatchVehicleHandoverTest {
     private final HandoverDocuments docs = mock(HandoverDocuments.class);
     private final DispatchService service = new DispatchService(loads, mock(DispatchLoadShipmentJpaRepository.class),
             mock(DispatchLoadPackageJpaRepository.class), store, mock(LoadNumbers.class), shipments, locks, packages,
-            packageLines, mock(PickJpaRepository.class), carriers, timeline, mock(ShipmentContext.class), orders,
+            packageLines, mock(PickJpaRepository.class), mock(VehicleTypeJpaRepository.class), timeline, mock(ShipmentContext.class), orders,
             warehouses, mock(IdentityService.class), planVehicles, leftBehind,
-            new Waybills(loads, mock(com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository.class),
-                    mock(jakarta.persistence.EntityManager.class, org.mockito.Mockito.RETURNS_DEEP_STUBS)),
+            new Waybills(mock(com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository.class),
+                    com.stockflow.support.Bookings.counterOf(1), "SFC"),
             mock(com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository.class),
             mock(com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository.class),
             mock(VehicleRelayout.class), org.springframework.transaction.support.TransactionOperations.withoutTransaction(),
             Clock.fixed(NOW, ZoneOffset.UTC));
 
     private final CurrentUser actor = FulfillmentFixtures.user();
-    private CarrierJpaEntity ghn;
 
     @BeforeEach
-    void aCarrier() {
+    void aHandoverService() {
         service.handoverDocuments(docs);
-        ghn = new CarrierJpaEntity(UUID.randomUUID(), "GHN");
-        ghn.apply("GHN", "GHN Express", null, null, "ACTIVE");
-        when(carriers.findById(ghn.getId())).thenReturn(Optional.of(ghn));
         when(shipments.saveAndFlush(any())).thenAnswer(call -> call.getArgument(0));
         when(store.save(any(), any())).thenAnswer(call -> {
             DispatchLoadJpaEntity saved = call.getArgument(1);
@@ -123,7 +118,7 @@ class DispatchVehicleHandoverTest {
                 WAREHOUSE, vehicle.id());
         load.addShipment(new DispatchLoad.ShipmentFacts(shipmentKey, "SHP-" + shipmentKey.toString().substring(0, 4),
                 WAREHOUSE, ShipmentStatus.READY_TO_DISPATCH, null), actor.userId(), NOW);
-        load.book(ghn.getId(), "51C-" + vehicle.seq(), "An", null, "WB-" + vehicle.seq(), actor.userId(), NOW);
+        Bookings.book(load, "51C-" + vehicle.seq(), "An", null, "WB-" + vehicle.seq(), actor.userId(), NOW);
         if (loading) {
             load.startLoading(actor.userId(), NOW);
         }
@@ -391,7 +386,7 @@ class DispatchVehicleHandoverTest {
         }
 
         @Test
-        @DisplayName("the only vehicle leaves: the order is told goods left, then the units, the carrier and the carriage "
+        @DisplayName("the only vehicle leaves: the order is told goods left, then the units and the carriage "
                 + "of the shipment, which is handed over; then the plan is DISPATCHED")
         void lastVehicleHandsTheShipmentOver() {
             confirmedPlan(2, 1);
@@ -408,12 +403,11 @@ class DispatchVehicleHandoverTest {
             verify(orders).recordHandover(eq(row.getOrderId()), told.capture());
             assertThat(told.getValue().lines()).hasSize(2).allSatisfy(l -> assertThat(l.quantity()).isEqualTo(3));
             assertThat(told.getValue().carriage().shipmentCode()).isEqualTo(row.getCode());
-            assertThat(told.getValue().carriage().carrierName()).isEqualTo("GHN Express");
             assertThat(told.getValue().carriage().packageCount()).isEqualTo(2);
             assertThat(row.getStatus()).isEqualTo(ShipmentStatus.HANDED_OVER);
-            assertThat(row.getCarrierId()).isEqualTo(ghn.getId());
+            assertThat(row.getLoadId()).isEqualTo(v.load().id());
             verify(timeline).record(any(Shipment.class), eq(ShipmentStatus.READY_TO_DISPATCH), any(OrderSummary.class),
-                    eq(null), eq("GHN Express"), eq("LD-V1"));
+                    eq(null), eq("LD-V1"));
             verify(planVehicles).completeIfDispatched(any(), eq(plan), eq(NOW), any());
         }
 
@@ -537,7 +531,7 @@ class DispatchVehicleHandoverTest {
                     vehicle.id());
             load.addShipment(new DispatchLoad.ShipmentFacts(planned.shipmentId(), row.getCode(), WAREHOUSE,
                     ShipmentStatus.READY_TO_DISPATCH, null), actor.userId(), NOW);
-            load.book(ghn.getId(), "51C", null, null, "WB-1", actor.userId(), NOW);
+            Bookings.book(load, "51C", null, null, "WB-1", actor.userId(), NOW);
             DispatchLoadJpaEntity header = new DispatchLoadJpaEntity(load.snapshot());
             header.apply(load.snapshot());
             when(loads.lockById(load.id())).thenReturn(Optional.of(header));
