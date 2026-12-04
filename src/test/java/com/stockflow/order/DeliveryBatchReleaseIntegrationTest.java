@@ -1,6 +1,7 @@
 package com.stockflow.order;
 
 import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.DataScope;
@@ -90,7 +91,7 @@ class DeliveryBatchReleaseIntegrationTest {
 
     /**
      * BR-28 and review fixes R1 / R4: Sales moves batch 2's window with the customer's consent in chat - only a message
-     * the customer sent in their own conversation counts; never into the past, never ahead of the batch before it,
+     * the customer sent in their own conversation, not taken back, counts; never into the past, never ahead of the batch before it,
      * with exactly one kind of evidence. The schedule shows the contract's window and the one in force with its history,
      * to the staff and to the customer who owns the order, to nobody else's customer. The evidence file's upload slot
      * reads the order under its lock in a read-write transaction (R1): it gets as far as the storage, which in the test
@@ -105,7 +106,6 @@ class DeliveryBatchReleaseIntegrationTest {
         CustomerSkuRows.Issued sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 2);
         UUID orderId = orders.pay(orders.signedInBatches(customer, 2, ConfirmedOrders.Line.cartons(sku, 4, 6_000)))
                 .orderId();
-        UUID elsewhere = orders.pay(orders.signed(customer, ConfirmedOrders.Line.cartons(sku, 1, 6_000))).orderId();
         CurrentUser sales = orders.sales();
         LocalDate today = LocalDate.now(ConfirmedOrders.VIETNAM);
         DeliveryBatchService.BatchView second = schedule(orderId).batches().get(1);
@@ -114,7 +114,8 @@ class DeliveryBatchReleaseIntegrationTest {
 
         UUID agents = ChatRows.message(jdbc, tx, customer, orderId, "AGENT");
         UUID strangers = ChatRows.message(jdbc, tx, stranger, null, "CUSTOMER");
-        UUID otherOrder = ChatRows.message(jdbc, tx, customer, elsewhere, "CUSTOMER");
+        UUID takenBack = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
+        ChatRows.takeBack(jdbc, tx, takenBack);
         UUID consent = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
         java.util.function.BiFunction<LocalDate, UUID, DeliveryBatchService.WindowChange> later = (start, message) ->
                 new DeliveryBatchService.WindowChange(start, start.plusDays(2), WindowChangeReason.SELLER_DELAY,
@@ -124,8 +125,8 @@ class DeliveryBatchReleaseIntegrationTest {
                 .as("R4: an agent's message is no consent").isEqualTo(ErrorCode.VALIDATION_FAILED);
         assertThat(refused(sales, orderId, second.batchId(), later.apply(today.plusDays(21), strangers)))
                 .as("R4: another customer's conversation").isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThat(refused(sales, orderId, second.batchId(), later.apply(today.plusDays(21), otherOrder)))
-                .as("R4: a conversation about another order").isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(refused(sales, orderId, second.batchId(), later.apply(today.plusDays(21), takenBack)))
+                .as("a message the customer took back").isEqualTo(ErrorCode.VALIDATION_FAILED);
         assertThat(refused(sales, orderId, second.batchId(), later.apply(today.minusDays(1), consent)))
                 .as("not into the past").isEqualTo(ErrorCode.VALIDATION_FAILED);
         assertThat(refused(sales, orderId, first, later.apply(today.plusDays(20), consent)))
@@ -187,8 +188,8 @@ class DeliveryBatchReleaseIntegrationTest {
 
     /**
      * BR-28 (the picker behind "tin nhắn của khách"): Sales is offered exactly what {@code changeWindow} accepts - the
-     * customer's own words in their conversations about this order or about none, newest first, a message taken back
-     * not among them - and the window's history then shows what that message said and when, not its id. The customer's
+     * customer's own words in any of their conversations, whatever order one was opened about, newest first, a message
+     * taken back not among them - and the window's history then shows what that message said and when, not its id. The customer's
      * own read of the schedule carries the move (windows, reason, time) but no note, no consent, no mover.
      */
     @Test
@@ -206,23 +207,26 @@ class DeliveryBatchReleaseIntegrationTest {
         java.time.Instant now = java.time.Instant.now();
 
         UUID oldest = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER", "Em dong y nhan hang som", now.minusSeconds(900));
-        UUID general = ChatRows.message(jdbc, tx, customer, null, "CUSTOMER", "Cho em nhan dot 2 vao 28/11", now.minusSeconds(300));
         UUID takenBack = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER", "Nham don", now.minusSeconds(120));
         ChatRows.takeBack(jdbc, tx, takenBack);
         ChatRows.message(jdbc, tx, customer, orderId, "AGENT", "Da ghi nhan, em bao kho", now.minusSeconds(60));
-        ChatRows.message(jdbc, tx, customer, elsewhere, "CUSTOMER", "Ve don khac", now.minusSeconds(30));
+        UUID aboutElsewhere = ChatRows.message(jdbc, tx, customer, elsewhere, "CUSTOMER", "Ve don khac",
+                now.minusSeconds(30));
+        // Written last of the customer's: one general conversation is open per customer (V20270301000800), and the
+        // one of this message is assigned below while open.
+        UUID general = ChatRows.message(jdbc, tx, customer, null, "CUSTOMER", "Cho em nhan dot 2 vao 28/11", now.minusSeconds(300));
         ChatRows.message(jdbc, tx, stranger, null, "CUSTOMER", "Khach khac", now.minusSeconds(10));
 
         List<DeliveryBatchService.ConsentMessageView> offered = WithCurrentUser.call(sales, DataScope.ALL,
                 () -> batches.consentMessages(sales, orderId, second));
         assertThat(offered).extracting(DeliveryBatchService.ConsentMessageView::messageId)
-                .as("the customer's own words about this order or none, newest first; no agent, no other order, "
-                        + "no stranger, nothing taken back")
-                .containsExactly(general, oldest);
-        assertThat(offered.getFirst().text()).isEqualTo("Cho em nhan dot 2 vao 28/11");
-        assertThat(offered.getFirst().kind()).isEqualTo("TEXT");
-        assertThat(offered.getFirst().sentAt()).isNotNull();
-        assertThat(offered.getFirst().subject()).isEqualTo("Lich giao");
+                .as("the customer's own words in any of their conversations, newest first; no agent, no stranger, "
+                        + "nothing taken back")
+                .containsExactly(aboutElsewhere, general, oldest);
+        assertThat(offered.get(1).text()).isEqualTo("Cho em nhan dot 2 vao 28/11");
+        assertThat(offered.get(1).kind()).isEqualTo("TEXT");
+        assertThat(offered.get(1).sentAt()).isNotNull();
+        assertThat(offered.get(1).subject()).isEqualTo("Lich giao");
         assertThat(((BusinessException) catchThrowable(() -> WithCurrentUser.call(sales, DataScope.ALL,
                 () -> batches.consentMessages(sales, orderId, UUID.randomUUID())))).errorCode())
                 .isEqualTo(ErrorCode.DELIVERY_BATCH_NOT_FOUND);
@@ -302,6 +306,60 @@ class DeliveryBatchReleaseIntegrationTest {
                     assertThat(m.deleted()).isTrue();
                     assertThat(m.sentAt()).isNotNull();
                 });
+    }
+
+    /**
+     * BR-28 since one general conversation per customer (V20270301000800): a conversation lives long and its order is
+     * only the one it was opened about, so the customer's consent for order B given in their general conversation
+     * opened about order A is offered and accepted for B. Another customer's message stays refused, by the service and
+     * by {@code ordering.check_delivery_batch_of_order} when the row is written past it.
+     */
+    @Test
+    void consentInTheGeneralConversationOpenedAboutAnotherOrderCounts() {
+        ConfirmedOrders orders = new ConfirmedOrders(context);
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        UUID stranger = tx.execute(s -> ReferenceRows.customer(entityManager));
+        CustomerSkuRows.Issued sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 2);
+        UUID orderId = orders.pay(orders.signedInBatches(customer, 2, ConfirmedOrders.Line.cartons(sku, 4, 6_000)))
+                .orderId();
+        UUID orderA = orders.pay(orders.signed(customer, ConfirmedOrders.Line.cartons(sku, 1, 6_000))).orderId();
+        CurrentUser sales = orders.sales();
+        LocalDate today = LocalDate.now(ConfirmedOrders.VIETNAM);
+        UUID second = schedule(orderId).batches().get(1).batchId();
+
+        UUID strangers = ChatRows.message(jdbc, tx, stranger, null, "CUSTOMER", "Dong y doi lich",
+                java.time.Instant.now());
+        UUID consent = ChatRows.message(jdbc, tx, customer, orderA, "CUSTOMER", "Don sau cho em nhan dot 2 muon hon",
+                java.time.Instant.now());
+        assertThat(jdbc.queryForObject("SELECT c.order_id FROM chat.conversation c JOIN chat.message m "
+                + "ON m.conversation_id = c.id WHERE m.id = ?", UUID.class, consent))
+                .as("the general conversation was opened about order A").isEqualTo(orderA);
+
+        assertThat(WithCurrentUser.call(sales, DataScope.ALL, () -> batches.consentMessages(sales, orderId, second)))
+                .extracting(DeliveryBatchService.ConsentMessageView::messageId)
+                .as("offered for order B too; not the stranger's").containsExactly(consent);
+        java.util.function.Function<UUID, DeliveryBatchService.WindowChange> moveTo21 = message ->
+                new DeliveryBatchService.WindowChange(today.plusDays(21), today.plusDays(23),
+                        WindowChangeReason.CUSTOMER_REQUEST, "Khach xin doi qua chat", null, message);
+        assertThat(refused(sales, orderId, second, moveTo21.apply(strangers)))
+                .as("another customer's message").isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        Throwable trigger = catchThrowable(() -> tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO ordering.delivery_batch_window_change (id, delivery_batch_id, order_id, old_window_start,
+                    old_window_end, new_window_start, new_window_end, reason_code, note, evidence_message_id,
+                    changed_by, changed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'CUSTOMER_REQUEST', 'past the service', ?, ?, NOW())""",
+                Identifiers.newId(), second, orderId, today.plusDays(14), today.plusDays(14), today.plusDays(21),
+                today.plusDays(23), strangers, sales.userId())));
+        assertThat(trigger).as("the database refuses another customer's message as well")
+                .isInstanceOf(org.springframework.dao.DataAccessException.class)
+                .hasMessageContaining("is not the customer's own word");
+
+        DeliveryBatchService.Schedule moved = WithCurrentUser.call(sales, DataScope.ALL,
+                () -> batches.changeWindow(sales, orderId, second, moveTo21.apply(consent)));
+        assertThat(moved.batches().get(1).windowStart()).isEqualTo(today.plusDays(21));
+        assertThat(moved.batches().get(1).windowChanges()).singleElement()
+                .satisfies(c -> assertThat(c.evidenceMessageId()).isEqualTo(consent));
     }
 
     private ErrorCode refused(CurrentUser sales, UUID orderId, UUID batchId, DeliveryBatchService.WindowChange change) {

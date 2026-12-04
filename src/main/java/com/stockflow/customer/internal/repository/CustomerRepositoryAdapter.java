@@ -57,6 +57,22 @@ class CustomerRepositoryAdapter implements CustomerRepository, CustomerSearchRep
     }
 
     @Override
+    public java.util.Map<UUID, String> addressLabels(java.util.Collection<UUID> addressIds) {
+        java.util.Set<UUID> ids = addressIds == null ? java.util.Set.of() : addressIds.stream()
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        if (ids.isEmpty()) {
+            return java.util.Map.of();
+        }
+        java.util.Map<UUID, String> labels = new java.util.HashMap<>();
+        for (Object[] row : addresses.findLabels(ids)) {
+            labels.put((UUID) row[0], java.util.stream.Stream.of(row[1], row[2], row[3]).filter(java.util.Objects::nonNull)
+                    .map(Object::toString).filter(part -> !part.isBlank())
+                    .collect(java.util.stream.Collectors.joining(", ")));
+        }
+        return labels;
+    }
+
+    @Override
     public java.util.Map<UUID, com.stockflow.customer.api.CustomerLabel> labels(
             java.util.Collection<UUID> customerIds) {
         java.util.Set<UUID> ids = customerIds == null ? java.util.Set.of() : customerIds.stream()

@@ -90,6 +90,9 @@ class DesignQuoteRequestNotificationListener {
     }
 
     static InboxMessage message(DesignProjectQuoteRequested event) {
+        if (event.mergeAsk()) {
+            return mergeAsk(event);
+        }
         ResourceBundle texts = texts();
         // A design not approved yet has no SKU of its own: it reads as waiting (BR-25).
         String pending = texts.getString("inbox.design.projectQuote.pending");
@@ -109,6 +112,27 @@ class DesignQuoteRequestNotificationListener {
                 // asks now; the same ask clicked twice publishes nothing the second time.
                 event.projectId().toString(), "design-project-quote:%s:%d".formatted(event.requestId(),
                 event.requestedAt().toEpochMilli()));
+    }
+
+    /**
+     * Audit Q4: a merge ask has its own notice - it names the quote the customer asked into and says what it blocks
+     * (the quote, or its order's supplementary quote, is neither sent nor approved, and the order's contract neither sent
+     * nor signed, until Sales merge or decline it) - and opens that quote ({@code /admin/quotes/{id}}), where it is
+     * merged or declined. Category {@code QUOTE_MERGE_ASK}, as the decision's notice. Same dedupe key shape as a request.
+     */
+    static InboxMessage mergeAsk(DesignProjectQuoteRequested event) {
+        ResourceBundle texts = texts();
+        String quote = event.mergeQuoteNumber() == null ? texts.getString("inbox.design.mergeAsk.aQuote")
+                : LogSafe.text(event.mergeQuoteNumber());
+        String lines = event.lines().stream().map(line -> (line.customerSku() == null
+                        ? texts.getString("inbox.design.projectQuote.pending") : LogSafe.text(line.customerSku()))
+                        + " x" + line.cartons())
+                .collect(java.util.stream.Collectors.joining(", "));
+        return new InboxMessage(QuoteAmendmentNotificationListener.MERGE_CATEGORY, InboxSeverity.WARN,
+                texts.getString("inbox.design.mergeAsk.title").formatted(quote),
+                texts.getString("inbox.design.mergeAsk.body").formatted(quote, lines),
+                "/admin/quotes/" + event.mergeQuoteId(), "QUOTE", event.mergeQuoteId().toString(),
+                "design-project-quote:%s:%d".formatted(event.requestId(), event.requestedAt().toEpochMilli()));
     }
 
     static InboxMessage message(DesignProjectQuoteRequestReady event) {

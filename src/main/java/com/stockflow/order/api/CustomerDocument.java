@@ -16,6 +16,9 @@ import java.util.UUID;
  *                          customer has no active owner
  * @param amount            the order's total; null for the other kinds, whose amounts are per line or per instalment
  * @param currency          the currency of {@code amount}; null with it
+ * @param projectId         the design project it belongs to - the quote's own, else the project of the quote the order
+ *                          was placed from: the chat puts the document's cards into that project's conversation
+ *                          (design §7.0); null for a quote of no project (one made before quotes named projects)
  */
 public record CustomerDocument(
         UUID id,
@@ -25,6 +28,13 @@ public record CustomerDocument(
         UUID responsibleUserId,
         BigDecimal amount,
         String currency,
-        Instant createdAt
+        Instant createdAt,
+        UUID projectId
 ) {
+
+    /** A document of no known project. */
+    public CustomerDocument(UUID id, UUID customerId, String number, String status, UUID responsibleUserId,
+                            BigDecimal amount, String currency, Instant createdAt) {
+        this(id, customerId, number, status, responsibleUserId, amount, currency, createdAt, null);
+    }
 }

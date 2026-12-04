@@ -91,7 +91,8 @@ NO_AUDIT = {
     "ordering.delivery_batch_line", "ordering.delivery_batch_release", "ordering.delivery_batch_window_change",
     "ordering.order_fee_line", "ordering.order_line", "ordering.order_line_reservation",
     "ordering.order_shipment_line", "ordering.production_order_line", "ordering.production_order_receipt",
-    "ordering.production_order_sample_media", "ordering.production_order_status_history",
+    "ordering.production_order_sample_media", "ordering.production_order_sample_round_line",
+    "ordering.production_order_status_history",
     "ordering.quote_fee_line", "ordering.quote_line", "ordering.quote_price_tier", "ordering.quote_status_history",
     "product.product_change_log",
     # created_at (with a default) but no created_by
@@ -547,6 +548,7 @@ def customer_sku(cust, blank, suffix, name, when, project=None):
     approval makes no inventory item: the order that first names the SKU does (Q5, open_item)."""
     v = VARIANT[blank]
     sku = f"{blank}-{suffix}"
+    project = project or default_project(cust, when)
     d = design("d:" + sku, cust, blank, name, "APPROVED", when, project)
     ins("product.customer_skus", d["at"], id=uid("variant:" + sku), product_id=v["product_id"], variant_id=v["id"],
         customer_id=CUST[cust]["id"], design_snapshot_id=d["snapshot"], sku=sku, name=f"{v['name']} - {name}",
@@ -562,7 +564,7 @@ def customer_sku(cust, blank, suffix, name, when, project=None):
     unit = VARIANT_CARTON[blank]
     SKU[sku] = dict(sku=sku, cust=cust, blank=blank, unit=unit, per=per, snapshot=d["snapshot"],
                     checksum=d["checksum"], tax=v["tax"], rate=TAX_RATE[v["tax"]], name=name, product=v["product"],
-                    weight=weight, barcode=barcode, variant=v["id"])
+                    weight=weight, barcode=barcode, variant=v["id"], project=project)
     return sku
 
 
@@ -656,13 +658,19 @@ def quote(key, cust, lines, when, status, sales="sales1", feedback=None, reason=
     """A quote of cartons of the customer's own SKUs (14 §4.2). lines: [(sku, cartons, price of one piece)]."""
     c = CUST[cust]
     qid = uid("quote:" + key)
+    # Every quote is a project's (ck_quote_project, V20270301000100): the project its lines' designs are in, which is
+    # the customer's own (tg_quote_project) and holds the design of every line (tg_quote_line_in_project).
+    projects = {SKU[sku]["project"] for sku, _, _ in lines}
+    assert len(projects) == 1, f"quote {key} names designs of several projects: {projects}"
+    project = projects.pop()
     number = next_no("QT", when.date(), "QT-{d}-{n:04d}")
     sent = status not in ("DRAFT", "CANCELLED") or reason == "after-send"
     responded = status in ("CHANGES_REQUESTED", "ACCEPTED", "CONVERTED")
     accepted = status in ("ACCEPTED", "CONVERTED")
     valid_until = when + timedelta(days=5 if status == "EXPIRED" else 30)
     row = ins("ordering.quote", when, id=qid, quote_number=number, request_id=uid("quote-req:" + key),
-              customer_id=c["id"], status="ACCEPTED" if status == "CONVERTED" else status, revision=1,
+              customer_id=c["id"], project_id=project, status="ACCEPTED" if status == "CONVERTED" else status,
+              revision=1,
               valid_until=valid_until, terms="Giá đã gồm in 2 màu; giao theo đợt trong hợp đồng.",
               sent_at=when + timedelta(hours=3) if sent else None, sent_by=U[sales] if sent else None,
               responded_at=when + timedelta(days=1) if responded else None,
@@ -1051,10 +1059,16 @@ class ProductionOrder:
         rid = uid(f"round:{self.key}:{self.rounds}")
         ins("ordering.production_order_sample_round", when, id=rid, production_order_id=self.id, round_no=self.rounds,
             reprint_reason=reprint, opened_by=U["dieuphoi"], opened_at=when)
-        for k in range(2):
+        # D137: round 1 shows every SKU of the order, a later round those sent back; each photo names its SKU.
+        shown = self.lines if self.rounds == 1 else self.sent_back
+        self.shown = [pl["id"] for pl in shown]
+        for line_id in self.shown:
+            ins("ordering.production_order_sample_round_line", sample_round_id=rid, production_order_line_id=line_id)
+        for k in range(max(2, len(self.shown))):
             mid = uid(f"media:{self.key}:{self.rounds}:{k}")
             f = stored_file("print-samples", mid, "image/png", when, f"Mau in {self.code}")
-            ins("ordering.production_order_sample_media", id=mid, sample_round_id=rid, storage_key=f["key"],
+            ins("ordering.production_order_sample_media", id=mid, sample_round_id=rid,
+                production_order_line_id=self.shown[k % len(self.shown)], storage_key=f["key"],
                 file_name=f"mau-in-{self.rounds}-{k + 1}.png", content_type="image/png", size_bytes=f["size"],
                 uploaded_by=U["dieuphoi"], uploaded_at=when)
         if self.rounds == 1:
@@ -1063,7 +1077,15 @@ class ProductionOrder:
         return rid
 
     def answer(self, when, approved, note=None):
-        upd("ordering.production_order_sample_round", uid(f"round:{self.key}:{self.rounds}"),
+        rid = uid(f"round:{self.key}:{self.rounds}")
+        # Every SKU of the round answered alike, then the round's own answer (D137).
+        for line_id in self.shown:
+            upd("ordering.production_order_sample_round_line",
+                {"sample_round_id": rid, "production_order_line_id": line_id},
+                result="APPROVED" if approved else "REPRINT_REQUESTED", customer_note=None if approved else note,
+                answered_by=self.o.c["user"], answered_at=when)
+        self.sent_back = [] if approved else [pl for pl in self.lines if pl["id"] in self.shown]
+        upd("ordering.production_order_sample_round", rid,
             result="APPROVED" if approved else "REPRINT_REQUESTED", customer_note=None if approved else note,
             answered_by=self.o.c["user"], answered_at=when)
         commit()
@@ -1467,7 +1489,7 @@ def deliver(sh, when, by, failure=None):
         note="Khách vắng nhà" if failure else "Đã giao, khách ký nhận")
     sh["events"] += 1
     if not failure:
-        # Decision 2026-12-04 (V20270222000800): a delivery is recorded with its proof - the signed delivery note
+        # Decision 2026-12-04 (V20270311000100): a delivery is recorded with its proof - the signed delivery note
         # photographed by the warehouse manager; tg_shipment_delivered_proof checks it at commit.
         pod_id = uid(f"pod:{sh['id']}")
         scan = stored_file("documents", pod_id, "image/png", when, f"Bien ban giao nhan {sh['code']}")

@@ -41,4 +41,17 @@ class RequestQuotesAdapter implements RequestQuotes {
                         found.sentAt() == null && QuoteStatus.CANCELLED.name().equals(found.status()))));
         return answers;
     }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, Answer> ofQuotes(Collection<UUID> quoteIds) {
+        if (quoteIds == null || quoteIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Answer> answers = new HashMap<>();
+        quotes.byIds(quoteIds.stream().filter(Objects::nonNull).distinct().toList()).forEach(found ->
+                answers.put(found.quoteId(), new Answer(found.quoteId(), found.quoteNumber(), found.sentAt() != null,
+                        found.sentAt() == null && QuoteStatus.CANCELLED.name().equals(found.status()))));
+        return answers;
+    }
 }

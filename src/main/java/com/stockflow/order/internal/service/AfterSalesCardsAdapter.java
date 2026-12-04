@@ -36,6 +36,7 @@ class AfterSalesCardsAdapter implements AfterSalesCards {
     private final DeliveryFailureCases failures;
     private final OrderRepository orders;
     private final DeliveryBatchService batches;
+    private FailedDeliveryReplyDays replyDays;
 
     AfterSalesCardsAdapter(CancellationRequestRepository cancellations, ReturnRequestRepository returns,
                            DeliveryFailureCases failures, OrderRepository orders, DeliveryBatchService batches) {
@@ -89,8 +90,23 @@ class AfterSalesCardsAdapter implements AfterSalesCards {
                     redelivery == null ? null : redelivery.mode() == RedeliveryMode.OWN_TRIP ? "ALONE" : "WITH_BATCH",
                     rides, redelivery == null ? null : redelivery.feeGross(), VND, failure.redeliveryShipmentId(),
                     latest(failure.closedAt(), failure.redeliveredAt(), failure.decidedAt(), failure.goodsBackAt(),
-                            failure.openedAt()));
+                            failure.openedAt()),
+                    !failure.status().isClosed() && failure.awaitingReceipt(), dueAt(order, failure));
         }));
+    }
+
+    /** Audit D3: the end of the answer period, as the case view computes it ({@code DeliveryFailureService.view}). */
+    private Instant dueAt(Order order, DeliveryFailureCase failure) {
+        if (replyDays == null || failure.replyPeriodFrom() == null
+                || !DeliveryFailureService.awaitingDecision(order, failure)) {
+            return null;
+        }
+        return replyDays.of(order.id().value()).dueAt(failure.replyPeriodFrom());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void replyDays(FailedDeliveryReplyDays replyDays) {
+        this.replyDays = replyDays;
     }
 
     private Optional<Order> order(UUID orderId) {

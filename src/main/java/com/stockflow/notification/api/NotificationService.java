@@ -20,6 +20,13 @@ public interface NotificationService {
     PageResponse<DeliveryAttemptSummary> productionOrderDeliveries(UUID productionOrderId, int page, int size);
 
     /**
+     * The latest attempt of each kind of message to a production order's producer - one per {@code mailType} that was
+     * attempted, whatever the number of attempts (no page cuts it off): what a screen reads to say whether the producer
+     * got the order, the approved sample, the stop, or whether the system is still trying.
+     */
+    java.util.List<DeliveryAttemptSummary> productionOrderLatestDeliveries(UUID productionOrderId);
+
+    /**
      * Sends a customer portal invitation now, outside any transaction. Call it after the invitation
      * has committed. Unlike a producer's mail this is not an event: the e-mail carries the only
      * copy of the secret, and an event payload is persisted until it is processed. A failure is

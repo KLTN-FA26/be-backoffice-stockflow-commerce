@@ -13,6 +13,10 @@ import com.stockflow.contracts.ReturnResolved;
 import com.stockflow.contracts.ShipmentStatusChanged;
 import com.stockflow.notification.internal.service.EmailContent.Fact;
 import com.stockflow.notification.internal.service.EmailContent.Table;
+import com.stockflow.warehouse.api.WarehouseService;
+import com.stockflow.warehouse.api.WarehouseView;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import org.springframework.stereotype.Component;
 
@@ -78,8 +82,16 @@ class CustomerEmailComposer {
 
     private final EmailProperties properties;
 
+    /** Where returned goods are sent (audit D2); absent in a unit test, when the e-mail names no warehouse. */
+    private ObjectProvider<WarehouseService> warehouses;
+
     CustomerEmailComposer(EmailProperties properties) {
         this.properties = properties;
+    }
+
+    @Autowired
+    void warehouses(ObjectProvider<WarehouseService> warehouses) {
+        this.warehouses = warehouses;
     }
 
     /** Order placed: what was ordered and its total. A guest order (no account) goes to the address it carried. */
@@ -283,6 +295,14 @@ class CustomerEmailComposer {
                             facts.add(new Fact(m.getString("email.customer.fact.return-deadline"),
                                     WHEN.format(event.returnDeadline())));
                         }
+                        returnWarehouse(event.returnWarehouseId()).ifPresent(warehouse -> {
+                            facts.add(new Fact(m.getString("email.customer.fact.return-warehouse"),
+                                    text(warehouse.name())));
+                            if (filled(warehouse.address())) {
+                                facts.add(new Fact(m.getString("email.customer.fact.return-warehouse-address"),
+                                        warehouse.address()));
+                            }
+                        });
                         outro.add(m.getString("email.return.approved.ship-back"));
                     } else {
                         outro.add(m.getString("email.return.approved.no-return"));
@@ -408,6 +428,12 @@ class CustomerEmailComposer {
                     }
                     return content(m, code, addressee, event.rmaNumber(), facts, null, outro);
                 }));
+    }
+
+    /** The warehouse the approved goods are sent back to (audit D2), if the event names one that exists. */
+    private Optional<WarehouseView> returnWarehouse(java.util.UUID warehouseId) {
+        WarehouseService source = warehouses == null || warehouseId == null ? null : warehouses.getIfAvailable();
+        return source == null ? Optional.empty() : source.findWarehouse(warehouseId);
     }
 
     private static List<Fact> returnFacts(ResourceBundle m, String rmaNumber, String orderNumber) {

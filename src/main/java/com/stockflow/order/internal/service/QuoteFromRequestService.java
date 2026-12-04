@@ -14,7 +14,6 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -94,9 +93,11 @@ public class QuoteFromRequestService implements QuotesFromRequests {
         ownership.requireMayActFor(staff, asked.customerId());
         Instant now = clock.instant();
         LocalDate today = LocalDate.ofInstant(now, BUSINESS_ZONE);
+        // Flow audit 2026-12-03 §2.2: the quote is the request's project's, delivered where the request asked (Q15).
         QuoteCards.Card quote = quotes.draft(staff, new QuoteCards.Draft(quoteRequestId, asked.customerId(),
-                asked.lines(), asked.wanted() == null || asked.wanted().isBefore(today) ? null : asked.wanted(),
-                now.plus(validity)));
+                asked.projectId(), asked.lines(),
+                asked.wanted() == null || asked.wanted().isBefore(today) ? null : asked.wanted(), now.plus(validity),
+                asked.deliveryAddressId()));
         // Answered by this quote - one quote of every design on the request (14 BR-22) - the request closes, so it no
         // longer reads as waiting in the request lists, and the next order asks again. Closing publishes the request's
         // own event, which the chat's card and the notifications follow.
@@ -106,18 +107,13 @@ public class QuoteFromRequestService implements QuotesFromRequests {
         return new Drawn(quote.id(), quote.number(), asked.customerId(), true);
     }
 
-    /**
-     * The quote's request id for a quote request: the same request always names the same quote, from whichever
-     * screen. The scope's name stays in what is hashed - quote requests on a single design were once rows of another
-     * table, answered by the same derivation - so the id of a quote already drawn from a project's request does not
-     * change; dropping it would let the same request draw a second quote.
-     */
+    /** The quote's request id for a quote request: {@link QuotesFromRequests#requestKeyOf}. */
     static UUID quoteRequestId(Scope scope, UUID requestId) {
-        return UUID.nameUUIDFromBytes(("quote-from-request:" + scope.name() + ":" + requestId)
-                .getBytes(StandardCharsets.UTF_8));
+        return QuotesFromRequests.requestKeyOf(scope, requestId);
     }
 
-    private record Asked(UUID customerId, List<QuoteCards.DraftLine> lines, LocalDate wanted) {
+    private record Asked(UUID customerId, UUID projectId, UUID deliveryAddressId, List<QuoteCards.DraftLine> lines,
+                         LocalDate wanted) {
     }
 
     /**
@@ -128,6 +124,12 @@ public class QuoteFromRequestService implements QuotesFromRequests {
         QuoteRequests.ProjectRequest asked = requests.lockProjectRequest(requestId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         requireOpen(asked.status());
+        if (asked.mergePending()) {
+            // Flow audit 2026-12-03 §4.4: a merge ask is answered by merging or declining it, not by a quote of its own.
+            throw new BusinessException(ErrorCode.DESIGN_QUOTE_REQUEST_CLOSED, "The request asks to merge into a quote; "
+                    + "merge or decline it", List.of(), Map.of("reason", "MERGE_PENDING"),
+                    "refusal.quote.requestIsMergeAsk");
+        }
         List<String> waiting = asked.lines().stream()
                 .filter(l -> !"APPROVED".equals(l.designStatus()) || l.customerSku() == null)
                 .map(l -> l.designId().toString()).toList();
@@ -136,7 +138,8 @@ public class QuoteFromRequestService implements QuotesFromRequests {
                     + "are not approved yet; the quote follows their approval", List.of(),
                     Map.of("designIds", waiting), "refusal.quote.requestDesignNotApproved");
         }
-        return new Asked(asked.customerId(), asked.lines().stream()
+        // The address the customer asked for (flow audit 2026-12-03 §3): the quote starts with it; null when none.
+        return new Asked(asked.customerId(), asked.projectId(), asked.deliveryAddressId(), asked.lines().stream()
                 .map(l -> new QuoteCards.DraftLine(l.customerSku(), l.cartons())).toList(), asked.desiredDeliveryDate());
     }
 

@@ -39,5 +39,10 @@ public enum ConversationEventType {
     /** An internal question was asked of a named colleague (D4). */
     INTERNAL_REQUEST_OPENED,
     INTERNAL_REQUEST_ANSWERED,
-    INTERNAL_REQUEST_WITHDRAWN
+    INTERNAL_REQUEST_WITHDRAWN,
+    /**
+     * Sales moved a message into a design project's conversation (design §7.0): logged on both, the copy's id on the
+     * target, the original's on the source.
+     */
+    MESSAGE_MOVED
 }

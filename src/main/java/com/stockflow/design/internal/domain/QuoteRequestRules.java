@@ -39,6 +39,39 @@ public final class QuoteRequestRules {
         }
     }
 
+    /**
+     * The cartons a design already on the open request of the same delivery address takes when it is asked again
+     * (flow audit 2026-12-03 §3.2, rule 1): the same cartons asked again with no choice, or with REPLACE, change nothing
+     * - a second click - and an explicit ADD adds them; other cartons take the customer's choice. Never SEPARATE: that
+     * address has one open request, which the caller refuses.
+     *
+     * @return the cartons the line takes, or null when the customer must choose first
+     * @throws BusinessException 400 on {@code field + "cartons"} when ADD goes over {@link #MAX_CARTONS}
+     */
+    public static Integer askedAgain(int cartonsNow, int cartonsAsked, WhenAsked choice, String field) {
+        if (choice == WhenAsked.SEPARATE) {
+            throw new IllegalArgumentException("SEPARATE is refused on the request of the same address");
+        }
+        if (choice == WhenAsked.ADD) {
+            long sum = (long) cartonsNow + cartonsAsked;
+            if (sum > MAX_CARTONS) {
+                throw invalid(field + "cartons", "cartons added must stay at most " + MAX_CARTONS, "Range",
+                        "refusal.design.cartonsRange", MAX_CARTONS);
+            }
+            return (int) sum;
+        }
+        if (choice == WhenAsked.REPLACE || cartonsNow == cartonsAsked) {
+            return cartonsAsked;
+        }
+        return null;
+    }
+
+    /** The choices a design already on the request of the same address may take: ADD only while it stays in range. */
+    public static java.util.List<WhenAsked> choicesAgain(int cartonsNow, int cartonsAsked) {
+        return (long) cartonsNow + cartonsAsked <= MAX_CARTONS ? java.util.List.of(WhenAsked.REPLACE, WhenAsked.ADD)
+                : java.util.List.of(WhenAsked.REPLACE);
+    }
+
     private static BusinessException invalid(String field, String message, String code, String key,
                                               Object... arguments) {
         return new BusinessException(ErrorCode.VALIDATION_FAILED, message,

@@ -693,6 +693,16 @@ public final class ReturnRequest extends AggregateRoot {
      */
     public void approve(UUID by, Instant now, Map<UUID, Integer> approved, Boolean returnRequired, String note,
                         ReturnPolicy policy) {
+        approve(by, now, approved, returnRequired, note, policy, null);
+    }
+
+    /**
+     * As {@link #approve(UUID, Instant, Map, Boolean, String, ReturnPolicy)}, naming in the published
+     * {@link ReturnApproved} the warehouse the goods are sent back to (audit D2): the order's, where the return receipt
+     * is opened.
+     */
+    public void approve(UUID by, Instant now, Map<UUID, Integer> approved, Boolean returnRequired, String note,
+                        ReturnPolicy policy, UUID returnWarehouseId) {
         Objects.requireNonNull(by, "by");
         requireStatus(ReturnStatus.REQUESTED, "be approved");
         if (channel == ReturnChannel.BACK_OFFICE && by.equals(requestedBy)) {
@@ -736,7 +746,8 @@ public final class ReturnRequest extends AggregateRoot {
         transitionTo(ReturnStatus.AWAITING_RETURN, by, "APPROVED", now);
         registerEvent(new OrderEvent.ReturnChanged(id, new ReturnApproved(id, rmaNumber, orderId, orderNumber,
                 customerId, true, returnDeadline, lines.stream().map(l -> new ReturnApproved.Line(
-                        l.orderLineId(), l.sku(), l.requestedQuantity(), l.approvedQuantity())).toList(), by, now)));
+                        l.orderLineId(), l.sku(), l.requestedQuantity(), l.approvedQuantity())).toList(), by, now,
+                returnWarehouseId)));
     }
 
     /** Sales refuse the claim, saying why (17 §4.10 step 38: REQUESTED → REJECTED). */

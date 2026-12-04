@@ -99,7 +99,7 @@ class SalesOwnerOrderIntegrationTest {
     // ---- fixtures ----------------------------------------------------------------------------------------------------
 
     private Quotes.Create draftFor(UUID customerId, String code) {
-        return new Quotes.Create(UUID.randomUUID(), customerId, new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)),
+        return com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)),
                 null, List.of(new Quotes.Line(code, 3, List.of(new Quotes.Tier(1, new BigDecimal("3000")))))));
     }
 

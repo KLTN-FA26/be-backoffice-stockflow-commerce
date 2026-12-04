@@ -62,6 +62,18 @@ class ChatCardListener {
         cards.projectQuoteRequestChanged(event.requestId());
     }
 
+    /** A merge ask decided: the request's card says merged into which quote, or declined and why (design §7.6). */
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.QuoteMergeAskDecided event) {
+        cards.projectQuoteRequestChanged(event.requestId());
+    }
+
+    /** A supplement amended the order: its contract's cards name it (design §7.6). */
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.OrderAmended event) {
+        cards.orderAmended(event);
+    }
+
     @ApplicationModuleListener
     public void on(QuoteStatusChanged event) {
         cards.quoteChanged(event);

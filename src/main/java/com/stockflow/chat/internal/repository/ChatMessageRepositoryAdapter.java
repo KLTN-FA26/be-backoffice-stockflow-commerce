@@ -130,6 +130,53 @@ class ChatMessageRepositoryAdapter implements ChatMessageRepository {
     }
 
     @Override
+    public Map<UUID, ChatMessage> latestOpenCardOf(Collection<UUID> conversationIds) {
+        if (conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<UUID> ids = entityManager.createNativeQuery("""
+                        select distinct on (m.conversation_id) m.id from chat.message m
+                         where m.conversation_id in (:conversations) and m.card_state = 'OPEN'
+                           and m.card_kind <> 'CSAT_SURVEY' and m.deleted_at is null
+                         order by m.conversation_id, m.seq desc""")
+                .setParameter("conversations", conversationIds).getResultList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        return toDomain(messages.findAllById(ids)).stream()
+                .collect(Collectors.toMap(ChatMessage::conversationId, m -> m));
+    }
+
+    @Override
+    public Map<UUID, CardLocation> cardsNaming(UUID customerId, CardKind kind, String field,
+                                               Collection<UUID> documentIds) {
+        if (documentIds.isEmpty()) {
+            return Map.of();
+        }
+        @SuppressWarnings("unchecked")
+        // The key is named once, in the inner select: each bind of :field is its own parameter to Postgres, which then
+        // cannot see that DISTINCT ON and ORDER BY name the same expression and refuses the statement.
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        select distinct on (k.document) k.document, k.conversation_id, k.id, k.seq
+                          from (select m.card_payload ->> :field as document, m.conversation_id, m.id, m.seq,
+                                       m.sent_at
+                                  from chat.message m join chat.conversation c on c.id = m.conversation_id
+                                 where c.customer_id = :customer and m.card_kind = :kind
+                                   and m.card_state <> 'SUPERSEDED') k
+                         where k.document in (:ids)
+                         order by k.document, k.sent_at desc, k.id desc""")
+                .setParameter("field", field).setParameter("customer", customerId).setParameter("kind", kind.name())
+                .setParameter("ids", documentIds.stream().map(UUID::toString).toList()).getResultList();
+        Map<UUID, CardLocation> found = new java.util.HashMap<>();
+        for (Object[] row : rows) {
+            found.put(UUID.fromString((String) row[0]), new CardLocation((UUID) row[1], (UUID) row[2],
+                    ((Number) row[3]).longValue()));
+        }
+        return found;
+    }
+
+    @Override
     public Map<UUID, Long> unread(Collection<UUID> conversationIds, UUID readerId, Audience audience) {
         if (conversationIds.isEmpty()) {
             return Map.of();

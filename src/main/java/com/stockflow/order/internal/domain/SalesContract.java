@@ -101,6 +101,11 @@ public final class SalesContract {
      * redelivery fee).
      */
     private Integer failedDeliveryReplyDays;
+    /**
+     * Flow audit 2026-12-03 §6.4: when a supplementary quote changed the order and the schedule or the plan could not
+     * be redone by itself; null otherwise. Only a DRAFT has it ({@code ck_sales_contract_content_stale}).
+     */
+    private Instant contentStaleSince;
     private final long version;
 
     private SalesContract(UUID id, String contractNumber, UUID orderId, SalesContractStatus status,
@@ -214,6 +219,7 @@ public final class SalesContract {
         this.freeSampleRounds = freeSampleRounds;
         this.schedule = List.copyOf(schedule);
         this.plan = List.copyOf(plan);
+        this.contentStaleSince = null;   // §6.4: saved again by Sales, checked whole by ContractTerms
         resetTermsReview();
     }
 
@@ -330,6 +336,7 @@ public final class SalesContract {
 
     private void markSent(Instant at, UUID by, String documentKey, LocalDate signBy) {
         this.status = SalesContractStatus.SENT;
+        this.contentStaleSince = null;   // §6.4: sent only once it fits again (requireSendableContent)
         this.sentAt = Objects.requireNonNull(at, "at");
         this.sentBy = Objects.requireNonNull(by, "by");
         this.sentDocumentKey = Objects.requireNonNull(documentKey, "documentKey");
@@ -413,7 +420,41 @@ public final class SalesContract {
     private void requireSendableContent(Order order, Instant at) {
         requireOrder(order);
         requireDraftOrder(order);
+        List<String> reasons = contentMismatches(order);
+        if (!reasons.isEmpty()) {
+            throw new BusinessException(ErrorCode.CONTRACT_CONTENT_STALE, ("Contract %s no longer fits its order (%s): "
+                    + "update the schedule and the plan, then send it").formatted(contractNumber, reasons), List.of(),
+                    java.util.Map.of("reasons", reasons), "refusal.contract.contentStale", contractNumber);
+        }
         ContractTerms.requireWindows(schedule, LocalDate.ofInstant(at, VIETNAM));
+    }
+
+    /**
+     * §6.4, §13 item 2: what of the schedule and the plan no longer fits the order - checked before anything is sent,
+     * so a contract that does not add up is refused by name rather than by the deferred trigger at commit.
+     * UNSCHEDULED_LINES: an order line whose cartons over the batches are not its own (or a batch line of a line gone);
+     * PLAN_TOTAL_MISMATCH: the installments do not add up to the order's total with tax.
+     */
+    public List<String> contentMismatches(Order order) {
+        List<String> reasons = new java.util.ArrayList<>();
+        java.util.Map<UUID, Integer> scheduled = new java.util.HashMap<>();
+        schedule.forEach(batch -> batch.lines().forEach(line -> scheduled.merge(line.orderLineId(), line.cartons(),
+                Integer::sum)));
+        java.util.Set<UUID> lineIds = new java.util.HashSet<>();
+        order.lines().forEach(line -> lineIds.add(line.id()));
+        boolean unscheduled = !lineIds.containsAll(scheduled.keySet()) || schedule.stream()
+                .anyMatch(batch -> batch.lines().isEmpty())
+                || order.lines().stream().anyMatch(line -> !java.util.Objects.equals(line.cartons(),
+                scheduled.get(line.id())));
+        if (unscheduled) {
+            reasons.add("UNSCHEDULED_LINES");
+        }
+        java.math.BigDecimal planned = plan.stream().map(i -> i.amount().amount())
+                .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+        if (planned.compareTo(order.total().amount()) != 0) {
+            reasons.add("PLAN_TOTAL_MISMATCH");
+        }
+        return reasons;
     }
 
     private void requireNoCreditReview() {
@@ -538,6 +579,42 @@ public final class SalesContract {
                     .localized("refusal.contract.status.changeRequested", contractNumber, status);
         }
         requireChangeReason(reason);
+        return reopenRevision();
+    }
+
+    /**
+     * A supplementary quote the customer accepted changed the order while this contract waited for their signature
+     * (flow audit 2026-12-03 §6.4): SENT → DRAFT at the next revision, as a change request ends one - the customer
+     * signs the contract of the order as amended, never the one sent before. Not from CUSTOMER_SIGNED: once the customer
+     * signed, the order takes no supplement ({@link SupplementRules}).
+     *
+     * @return the revision that ended, for the revision row
+     * @throws BusinessException {@code SALES_CONTRACT_STATUS_INVALID} unless SENT
+     */
+    public SentRevision reopenForAmendment() {
+        if (status != SalesContractStatus.SENT) {
+            throw new BusinessException(ErrorCode.SALES_CONTRACT_STATUS_INVALID, ("Contract %s is %s: only a sent "
+                    + "contract is reopened by a supplementary quote").formatted(contractNumber, status))
+                    .localized("refusal.contract.status.changeRequested", contractNumber, status);
+        }
+        return reopenRevision();
+    }
+
+    /**
+     * The schedule and the plan after a supplementary quote changed the order (§6.4), worked out by the caller: redone
+     * when they could be ({@code staleSince} null), else the old ones less the lines removed, marked stale so the
+     * contract is not sent until Sales save it again ({@link #revise} clears the mark). A terms decision is taken back,
+     * as any revision takes it back. Only a DRAFT: a sent one is reopened first.
+     */
+    public void amend(List<DeliveryBatch> schedule, List<PlannedInstallment> plan, Instant staleSince) {
+        requireStatus(SalesContractStatus.DRAFT, "edited");
+        this.schedule = List.copyOf(schedule);
+        this.plan = List.copyOf(plan);
+        this.contentStaleSince = staleSince;
+        resetTermsReview();
+    }
+
+    private SentRevision reopenRevision() {
         SentRevision ended = sentRevision();
         this.status = SalesContractStatus.DRAFT;
         this.revision = revision + 1;
@@ -954,6 +1031,15 @@ public final class SalesContract {
         this.signBy = signBy;
         this.customerSignedAt = customerSignedAt;
         this.drawnUpBy = drawnUpBy;
+        return this;
+    }
+
+    /** §6.4: when a supplementary quote left the schedule or the plan to Sales; null when they fit. */
+    public Instant contentStaleSince() { return contentStaleSince; }
+
+    /** Rehydration of {@link #contentStaleSince}. */
+    public SalesContract restoreContentStale(Instant since) {
+        this.contentStaleSince = since;
         return this;
     }
 

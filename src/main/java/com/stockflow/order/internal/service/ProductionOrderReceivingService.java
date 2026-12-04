@@ -94,7 +94,8 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
         ProductionOrder production = locked(productionOrderId).orElseThrow(() -> notFound(productionOrderId));
         Optional<String> refused = production.whyNotReceivable();
         if (refused.isPresent()) {
-            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_NOT_RECEIVABLE, refused.get());
+            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_NOT_RECEIVABLE, refused.get())
+                    .localized(production.notReceivableKey(), production.code(), production.status().name());
         }
         if (receipts.find(productionOrderId, receiptId).isPresent()) {
             return;
@@ -220,7 +221,8 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
                 .toList();
         return new ReceivableProductionOrder(production.id(), production.code(), production.status().name(),
                 production.receivable(), production.whyNotReceivable().orElse(null),
-                production.receivingWarehouseId(), production.producerId(), producerName, lines);
+                production.receivingWarehouseId(), production.producerId(), producerName, lines,
+                production.notReceivableKey());
     }
 
     /** The carton of each line of the sales order that has one, by order line id. */

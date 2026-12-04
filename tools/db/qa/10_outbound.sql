@@ -443,7 +443,7 @@ SELECT pg_temp.expect_ok('F96 the system dropping a carrier order names nobody',
 -- 3-5: the journey milestones are typed by the warehouse manager (V20270206000120); their checks are in 99_manual_shipping.
 
 -- 3-6: a delivery corrected by hand, a proof of delivery (V20261108001800).
--- Decision 2026-12-04 (V20270222000800): a correction comes with its evidence, written in the same transaction.
+-- Decision 2026-12-04 (V20270311000100): a correction comes with its evidence, written in the same transaction.
 SELECT pg_temp.expect_ok('F103 a delivery corrected to a failure, with its reason, why and its evidence', $q$
     WITH c AS (
         INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, failure_reason,
@@ -483,7 +483,7 @@ SELECT pg_temp.expect_fail('F106 a proof of delivery outside the documents', $q$
     SELECT gen_random_uuid(), id, 'images/2026/11/09/qa-pod.jpg', 'pod.jpg', 'image/jpeg', 10,
            md5('demo:user:approver')::uuid, NOW()
       FROM fulfillment.shipment LIMIT 1 $q$);
--- Decision 2026-12-04 (V20270222000800): every outcome set by hand has its evidence when the transaction commits.
+-- Decision 2026-12-04 (V20270311000100): every outcome set by hand has its evidence when the transaction commits.
 SELECT pg_temp.expect_fail_by('F107 a correction to a failure without its evidence', 'has no evidence', $q$
     INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, failure_reason,
                                                          reason, corrected_by, corrected_at, undone_delivered_at)

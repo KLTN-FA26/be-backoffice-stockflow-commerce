@@ -11,6 +11,7 @@ import com.stockflow.chat.internal.service.ChatAttachmentService;
 import com.stockflow.chat.internal.service.ChatConversationView;
 import com.stockflow.chat.internal.service.ChatCustomerOverview;
 import com.stockflow.chat.internal.service.ChatLogEntryView;
+import com.stockflow.chat.internal.service.ChatMessageMoves;
 import com.stockflow.chat.internal.service.ChatMessagePage;
 import com.stockflow.chat.internal.service.ChatMessageView;
 import com.stockflow.chat.internal.service.ChatReadMarkerView;
@@ -80,8 +81,11 @@ class StaffChatController {
     private final StaffChatService chat;
     private final ChatAttachmentService attachments;
     private final CustomerOverviewService overviews;
+    private final ChatMessageMoves moves;
 
-    StaffChatController(StaffChatService chat, ChatAttachmentService attachments, CustomerOverviewService overviews) {
+    StaffChatController(StaffChatService chat, ChatAttachmentService attachments, CustomerOverviewService overviews,
+                        ChatMessageMoves moves) {
+        this.moves = moves;
         this.chat = chat;
         this.attachments = attachments;
         this.overviews = overviews;
@@ -97,7 +101,8 @@ class StaffChatController {
             + "document; the overdue first (16 BR-09), then the most recent. D8/D12: sort PRIORITY (default) | WAITING_LONGEST | RECENT; "
             + "snoozed EXCLUDE (default: the caller's snoozed ones hidden) | ONLY | INCLUDE; mentioned (a note names "
             + "the caller after their read marker); waitingOn (several, the values of the view's waitingOn); "
-            + "escalatedToMe")
+            + "escalatedToMe; projectId (the one conversation of that design project, design §7.0). Each row carries "
+            + "project {id, name} (null: the general conversation) and latestStatus (the newest card still waiting)")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ApiResponse<PageResponse<ChatConversationView>> inbox(@AuthenticatedUser CurrentUser user,
             @RequestParam(required = false) Set<ConversationStatus> status,
@@ -113,10 +118,11 @@ class StaffChatController {
             @RequestParam(required = false) InboxFilter.Snoozed snoozed,
             @RequestParam(defaultValue = "false") boolean mentioned,
             @RequestParam(required = false) Set<Conversation.WaitingOn> waitingOn,
-            @RequestParam(defaultValue = "false") boolean escalatedToMe) {
+            @RequestParam(defaultValue = "false") boolean escalatedToMe,
+            @RequestParam(required = false) UUID projectId) {
         return ApiResponse.ok(chat.inbox(user, new StaffChatService.InboxQuery(status, mine, unassigned, overdue,
                 customerId, CustomerChatService.ref(contextKind, contextId), unread, awaitingReply, page, size, sort,
-                snoozed, mentioned, waitingOn == null ? Set.of() : waitingOn, escalatedToMe)));
+                snoozed, mentioned, waitingOn == null ? Set.of() : waitingOn, escalatedToMe, projectId)));
     }
 
     @PostMapping("/conversations")
@@ -261,6 +267,20 @@ class StaffChatController {
         return ApiResponse.ok(chat.attachContext(user, conversationId,
                 request.kind() == null || request.id() == null ? null
                         : CustomerChatService.ref(request.kind(), request.id())));
+    }
+
+    @PostMapping("/conversations/{conversationId}/messages/{messageId}/move")
+    @Operation(summary = "Move a text or file message into the conversation of one of the customer's design projects "
+            + "(design 7.0): copied there (the conversation opened if none is open), a system line left under the "
+            + "original; logged MESSAGE_MOVED on both and audited; the same move again returns the first copy "
+            + "(replayed). 404 CHAT_CONTEXT_NOT_FOUND for another customer's project, CHAT_MESSAGE_NOT_FOUND; 409 "
+            + "CHAT_NOT_ASSIGNEE, CHAT_CONVERSATION_ENDED (closed); 400 VALIDATION_FAILED for a card, note or "
+            + "system line, or a message already in that project's conversation")
+    @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.UPDATE)
+    public ApiResponse<ChatMessageMoves.Moved> move(@PathVariable UUID conversationId, @PathVariable UUID messageId,
+                                                    @AuthenticatedUser CurrentUser user,
+                                                    @RequestBody ChatRequests.MoveMessage request) {
+        return ApiResponse.ok(moves.move(user, conversationId, messageId, request.projectId()));
     }
 
     @GetMapping("/conversations/{conversationId}/events")

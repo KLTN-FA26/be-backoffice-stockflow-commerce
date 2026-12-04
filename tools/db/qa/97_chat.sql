@@ -8,6 +8,13 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+-- V20270301000800: a customer has one open general conversation (and one per project). This script places
+-- several open conversations of one customer to attack other rules, so the unique index is dropped inside this
+-- rolled-back transaction; 99_chat_conversation_project.sql attacks that rule itself.
+DROP INDEX chat.uk_conversation_open_general;
+-- These fixtures draw quotes up with no project and lines of any SKU: they stand for legacy quotes (V20270301000100),
+-- which is what the new column's default says inside this rolled-back transaction.
+ALTER TABLE ordering.quote ALTER COLUMN legacy_no_project SET DEFAULT true;
 -- V20270210000200: WAITING_ON_INTERNAL needs an open internal question, checked at commit. This script sweeps the
 -- lifecycle alone - 99_chat_overhaul.sql checks that invariant - and places conversations in every state with the
 -- lifecycle trigger off, which pending deferred checks would forbid; so the deferred check is off here.

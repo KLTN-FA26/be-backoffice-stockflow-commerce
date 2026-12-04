@@ -108,13 +108,28 @@ public interface DesignDraftJpaRepository extends BaseJpaRepository<DesignDraftJ
         UUID getProjectId();
 
         long getDesigns();
+
+        /** Of those, the approved ones: the project picker's "x approved" (flow audit 2026-12-03 §3.4). */
+        long getApproved();
     }
 
     /** {@link #countInProject} of each of {@code projectIds}, for a page of projects; a project with none is absent. */
-    @Query("select d.projectId as projectId, count(d) as designs from DesignDraftJpaEntity d "
+    @Query("select d.projectId as projectId, count(d) as designs, "
+            + "sum(case when d.status = com.stockflow.design.internal.domain.DesignStatus.APPROVED then 1L else 0L end) "
+            + "as approved from DesignDraftJpaEntity d "
             + "where d.projectId in :projectIds "
             + "and d.status <> com.stockflow.design.internal.domain.DesignStatus.ARCHIVED group by d.projectId")
     java.util.List<ProjectCount> countInProjects(@Param("projectIds") Collection<UUID> projectIds);
+
+    /** A project's approved designs, by name: what its customer may ask a quote for now (flow audit 2026-12-03 §3.4). */
+    @Query("select d from DesignDraftJpaEntity d where d.projectId = :projectId "
+            + "and d.status = com.stockflow.design.internal.domain.DesignStatus.APPROVED order by d.name, d.id")
+    java.util.List<DesignDraftJpaEntity> approvedInProject(@Param("projectId") UUID projectId);
+
+    /** {@link #approvedInProject} for several projects at once, by name within each. */
+    @Query("select d from DesignDraftJpaEntity d where d.projectId in :projectIds "
+            + "and d.status = com.stockflow.design.internal.domain.DesignStatus.APPROVED order by d.name, d.id")
+    java.util.List<DesignDraftJpaEntity> approvedInProjects(@Param("projectIds") Collection<UUID> projectIds);
 
     /** The project a design is in now, read from the table rather than from what this transaction loaded. */
     @Query("select d.projectId from DesignDraftJpaEntity d where d.id = :id")

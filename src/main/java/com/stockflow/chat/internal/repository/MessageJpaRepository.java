@@ -43,16 +43,15 @@ interface MessageJpaRepository extends BaseJpaRepository<MessageJpaEntity> {
                                  Pageable page);
 
     /**
-     * What the customer wrote or attached in their own conversations about {@code order} or about none (the same
-     * reach as {@code ordering.check_delivery_batch_of_order}), not taken back, newest first.
+     * What the customer wrote or attached in any of their own conversations (the same reach as
+     * {@code ordering.check_delivery_batch_of_order}: a general or project conversation's order is only the one it was
+     * opened about), not taken back, newest first.
      */
     @Query("""
             select m from MessageJpaEntity m, ConversationJpaEntity c
              where c.id = m.conversationId and c.customerId = :customer
-               and (c.orderId is null or c.orderId = :order)
                and m.senderType = :sender and m.kind in :kinds and m.deletedAt is null
              order by m.sentAt desc, m.seq desc""")
-    List<MessageJpaEntity> sentByCustomer(@Param("customer") UUID customerId, @Param("order") UUID orderId,
-                                          @Param("sender") SenderType sender,
+    List<MessageJpaEntity> sentByCustomer(@Param("customer") UUID customerId, @Param("sender") SenderType sender,
                                           @Param("kinds") Collection<MessageKind> kinds, Pageable page);
 }

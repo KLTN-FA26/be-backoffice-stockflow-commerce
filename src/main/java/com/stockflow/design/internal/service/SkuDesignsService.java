@@ -8,7 +8,9 @@ import com.stockflow.design.api.SkuDesigns;
 import com.stockflow.design.internal.entity.DesignDraftJpaEntity;
 import com.stockflow.design.internal.entity.DesignSnapshotJpaEntity;
 import com.stockflow.design.internal.repository.DesignArtifactJpaRepository;
+import com.stockflow.design.internal.entity.DesignProjectJpaEntity;
 import com.stockflow.design.internal.repository.DesignDraftJpaRepository;
+import com.stockflow.design.internal.repository.DesignProjectJpaRepository;
 import com.stockflow.design.internal.repository.DesignSnapshotJpaRepository;
 import com.stockflow.product.api.CustomerSku;
 import com.stockflow.product.api.CustomerSkus;
@@ -40,9 +42,11 @@ class SkuDesignsService implements SkuDesigns {
     private final DesignDraftJpaRepository drafts;
     private final DesignArtifactJpaRepository artifacts;
     private final FileTransfers files;
+    private final DesignProjectJpaRepository projects;
 
     SkuDesignsService(CustomerSkus customerSkus, DesignSnapshotJpaRepository snapshots, DesignDraftJpaRepository drafts,
-                      DesignArtifactJpaRepository artifacts, FileTransfers files) {
+                      DesignArtifactJpaRepository artifacts, FileTransfers files, DesignProjectJpaRepository projects) {
+        this.projects = projects;
         this.customerSkus = customerSkus;
         this.snapshots = snapshots;
         this.drafts = drafts;
@@ -65,6 +69,9 @@ class SkuDesignsService implements SkuDesigns {
         Map<UUID, DesignDraftJpaEntity> designs = drafts.findAllById(draftOfSnapshot.values().stream().distinct()
                 .toList()).stream().collect(Collectors.toMap(DesignDraftJpaEntity::getId, Function.identity()));
         Map<UUID, String> previews = previews(designs.values());
+        Map<UUID, String> projectNames = projects.findAllById(designs.values().stream()
+                        .map(DesignDraftJpaEntity::getProjectId).filter(Objects::nonNull).distinct().toList()).stream()
+                .collect(Collectors.toMap(DesignProjectJpaEntity::getId, DesignProjectJpaEntity::getName));
         Map<String, SkuDesign> found = new HashMap<>();
         owned.forEach((code, sku) -> {
             DesignDraftJpaEntity design = designs.get(draftOfSnapshot.get(sku.designSnapshotId()));
@@ -72,7 +79,7 @@ class SkuDesignsService implements SkuDesigns {
                 String name = design.getName() == null || design.getName().isBlank() ? sku.name() : design.getName();
                 found.put(code, new SkuDesign(code, design.getId(), name,
                         design.getCurrentArtifactId() == null ? null : previews.get(design.getCurrentArtifactId()),
-                        sku.designSnapshotId()));
+                        sku.designSnapshotId(), design.getProjectId(), projectNames.get(design.getProjectId())));
             }
         });
         return found;

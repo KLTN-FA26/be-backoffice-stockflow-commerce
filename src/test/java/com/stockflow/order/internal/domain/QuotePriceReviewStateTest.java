@@ -26,7 +26,7 @@ class QuotePriceReviewStateTest {
     }
 
     private static Quote draft() {
-        return Quote.draft(UUID.randomUUID(), "QT-20261126-0001", UUID.randomUUID(), UUID.randomUUID(),
+        return Quote.draft(UUID.randomUUID(), "QT-20261126-0001", UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
                 offer(NOW.plusSeconds(86_400)));
     }
 

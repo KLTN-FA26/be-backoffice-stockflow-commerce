@@ -25,7 +25,8 @@ public record CustomerOrderDetailResponse(
         @Schema(example = "ON_HOLD")
         String status,
 
-        @Schema(example = "UNDER_REVIEW", description = "What the customer reads: AWAITING_CONTRACT, AWAITING_PAYMENT, "
+        @Schema(example = "UNDER_REVIEW", description = "What the customer reads: AWAITING_CONTRACT, CONTRACT_UPDATING (the order is a DRAFT again "
+                + "while the contract it was sent is redrawn - audit C1), AWAITING_PAYMENT, "
                 + "UNDER_REVIEW, CONFIRMED, AWAITING_STOCK, IN_PRODUCTION (legacy), PREPARING, SHIPPING, DELIVERED, "
                 + "RETURN_REQUESTED (a return is being decided; the goods are still the customer's), CANCELLED, "
                 + "RETURNED (the order ended in a return and nothing of it stayed with the customer) or "
@@ -93,8 +94,20 @@ public record CustomerOrderDetailResponse(
 
         @Schema(description = "WF-05 redelivery spec §5.5: the order's shipments that came back and what they wait "
                 + "for; empty when none did")
-        List<DeliveryFailure> deliveryFailures
+        List<DeliveryFailure> deliveryFailures,
+
+        @Schema(description = "Flow audit 2026-12-03 §6.4: the supplementary quotes applied to the order, oldest first "
+                + "(supplementNumber, appliedAt, totalBefore, totalAfter, contractRevision); empty when none")
+        List<com.stockflow.order.internal.service.OrderSupplementViews.Amendment> amendments,
+
+        @Schema(description = "§6.5: the order's supplementary quote sent to the customer and still open - the contract "
+                + "is not signed until it is answered; null when none", nullable = true)
+        com.stockflow.order.internal.service.OrderSupplementViews.OpenSupplement openSupplement
 ) {
+
+    public CustomerOrderDetailResponse {
+        amendments = amendments == null ? List.of() : List.copyOf(amendments);
+    }
 
     @Schema(name = "CustomerOrderDeliveryFailure")
     public record DeliveryFailure(
@@ -122,11 +135,22 @@ public record CustomerOrderDetailResponse(
 
     @Schema(name = "CustomerOrderFee")
     public record Fee(
-            @Schema(example = "PLATE_FEE", description = "PLATE_FEE or SHIPPING_FEE") String kind,
+            @Schema(example = "PLATE_FEE", description = "PLATE_FEE, SHIPPING_FEE or CARTON_SURCHARGE (pricing plan "
+                    + "2026-12-03 section 4)") String kind,
             @Schema(description = "The SKU a plate fee is for; null on the shipping fee") String sku,
             BigDecimal amount,
             BigDecimal taxRate,
-            BigDecimal taxAmount) {
+            BigDecimal taxAmount,
+            @Schema(description = "CARTON_SURCHARGE only: the surcharge per carton, VND before VAT", nullable = true)
+            BigDecimal cartonSurchargePerCarton,
+            @Schema(description = "CARTON_SURCHARGE only: why, as the customer reads it", nullable = true)
+            String cartonSurchargeReason,
+            @Schema(description = "CARTON_SURCHARGE only: the cartons it is charged on (amount = per carton x cartons)",
+                    nullable = true) Integer cartons) {
+
+        public Fee(String kind, String sku, BigDecimal amount, BigDecimal taxRate, BigDecimal taxAmount) {
+            this(kind, sku, amount, taxRate, taxAmount, null, null, null);
+        }
     }
 
     @Schema(name = "CustomerOrderShipment")

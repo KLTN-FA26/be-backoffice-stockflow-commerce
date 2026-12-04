@@ -84,7 +84,7 @@ class QuoteShippingEstimateHttpTest {
                 + "height_cm = 30, weight_kg = 6.5 WHERE id = ?", issued.uomConversionId()));
         quote = UUID.fromString(data(as(Role.SALES_STAFF, sales, posted("/api/v1/quotes", json.writeValueAsString(
                 Map.of("requestId", UUID.randomUUID(), "customerId", customer,
-                        "validUntil", java.time.Instant.now().plus(java.time.Duration.ofDays(7)).toString(),
+                        "projectId", com.stockflow.support.QuoteProjects.ofSku(jdbc, customer, sku), "validUntil", java.time.Instant.now().plus(java.time.Duration.ofDays(7)).toString(),
                         "lines", List.of(Map.of("sku", sku, "cartons", 6,
                                 "tiers", List.of(Map.of("minQuantity", 2, "unitPrice", 3000)))))))))
                 .path("id").asText());

@@ -107,6 +107,7 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
         entity.agreeReturnWindow(contract.returnWindowDays());
         entity.printFailedDeliveryReplyDays(contract.failedDeliveryReplyDays());
         entity.creditReview(contract.creditReviewPending());
+        entity.contentStaleSince(contract.contentStaleSince());
         SalesContractJpaEntity saved = jpa.saveAndFlush(entity);
         if (wasWaiting && contract.status() == SalesContractStatus.CANCELLED) {
             // 15 BR-11: cancelled while it waited for accounting - by Sales, or with its order - its review is withdrawn
@@ -290,6 +291,7 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
                         e.isNonStandardTerms())
                 .restoreSigning(e.getRevision(), e.getSignBy(), e.getCustomerSignedAt(), e.getDrawnUpBy())
                 .restoreTermsReview(e.getTermsReview(), e.getTermsReviewNote(), e.getTermsReviewRequestedBy(),
-                        e.getTermsReviewRequestedAt(), e.getTermsReviewedBy(), e.getTermsReviewedAt());
+                        e.getTermsReviewRequestedAt(), e.getTermsReviewedBy(), e.getTermsReviewedAt())
+                .restoreContentStale(e.getContentStaleSince());
     }
 }

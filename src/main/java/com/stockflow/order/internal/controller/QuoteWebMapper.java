@@ -19,7 +19,8 @@ final class QuoteWebMapper {
     static List<Quotes.Line> lines(List<QuoteRequests.Line> lines) {
         return lines.stream().map(line -> new Quotes.Line(line.sku(), line.cartons(), line.tiers() == null ? null
                         : line.tiers().stream().map(t -> new Quotes.Tier(t.minQuantity(), t.unitPrice())).toList(),
-                        false, line.batchCartons(), line.shippingSurchargePerCarton(), line.cartonPrice()))
+                        false, line.batchCartons(), line.shippingSurchargePerCarton(), line.cartonPrice(),
+                        line.amendsOrderLineId(), line.cartonSurchargePerCarton(), line.cartonSurchargeReason()))
                 .toList();
     }
 
@@ -31,7 +32,7 @@ final class QuoteWebMapper {
 
     static List<Quotes.Fee> fees(List<QuoteRequests.Fee> fees) {
         return fees == null ? List.of() : fees.stream()
-                .map(fee -> new Quotes.Fee(fee.kind(), fee.sku(), fee.amount())).toList();
+                .map(fee -> new Quotes.Fee(fee.kind(), fee.sku(), fee.amount(), fee.taxRate())).toList();
     }
 
     private static QuoteResponse.Totals totals(Quotes.Totals totals) {
@@ -52,9 +53,11 @@ final class QuoteWebMapper {
                         l.designName(), l.previewUrl(), l.productName(), l.variantName(), l.batchCartons(),
                         l.shippingSurchargePerCarton(), l.freightBudgetPerCarton(),
                         perCarton(l.proposedUnitPrice(), l.unitsPerCarton()),
-                        perCarton(l.acceptedUnitPrice(), l.unitsPerCarton()))).toList(),
+                        perCarton(l.acceptedUnitPrice(), l.unitsPerCarton()), l.cartonSurchargePerCarton(),
+                        l.cartonSurchargeReason())).toList(),
                 q.fees().stream().map(f -> new QuoteResponse.Fee(f.id(), f.kind().name(), f.sku(), f.amount(),
-                        f.taxClass(), f.taxRate(), f.tax())).toList(),
+                        f.taxClass(), f.taxRate(), f.tax(), f.reason(), f.cartonSurchargePerCarton(), f.cartons()))
+                        .toList(),
                 q.priced(), totals(q.proposed()), totals(q.accepted()), q.proposedTotal(), q.acceptedTotal(), q.sentAt(), q.sentBy(), q.respondedAt(), q.respondedBy(), q.customerFeedback(),
                 q.cancellationReason(),
                 q.convertedOrder() == null ? null : new QuoteResponse.Order(q.convertedOrder().orderId(),
@@ -75,7 +78,18 @@ final class QuoteWebMapper {
                         q.priceCheck().needsApproval(), checkLines(q.priceCheck().lines())),
                 q.plannedDeliveryBatches(), q.deliveryProvinceCode(), q.deliveryProvinceName(), q.deliveryAddressId(),
                 address(q.deliveryAddress()), q.originWarehouseId(), q.originWarehouseName(), q.shippingFeeDerived(),
-                freight(q.freight()));
+                freight(q.freight()), q.projectId(), q.projectName(), q.noProject(), q.revising(), q.revisionCause(),
+                q.revisionNote(), q.pendingMergeAsks(), q.supplement(), shippingFeeDetail(q.shippingFeeDetail()),
+                q.pendingMergeAskCount(), q.baseQuotePendingMergeAsks());
+    }
+
+    private static QuoteResponse.ShippingFeeDetail shippingFeeDetail(Quotes.ShippingFeeDetail d) {
+        return d == null ? null : new QuoteResponse.ShippingFeeDetail(d.revision(), d.sent(),
+                d.policyId(), d.policyVersionNo(), d.status(), d.km(), d.bandCode(), d.bandChosenByHand(),
+                d.batches().stream().map(b -> new QuoteResponse.ShippingFeeBatch(b.batchNo(), b.volumeM3(),
+                        b.dropFee(), b.volumeFee(), b.extraKmFee(), b.subtotal(), b.minimumApplied(), b.fee(),
+                        b.chargedFee())).toList(), d.distanceFee(), d.shippingFee(), d.computedAt(),
+                d.unmeasuredSkus(), d.roundingDifference());
     }
 
     private static QuoteResponse.DeliveryAddress address(Quotes.DeliveryAddressView a) {
@@ -101,7 +115,8 @@ final class QuoteWebMapper {
         return new QuoteRowResponse(r.id(), r.quoteNumber(), r.customerId(), r.status().name(), r.revision(),
                 r.validUntil(), r.sentAt(), r.convertedOrderId(), r.createdAt(), r.version(), r.total(),
                 r.lineCount(), r.firstItemName(), r.customerName(), r.customerCode(), r.convertedOrderNumber(),
-                r.priceReviewPending(), r.convertedOrderStatus() == null ? null : r.convertedOrderStatus().name());
+                r.priceReviewPending(), r.convertedOrderStatus() == null ? null : r.convertedOrderStatus().name(),
+                r.projectId(), r.projectName(), r.noProject(), r.kind(), r.baseQuoteId(), r.pendingMergeAskCount());
     }
 
     static QuoteStatusCountsResponse toResponse(Quotes.StatusCounts counts) {

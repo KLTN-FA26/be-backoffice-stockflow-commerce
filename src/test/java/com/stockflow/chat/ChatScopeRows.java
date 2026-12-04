@@ -98,11 +98,28 @@ final class ChatScopeRows {
     /**
      * A new conversation of the customer, routed as the portal routes one (the owner, the cover in force, else the
      * queue). Not through {@code POST /chat/me/conversations}, which reuses the customer's open conversation about the
-     * same thing: these tests need several open at once.
+     * same thing: these tests need several open at once. Since owner decision Q8 (V20270301000800) a customer has one
+     * open general conversation and one per design project, so a second one is the conversation of a new project.
      */
     UUID openThroughTheRouter(Portal portal) {
+        UUID project = generalOpen(portal) ? project(portal) : null;
         return tx.execute(s -> writer.open(portal.customer(), "Hoi Sale", Actor.customer(portal.account()), List.of(),
-                null, null).id());
+                null, null, true, project).id());
+    }
+
+    /** A new design project of the customer. */
+    UUID project(Portal portal) {
+        UUID project = Identifiers.newId();
+        tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+                VALUES (?, ?, ?, ?, 'ACTIVE', NOW())""", project, portal.customer(), portal.account(),
+                "Du an " + project.toString().substring(24)));
+        return project;
+    }
+
+    private boolean generalOpen(Portal portal) {
+        return jdbc.queryForObject("SELECT count(*) FROM chat.conversation WHERE customer_id = ? AND project_id IS NULL"
+                + " AND status NOT IN ('RESOLVED', 'AUTO_CLOSED', 'CLOSED')", Long.class, portal.customer()) > 0;
     }
 
     /** Sets the account's display name. */
@@ -138,11 +155,13 @@ final class ChatScopeRows {
     /** A conversation of the customer waiting in the queue, as one routed while nobody acted for them. */
     UUID queued(Portal portal) {
         UUID id = Identifiers.newId();
+        UUID project = generalOpen(portal) ? project(portal) : null;   // Q8: a second one is a project's
         tx.executeWithoutResult(s -> jdbc.update("""
                 INSERT INTO chat.conversation (id, customer_id, subject, status, opened_by_type, opened_by,
-                                               status_changed_at, first_response_due_at, version, created_at)
-                VALUES (?, ?, 'Hang cho', 'QUEUED', 'CUSTOMER', ?, NOW(), NOW() + INTERVAL '15 minutes', 0, NOW())""",
-                id, portal.customer(), portal.account()));
+                                               status_changed_at, first_response_due_at, version, created_at,
+                                               project_id, general)
+                VALUES (?, ?, 'Hang cho', 'QUEUED', 'CUSTOMER', ?, NOW(), NOW() + INTERVAL '15 minutes', 0, NOW(),
+                        ?, ?)""", id, portal.customer(), portal.account(), project, project == null));
         return id;
     }
 

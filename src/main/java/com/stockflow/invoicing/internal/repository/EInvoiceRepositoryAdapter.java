@@ -201,6 +201,26 @@ class EInvoiceRepositoryAdapter implements EInvoiceRepository {
                         java.util.Set.of((UUID[]) row.getArray("redelivery_cases").getArray())), orderId);
     }
 
+    @Override
+    public java.util.Map<UUID, Long> invoicedUnitsByLine(UUID orderId) {
+        java.util.Map<UUID, Long> units = new java.util.HashMap<>();
+        jdbc.query("""
+                SELECT l.order_line_id, sum(l.quantity * COALESCE(l.units_per_carton, 1)) AS units
+                  FROM invoicing.einvoice i
+                  JOIN invoicing.einvoice_line l ON l.einvoice_id = i.id
+                 WHERE i.order_id = ? AND i.type = 'ORIGINAL' AND i.status <> 'VOIDED_DRAFT'
+                   AND i.reversed_at IS NULL AND l.kind = 'GOODS' AND l.order_line_id IS NOT NULL
+                   AND NOT (i.status = 'REPLACED' AND EXISTS (
+                        SELECT 1 FROM invoicing.einvoice x
+                         WHERE x.shipment_id = i.shipment_id AND x.reversed_at IS NOT NULL
+                           AND x.created_at >= i.created_at))
+                 GROUP BY l.order_line_id""",
+                row -> {
+                    units.put(row.getObject("order_line_id", UUID.class), row.getLong("units"));
+                }, orderId);
+        return units;
+    }
+
     private static java.util.Set<String> plateSkus(String[] skus) {
         java.util.Set<String> set = new java.util.HashSet<>(java.util.Arrays.asList(skus));
         set.remove(null);

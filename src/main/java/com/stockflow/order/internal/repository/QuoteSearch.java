@@ -23,10 +23,19 @@ public interface QuoteSearch {
      *                           set here is refused loudly rather than read. Ids of {@code customer :: api}'s, matched in
      *                           this schema: no other schema is joined
      * @param validUntilBefore   only the quotes whose validity ends before this moment; null is no bound
+     * @param projectId          only the quotes of this design project (flow audit 2026-12-03 §2.3); null is any
+     * @param legacyOnly         only the quotes with no project
      */
     record Criteria(UUID customerId, List<QuoteStatus> statuses, String number, boolean seenByCustomerOnly,
                     Instant now, boolean priceReviewPendingOnly, java.util.Collection<UUID> customerIds,
-                    Instant validUntilBefore) {
+                    Instant validUntilBefore, UUID projectId, boolean legacyOnly) {
+
+        public Criteria(UUID customerId, List<QuoteStatus> statuses, String number, boolean seenByCustomerOnly,
+                        Instant now, boolean priceReviewPendingOnly, java.util.Collection<UUID> customerIds,
+                        Instant validUntilBefore) {
+            this(customerId, statuses, number, seenByCustomerOnly, now, priceReviewPendingOnly, customerIds,
+                    validUntilBefore, null, false);
+        }
 
         public Criteria {
             if (customerIds != null && customerIds.isEmpty()) {
@@ -50,7 +59,22 @@ public interface QuoteSearch {
     /** @param priceReviewPending 14 BR-10: the draft waits for the Sales Manager to approve its prices */
     record Row(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
                Instant validUntil, Instant sentAt, UUID convertedOrderId,
-               Instant createdAt, String createdBy, long version, boolean priceReviewPending) {
+               Instant createdAt, String createdBy, long version, boolean priceReviewPending, UUID projectId,
+               String kind, UUID baseQuoteId) {
+
+        public Row(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
+                   Instant validUntil, Instant sentAt, UUID convertedOrderId, Instant createdAt, String createdBy,
+                   long version, boolean priceReviewPending, UUID projectId) {
+            this(id, quoteNumber, customerId, status, revision, validUntil, sentAt, convertedOrderId, createdAt,
+                    createdBy, version, priceReviewPending, projectId, "STANDARD", null);
+        }
+
+        public Row(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
+                   Instant validUntil, Instant sentAt, UUID convertedOrderId, Instant createdAt, String createdBy,
+                   long version, boolean priceReviewPending) {
+            this(id, quoteNumber, customerId, status, revision, validUntil, sentAt, convertedOrderId, createdAt,
+                    createdBy, version, priceReviewPending, null);
+        }
 
         public Row(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
                    Instant validUntil, Instant sentAt, UUID convertedOrderId, Instant createdAt, String createdBy,
@@ -93,6 +117,13 @@ public interface QuoteSearch {
     /** Audit fields of one quote, for the detail view. */
     java.util.Optional<Row> findRow(UUID quoteId);
 
+    /** The order a converted quote became and that order's live contract (flow audit 2026-12-03 §4.2, §6.3). */
+    record OrderOfQuote(UUID orderId, String orderNumber, String orderStatus, UUID contractId, String contractStatus) {
+    }
+
+    /** The order {@code quoteId} was converted into, with its live contract's status; empty before conversion. */
+    java.util.Optional<OrderOfQuote> orderOfQuote(UUID quoteId);
+
     /**
      * The validity of the offer each quote was last sent with, as its latest SENT history row kept it - what a quote
      * Sales are revising is listed with to its customer. One statement for all of them; a quote never sent with an offer
@@ -128,4 +159,28 @@ public interface QuoteSearch {
 
     /** The quotes created under any of {@code requestIds}, one statement ({@code uk} on request_id: one each). */
     List<ByRequest> byRequestIds(java.util.Collection<UUID> requestIds);
+
+    /** The quotes {@code quoteIds}, one statement; {@code requestId} is each one's own request id. */
+    List<ByRequest> byIds(java.util.Collection<UUID> quoteIds);
+
+    /**
+     * One carton line of a quote of a design project that is still in play (flow audit 2026-12-03 §2.4): the quote, the
+     * order it became and that order's live contract, and the line ({@code sku} null for a quote with no carton line).
+     * {@code cartons} is what was accepted once there is an acceptance, else what is proposed.
+     */
+    record DealLineRow(UUID projectId, UUID quoteId, String quoteNumber, long quoteVersion, QuoteStatus status,
+                       Instant sentAt, Instant validUntil, UUID deliveryAddressId, String deliveryLabel, UUID orderId,
+                       String orderNumber, String contractStatus, String sku, Integer cartons, String orderStatus,
+                       UUID supplementQuoteId, String supplementNumber) {
+    }
+
+    /**
+     * The carton lines of every quote of {@code projectIds} that is not settled - DRAFT, SENT, CHANGES_REQUESTED or
+     * ACCEPTED, or CONVERTED into an order not cancelled whose live contract is absent, unsigned or signed but not done -
+     * in one statement, by quote number then line. A SENT quote past its validity is returned; the caller judges it.
+     */
+    List<DealLineRow> projectDealLines(java.util.Collection<UUID> projectIds);
+
+    /** The base quote of {@code quoteId} when it is a supplementary quote; empty for a standard quote or none. */
+    java.util.Optional<UUID> baseOfSupplement(UUID quoteId);
 }

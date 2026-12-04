@@ -18,6 +18,8 @@ import com.stockflow.chat.internal.domain.LogEntry;
 import com.stockflow.chat.internal.domain.ReadMarkers;
 import com.stockflow.customer.api.CustomerLabel;
 import com.stockflow.customer.api.CustomerService;
+import com.stockflow.design.api.CustomerDesign;
+import com.stockflow.design.api.CustomerDesigns;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
@@ -53,12 +55,14 @@ public class ChatViews {
     private final ObjectMapper json;
     private final ChatProperties properties;
     private final InternalRequestRepository requests;
+    private final CustomerDesigns designs;
     private final Clock clock;
 
     public ChatViews(ConversationRepository conversations, ChatMessageRepository messages, ReadMarkers markers,
                      ContextResolver contexts, AgentDirectory agents, ChatPresence presence,
                      CustomerService customers, ObjectMapper json, ChatProperties properties,
-                     InternalRequestRepository requests, Clock clock) {
+                     InternalRequestRepository requests, CustomerDesigns designs, Clock clock) {
+        this.designs = designs;
         this.requests = requests;
         this.properties = properties;
         this.conversations = conversations;
@@ -116,6 +120,10 @@ public class ChatViews {
                 .collect(Collectors.toSet()));
         Map<UUID, InternalRequest> oldest = staff == null ? Map.of() : requests.oldestOpenOf(ids);
         Map<UUID, Long> openRequests = staff == null ? Map.of() : requests.openCounts(ids);
+        Map<UUID, ChatMessage> waitingCards = messages.latestOpenCardOf(ids);
+        Set<UUID> projectIds = page.stream().map(Conversation::projectId).filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<UUID, CustomerDesign> projects = projectIds.isEmpty() ? Map.of() : designs.projects(projectIds);
         Set<UUID> people = new HashSet<>();
         page.forEach(c -> {
             people.add(c.assignedAgentId());
@@ -135,7 +143,8 @@ public class ChatViews {
                     name(names, c.assignedAgentId()), now, newest == null ? null : message(newest, names),
                     unread.getOrDefault(c.id(), 0L), rows, null);
             return row.withHandling(handling(c, staff, forViewer, label, oldest.get(c.id()),
-                    openRequests.getOrDefault(c.id(), 0L), names, now));
+                    openRequests.getOrDefault(c.id(), 0L), names, now, project(c, projects),
+                    latestStatus(waitingCards.get(c.id()))));
         }).toList();
     }
 
@@ -146,7 +155,8 @@ public class ChatViews {
      */
     private ChatConversationView.Handling handling(Conversation c, Actor staff, boolean forViewer, CustomerLabel label,
                                                    InternalRequest oldest, long openRequests, Map<UUID, String> names,
-                                                   Instant now) {
+                                                   Instant now, ChatConversationView.Project project,
+                                                   ChatConversationView.LatestStatus latestStatus) {
         Conversation.Waiting waiting = c.waitingOn(oldest == null ? null : oldest.askedAt(),
                 oldest == null ? null : oldest.assigneeId());
         boolean isStaff = staff != null;
@@ -161,10 +171,44 @@ public class ChatViews {
                 viewer ? staff.userId().equals(c.snoozedBy()) : null, isStaff ? (int) openRequests : null,
                 c.mergedIntoId(), null, null,
                 viewer ? c.snoozableBy(staff) : null,
-                viewer ? open && c.mergedIntoId() == null && c.steers(staff) : null,
+                // canMerge: never. A merge stays inside one project (audit round 2 C1), and a customer has at most one
+                // open conversation per project and one general (uk_conversation_open_project / _general), so no
+                // open conversation has a candidate; offering the action would only lead to a refusal.
+                viewer ? Boolean.FALSE : null,
                 viewer ? c.status().isEnded() && c.mergedIntoId() == null && c.steers(staff) : null,
                 viewer ? c.takeOverOpenTo(staff) : null,
-                viewer ? open && c.steers(staff) : null);
+                viewer ? open && c.steers(staff) : null, project, latestStatus);
+    }
+
+    private static ChatConversationView.Project project(Conversation c, Map<UUID, CustomerDesign> projects) {
+        if (c.projectId() == null) {
+            return null;
+        }
+        CustomerDesign found = projects.get(c.projectId());
+        return new ChatConversationView.Project(c.projectId(), found == null ? null : found.name());
+    }
+
+    /** The number fields the cards carry, a card's own document's first. */
+    private static final List<String> NUMBER_FIELDS = List.of("number", "quoteNumber", "contractNumber",
+            "rmaNumber", "productionOrderCode", "orderNumber", "code");
+
+    private ChatConversationView.LatestStatus latestStatus(ChatMessage card) {
+        if (card == null || card.card() == null) {
+            return null;
+        }
+        JsonNode payload = parse(card.card().payloadJson());
+        String number = null;
+        if (payload != null) {
+            for (String field : NUMBER_FIELDS) {
+                if (payload.hasNonNull(field) && !payload.get(field).asText().isBlank()) {
+                    number = payload.get(field).asText();
+                    break;
+                }
+            }
+        }
+        String status = payload != null && payload.hasNonNull("status") ? payload.get("status").asText() : null;
+        return new ChatConversationView.LatestStatus(card.card().kind().name(), status, number, card.id(), card.seq(),
+                card.sentAt());
     }
 
     /** A conversation's page: its contexts with their numbers and statuses, and everyone's read markers. */

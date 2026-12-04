@@ -64,8 +64,8 @@ public interface ShippingAddressChanges {
     UploadSlot beginEvidenceUpload(CurrentUser user, UUID orderId, UploadSlotRequest request);
 
     /**
-     * The messages the order's customer sent that Sales may cite as consent (AC2): in the customer's own conversations
-     * about this order or about none, newest first - the window rule without a batch - and only those of conversations
+     * The messages the order's customer sent that Sales may cite as consent (AC2): in any of the customer's own
+     * conversations, newest first - the window rule without a batch - and only those of conversations
      * {@code user} may read on the staff chat screen ({@link com.stockflow.order.api.ConsentMessages#customerMessages}):
      * a salesperson who may change the address but does not look after the customer is offered none, and cites an
      * uploaded file instead (BE-2 review S2-2).

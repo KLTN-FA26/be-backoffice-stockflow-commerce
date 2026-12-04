@@ -66,7 +66,7 @@ class QuoteShippingEstimateController {
                 request.customerId(), request.originWarehouseId(), request.deliveryAddressId(),
                 request.deliveryProvinceCode(), request.plannedDeliveryBatches(), request.lines().stream()
                 .map(l -> new QuoteShippingBudgetService.RequestLine(l.sku(), l.cartons(), l.batchCartons()))
-                .toList()))));
+                .toList(), request.distanceBandCode()))));
     }
 
     @PostMapping("/api/v1/quote-shipping-estimates/totals")
@@ -129,7 +129,19 @@ class QuoteShippingEstimateController {
                         b.totals().weightKg(), b.totals().missing().stream().map(m ->
                         new QuoteShippingEstimateResponses.Missing(m.sku(), m.reason().name())).toList()),
                 batches(b.batches()), b.estimatedCost(), b.budget(), budgetLines(b.lines()), b.suggestedFee(),
-                b.suggestedDifference(), b.fingerprint());
+                b.suggestedDifference(), b.fingerprint(), distanceShippingFee(b.distanceFreight()));
+    }
+
+    private static QuoteShippingEstimateResponses.DistanceShippingFee distanceShippingFee(
+            QuoteShippingEstimateService.DistanceFreight f) {
+        return f == null ? null : new QuoteShippingEstimateResponses.DistanceShippingFee(f.policyId(),
+                f.policyVersionNo(), f.status(), f.km(), f.bandCode(), f.bandChosenByHand(), f.batches().stream()
+                .map(x -> new QuoteShippingEstimateResponses.DistanceShippingFeeBatch(x.batchNo(), x.volumeM3(),
+                        x.dropFee(), x.volumeFee(), x.extraKmFee(), x.subtotal(), x.minimumApplied(), x.fee()))
+                .toList(), f.fee(), f.suggestedSurchargePerCarton(), f.unmeasuredSkus(), f.bands().stream()
+                .map(b -> new QuoteShippingEstimateResponses.DistanceBand(b.code(), b.fromKm(), b.toKm(), b.dropFee(),
+                        b.pricePerM3(), b.pricePerExtraKm(), b.pricePerExtraKm() == null
+                                || b.pricePerExtraKm().signum() == 0)).toList());
     }
 
     private static List<QuoteShippingEstimateResponses.BudgetBatch> batches(
@@ -146,7 +158,8 @@ class QuoteShippingEstimateController {
             List<QuoteShippingEstimateService.LineBudget> lines) {
         return lines == null ? null : lines.stream().map(l -> new QuoteShippingEstimateResponses.BudgetLine(l.sku(),
                 l.cartons(), l.batchCartons(), l.cartonVolumeM3(), l.volumeM3(), l.estimable(), l.missingReason(),
-                l.budgetShare(), l.budgetPerCarton(), l.suggestedSurchargePerCarton())).toList();
+                l.budgetShare(), l.budgetPerCarton(), l.suggestedSurchargePerCarton(), l.budgetSurchargePerCarton()))
+                .toList();
     }
 
     // ---- wire format --------------------------------------------------------------------------------------------------

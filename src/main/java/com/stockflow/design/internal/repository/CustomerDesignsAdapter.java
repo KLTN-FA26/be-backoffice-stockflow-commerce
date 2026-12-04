@@ -23,16 +23,19 @@ class CustomerDesignsAdapter implements CustomerDesigns {
     private static final int MAX_LIMIT = 50;
 
     private static final String DESIGNS = """
-            SELECT d.id, d.customer_id, d.name, d.status, coalesce(d.last_modified_at, d.created_at) AS changed_at
+            SELECT d.id, d.customer_id, d.name, d.status, coalesce(d.last_modified_at, d.created_at) AS changed_at,
+                   d.project_id
               FROM design.design_draft d""";
     private static final String PROJECTS = """
-            SELECT p.id, p.customer_id, p.name, p.status, coalesce(p.last_modified_at, p.created_at) AS changed_at
+            SELECT p.id, p.customer_id, p.name, p.status, coalesce(p.last_modified_at, p.created_at) AS changed_at,
+                   p.id AS project_id
               FROM design.design_project p""";
 
     private static final RowMapper<CustomerDesign> ROW = (rs, n) -> {
         Timestamp changed = rs.getTimestamp("changed_at");
         return new CustomerDesign(rs.getObject("id", UUID.class), rs.getObject("customer_id", UUID.class),
-                rs.getString("name"), rs.getString("status"), changed == null ? null : changed.toInstant());
+                rs.getString("name"), rs.getString("status"), changed == null ? null : changed.toInstant(),
+                rs.getObject("project_id", UUID.class));
     };
 
     private final NamedParameterJdbcTemplate jdbc;
@@ -53,6 +56,20 @@ class CustomerDesignsAdapter implements CustomerDesigns {
     public Optional<CustomerDesign> project(UUID projectId) {
         return projectId == null ? Optional.empty()
                 : jdbc.query(PROJECTS + " WHERE p.id = :id", Map.of("id", projectId), ROW).stream().findFirst();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, CustomerDesign> projects(java.util.Collection<UUID> projectIds) {
+        List<UUID> ids = projectIds == null ? List.of()
+                : projectIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, CustomerDesign> found = new java.util.HashMap<>();
+        jdbc.query(PROJECTS + " WHERE p.id IN (:ids)", Map.of("ids", ids), ROW)
+                .forEach(project -> found.put(project.id(), project));
+        return found;
     }
 
     @Override

@@ -37,7 +37,8 @@ public record DeliveredShipment(UUID orderId, String orderNumber, UUID customerI
                                 UUID shipmentId, String shipmentCode, UUID deliveryBatchId, Instant deliveredAt,
                                 String currency, List<Line> lines, List<Fee> fees, long orderUnits,
                                 long unitsInShipment, BigDecimal orderGoodsValue, ShippingFeeWaiver shippingFeeWaiver,
-                                List<AddressChangeFee> addressChangeFees, List<RedeliveryFee> redeliveryFees) {
+                                List<AddressChangeFee> addressChangeFees, List<RedeliveryFee> redeliveryFees,
+                                ShippingBasis shippingBasis) {
 
     public DeliveredShipment {
         lines = List.copyOf(lines);
@@ -45,6 +46,44 @@ public record DeliveredShipment(UUID orderId, String orderNumber, UUID customerI
         shippingFeeWaiver = shippingFeeWaiver == null ? ShippingFeeWaiver.NONE : shippingFeeWaiver;
         addressChangeFees = addressChangeFees == null ? List.of() : List.copyOf(addressChangeFees);
         redeliveryFees = redeliveryFees == null ? List.of() : List.copyOf(redeliveryFees);
+    }
+
+    /** Without a shipping basis: the fee is shared by goods value. */
+    public DeliveredShipment(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
+                             UUID shipmentId, String shipmentCode, UUID deliveryBatchId, Instant deliveredAt,
+                             String currency, List<Line> lines, List<Fee> fees, long orderUnits,
+                             long unitsInShipment, BigDecimal orderGoodsValue, ShippingFeeWaiver shippingFeeWaiver,
+                             List<AddressChangeFee> addressChangeFees, List<RedeliveryFee> redeliveryFees) {
+        this(orderId, orderNumber, customerId, contractNumber, shipmentId, shipmentCode, deliveryBatchId, deliveredAt,
+                currency, lines, fees, orderUnits, unitsInShipment, orderGoodsValue, shippingFeeWaiver,
+                addressChangeFees, redeliveryFees, null);
+    }
+
+    /**
+     * Pricing round 2 item 11: what the shipping fee is shared by when the order's lines carry their shipping
+     * surcharges per carton (the fee is their sum): each piece's share of its line's surcharge, so a delivery's invoice
+     * carries the fee its own cartons were charged - the batch's figure the quote showed - not a share of goods value.
+     *
+     * @param order        what the order's lines still meant to deliver are charged, surcharge x cartons not closed
+     * @param perUnitByLine per order line, its surcharge per carton over its pieces per carton
+     */
+    public record ShippingBasis(BigDecimal order, java.util.Map<UUID, BigDecimal> perUnitByLine) {
+
+        public ShippingBasis {
+            perUnitByLine = java.util.Map.copyOf(perUnitByLine);
+        }
+
+        /** What {@code units} pieces of each line come to. */
+        public BigDecimal of(java.util.Map<UUID, ? extends Number> units) {
+            BigDecimal sum = BigDecimal.ZERO;
+            for (java.util.Map.Entry<UUID, ? extends Number> e : units.entrySet()) {
+                BigDecimal perUnit = perUnitByLine.get(e.getKey());
+                if (perUnit != null && e.getValue() != null) {
+                    sum = sum.add(perUnit.multiply(BigDecimal.valueOf(e.getValue().longValue())));
+                }
+            }
+            return sum;
+        }
     }
 
     /** Without redelivery fees. */
@@ -152,9 +191,17 @@ public record DeliveredShipment(UUID orderId, String orderNumber, UUID customerI
      *
      * @param sku     the SKU a plate fee is for; null on the shipping fee
      * @param taxRate the VAT rate on the day of delivery; {@code contractTaxRate} the one fixed on the order
+     * @param reason  a carton surcharge's reason, which its invoice line names (pricing round 2 item 7); null on
+     *                every other kind
      */
     public record Fee(FeeKind kind, String sku, BigDecimal amount, BigDecimal taxRate, BigDecimal contractTaxRate,
-                      boolean taxClassUnknown) {
+                      boolean taxClassUnknown, String reason) {
+
+        /** A fee with no reason of its own. */
+        public Fee(FeeKind kind, String sku, BigDecimal amount, BigDecimal taxRate, BigDecimal contractTaxRate,
+                   boolean taxClassUnknown) {
+            this(kind, sku, amount, taxRate, contractTaxRate, taxClassUnknown, null);
+        }
 
         /** A fee whose tax class is known (the shipping fee's is always STANDARD). */
         public Fee(FeeKind kind, String sku, BigDecimal amount, BigDecimal taxRate, BigDecimal contractTaxRate) {

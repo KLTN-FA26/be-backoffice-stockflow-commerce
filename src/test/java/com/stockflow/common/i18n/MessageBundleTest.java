@@ -65,6 +65,32 @@ class MessageBundleTest {
     }
 
     @Test
+    @DisplayName("every refusal key written in the code has a message in every bundle")
+    void everyRefusalKeyInTheCodeIsTranslated() throws IOException {
+        // Audit round 2 Q9: refusal.quote.legacyNoMerge was thrown with no message at all. A key built at run time
+        // ("refusal.x." + reason) ends with a dot here and is left to the tests of its reasons.
+        Properties english = load("i18n/messages.properties");
+        Properties vietnamese = load("i18n/messages_vi.properties");
+        java.util.regex.Pattern literal = java.util.regex.Pattern.compile("\"(refusal\\.[A-Za-z0-9_.\\-]+)\"");
+        java.util.Set<String> keys = new java.util.TreeSet<>();
+        try (java.util.stream.Stream<java.nio.file.Path> sources = java.nio.file.Files.walk(
+                java.nio.file.Path.of("src/main/java"))) {
+            for (java.nio.file.Path source : sources.filter(f -> f.toString().endsWith(".java")).toList()) {
+                java.util.regex.Matcher found = literal.matcher(java.nio.file.Files.readString(source));
+                while (found.find()) {
+                    if (!found.group(1).endsWith(".")) {
+                        keys.add(found.group(1));
+                    }
+                }
+            }
+        }
+        assertThat(keys).as("refusal keys found in src/main/java").isNotEmpty();
+        assertThat(keys.stream().filter(key -> english.getProperty(key) == null
+                || vietnamese.getProperty(key) == null).toList())
+                .as("refusal keys thrown by the code with no message in both bundles").isEmpty();
+    }
+
+    @Test
     @DisplayName("validation bundles agree too")
     void validationBundlesAgree() throws IOException {
         Properties english = load("i18n/validation.properties");

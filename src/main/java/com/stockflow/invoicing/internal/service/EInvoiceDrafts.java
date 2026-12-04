@@ -163,7 +163,7 @@ public class EInvoiceDrafts {
             throw new BusinessException(ErrorCode.SELLER_PROFILE_UNAVAILABLE,
                     "stockflow.seller.* is not configured in this deployment");
         }
-        Lines lines = lines(delivered, invoices.invoicedOfOrder(orderId));
+        Lines lines = lines(delivered, invoices.invoicedOfOrder(orderId), invoices.invoicedUnitsByLine(orderId));
         if (lines.lines().isEmpty()) {
             throw new BusinessException(ErrorCode.EINVOICE_NOT_INVOICEABLE,
                     "Shipment %s delivered nothing to invoice".formatted(shipmentId));
@@ -1806,7 +1806,8 @@ public class EInvoiceDrafts {
     }
 
     /** The goods of the delivery, then the fees this invoice carries given what the order's invoices carry already. */
-    private static Lines lines(DeliveredShipment delivered, FeeAllocation.Invoiced invoiced) {
+    private static Lines lines(DeliveredShipment delivered, FeeAllocation.Invoiced invoiced,
+                               Map<UUID, Long> invoicedUnitsByLine) {
         ResourceBundle t = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"));
         List<EInvoiceLine> lines = new ArrayList<>();
         boolean differs = false;
@@ -1832,17 +1833,35 @@ public class EInvoiceDrafts {
             if (fee.kind() == FeeKind.PLATE_FEE) {
                 amount = FeeAllocation.carriesPlateFee(fee.sku(), invoiced) ? fee.amount() : BigDecimal.ZERO;
                 name = t.getString("einvoice.line.plateFee").formatted(fee.sku());
+            } else if (fee.kind() == FeeKind.CARTON_SURCHARGE) {
+                // Pricing plan 2026-12-03 section 4 (D136 open): the surcharge of the cartons this delivery carried,
+                // at the goods line's rate (Luat 48/2024/QH15 Dieu 7 khoan 2) - order gives this delivery's share.
+                amount = fee.amount();
+                // Pricing round 2 item 7: the line names why, as the contract and the customer's order do.
+                name = fee.reason() == null ? t.getString("einvoice.line.cartonSurcharge").formatted(fee.sku())
+                        : t.getString("einvoice.line.cartonSurchargeWithReason").formatted(fee.sku(), fee.reason());
             } else {
                 // Q-19: the share waived for shipments that came back is not invoiced - payment does not collect it -
                 // and the rest is shared by the goods' value, as payment waives it, so no invoice carries more than
                 // is collected; in pieces only for a caller that gives no value.
                 BigDecimal owed = FeeAllocation.shippingFeeOwed(fee.amount(), delivered.shippingFeeWaiver().feeGross(),
                         delivered.shippingFeeWaiver().waived());
-                amount = delivered.orderGoodsValue() != null
-                        ? FeeAllocation.shippingShareByValue(owed, delivered.orderGoodsValue(),
-                                delivered.goodsValue(), invoiced)
-                        : FeeAllocation.shippingShare(owed, delivered.orderUnits(), delivered.unitsInShipment(),
-                                invoiced);
+                DeliveredShipment.ShippingBasis basis = delivered.shippingBasis();
+                if (basis != null) {
+                    // Pricing round 2 item 11: the lines' shipping surcharges made the fee, so it is shared by them -
+                    // the cartons invoiced so far and this delivery's - the same cumulative way as by value.
+                    Map<UUID, Integer> carried = new java.util.HashMap<>();
+                    delivered.lines().forEach(l -> carried.merge(l.orderLineId(), l.units(), Integer::sum));
+                    FeeAllocation.Invoiced byBasis = new FeeAllocation.Invoiced(invoiced.units(),
+                            invoiced.shippingFee(), invoiced.plateFeeSkus(), basis.of(invoicedUnitsByLine));
+                    amount = FeeAllocation.shippingShareByValue(owed, basis.order(), basis.of(carried), byBasis);
+                } else {
+                    amount = delivered.orderGoodsValue() != null
+                            ? FeeAllocation.shippingShareByValue(owed, delivered.orderGoodsValue(),
+                                    delivered.goodsValue(), invoiced)
+                            : FeeAllocation.shippingShare(owed, delivered.orderUnits(), delivered.unitsInShipment(),
+                                    invoiced);
+                }
                 name = delivered.shipmentCode() == null ? t.getString("einvoice.line.shippingFee.plain")
                         : t.getString("einvoice.line.shippingFee").formatted(delivered.shipmentCode());
             }

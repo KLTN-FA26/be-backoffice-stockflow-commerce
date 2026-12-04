@@ -97,11 +97,12 @@ class RevisingQuoteChatContextIntegrationTest {
         UUID quote = Identifiers.newId();
         tx.executeWithoutResult(s -> jdbc.update("""
                 INSERT INTO ordering.quote (id, quote_number, request_id, customer_id, status, revision, valid_until,
-                    sent_at, sent_by, version, created_at)
-                VALUES (?, ?, ?, ?, 'DRAFT', ?, NOW() + interval '7 days', ?, ?, 0, NOW() - interval '1 day')""",
+                    sent_at, sent_by, version, created_at, legacy_no_project, revision_cause)
+                VALUES (?, ?, ?, ?, 'DRAFT', ?, NOW() + interval '7 days', ?, ?, 0, NOW() - interval '1 day', true,
+                    ?)""",
                 quote, "QT-RV-" + quote.toString().substring(24), UUID.randomUUID(), customer, sentBefore ? 2 : 1,
                 sentBefore ? java.sql.Timestamp.from(java.time.Instant.now().minusSeconds(3600)) : null,
-                sentBefore ? sales : null));
+                sentBefore ? sales : null, sentBefore ? "CUSTOMER_CHANGES" : null));
         return quote;
     }
 

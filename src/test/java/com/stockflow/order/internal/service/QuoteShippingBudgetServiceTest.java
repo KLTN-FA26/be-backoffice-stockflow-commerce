@@ -166,11 +166,14 @@ class QuoteShippingBudgetServiceTest {
         assertThat(budget.contingencyPercent()).isEqualByComparingTo("10");
         assertThat(budget.estimatedCost()).isEqualByComparingTo("3000000");
         assertThat(budget.budget()).isEqualByComparingTo("3300000");
-        assertThat(budget.lines()).extracting(QuoteShippingEstimateService.LineBudget::suggestedSurchargePerCarton)
+        assertThat(budget.lines()).extracting(QuoteShippingEstimateService.LineBudget::budgetSurchargePerCarton)
                 .usingElementComparator(BigDecimal::compareTo)
                 .containsExactly(new BigDecimal("7334"), new BigDecimal("11000"));
+        // Pricing round 2 item 4: the suggestion is the distance fee shared out; with no distance policy, none.
+        assertThat(budget.lines()).extracting(QuoteShippingEstimateService.LineBudget::suggestedSurchargePerCarton)
+                .containsOnlyNulls();
         assertThat(budget.lines().getFirst().batchCartons()).as("even split").containsExactly(150, 150);
-        assertThat(budget.suggestedFee()).isEqualByComparingTo("3300200");
+        assertThat(budget.suggestedFee()).isNull();
         assertThat(budget.batches()).extracting(QuoteShippingEstimateService.BudgetBatch::cartons)
                 .containsExactly(210, 190);
         assertThat(budget.batches().getFirst().carrierEnvironment()).isEqualTo("PRODUCTION");
@@ -214,6 +217,7 @@ class QuoteShippingBudgetServiceTest {
         assertThat(budget.notPricedReason()).isEqualTo("TIMED_OUT");
         assertThat(budget.budget()).isNull();
         assertThat(budget.lines().getFirst().suggestedSurchargePerCarton()).isNull();
+        assertThat(budget.lines().getFirst().budgetSurchargePerCarton()).isNull();
         assertThat(saved.getFirst().getStatus()).isEqualTo("NOT_PRICED");
         assertThat(saved.getFirst().getBudget()).isNull();
     }
@@ -261,10 +265,12 @@ class QuoteShippingBudgetServiceTest {
 
         assertThat(budget.status()).isEqualTo("PRICED");
         assertThat(budget.budget()).isEqualByComparingTo("1650000");
-        assertThat(budget.lines().get(1).suggestedSurchargePerCarton()).isNull();
-        assertThat(budget.suggestedFee()).as("55 000 x 30, GHOST left for Sales to type")
-                .isEqualByComparingTo("1650000");
-        assertThat(budget.suggestedDifference()).isEqualByComparingTo("0");
+        assertThat(budget.lines().get(0).budgetSurchargePerCarton()).as("1 650 000 / 30")
+                .isEqualByComparingTo("55000");
+        assertThat(budget.lines().get(1).budgetSurchargePerCarton()).isNull();
+        // Pricing round 2 item 4: the suggested fee follows the distance fee; no distance policy, no suggestion.
+        assertThat(budget.suggestedFee()).isNull();
+        assertThat(budget.suggestedDifference()).isNull();
     }
 
     @Test
@@ -370,5 +376,159 @@ class QuoteShippingBudgetServiceTest {
         assertThat(saved).isEmpty();
         assertThat(budget.fingerprint()).isEqualTo(QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE,
                 "province:79", 1, List.of(new QuoteShippingSnapshots.SentLine("A", 3, List.of(3), null))));
+    }
+
+    // ---- pricing plan 2026-12-03 section 2: the shipping fee by distance band x m3 ------------------------------------
+
+    private final FreightDistancePolicyService policies = mock(FreightDistancePolicyService.class);
+    private final FreightDistanceService distances = mock(FreightDistanceService.class);
+    private static final com.stockflow.order.internal.domain.FreightDistancePolicy POLICY =
+            com.stockflow.order.internal.domain.FreightDistancePolicy.of(List.of(
+                    new com.stockflow.order.internal.domain.FreightDistancePolicy.BandSpec("A", new BigDecimal("10"),
+                            new BigDecimal("30000"), new BigDecimal("120000"), null),
+                    new com.stockflow.order.internal.domain.FreightDistancePolicy.BandSpec("B", new BigDecimal("20"),
+                            new BigDecimal("50000"), new BigDecimal("150000"), null),
+                    new com.stockflow.order.internal.domain.FreightDistancePolicy.BandSpec("C", null,
+                            new BigDecimal("80000"), new BigDecimal("180000"), new BigDecimal("4000"))),
+                    new BigDecimal("50000"), new BigDecimal("1000"));
+    private final UUID policyId = UUID.randomUUID();
+
+    private void distancePolicy() {
+        when(policies.current()).thenReturn(new FreightDistancePolicyService.PolicyView(policyId, 1, POLICY, null, NOW,
+                null, null));
+        service.distanceFreight(policies, distances);
+    }
+
+    @Test
+    @DisplayName("section 2: with no point on the address and no band chosen, nothing is priced by distance - "
+            + "NO_DESTINATION kept on the row under the version read, Goong never asked")
+    void noDestinationNoFee() {
+        distancePolicy();
+        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(1,
+                new QuoteShippingBudgetService.RequestLine("A", 10, null)));
+
+        assertThat(budget.distanceFreight().status()).isEqualTo("NO_DESTINATION");
+        assertThat(budget.distanceFreight().fee()).isNull();
+        assertThat(budget.distanceFreight().batches()).isEmpty();
+        QuoteShippingEstimateJpaEntity row = saved.getFirst();
+        assertThat(row.getFreightPolicyId()).isEqualTo(policyId);
+        assertThat(row.getFreightPolicyVersion()).isEqualTo(1);
+        assertThat(row.getFreightStatus()).isEqualTo("NO_DESTINATION");
+        assertThat(row.getFreightFee()).isNull();
+        org.mockito.Mockito.verify(distances, org.mockito.Mockito.never()).roadDistance(any(), any());
+    }
+
+    @Test
+    @DisplayName("section 2: a band chosen by hand prices every batch by its m3 (A 0.08, B 0.12 m3 a carton), each "
+            + "batch rounded up on its own; the fee is shared per carton by volume as a suggestion")
+    void bandChosenByHand() {
+        distancePolicy();
+        QuoteShippingEstimateService.Budget budget = service.estimate(sales, new QuoteShippingBudgetService.Request(
+                quoteId, null, WAREHOUSE, addressId, null, 2, List.of(
+                new QuoteShippingBudgetService.RequestLine("A", 300, null),
+                new QuoteShippingBudgetService.RequestLine("B", 100, List.of(60, 40))), "B"));
+
+        // batch 1: 150 x 0.08 + 60 x 0.12 = 19.2 m3; batch 2: 150 x 0.08 + 40 x 0.12 = 16.8 m3.
+        com.stockflow.order.internal.domain.FreightDistancePricing.Estimate expected =
+                com.stockflow.order.internal.domain.FreightDistancePricing.price(POLICY,
+                        com.stockflow.order.internal.domain.FreightDistancePricing.Distance.chosenBand("B"),
+                        List.of(new BigDecimal("19.200"), new BigDecimal("16.800")));
+        QuoteShippingEstimateService.DistanceFreight freight = budget.distanceFreight();
+        assertThat(freight.status()).isEqualTo("BAND_BY_HAND");
+        assertThat(freight.bandChosenByHand()).isTrue();
+        assertThat(freight.km()).isNull();
+        assertThat(freight.bandCode()).isEqualTo("B");
+        assertThat(freight.fee()).isEqualByComparingTo(expected.total());
+        // 50 000 + 150 000 x 19.2 = 2 930 000; 50 000 + 150 000 x 16.8 = 2 570 000.
+        assertThat(freight.fee()).isEqualByComparingTo("5500000");
+        assertThat(freight.batches()).extracting(b -> b.fee().toPlainString()).containsExactly("2930000", "2570000");
+        assertThat(freight.suggestedSurchargePerCarton()).containsOnlyKeys("A", "B");
+        QuoteShippingEstimateJpaEntity row = saved.getFirst();
+        assertThat(row.getFreightStatus()).isEqualTo("BAND_BY_HAND");
+        assertThat(row.getFreightBandCode()).isEqualTo("B");
+        assertThat(row.getFreightFee()).isEqualByComparingTo("5500000");
+        assertThat(row.getFreightBatches().size()).isEqualTo(2);
+        org.mockito.Mockito.verify(distances, org.mockito.Mockito.never()).roadDistance(any(), any());
+    }
+
+    @Test
+    @DisplayName("section 2: a road distance from Goong prices by the band it falls in; the stored figures read back")
+    void roadDistance() {
+        distancePolicy();
+        when(customers.listAddresses(customerId, null, true)).thenReturn(List.of(new CustomerAddressSummary(addressId,
+                customerId, "SHIPPING", "Nguyen Van A", "0901234567", "12 Le Loi", null, "26734", "Ben Nghe", "79",
+                "Ho Chi Minh", "VN", null, false, 0, new GeoPoint(new BigDecimal("10.77"), new BigDecimal("106.70"),
+                GeoPoint.Source.GOONG))));
+        when(distances.roadDistance(any(), any())).thenReturn(new FreightDistanceService.Distance(
+                FreightDistanceService.Status.ROAD, new BigDecimal("25.0"), 25000));
+
+        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(1,
+                new QuoteShippingBudgetService.RequestLine("A", 10, null)));
+
+        // 10 x 0.08 = 0.8 m3, band C: 80 000 + 180 000 x 0.8 + 4 000 x (25 - 20) = 244 000.
+        assertThat(budget.distanceFreight().status()).isEqualTo("ROAD");
+        assertThat(budget.distanceFreight().km()).isEqualByComparingTo("25.0");
+        assertThat(budget.distanceFreight().bandCode()).isEqualTo("C");
+        assertThat(budget.distanceFreight().fee()).isEqualByComparingTo("244000");
+        assertThat(budget.distanceFreight().suggestedSurchargePerCarton()).containsEntry("A", new BigDecimal("24400"));
+        QuoteShippingEstimateService.DistanceFreight read = estimates.distanceFreight(saved.getFirst(),
+                budget.lines());
+        assertThat(read.fee()).isEqualByComparingTo("244000");
+        assertThat(read.batches()).singleElement().satisfies(b -> assertThat(b.minimumApplied()).isFalse());
+        // Pricing round 2 item 4: the line's suggestion is the distance fee's share, and the fee suggested its sum.
+        assertThat(budget.lines().getFirst().suggestedSurchargePerCarton()).isEqualByComparingTo("24400");
+        assertThat(budget.suggestedFee()).isEqualByComparingTo("244000");
+        // BO note: the bands in force come with the estimate, the open one flagged as not choosable by hand.
+        assertThat(budget.distanceFreight().bands()).extracting(b -> b.code()).containsExactly("A", "B", "C");
+        assertThat(budget.distanceFreight().unmeasuredSkus()).isEmpty();
+    }
+
+    private void addressWithGeo() {
+        when(customers.listAddresses(customerId, null, true)).thenReturn(List.of(new CustomerAddressSummary(addressId,
+                customerId, "SHIPPING", "Nguyen Van A", "0901234567", "12 Le Loi", null, "26734", "Ben Nghe", "79",
+                "Ho Chi Minh", "VN", null, false, 0, new GeoPoint(new BigDecimal("10.77"), new BigDecimal("106.70"),
+                GeoPoint.Source.GOONG))));
+    }
+
+    @Test
+    @DisplayName("pricing round 2 item 5: a line whose carton cannot be measured leaves the distance fee INCOMPLETE - "
+            + "nothing priced, the SKU named - rather than a fee that leaves its cartons out")
+    void anUnmeasuredLineMakesTheDistanceFeeIncomplete() {
+        distancePolicy();
+        addressWithGeo();
+        when(distances.roadDistance(any(), any())).thenReturn(new FreightDistanceService.Distance(
+                FreightDistanceService.Status.ROAD, new BigDecimal("25.0"), 25000));
+
+        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(1,
+                new QuoteShippingBudgetService.RequestLine("A", 10, null),
+                new QuoteShippingBudgetService.RequestLine("GHOST", 5, null)));
+
+        assertThat(budget.distanceFreight().status()).isEqualTo("INCOMPLETE");
+        assertThat(budget.distanceFreight().fee()).isNull();
+        assertThat(budget.distanceFreight().unmeasuredSkus()).containsExactly("GHOST");
+        assertThat(budget.suggestedFee()).isNull();
+        assertThat(saved.getFirst().getFreightStatus()).isEqualTo("INCOMPLETE");
+        assertThat(saved.getFirst().getFreightFee()).isNull();
+    }
+
+    @Test
+    @DisplayName("pricing round 2 items 6 and 9: a band chosen by hand is refused where the road distance is known; "
+            + "the origin the estimate was asked from is kept on the row")
+    void aBandByHandIsRefusedWhenTheRoadIsKnown() {
+        distancePolicy();
+        addressWithGeo();
+        when(distances.roadDistance(any(), any())).thenReturn(new FreightDistanceService.Distance(
+                FreightDistanceService.Status.ROAD, new BigDecimal("25.0"), 25000));
+
+        BusinessException refused = catchThrowableOfType(BusinessException.class, () -> service.estimate(sales,
+                new QuoteShippingBudgetService.Request(quoteId, null, WAREHOUSE, addressId, null, 1, List.of(
+                        new QuoteShippingBudgetService.RequestLine("A", 10, null)), "A")));
+        assertThat(refused).isNotNull();
+        assertThat(refused.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(saved).isEmpty();
+
+        when(distances.originKey(WAREHOUSE)).thenReturn("10.753000,106.729000");
+        service.estimate(sales, request(1, new QuoteShippingBudgetService.RequestLine("A", 10, null)));
+        assertThat(saved.getFirst().getFreightOriginKey()).isEqualTo("10.753000,106.729000");
     }
 }

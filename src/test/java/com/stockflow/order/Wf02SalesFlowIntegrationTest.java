@@ -202,7 +202,7 @@ class Wf02SalesFlowIntegrationTest {
      * the customer - another number is refused (VC-16) - and converted: the DRAFT order of the accepted quote.
      */
     private UUID quotedAndConverted() {
-        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 draft(List.of())));
         assertThat(drafted.fees()).extracting(Quotes.FeeView::kind).containsExactly(FeeKind.PLATE_FEE);
         Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), draft(List.of(
@@ -506,7 +506,7 @@ class Wf02SalesFlowIntegrationTest {
             + "and as details for the form. Since VC-16 the customer accepts the cartons offered, so it is Sales "
             + "writing them who meet it; the customer naming another number is refused for that")
     void belowTheMoqTheMoqIsShown() {
-        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 draft(List.of(new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000"))))));
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), drafted.version());
         Quotes.QuoteView seen = quotes.get(portal, sent.id());
@@ -515,7 +515,7 @@ class Wf02SalesFlowIntegrationTest {
                 new Quotes.Acceptance(seen.version(), Map.of(line, 1)))))).isEqualTo(
                 ErrorCode.QUOTE_ACCEPTANCE_CARTONS_FIXED);
 
-        Throwable below = org.assertj.core.api.Assertions.catchThrowable(() -> quotes.create(sales, new Quotes.Create(
+        Throwable below = org.assertj.core.api.Assertions.catchThrowable(() -> quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, 
                 UUID.randomUUID(), customerId, new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                 List.of(new Quotes.Line(sku, 1, List.of(new Quotes.Tier(2, new BigDecimal("3000")))))))));
         assertThat(code(below)).isEqualTo(ErrorCode.QUOTE_BELOW_MOQ);
@@ -539,7 +539,7 @@ class Wf02SalesFlowIntegrationTest {
     @DisplayName("TC-F04-01: an order is made only from an accepted quote, and keeps its prices, fees and rates whatever "
             + "the customer's price list says afterwards")
     void anOrderOnlyFromAnAcceptedQuoteAtItsLockedPrices() {
-        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 draft(List.of(new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000"))))));
         assertThatThrownBy(() -> quotes.convert(sales, drafted.id(), new Quotes.Conversion(drafted.version(), null,
                 null))).as("a draft").extracting(Wf02SalesFlowIntegrationTest::code)

@@ -11,6 +11,10 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+-- V20270301000800: a customer has one open general conversation (and one per project). This script places
+-- several open conversations of one customer to attack other rules, so the unique index is dropped inside this
+-- rolled-back transaction; 99_chat_conversation_project.sql attacks that rule itself.
+DROP INDEX chat.uk_conversation_open_general;
 CREATE FUNCTION pg_temp.expect_fail_by(label TEXT, rule TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     BEGIN

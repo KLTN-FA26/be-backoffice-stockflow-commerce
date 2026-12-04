@@ -767,12 +767,24 @@ class ProductionScheduleIntegrationTest {
         alerts.recompute(orderId);
         UUID opened = openAlert(DelayAlertType.PO_NEEDED, batch);
         assertThat(opened).isNotNull();
+        assertThat(shortOf(scheduleOf(null, a.id(), null, null, false), orderId)).singleElement()
+                .extracting(ShortBatch::holdReason).as("not on hold: nothing to say").isNull();
 
         hold(orderId, "PAYMENT", "CONFIRMED");
         assertThat(alerts.recompute(orderId)).as("held for payment after confirmation: still owes its batch")
                 .isEqualTo(new DelayAlertService.Recomputed(0, 0));
         assertThat(openAlert(DelayAlertType.PO_NEEDED, batch)).isEqualTo(opened);
-        assertThat(shortOf(scheduleOf(null, a.id(), null, null, false), orderId)).hasSize(1);
+        // Live run 03/12, bug 9: still listed for its delays, but saying why no production order can be drawn up for it.
+        assertThat(shortOf(scheduleOf(null, a.id(), null, null, false), orderId)).singleElement()
+                .extracting(ShortBatch::holdReason).isEqualTo("PAYMENT");
+        ProductionScheduleService.ShortBatchSummary summary =
+                asSales(() -> schedule.shortBatchSummary(ProductionScheduleService.MAX_LIMIT));
+        assertThat(summary.items()).filteredOn(row -> row.salesOrderId().equals(orderId)).singleElement()
+                .extracting(ShortBatch::holdReason).isEqualTo("PAYMENT");
+        assertThat(summary.onHold()).as("counted apart from what can be drawn up").isPositive();
+        assertThat(summary.total() - summary.awaitingShippingWarehouse() - summary.onHold())
+                .isEqualTo((int) summary.items().stream()
+                        .filter(row -> row.shippingWarehouseId() != null && row.holdReason() == null).count());
         assertThat(alerts.sweepCandidates()).contains(orderId);
 
         hold(orderId, "CREDIT", null);

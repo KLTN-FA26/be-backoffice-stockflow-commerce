@@ -175,6 +175,14 @@ public interface EInvoiceRepository {
     FeeAllocation.Invoiced invoicedOfOrder(UUID orderId);
 
     /**
+     * Pricing round 2 item 11: the pieces of each order line on the order's originals in force - the same originals as
+     * {@link #invoicedOfOrder} - so the shipping fee can be shared by what those pieces were charged for carriage.
+     */
+    default java.util.Map<UUID, Long> invoicedUnitsByLine(UUID orderId) {
+        return java.util.Map.of();
+    }
+
+    /**
      * Writes the invoice against the version it was read at.
      *
      * @throws com.stockflow.common.error.BusinessException {@code OPTIMISTIC_LOCK} when it changed meanwhile

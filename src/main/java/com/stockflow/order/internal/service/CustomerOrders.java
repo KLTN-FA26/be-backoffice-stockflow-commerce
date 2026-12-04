@@ -33,6 +33,11 @@ public interface CustomerOrders {
     enum StatusGroup {
         /** 4B-5 (17 §5.2 "Chờ ký hợp đồng"): the contract was sent and waits to be signed. */
         AWAITING_CONTRACT,
+        /**
+         * Audit C1 ("Hợp đồng đang được cập nhật"): the contract the customer was sent is being redrawn - they asked for
+         * changes, or a supplementary quote was applied - so the order is a DRAFT again until the next revision is sent.
+         */
+        CONTRACT_UPDATING,
         AWAITING_PAYMENT, UNDER_REVIEW, CONFIRMED,
         /** 4A-6 (17 §5.2 "Đang chờ hàng"): AWAITING_STOCK - its goods are being produced to be received into stock. */
         AWAITING_STOCK,
@@ -95,7 +100,8 @@ public interface CustomerOrders {
      * @param cancellationRequestStatus the status of the customer's latest cancellation request (PENDING, APPROVED
      *                                  or REJECTED); null when they never asked
      * @param firstItemName             what the first line is, as a quote row names its first item: the design the
-     *                                  line's SKU was made to, else the SKU; null for an order with no line. A card
+     *                                  line's SKU was made to, else "product (variant)" (G3), else the SKU; null
+     *                                  for an order with no line. A card
      *                                  with only a line count told the customer's orders apart by number alone
      */
     record Card(UUID orderId, String orderNumber, OrderStatus status, StatusGroup statusGroup, BigDecimal total,
@@ -153,7 +159,12 @@ public interface CustomerOrders {
     }
 
     /** A plate fee (with the SKU it is for) or the shipping fee, with its VAT. */
-    record Fee(String kind, String sku, BigDecimal amount, BigDecimal taxRate, BigDecimal taxAmount) {
+    record Fee(String kind, String sku, BigDecimal amount, BigDecimal taxRate, BigDecimal taxAmount,
+               BigDecimal cartonSurchargePerCarton, String cartonSurchargeReason, Integer cartons) {
+
+        Fee(String kind, String sku, BigDecimal amount, BigDecimal taxRate, BigDecimal taxAmount) {
+            this(kind, sku, amount, taxRate, taxAmount, null, null, null);
+        }
     }
 
     /**

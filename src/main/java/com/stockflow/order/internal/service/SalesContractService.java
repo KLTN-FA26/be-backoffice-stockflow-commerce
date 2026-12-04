@@ -392,6 +392,8 @@ class SalesContractService implements SalesContracts {
             ownership.requireMayActFor(user, order.customerId());
             SalesContract contract = live(order, version);
             Instant now = clock.instant();
+            requireNoOpenSupplement(order);   // flow audit 2026-12-03 §6.5
+            requireNoMergeAskWaiting(order, false);   // owner decision 2026-12-04 (Q3)
             contract.requireSendable(order, now);
             requireActiveCustomer(order);
             requireCreditFor(order, contract);
@@ -415,6 +417,8 @@ class SalesContractService implements SalesContracts {
                 // Asked again under the lock: the customer may have moved to another salesperson while the PDF was drawn.
                 ownership.requireMayActFor(user, order.customerId());
                 SalesContract contract = live(order, version);
+                requireNoOpenSupplement(order);
+                requireNoMergeAskWaiting(order, false);
                 requireActiveCustomer(order);
                 requireCreditFor(order, contract);
                 Instant now = clock.instant();
@@ -478,6 +482,8 @@ class SalesContractService implements SalesContracts {
             ContractCreditReviews.Review review = waitingReview(contract);
             requireOtherThanSubmitter(contract, review, user);
             Instant now = clock.instant();
+            requireNoOpenSupplement(order);   // §6.5: approving sends it
+            requireNoMergeAskWaiting(order, false);   // Q3: likewise
             contract.requireCreditApprovable(order, now);
             requireActiveCustomer(order);
             requireCreditFor(order, contract);
@@ -493,6 +499,7 @@ class SalesContractService implements SalesContracts {
                 SalesContract contract = live(order, version);
                 ContractCreditReviews.Review review = waitingReview(contract);
                 requireOtherThanSubmitter(contract, review, user);
+                requireNoMergeAskWaiting(order, false);
                 requireActiveCustomer(order);
                 requireCreditFor(order, contract);
                 Instant now = clock.instant();
@@ -563,7 +570,7 @@ class SalesContractService implements SalesContracts {
                 .map(w -> new CreditReviewWaiting(w.reviewId(), w.orderId(), w.orderNumber(), w.contractId(),
                         w.contractNumber(), w.contractVersion(), w.customerId(), w.figures().outcome().name(),
                         w.figures().creditLimit(), w.figures().exposure(), w.figures().afterDelivery(),
-                        w.figures().overdueAmount(), w.submittedBy(), w.submittedAt()))
+                        w.figures().overdueAmount(), w.submittedBy(), w.submittedAt(), openSupplementOf(w.orderId())))
                 .toList();
         return com.stockflow.common.api.PageResponse.of(items, pageable.getPageNumber(), pageable.getPageSize(),
                 creditReviews.countWaiting());
@@ -640,6 +647,7 @@ class SalesContractService implements SalesContracts {
         // 14 BR-25: putting the draft in front of a manager is the owner's step, as sending it is.
         ownership.requireMayActFor(user, order.customerId());
         SalesContract contract = live(order, version);
+        requireNoOpenSupplement(order);   // §6.5
         boolean approved = contract.termsReview() == TermsReview.APPROVED;
         Instant now = clock.instant();
         contract.submitForTermsReview(order, now, user.userId());
@@ -753,9 +761,21 @@ class SalesContractService implements SalesContracts {
         Map<UUID, String> names = withSender && !rows.isEmpty()
                 ? identity.displayNames(rows.stream().map(SalesContractRevisions.Revision::sentBy).distinct().toList())
                 : Map.of();
+        // §6.4: a revision a supplement ended names it - the amendment that reopened the contract at the next revision.
+        // Audit round 2 Q10: the first one recorded at that revision (oldest first): a second supplement applied before
+        // the contract was sent again finds it a draft already, reopens nothing and records the same revision.
+        Map<Integer, String> bySupplement = new HashMap<>();
+        if (amendments != null && rows.stream().anyMatch(r ->
+                r.changeCause() == SalesContractRevisions.ChangeCause.SUPPLEMENT)) {
+            amendments.of(contract.orderId()).stream()
+                    .filter(a -> contract.id().equals(a.contractId()) && a.contractRevision() != null)
+                    .forEach(a -> bySupplement.putIfAbsent(a.contractRevision() - 1, a.quoteNumber()));
+        }
         return rows.stream().map(r -> new RevisionView(r.revision(), r.sentAt(), withSender ? r.sentBy() : null,
                 withSender ? names.get(r.sentBy()) : null, r.changeRequestReason(), r.changeRequestedAt(),
-                r.documentKey() != null)).toList();
+                r.documentKey() != null, r.changeCause() == null ? null : r.changeCause().name(),
+                r.changeCause() == SalesContractRevisions.ChangeCause.SUPPLEMENT ? bySupplement.get(r.revision())
+                        : null)).toList();
     }
 
     private DownloadLink revisionLink(SalesContract contract, int revision) {
@@ -801,6 +821,8 @@ class SalesContractService implements SalesContracts {
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order " + orderId));
         SalesContract contract = portalContract(order);
         requireVersion(contract, version);
+        requireNoOpenSupplementForCustomer(order);   // §6.5: the customer answers the supplement first
+        requireNoMergeAskWaiting(order, true);   // Q3: the company answers the customer's ask first
         Instant now = signedAt == null ? clock.instant() : signedAt;
         contract.customerSigned(now);
         SalesContract saved = contracts.save(contract);
@@ -847,6 +869,8 @@ class SalesContractService implements SalesContracts {
             requireVersion(contract, version);
         }
         if (requireSignable) {
+            requireNoOpenSupplementForCustomer(order);
+            requireNoMergeAskWaiting(order, true);
             contract.requireCustomerSignable(today());
         }
         return signingFacts(contract, order);
@@ -989,7 +1013,10 @@ class SalesContractService implements SalesContracts {
             }
         }
         String sentKey = tx.execute(status -> {
-            SalesContract contract = live(readOrder(orderId), version);
+            Order read = readOrder(orderId);
+            SalesContract contract = live(read, version);
+            requireNoOpenSupplement(read);   // §6.5
+            requireNoMergeAskWaiting(read, false);   // Q3
             contract.requireSignable(signedOn, clock.instant());
             return contract.sentDocumentKey();
         });
@@ -1003,6 +1030,8 @@ class SalesContractService implements SalesContracts {
             return tx.execute(status -> {
                 Order order = lockInScope(orderId);
                 SalesContract contract = live(order, version);
+                requireNoOpenSupplement(order);
+                requireNoMergeAskWaiting(order, false);
                 Instant now = clock.instant();
                 contract.sign(signedOn, stored.key(), stored.originalName(), now, user.userId());
                 SalesContract saved = contracts.save(contract);
@@ -1099,7 +1128,10 @@ class SalesContractService implements SalesContracts {
                 portalCustomerSignature(full.customerSignature()), portalCompanySignature(full.companySignature()),
                 inForce(contract) ? full.verificationCode() : null,
                 // CT2: the customer reads the plan they were quoted, never the warning Sales gets.
-                full.plannedDeliveryBatches(), null, full.signingPending(), null);
+                full.plannedDeliveryBatches(), null, full.signingPending(), null,
+                // §6.5: a supplement the customer was never sent is not named to them (signing stays off all the same).
+                full.openSupplement() != null && full.openSupplement().visibleToCustomer() ? full.openSupplement()
+                        : null, full.revisingFor(), null, null, full.mergeAskPending(), full.supplementInPreparation());
     }
 
     /** Signed by both sides: the code printed on the certificate page is the customer's to have only then. */
@@ -1137,6 +1169,195 @@ class SalesContractService implements SalesContracts {
      * Tells the modules that follow contracts - the chat's contract card (kltn-docs 16 §4.3 step 8) - that it was sent,
      * signed or cancelled. Published in the step's transaction, delivered after commit.
      */
+    // ---- supplementary quotes (flow audit 2026-12-03 §6.4, §6.5) ----------------------------------------------------
+
+    /** The supplements applied to an order, which its contract's PDF names (§6.4); set after construction. */
+    private com.stockflow.order.internal.domain.OrderAmendments amendmentRows;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void amendmentRows(com.stockflow.order.internal.domain.OrderAmendments amendmentRows) {
+        this.amendmentRows = amendmentRows;
+    }
+
+    /** The quotes, read for the supplement still open on an order; set after construction. */
+    private com.stockflow.order.internal.domain.QuoteRepository quoteRows;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void quoteRows(com.stockflow.order.internal.domain.QuoteRepository quoteRows) {
+        this.quoteRows = quoteRows;
+    }
+
+    /**
+     * §6.5: nothing the customer signs, or Sales send, while a supplementary quote of the order is open - the contract
+     * would bind an order about to change. The customer answers the supplement, or Sales cancel it, first. Read under the
+     * order's lock, which opening a supplement takes too.
+     *
+     * @throws BusinessException 409 {@code CONTRACT_SUPPLEMENT_OPEN}, {@code details.quoteNumber}
+     */
+    /**
+     * Audit round 2 Q3: the customer's signing waits for the order's supplementary quote - one sent to them is theirs
+     * to answer first ({@code CONTRACT_SUPPLEMENT_OPEN}, naming it). One not sent yet the customer cannot see (its page
+     * is a 404 to them), so the refusal names nothing ({@code CONTRACT_SUPPLEMENT_IN_PREPARATION}) and whoever looks
+     * after the customer is told, in a transaction of its own since the refusal rolls this one back: Sales send the
+     * supplement or cancel it.
+     */
+    private void requireNoOpenSupplementForCustomer(Order order) {
+        if (quoteRows == null) {
+            return;
+        }
+        Optional<com.stockflow.order.internal.domain.Quote> open = quoteRows.liveSupplementOf(order.id().value())
+                .flatMap(quoteRows::findById);
+        if (open.isEmpty() || open.get().sentAt() != null) {
+            requireNoOpenSupplement(order);
+            return;
+        }
+        com.stockflow.order.internal.domain.Quote unsent = open.get();
+        UUID orderId = order.id().value();
+        String orderNumber = order.orderNumber().value();
+        UUID customerId = order.customerId();
+        try {
+            noticeTx().executeWithoutResult(status -> followUps.supplementBlocksSigning(orderId, orderNumber,
+                    customerId, unsent.id(), unsent.quoteNumber()));
+        } catch (RuntimeException notTold) {
+            log.warn("Order {}: could not tell Sales that the unsent supplement {} blocks the customer's signing",
+                    orderNumber, unsent.quoteNumber(), notTold);
+        }
+        throw new BusinessException(ErrorCode.CONTRACT_SUPPLEMENT_IN_PREPARATION, ("Order %s: the company is preparing a "
+                + "change to it; the contract is signed once that is settled").formatted(orderNumber))
+                .localized("refusal.contract.supplementInPreparation");
+    }
+
+    /**
+     * The order's supplementary quote still open, or null (§6.5). Audit C5: accounting's queue shows it on a contract
+     * waiting for credit approval, since approving sends the contract and is refused while one is open
+     * ({@code CONTRACT_SUPPLEMENT_OPEN}). Two reads per order; the queue is a page of a few rows.
+     */
+    private SalesContracts.OpenSupplement openSupplementOf(UUID orderId) {
+        return quoteRows == null || orderId == null ? null : quoteRows.liveSupplementOf(orderId)
+                .flatMap(quoteSearch::findRow)
+                .map(row -> new SalesContracts.OpenSupplement(row.id(), row.quoteNumber(), row.sentAt() != null))
+                .orElse(null);
+    }
+
+    private TransactionTemplate noticeTx;
+
+    /** A transaction of its own for a notice the caller's refusal must not roll back. */
+    private TransactionTemplate noticeTx() {
+        if (noticeTx == null) {
+            TransactionTemplate own = new TransactionTemplate(Objects.requireNonNull(tx.getTransactionManager()));
+            own.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            noticeTx = own;
+        }
+        return noticeTx;
+    }
+
+    /** The customer's merge asks waiting on the order's base quote (owner decision 2026-12-04, Q3); set after construction. */
+    private OrderMergeAsks mergeAsks;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void mergeAsks(OrderMergeAsks mergeAsks) {
+        this.mergeAsks = mergeAsks;
+    }
+
+    /**
+     * Owner decision 2026-12-04 (Q3): no contract is sent or signed while a merge ask of the customer waits on the quote
+     * the order came from - merged, it changes the order through a supplementary quote, so the contract would bind an
+     * order about to change, as with an open supplement (§6.5).
+     *
+     * @throws BusinessException 409 {@code CONTRACT_MERGE_ASK_PENDING}
+     */
+    private void requireNoMergeAskWaiting(Order order, boolean customer) {
+        if (mergeAsks != null) {
+            mergeAsks.requireNoneWaiting(order.id().value(), order.orderNumber().value(), customer);
+        }
+    }
+
+    private void requireNoOpenSupplement(Order order) {
+        if (quoteRows == null) {
+            return;
+        }
+        quoteRows.liveSupplementOf(order.id().value()).flatMap(quoteRows::findById).ifPresent(open -> {
+            throw new BusinessException(ErrorCode.CONTRACT_SUPPLEMENT_OPEN, ("Supplementary quote %s is open for order "
+                    + "%s: settle it first").formatted(open.quoteNumber(), order.orderNumber().value()), List.of(),
+                    Map.of("quoteNumber", open.quoteNumber()), "refusal.contract.supplementOpen", open.quoteNumber());
+        });
+    }
+
+    /**
+     * §6.4, step 4: the order's contract made ready to be amended, before the order changes - a SENT one reopened at its
+     * next revision (the revision it ends recorded as ended by the supplement), a DRAFT one taken back from accounting
+     * or from the Sales Manager. Saved here, so the batch lines of a line the supplement removes go with that line from
+     * a DRAFT contract. The caller holds the order's lock and moves the order back to DRAFT.
+     *
+     * @return the contract as saved; null when the order has none
+     */
+    public SalesContract prepareAmendment(Order order, String supplementNumber, UUID by, Instant at) {
+        SalesContract contract = contracts.findLiveByOrderId(order.id().value()).orElse(null);
+        if (contract == null) {
+            return null;
+        }
+        String why = "Amended by supplementary quote " + supplementNumber;
+        if (contract.status() == SalesContractStatus.SENT) {
+            SentRevision ended = contract.reopenForAmendment();
+            SalesContract saved = contracts.save(contract);
+            revisions.recordChangeRequest(saved.id(), ended.revision(), why,
+                    SalesContractRevisions.ChangeCause.SUPPLEMENT, at, by);
+            statusChanged(saved, order, by, at);
+            return saved;
+        }
+        if (contract.status() != SalesContractStatus.DRAFT) {
+            return contract;   // the caller's SupplementRules refused it already
+        }
+        if (contract.creditReviewPending()) {
+            ContractCreditReviews.Review review = waitingReview(contract);
+            contract.withdrawCreditReview();
+            creditReviews.close(review.id(), ContractCreditReviews.Outcome.WITHDRAWN, by, at, why);
+        }
+        if (contract.termsReview() == TermsReview.PENDING) {
+            contract.withdrawTermsReview();
+        }
+        return contracts.save(contract);
+    }
+
+    /**
+     * §6.4, step 6: the schedule and the plan of the amended order. One batch: every carton of the order in it. The plan:
+     * the installments Sales entered, worked out again on the new total (a share stays a share; the difference goes to
+     * the last installment as {@link ContractTerms#plan} decides). Several batches, or a plan that no longer adds up:
+     * the old ones, less the lines removed, and the contract marked stale - not sent until Sales save it again.
+     *
+     * @return the contract as saved
+     */
+    public SalesContract redoAfterAmendment(SalesContract contract, Order order, Instant at) {
+        java.util.Set<UUID> lineIds = new java.util.HashSet<>();
+        order.lines().forEach(line -> lineIds.add(line.id()));
+        List<DeliveryBatch> schedule;
+        if (contract.schedule().size() == 1) {
+            DeliveryBatch only = contract.schedule().getFirst();
+            schedule = List.of(new DeliveryBatch(only.id(), only.seq(), only.windowStart(), only.windowEnd(),
+                    order.lines().stream().map(line -> new DeliveryBatch.Line(Identifiers.newId(), line.id(),
+                            line.cartons() == null ? 0 : line.cartons())).toList()));
+        } else {
+            schedule = contract.schedule().stream().map(batch -> new DeliveryBatch(batch.id(), batch.seq(),
+                    batch.windowStart(), batch.windowEnd(), batch.lines().stream()
+                    .filter(line -> lineIds.contains(line.orderLineId())).toList())).toList();
+        }
+        List<PlannedInstallment> plan = contract.plan();
+        try {
+            CreditTerms credit = customers.creditTerms(order.customerId());
+            plan = ContractTerms.plan(order, schedule.size(), contract.plan().stream()
+                    .map(SalesContractService::entry).toList(), creditApproved(credit),
+                    credit == null ? null : credit.creditTermDays());
+        } catch (BusinessException noLongerAddsUp) {
+            log.info("Contract {}: its payment plan no longer fits the amended order ({}); left to Sales",
+                    contract.contractNumber(), noLongerAddsUp.errorCode());
+        }
+        contract.amend(schedule, plan, null);
+        if (!contract.contentMismatches(order).isEmpty()) {
+            contract.amend(schedule, plan, at);
+        }
+        return contracts.save(contract);
+    }
+
     private void statusChanged(SalesContract contract, Order order, UUID by, Instant at) {
         events.publish(new com.stockflow.contracts.SalesContractStatusChanged(contract.id(), contract.contractNumber(),
                 order.id().value(), order.orderNumber().value(), order.customerId(), contract.status().name(), by, at));
@@ -1446,8 +1667,8 @@ class SalesContractService implements SalesContracts {
         ContractAgreement shown = agreement.withRepresentatives(contract.seller(), contract.buyer());
         SignatureView signature = evidence.view(contract.id(), contract.revision(), true);
         Integer planned = quoteSearch.plannedDeliveryBatchesOf(order.id().value()).orElse(null);
-        return new ContractView(contract.id(), contract.contractNumber(), contract.orderId(),
-                order.orderNumber().value(), contract.status().name(), party(contract.seller()),
+        return supplements(contract, order, new ContractView(contract.id(), contract.contractNumber(),
+                contract.orderId(), order.orderNumber().value(), contract.status().name(), party(contract.seller()),
                 party(contract.buyer()), contract.freeSampleRounds(), new Totals(order.netTotal().amount(),
                 order.taxTotal().amount(), order.total().amount(), order.total().currency().getCurrencyCode()),
                 schedule, plan, contract.sentAt(), contract.sentBy(), contract.signedOn(), contract.signedFileName(),
@@ -1473,7 +1694,42 @@ class SalesContractService implements SalesContracts {
                 scheduleWarning(contract.status(), planned, contract.schedule().size()),
                 ContractView.signingPending(contract.status().name()),
                 shown.signerWarnings(contract.seller(), contract.buyer()).stream()
-                        .map(w -> new SalesContracts.SignerWarning(w.field(), w.code())).toList());
+                        .map(w -> new SalesContracts.SignerWarning(w.field(), w.code())).toList()));
+    }
+
+    /**
+     * Flow audit 2026-12-03 §6.4-§6.5 on the view: the supplement still open (signing off while it is), and the one
+     * whose application reopened this draft. Two reads, of the order's live supplement and of its amendments.
+     */
+    private ContractView supplements(SalesContract contract, Order order, ContractView view) {
+        UUID orderId = order.id().value();
+        SalesContracts.OpenSupplement open = openSupplementOf(orderId);
+        SalesContracts.RevisingFor revising = null;
+        if (amendments != null && contract.status() == SalesContractStatus.DRAFT) {
+            revising = amendments.of(orderId).stream()
+                    .filter(a -> contract.id().equals(a.contractId()) && a.contractRevision() != null
+                            && a.contractRevision() == contract.revision())
+                    .reduce((first, second) -> second)
+                    .map(a -> new SalesContracts.RevisingFor(a.supplementQuoteId(), a.quoteNumber(),
+                            a.contractRevision(), a.appliedAt()))
+                    .orElse(null);
+        }
+        // §6.4: what a send would refuse, so the back office need not work it out again.
+        List<String> mismatches = contract.status() == SalesContractStatus.DRAFT ? contract.contentMismatches(order)
+                : null;
+        // Q3, C2: what keeps it from being sent or signed, for the back office and the portal to explain beforehand.
+        boolean outForSigning = contract.status() == SalesContractStatus.DRAFT
+                || contract.status() == SalesContractStatus.SENT;
+        boolean mergeAsk = outForSigning && mergeAsks != null && mergeAsks.waitingOn(orderId).isPresent();
+        boolean unsent = outForSigning && open != null && !open.visibleToCustomer();
+        return view.withSupplements(open, revising, contract.contentStaleSince(), mismatches).withAsks(mergeAsk, unsent);
+    }
+
+    private com.stockflow.order.internal.domain.OrderAmendments amendments;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void amendments(com.stockflow.order.internal.domain.OrderAmendments amendments) {
+        this.amendments = amendments;
     }
 
     /**
@@ -1553,6 +1809,8 @@ class SalesContractService implements SalesContracts {
                 : contract.status() == com.stockflow.order.internal.domain.SalesContractStatus.DRAFT
                 ? Integer.valueOf(defaults.failedDeliveryReplyDays()) : null;
         return new SalesContractDocument.Facts(view(contract, order, null), order, dated, shared.head(),
-                shared.names(order.lines().stream().map(line -> line.sku().code()).toList()), issued, replyDays);
+                shared.names(order.lines().stream().map(line -> line.sku().code()).toList()), issued, replyDays,
+                amendmentRows == null ? List.of() : amendmentRows.of(order.id().value()).stream()
+                        .filter(a -> contract.id().equals(a.contractId())).toList());
     }
 }

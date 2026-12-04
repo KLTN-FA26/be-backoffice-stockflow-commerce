@@ -20,7 +20,8 @@ public record CustomerOrderCardResponse(
         @Schema(example = "CONFIRMED", description = "The order's own status, for staff-facing wording")
         String status,
 
-        @Schema(example = "PREPARING", description = "What the customer reads: AWAITING_CONTRACT, AWAITING_PAYMENT, "
+        @Schema(example = "PREPARING", description = "What the customer reads: AWAITING_CONTRACT, CONTRACT_UPDATING (the order is a DRAFT again "
+                + "while the contract it was sent is redrawn - audit C1), AWAITING_PAYMENT, "
                 + "UNDER_REVIEW, CONFIRMED, AWAITING_STOCK, IN_PRODUCTION (legacy), PREPARING, SHIPPING, DELIVERED, "
                 + "RETURN_REQUESTED (a return is being decided; the goods are still the customer's), CANCELLED, "
                 + "RETURNED (the order ended in a return and nothing of it stayed with the customer) or "
@@ -48,7 +49,8 @@ public record CustomerOrderCardResponse(
         String cancellationRequestStatus,
 
         @Schema(example = "Ly giay in logo", description = "What the order's first line is: the name of the design its "
-                + "SKU was made to, else the SKU itself, as a quote row's firstItemName; null for an order with no line")
+                + "SKU was made to, else its product and variant - \"product (variant)\" - else the SKU code, as a quote "
+                + "row's firstItemName; null for an order with no line")
         String firstItemName
 ) {
 }

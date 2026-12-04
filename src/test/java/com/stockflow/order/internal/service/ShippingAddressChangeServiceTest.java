@@ -127,8 +127,8 @@ class ShippingAddressChangeServiceTest {
 
     private UUID theirMessage() {
         UUID message = UUID.randomUUID();
-        when(consentMessages.find(message)).thenReturn(Optional.of(new ConsentMessages.Message(message, CUSTOMER, ORDER,
-                true)));
+        when(consentMessages.find(message)).thenReturn(Optional.of(new ConsentMessages.Message(message, CUSTOMER, true,
+                false)));
         return message;
     }
 
@@ -236,7 +236,7 @@ class ShippingAddressChangeServiceTest {
                 .as("not whole dong").isEqualTo(ErrorCode.VALIDATION_FAILED);
         UUID someoneElses = UUID.randomUUID();
         when(consentMessages.find(someoneElses)).thenReturn(Optional.of(new ConsentMessages.Message(someoneElses,
-                UUID.randomUUID(), null, true)));
+                UUID.randomUUID(), true, false)));
         assertThat(refusal(() -> service.change(sales, ORDER, new ShippingAddressChanges.AddressChange(NEW_ADDRESS,
                 "ok", null, someoneElses, BigDecimal.ZERO), recorded::incrementAndGet)))
                 .as("a message not the customer's own").isEqualTo(ErrorCode.VALIDATION_FAILED);

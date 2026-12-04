@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.Role;
+import com.stockflow.design.internal.domain.QuoteRequestRules;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SalesOwners;
@@ -38,6 +39,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -50,6 +52,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * names the version it read ({@code POST /design-projects/{id}/quote-requests}). Rows as the design module leaves them
  * ({@link CustomerSkuRows}); a submission asking a quote and the review's approval are {@code DesignProjectIntegrationTest}'s
  * subject.
+ *
+ * <p>Flow audit 2026-12-03 §3: one open request per project and delivery address, asking again never overwrites unseen
+ * ({@code whenAlreadyAsked}), and {@code GET /design-projects/{id}/quote-options}.</p>
  */
 @SecuredIntegrationTest
 class DesignProjectQuoteRequestLinesIntegrationTest {
@@ -109,7 +114,10 @@ class DesignProjectQuoteRequestLinesIntegrationTest {
         assertThat(second.path("lineCount").asInt()).isEqualTo(2);
 
         LocalDate later = wanted.plusDays(5);
-        JsonNode third = data(add(project, later, cup, 12).andExpect(status().isOk()));
+        // Flow audit 2026-12-03 §3.2: other cartons for a design already on it wait for the customer's choice.
+        add(project, later, cup, 12).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("QUOTE_REQUEST_DESIGN_ALREADY_ASKED"));
+        JsonNode third = data(addAt(null, later, "REPLACE", cup, 12).andExpect(status().isOk()));
         assertThat(cartonsOf(third)).containsExactlyInAnyOrderEntriesOf(Map.of(cup, 12, mug, 20));
         assertThat(third.path("desiredDeliveryDate").asText()).isEqualTo(later.toString());
 
@@ -246,7 +254,236 @@ class DesignProjectQuoteRequestLinesIntegrationTest {
         assertThat(lineCount(request)).isEqualTo(2);
     }
 
+    // ---- flow audit 2026-12-03 §3: a delivery address per request; asking again never overwrites unseen
+
+    @Test
+    @DisplayName("§3: one open request per project and address - the default SHIPPING address when none is named, "
+            + "another address another request; the request shows its address; the sales list filters by project; "
+            + "the customer's edit keeps the request's address")
+    void eachAddressHasItsOwnOpenRequest() throws Exception {
+        UUID home = address(customer, "SHIPPING", true);
+        UUID site = address(customer, "SHIPPING", false);
+        UUID cup = approved(project);
+        UUID mug = approved(project);
+
+        JsonNode atHome = data(add(project, wanted, cup, 10).andExpect(status().isCreated()));
+        assertThat(atHome.path("deliveryAddressId").asText()).as("none named: the default").isEqualTo(home.toString());
+        assertThat(atHome.path("deliveryAddressLabel").asText()).isEqualTo("12 Le Loi, Phuong Ben Nghe, TP HCM");
+        JsonNode atSite = data(addAt(site, null, null, mug, 20).andExpect(status().isCreated()));
+        assertThat(atSite.path("id").asText()).isNotEqualTo(atHome.path("id").asText());
+        assertThat(atSite.path("deliveryAddressId").asText()).isEqualTo(site.toString());
+        JsonNode again = data(addAt(home, null, null, mug, 5).andExpect(status().isOk()));
+        assertThat(again.path("id").asText()).as("the same address: the same request")
+                .isEqualTo(atHome.path("id").asText());
+        assertThat(cartonsOf(again)).containsExactlyInAnyOrderEntriesOf(Map.of(cup, 10, mug, 5));
+        assertThat(requests(project)).isEqualTo(2);
+
+        http.asCustomer(account, post("/api/v1/design-projects/" + project + "/quote-requests")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"lines\":[{\"designId\":\"" + mug
+                                + "\",\"cartons\":7}],\"requestId\":\"" + atSite.path("id").asText()
+                                + "\",\"deliveryAddressId\":\"" + home + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("QUOTE_REQUEST_ADDRESS_INVALID"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("deliveryAddressId"));
+
+        JsonNode options = data(http.asCustomer(account, get("/api/v1/design-projects/" + project
+                + "/quote-options").param("deliveryAddressId", site.toString())).andExpect(status().isOk()));
+        assertThat(options.path("deliveryAddress").path("id").asText()).isEqualTo(site.toString());
+        assertThat(options.path("openRequest").path("id").asText()).isEqualTo(atSite.path("id").asText());
+        assertThat(options.path("designs")).hasSize(2);
+        assertThat(options.path("deals")).isEmpty();
+        for (JsonNode design : options.path("designs")) {
+            List<String> where = new ArrayList<>();
+            design.path("alreadyOn").forEach(on -> where.add(on.path("where").asText()));
+            assertThat(where).as("cup on one request, mug on both")
+                    .hasSize(design.path("designId").asText().equals(mug.toString()) ? 2 : 1).containsOnly("REQUEST");
+        }
+
+        http.asRole(Role.SALES_STAFF, sales, get("/api/v1/design-project-quote-requests")
+                        .param("projectId", project.toString())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(2));
+        http.asRole(Role.SALES_STAFF, sales, get("/api/v1/design-project-quote-requests")
+                        .param("projectId", project().toString())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(0));
+
+        // The design is on two requests: its review reaches both cards.
+        assertThat(context.getBean(com.stockflow.design.api.QuoteRequests.class).openProjectRequestsOf(mug))
+                .containsExactlyInAnyOrder(UUID.fromString(atHome.path("id").asText()),
+                        UUID.fromString(atSite.path("id").asText()));
+    }
+
+    @Test
+    @DisplayName("§3.2: a design asked again at other cartons waits for the customer's choice - REPLACE, ADD; "
+            + "SEPARATE is refused on the same address; the same cartons again change nothing; ADD over the limit 400")
+    void askingAgainNeverOverwritesUnseen() throws Exception {
+        UUID cup = approved(project);
+        String request = data(add(project, wanted, cup, 40).andExpect(status().isCreated())).path("id").asText();
+
+        addAt(null, null, null, cup, 50).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("QUOTE_REQUEST_DESIGN_ALREADY_ASKED"))
+                .andExpect(jsonPath("$.details.conflicts[0].designId").value(cup.toString()))
+                .andExpect(jsonPath("$.details.conflicts[0].where").value("REQUEST"))
+                .andExpect(jsonPath("$.details.conflicts[0].requestId").value(request))
+                .andExpect(jsonPath("$.details.conflicts[0].cartonsNow").value(40))
+                .andExpect(jsonPath("$.details.conflicts[0].cartonsAsked").value(50))
+                .andExpect(jsonPath("$.details.conflicts[0].choices[0]").value("REPLACE"))
+                .andExpect(jsonPath("$.details.conflicts[0].choices[1]").value("ADD"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("lines[0].whenAlreadyAsked"));
+        assertThat(cartons(request, cup)).as("nothing overwritten").isEqualTo(40);
+
+        assertThat(cartonsOf(data(addAt(null, null, "REPLACE", cup, 50).andExpect(status().isOk()))))
+                .containsExactlyEntriesOf(Map.of(cup, 50));
+        JsonNode added = data(addAt(null, null, "ADD", cup, 5).andExpect(status().isOk()));
+        assertThat(cartonsOf(added)).containsExactlyEntriesOf(Map.of(cup, 55));
+        addAt(null, null, "SEPARATE", cup, 5).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.details.conflicts[0].reason").value("SAME_ADDRESS_HAS_ONE_REQUEST"));
+        JsonNode same = data(addAt(null, null, null, cup, 55).andExpect(status().isOk()));
+        assertThat(same.path("version").asLong()).as("a second click").isEqualTo(added.path("version").asLong());
+        addAt(null, null, "ADD", cup, QuoteRequestRules.MAX_CARTONS).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("lines[0].cartons"));
+        assertThat(cartons(request, cup)).isEqualTo(55);
+        assertThat(requests(project)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("§3.2: a design on a quote of the project in progress is asked again only as a request of its own "
+            + "(SEPARATE), REPLACE or ADD there is a merge (USE_MERGE), the very cartons quoted ask nothing "
+            + "(ALREADY_QUOTED_AS_ASKED); the line and the options show the quote, "
+            + "with no number while it was never sent")
+    void aDesignOnALiveQuoteIsAskedSeparately() throws Exception {
+        UUID cup = approved(project);
+        String request = data(add(project, wanted, cup, 10).andExpect(status().isCreated())).path("id").asText();
+        String quote = data(http.asRole(Role.SALES_STAFF, sales, post("/api/v1/design-project-quote-requests/"
+                + request + "/quote")).andExpect(status().isCreated())).path("id").asText();
+
+        addAt(null, null, null, cup, 12).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("QUOTE_REQUEST_DESIGN_ALREADY_ASKED"))
+                .andExpect(jsonPath("$.details.conflicts[0].where").value("QUOTE"))
+                .andExpect(jsonPath("$.details.conflicts[0].quoteId").value(quote))
+                .andExpect(jsonPath("$.details.conflicts[0].quoteNumber").doesNotExist())
+                .andExpect(jsonPath("$.details.conflicts[0].cartonsNow").value(10))
+                .andExpect(jsonPath("$.details.conflicts[0].choices[0]").value("SEPARATE"))
+                .andExpect(jsonPath("$.details.conflicts[0].reason").doesNotExist());
+        addAt(null, null, "REPLACE", cup, 12).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.details.conflicts[0].reason").value("USE_MERGE"));
+        // Audit round 2 Q12b: asked at the very cartons quoted it changes nothing - alone, there is nothing to ask.
+        addAt(null, null, null, cup, 10).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.details.conflicts[0].reason").value("ALREADY_QUOTED_AS_ASKED"))
+                .andExpect(jsonPath("$.details.conflicts[0].choices[0]").value("SEPARATE"));
+        JsonNode separate = data(addAt(null, null, "SEPARATE", cup, 10).andExpect(status().isCreated()));
+        JsonNode line = separate.path("lines").get(0);
+        assertThat(line.path("alreadyOn").get(0).path("where").asText()).isEqualTo("QUOTE");
+        assertThat(line.path("alreadyOn").get(0).path("quoteId").asText()).isEqualTo(quote);
+
+        JsonNode options = data(http.asCustomer(account, get("/api/v1/design-projects/" + project
+                + "/quote-options")).andExpect(status().isOk()));
+        assertThat(options.path("deals")).hasSize(1);
+        assertThat(options.path("deals").get(0).path("kind").asText()).isEqualTo("QUOTE");
+        assertThat(options.path("deals").get(0).path("quoteId").asText()).isEqualTo(quote);
+        assertThat(options.path("deals").get(0).has("quoteNumber")).as("never sent: Sales' working copy").isFalse();
+        List<String> where = new ArrayList<>();
+        options.path("designs").get(0).path("alreadyOn").forEach(on -> where.add(on.path("where").asText()));
+        assertThat(where).containsExactlyInAnyOrder("REQUEST", "QUOTE");
+    }
+
+    @Test
+    @DisplayName("§3.2: a BILLING address, one of another customer, one deleted: 400 QUOTE_REQUEST_ADDRESS_INVALID on "
+            + "deliveryAddressId, nothing written")
+    void onlyTheCustomersShippingAddress() throws Exception {
+        UUID billing = address(customer, "BILLING", true);
+        UUID foreign = address(tx.execute(s -> ReferenceRows.customer(entityManager)), "SHIPPING", true);
+        UUID cup = approved(project);
+        for (UUID wrong : List.of(billing, foreign, UUID.randomUUID())) {
+            addAt(wrong, wanted, null, cup, 1).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errorCode").value("QUOTE_REQUEST_ADDRESS_INVALID"))
+                    .andExpect(jsonPath("$.fieldErrors[0].field").value("deliveryAddressId"));
+        }
+        http.asCustomer(account, get("/api/v1/design-projects/" + project + "/quote-options")
+                        .param("deliveryAddressId", billing.toString())).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("QUOTE_REQUEST_ADDRESS_INVALID"));
+        http.asCustomer(people.staff("CUSTOMER"), get("/api/v1/design-projects/" + project + "/quote-options"))
+                .andExpect(status().isNotFound());
+        assertThat(requests(project)).isZero();
+    }
+
+    @Test
+    @DisplayName("§3.1: the customer deletes the address an open request names: the delete goes through, the request "
+            + "stays open with no address and keeps its key, and that address is no longer asked for")
+    void deletingTheAddressOfAnOpenRequest() throws Exception {
+        address(customer, "SHIPPING", true);
+        UUID site = address(customer, "SHIPPING", false);
+        UUID cup = approved(project);
+        String request = data(addAt(site, wanted, null, cup, 3).andExpect(status().isCreated())).path("id").asText();
+
+        context.getBean(com.stockflow.customer.api.CustomerService.class).deleteAddress(customer, site, null, true);
+        Map<String, Object> row = jdbc.queryForMap("SELECT status, delivery_address_id, address_key FROM "
+                + "design.design_project_quote_request WHERE id = ?::uuid", request);
+        assertThat(row).containsEntry("status", "OPEN").containsEntry("delivery_address_id", null)
+                .containsEntry("address_key", site);
+        JsonNode listed = data(http.asCustomer(account, get("/api/v1/design-projects/" + project
+                + "/quote-requests")).andExpect(status().isOk())).get(0);
+        assertThat(listed.has("deliveryAddressId")).isFalse();
+        addAt(site, wanted, null, cup, 4).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("QUOTE_REQUEST_ADDRESS_INVALID"));
+        assertThat(cartons(request, cup)).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("§3.2, BR-25.1: a batch asking a quote for a design already asked at other cartons is refused before "
+            + "the preflight, on quoteRequest.lines[i].whenAlreadyAsked; nothing submitted")
+    void aBatchWithAConflictSubmitsNothing() throws Exception {
+        approved(project);
+        UUID returned = neverSubmitted(project);
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET reviewed_at = NOW(), "
+                + "review_notes = 'Logo lech' WHERE id = ?", returned));
+        UUID other = neverSubmitted(project);
+        add(project, wanted, returned, 10).andExpect(status().isCreated());
+
+        http.asCustomer(account, post("/api/v1/design-projects/" + project + "/review-rounds")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"designs\":[{\"id\":\"" + returned
+                                + "\",\"version\":0},{\"id\":\"" + other + "\",\"version\":0}],\"quoteRequest\":"
+                                + "{\"lines\":[{\"designId\":\"" + returned + "\",\"cartons\":20}]}}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("QUOTE_REQUEST_DESIGN_ALREADY_ASKED"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("quoteRequest.lines[0].whenAlreadyAsked"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM design.design_review_round WHERE project_id = ?",
+                Long.class, project)).isZero();
+        assertThat(jdbc.queryForList("SELECT status FROM design.design_draft WHERE id IN (?, ?)", String.class,
+                returned, other)).containsOnly("DRAFT");
+    }
+
     // ---- helpers
+
+    /** An add naming {@code address} (null: none named) and {@code when} for every line (null: no choice). */
+    private ResultActions addAt(UUID address, LocalDate date, String when, Object... designAndCartons)
+            throws Exception {
+        List<String> lines = new ArrayList<>();
+        for (int i = 0; i + 1 < designAndCartons.length; i += 2) {
+            lines.add("{\"designId\":\"" + designAndCartons[i] + "\",\"cartons\":" + designAndCartons[i + 1]
+                    + (when == null ? "" : ",\"whenAlreadyAsked\":\"" + when + "\"") + "}");
+        }
+        String body = "{\"lines\":[" + String.join(",", lines) + "]"
+                + (date == null ? "" : ",\"desiredDeliveryDate\":\"" + date + "\"")
+                + (address == null ? "" : ",\"deliveryAddressId\":\"" + address + "\"") + "}";
+        return http.asCustomer(account, post("/api/v1/design-projects/" + project + "/quote-request-lines")
+                .contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    /** An address in {@code of}'s book, of {@code type}. */
+    private UUID address(UUID of, String type, boolean isDefault) {
+        UUID id = Identifiers.newId();
+        tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO customer.address (id, customer_id, type, recipient_name, phone, line1, ward, ward_code,
+                                              province, province_code, country, is_default, version, created_at)
+                VALUES (?, ?, ?, 'Nguyen Van An', '0901234567', '12 Le Loi', 'Phuong Ben Nghe', '26734', 'TP HCM', '79',
+                        'VN', ?, 0, NOW())""", id, of, type, isDefault));
+        return id;
+    }
+
+    private int cartons(String request, UUID design) {
+        return jdbc.queryForObject("SELECT cartons FROM design.design_project_quote_request_line WHERE request_id = "
+                + "?::uuid AND draft_id = ?", Integer.class, request, design);
+    }
 
     /** {@code designAndCartons} as pairs: a design, its cartons. */
     private ResultActions add(UUID inProject, LocalDate date, Object... designAndCartons) throws Exception {

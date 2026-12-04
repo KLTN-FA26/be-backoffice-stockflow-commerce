@@ -27,6 +27,8 @@ public class RequestOutcomes {
 
     public static final String QUOTED = "QUOTED";
     public static final String CLOSED_BY_STAFF = "CLOSED_BY_STAFF";
+    /** Flow audit 2026-12-03 §4.1: Sales merged the request into a quote (the one it asked, or its supplement). */
+    public static final String MERGED = "MERGED";
 
     /** @param closedOutcome null while the request is open, and for one the system closed */
     public record Outcome(String closedOutcome, UUID quoteId, String quoteNumber) {
@@ -35,7 +37,12 @@ public class RequestOutcomes {
     }
 
     /** A request as far as its outcome goes. */
-    public record Closed(UUID requestId, QuoteRequestStatus status, UUID closedBy) {
+    public record Closed(UUID requestId, QuoteRequestStatus status, UUID closedBy, UUID mergedIntoQuoteId) {
+
+        /** A request never merged. */
+        public Closed(UUID requestId, QuoteRequestStatus status, UUID closedBy) {
+            this(requestId, status, closedBy, null);
+        }
     }
 
     private final ObjectProvider<RequestQuotes> quotes;
@@ -53,9 +60,18 @@ public class RequestOutcomes {
         }
         RequestQuotes source = quotes.getIfAvailable();
         Map<UUID, RequestQuotes.Answer> answers = source == null ? Map.of() : source.ofProjectRequests(closed);
+        Map<UUID, RequestQuotes.Answer> merged = quotes(requests.stream().map(Closed::mergedIntoQuoteId).toList());
         Map<UUID, Outcome> outcomes = new HashMap<>();
         for (Closed request : requests) {
             if (request.status() != QuoteRequestStatus.CLOSED) {
+                continue;
+            }
+            if (request.mergedIntoQuoteId() != null) {
+                // §4.1: the number shown to the customer only once that quote was sent, as for QUOTED.
+                RequestQuotes.Answer into = merged.get(request.mergedIntoQuoteId());
+                boolean shown = into != null && (!forCustomer || into.sent());
+                outcomes.put(request.requestId(), new Outcome(MERGED, shown ? into.quoteId() : null,
+                        shown ? into.quoteNumber() : null));
                 continue;
             }
             RequestQuotes.Answer answer = answers.get(request.requestId());
@@ -71,5 +87,12 @@ public class RequestOutcomes {
             }
         }
         return outcomes;
+    }
+
+    /** The quotes by id, one statement; nulls ignored. */
+    public Map<UUID, RequestQuotes.Answer> quotes(Collection<UUID> quoteIds) {
+        List<UUID> ids = quoteIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        RequestQuotes source = quotes.getIfAvailable();
+        return ids.isEmpty() || source == null ? Map.of() : source.ofQuotes(ids);
     }
 }

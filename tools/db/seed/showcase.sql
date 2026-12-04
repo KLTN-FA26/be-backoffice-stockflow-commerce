@@ -1915,7 +1915,7 @@ SET CONSTRAINTS ALL DEFERRED;
 -- Delivered at 15:00 (09 §4.3): what the order pays after delivery is due from that day, its days to pay counted.
 CREATE TEMP TABLE h_delivered ON COMMIT DROP AS SELECT * FROM h_order WHERE st >= 15;
 
--- Decision 2026-12-04 (V20270222000800): a delivery is recorded with its proof - the signed delivery note photographed
+-- Decision 2026-12-04 (V20270311000100): a delivery is recorded with its proof - the signed delivery note photographed
 -- by the manager (placeholder keys: no object exists). tg_shipment_delivered_proof checks it at the next commit point.
 INSERT INTO fulfillment.shipment_pod_file (id, shipment_id, storage_key, file_name, content_type, size_bytes,
                                            uploaded_by, uploaded_at, version, created_at, created_by)

@@ -20,8 +20,12 @@
  *
  * <p><b>Lock order</b> (CHAT-HOP-DONG §3.6), every path the same way round so no two of them deadlock:</p>
  * <pre>
- * customer opens one     : chat-open:&lt;customerId&gt; advisory lock (transaction-scoped) -&gt; then as any conversation
- *                          write (the cap of D2 is counted under it)
+ * open a conversation    : chat-open:&lt;customerId&gt; advisory lock (transaction-scoped) -&gt; the project's (or the
+ *                          general) open conversation looked up, else opened -&gt; then as any conversation write.
+ *                          Customer, Sales and cards alike (design §7.0: one open per project, one general); a write
+ *                          that may bring an ended one back (the customer's message or file, a reopen) takes it
+ *                          before the row too
+ * move a message         : chat-open:&lt;customerId&gt; -&gt; the source conversation FOR UPDATE -&gt; the project's one
  * any conversation write : conversation FOR UPDATE -&gt; its internal_request rows FOR UPDATE (by id) -&gt; message / card
  *                          rows -&gt; read markers; customer, identity and order reads (plain) after the lock
  * merge                  : source and target conversations FOR UPDATE in ascending id -&gt; the source's open requests
@@ -29,7 +33,8 @@
  * answer an internal     : read the request (plain) -&gt; its conversation FOR UPDATE -&gt; the request FOR UPDATE; if a
  * question               : merge moved it meanwhile, its new conversation is locked instead, once
  * card listeners         : chat-card:&lt;kind&gt;:&lt;documentId&gt; advisory lock (transaction-scoped; the D11 cards and
- *                          the direct-cancellation card) -&gt; conversation FOR UPDATE (an order row is never locked
+ *                          the direct-cancellation card) -&gt; chat-open:&lt;customerId&gt; (posting: the project's
+ *                          conversation found or opened) -&gt; conversation FOR UPDATE (an order row is never locked
  *                          by the chat: order :: api reads)
  * snooze wake job        : one conversation at a time: FOR UPDATE, asked again whether it is due, woken
  * </pre>

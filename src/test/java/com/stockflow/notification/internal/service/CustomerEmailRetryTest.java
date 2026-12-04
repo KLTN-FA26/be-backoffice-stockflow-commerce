@@ -45,7 +45,9 @@ class CustomerEmailRetryTest {
 
     private CustomerEmailRetry retry() {
         return new CustomerEmailRetry(reader, serializer, listener, returns, composer, einvoices,
-                new EInvoiceEmailComposer(einvoiceDirectory, composer), errorNotices, log,
+                new EInvoiceEmailComposer(einvoiceDirectory, composer), errorNotices,
+                mock(SampleRoundNotificationListener.class), mock(SampleRoundEmailComposer.class),
+                mock(SalesDocumentNotificationListener.class), mock(SalesDocumentEmailComposer.class), log,
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
 

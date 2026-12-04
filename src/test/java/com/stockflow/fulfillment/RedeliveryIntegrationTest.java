@@ -191,6 +191,17 @@ class RedeliveryIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_INVALID_TRANSITION"));
         refusedBySql("UPDATE ordering.delivery_failure_case SET redelivery_fee_net = 1 WHERE id = ?", caseId);
 
+        // Audit D1: the warehouse's work row lists the redelivery to release, as its kind.
+        JsonNode row = data(oc(get("/api/v1/orders/releasable-batches?limit=100")).andExpect(status().isOk()));
+        boolean listed = false;
+        for (JsonNode item : row.path("items")) {
+            if (item.path("orderId").asText().equals(orderId.toString())) {
+                assertThat(item.path("kind").asText()).isEqualTo("REDELIVERY");
+                listed = true;
+            }
+        }
+        assertThat(listed).as("the redelivery is on the warehouse's row").isTrue();
+
         // The release: the returned cartons alone; batch 2 waits for their handover (A9).
         OrderSummary released = release(orderId);
         assertThat(released.status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);

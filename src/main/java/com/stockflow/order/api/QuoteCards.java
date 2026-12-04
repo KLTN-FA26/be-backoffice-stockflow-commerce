@@ -23,9 +23,23 @@ public interface QuoteCards {
      * @param cartons         cartons proposed
      * @param unitPrice       the price of one piece at the proposed cartons; null while the line is not priced
      * @param acceptedCartons cartons the customer accepted; null until then
+     * @param name            what the line is called on the card (flow audit 2026-12-03 round 3, G2): the design the
+     *                        SKU was made to, else its product and variant - "product (variant)" - else the SKU code;
+     *                        a customer does not know their SKUs by code
+     * @param designName      the design's name; null for a SKU made to none
+     * @param productName     the product the SKU belongs to; null when the product module does not know it
+     * @param variantName     the SKU's own (variant) name; null for an unknown SKU
      */
     record Line(UUID id, int lineNo, String sku, Integer cartons, Integer unitsPerCarton, int units,
-                BigDecimal unitPrice, BigDecimal lineTotal, Integer acceptedCartons) {
+                BigDecimal unitPrice, BigDecimal lineTotal, Integer acceptedCartons, String name, String designName,
+                String productName, String variantName) {
+
+        /** A line named by its SKU only, as read before the card named its goods. */
+        public Line(UUID id, int lineNo, String sku, Integer cartons, Integer unitsPerCarton, int units,
+                    BigDecimal unitPrice, BigDecimal lineTotal, Integer acceptedCartons) {
+            this(id, lineNo, sku, cartons, unitsPerCarton, units, unitPrice, lineTotal, acceptedCartons, sku, null,
+                    null, null);
+        }
     }
 
     /**
@@ -40,9 +54,44 @@ public interface QuoteCards {
      * @param convertedOrderNumber with {@code convertedOrderId}
      * @param version       what an answer to it names (the quote refuses one to a version the customer did not see)
      */
+    /**
+     * @param projectId     the design project of the quote (flow audit 2026-12-03 §2); null on a legacy quote
+     * @param projectName   its name
+     * @param revisionCause why a quote that was sent is a draft again - CUSTOMER_CHANGES or SALES_WITHDRAWN - else null
+     * @param revisionNote  the reason Sales gave the customer when they took it back (flow audit §5.3)
+     * @param kind          STANDARD, or SUPPLEMENT for a supplementary quote amending an order (design §6, 7.6)
+     * @param baseNumber    a supplement's base quote's number, the quote its order was placed from; null otherwise
+     */
     record Card(UUID id, String number, UUID customerId, String status, int revision, Instant validUntil,
                 LocalDate requestedDeliveryDate, List<Line> lines, BigDecimal proposedTotal, BigDecimal acceptedTotal,
-                UUID convertedOrderId, String convertedOrderNumber, UUID sentBy, Instant sentAt, long version) {
+                UUID convertedOrderId, String convertedOrderNumber, UUID sentBy, Instant sentAt, long version,
+                UUID projectId, String projectName, String revisionCause, String revisionNote, String kind,
+                String baseNumber) {
+
+        /** A standard quote, as read before supplements were named on the card. */
+        public Card(UUID id, String number, UUID customerId, String status, int revision, Instant validUntil,
+                    LocalDate requestedDeliveryDate, List<Line> lines, BigDecimal proposedTotal,
+                    BigDecimal acceptedTotal, UUID convertedOrderId, String convertedOrderNumber, UUID sentBy,
+                    Instant sentAt, long version, UUID projectId, String projectName, String revisionCause,
+                    String revisionNote) {
+            this(id, number, customerId, status, revision, validUntil, requestedDeliveryDate, lines, proposedTotal,
+                    acceptedTotal, convertedOrderId, convertedOrderNumber, sentBy, sentAt, version, projectId,
+                    projectName, revisionCause, revisionNote, "STANDARD", null);
+        }
+
+        public Card(UUID id, String number, UUID customerId, String status, int revision, Instant validUntil,
+                    LocalDate requestedDeliveryDate, List<Line> lines, BigDecimal proposedTotal,
+                    BigDecimal acceptedTotal, UUID convertedOrderId, String convertedOrderNumber, UUID sentBy,
+                    Instant sentAt, long version) {
+            this(id, number, customerId, status, revision, validUntil, requestedDeliveryDate, lines, proposedTotal,
+                    acceptedTotal, convertedOrderId, convertedOrderNumber, sentBy, sentAt, version, null, null, null,
+                    null);
+        }
+
+        /** Sent to the customer and a draft again: Sales are revising it (flow audit §5.3). */
+        public boolean revising() {
+            return "DRAFT".equals(status) && sentAt != null;
+        }
 
         /**
          * Whether the customer's portal shows this quote, so its prices are the customer's to read: not a DRAFT (never
@@ -62,8 +111,13 @@ public interface QuoteCards {
      *
      * @param requestId what makes the draft once only: drawing it up again with the same id answers the first draft
      */
-    record Draft(UUID requestId, UUID customerId, List<DraftLine> lines, LocalDate requestedDeliveryDate,
-                 Instant validUntil) {
+    /**
+     * @param projectId         the design project the quote is drawn up for (flow audit 2026-12-03 §2): required
+     * @param deliveryAddressId the customer's SHIPPING address the request asked to deliver to, taken as the draft's
+     *                          first delivery address (decision Q15); null for none
+     */
+    record Draft(UUID requestId, UUID customerId, UUID projectId, List<DraftLine> lines,
+                 LocalDate requestedDeliveryDate, Instant validUntil, UUID deliveryAddressId) {
     }
 
     record DraftLine(String sku, int cartons) {

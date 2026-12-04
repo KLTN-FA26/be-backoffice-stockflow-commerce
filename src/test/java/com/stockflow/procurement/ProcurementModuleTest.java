@@ -65,6 +65,9 @@ class ProcurementModuleTest {
     com.stockflow.design.api.DesignService designServiceMock;
     // order draws quotes from design quote requests (FE request, decision 2); design is not booted here.
     @org.springframework.test.context.bean.override.mockito.MockitoBean com.stockflow.design.api.QuoteRequests quoteRequestsMock;
+    // QuoteService reads the designs of a quote's project (flow audit 2026-12-03 §2); design is not booted here.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.design.api.CustomerDesigns customerDesignsMock;
     // R5-3: order names each line's design through design :: api, and reads a contract's installment due days
     // through payment :: api; neither module is booted here.
     @org.springframework.test.context.bean.override.mockito.MockitoBean

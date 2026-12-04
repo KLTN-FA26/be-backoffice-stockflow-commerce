@@ -163,7 +163,7 @@ class ChatHttpIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(1))
                 .andExpect(jsonPath("$.data.items[0].id").value(alicesConversation.toString()));
         assertThat(jdbc.queryForObject("SELECT order_id FROM chat.conversation WHERE id = ?", UUID.class,
-                alicesConversation)).as("the legacy order column the consent check reads").isEqualTo(alicesOrder);
+                alicesConversation)).as("the legacy order column: the order it was opened about").isEqualTo(alicesOrder);
         // The customer panel beside it shows her order, through the order module's api.
         perform(Role.SALES_STAFF, sales, get("/api/v1/chat/customers/" + alice.customer() + "/overview"))
                 .andExpect(status().isOk())

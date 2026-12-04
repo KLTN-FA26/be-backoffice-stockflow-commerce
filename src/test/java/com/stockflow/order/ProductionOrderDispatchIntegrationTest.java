@@ -142,7 +142,12 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
         assertThat(view.messages().items()).singleElement().satisfies(attempt -> {
             assertThat(attempt.templateCode()).isEqualTo("production_order_sent");
             assertThat(attempt.status()).isEqualTo("SENT");
+            assertThat(attempt.mailType()).isEqualTo("SENT");
+            assertThat(attempt.nextAttemptAt()).as("sent: nothing to retry").isNull();
+            assertThat(attempt.gaveUp()).isFalse();
         });
+        assertThat(view.latest()).extracting(attempt -> attempt.mailType() + ":" + attempt.status())
+                .containsExactly("SENT:SENT");
         handedOut(() -> dispatch.slipLink(sent.id()));
     }
 
@@ -279,6 +284,8 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
         assertThat(dispatch.dispatch(sent.id(), 0, 20).messages().items())
                 .extracting(attempt -> attempt.templateCode() + ":" + attempt.status())
                 .containsExactlyInAnyOrder("production_order_sent:SENT", "production_order_stopped:SENT");
+        assertThat(dispatch.dispatch(sent.id(), 0, 1).latest()).as("the latest of each kind, whatever the page")
+                .extracting(attempt -> attempt.mailType()).containsExactlyInAnyOrder("SENT", "STOPPED");
     }
 
     @Test
@@ -357,6 +364,11 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
                 .contains("production-order:" + sent.id() + ":sent", "production-order:" + sent.id() + ":sent:1");
         assertThat(dispatch.dispatch(sent.id(), 0, 20).messages().items())
                 .anySatisfy(attempt -> assertThat(attempt.generation()).isEqualTo(1));
+        assertThat(dispatch.dispatch(sent.id(), 0, 20).latest()).as("a re-send is the same kind of message")
+                .singleElement().satisfies(attempt -> {
+                    assertThat(attempt.mailType()).isEqualTo("SENT");
+                    assertThat(attempt.generation()).isEqualTo(1);
+                });
 
         Producer handed = producers.register(producerCode(), new Producer.Details("Xưởng nhận phiếu tay", null, null,
                 null, Producer.Channel.PDF, 14, null));

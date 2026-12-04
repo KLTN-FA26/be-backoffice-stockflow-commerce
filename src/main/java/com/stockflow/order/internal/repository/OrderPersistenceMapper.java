@@ -43,6 +43,10 @@ final class OrderPersistenceMapper {
                     if (line.getDesignChecksum() != null) { mapped.recordDesignChecksum(line.getDesignChecksum()); }
                     if (line.getCartons() != null) {
                         mapped.withCartons(line.getUomConversionId(), line.getCartons(), line.getUnitsPerCarton());
+                        mapped.withShippingPlan(line.getBatchCartons(), line.getShippingSurchargePerCarton());
+                        mapped.withCartonSurcharge(line.getCartonSurchargePerCarton() == null ? null
+                                : new com.stockflow.order.internal.domain.CartonSurcharge(
+                                        line.getCartonSurchargePerCarton(), line.getCartonSurchargeReason()));
                     }
                     if (line.getTaxRate() != null) {
                         mapped.withTax(line.getTaxRate(), new Money(line.getTaxAmount(),
@@ -117,7 +121,11 @@ final class OrderPersistenceMapper {
                 order.contactPhone(), toEntity(order.shippingAddress()),
                 toEntity(order.billingAddress()));
         entity.replaceLines(toLineEntities(order));
-        entity.addMissingFees(toFeeEntities(order));
+        if (order.feesReplaced()) {
+            entity.replaceFees(toFeeEntities(order));   // §6.4: amended by a supplementary quote
+        } else {
+            entity.addMissingFees(toFeeEntities(order));
+        }
         entity.applyTax(order.taxTotal().amount());
         applyState(order, entity);
         return entity;
@@ -222,7 +230,11 @@ final class OrderPersistenceMapper {
         entity.apply(order.status(), total.amount(),
                 total.currency().getCurrencyCode(), order.cancellationReason());
         entity.replaceLines(toLineEntities(order));
-        entity.addMissingFees(toFeeEntities(order));
+        if (order.feesReplaced()) {
+            entity.replaceFees(toFeeEntities(order));   // §6.4: amended by a supplementary quote
+        } else {
+            entity.addMissingFees(toFeeEntities(order));
+        }
         entity.applyTax(order.taxTotal().amount());
         applyState(order, entity);
     }
@@ -248,6 +260,10 @@ final class OrderPersistenceMapper {
                     mapped.setCancelledQuantity(line.cancelledQuantity());
                     mapped.setRequestedDeliveryDate(line.requestedDeliveryDate());
                     mapped.setCartons(line.uomConversionId(), line.cartons(), line.unitsPerCarton());
+                    mapped.setShippingPlan(line.batchCartons(), line.shippingSurchargePerCarton());
+                    mapped.setCartonSurcharge(
+                            com.stockflow.order.internal.domain.CartonSurcharge.perCartonOf(line.cartonSurcharge()),
+                            com.stockflow.order.internal.domain.CartonSurcharge.reasonOf(line.cartonSurcharge()));
                     mapped.setTax(line.taxRate(), line.taxAmount() == null ? null : line.taxAmount().amount());
                     return mapped;
                 })

@@ -25,10 +25,20 @@ public interface ContractCards {
 
     /**
      * @param status DRAFT, SENT, SIGNED, CANCELLED, COMPLETED or LIQUIDATED (WF-05 Q-6), the order module's names
+     * @param amendedBy the number of the latest supplementary quote applied to the order that reopened or redid this
+     *                  contract ({@code QT-...-BSn}, design §7.6); null when none did
      */
     record Card(UUID id, String number, UUID orderId, String orderNumber, String status,
                 BigDecimal totalAmount, String currency, int freeSampleRounds, List<Installment> paymentPlan,
-                Instant sentAt, LocalDate signedOn, Instant cancelledAt, long version) {
+                Instant sentAt, LocalDate signedOn, Instant cancelledAt, long version, String amendedBy) {
+
+        /** A contract no supplement amended. */
+        public Card(UUID id, String number, UUID orderId, String orderNumber, String status, BigDecimal totalAmount,
+                    String currency, int freeSampleRounds, List<Installment> paymentPlan, Instant sentAt,
+                    LocalDate signedOn, Instant cancelledAt, long version) {
+            this(id, number, orderId, orderNumber, status, totalAmount, currency, freeSampleRounds, paymentPlan, sentAt,
+                    signedOn, cancelledAt, version, null);
+        }
     }
 
     /** The contract {@code contractId} of order {@code orderId}, cancelled ones included. */

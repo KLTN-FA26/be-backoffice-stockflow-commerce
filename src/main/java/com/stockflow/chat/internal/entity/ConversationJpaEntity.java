@@ -113,9 +113,16 @@ public class ConversationJpaEntity extends BaseEntity {
     @Column(name = "requeued_at")
     private Instant requeuedAt;
 
-    /** CHAT-HOP-DONG D3: opened about no document; set at the insert, never changed. */
+    /**
+     * The general conversation, of no project: {@code project_id IS NULL}, stated again as
+     * {@code ck_conversation_general_project} so the older readers of the flag stay right (design §7.0).
+     */
     @Column(name = "general", nullable = false, updatable = false)
     private boolean general;
+
+    /** The design project it is the conversation of (design §7.0); null for the general one. Never changed. */
+    @Column(name = "project_id", updatable = false)
+    private UUID projectId;
 
     @Column(name = "awaiting_reply_since")
     private Instant awaitingReplySince;
@@ -139,9 +146,10 @@ public class ConversationJpaEntity extends BaseEntity {
     }
 
     public ConversationJpaEntity(UUID id, UUID customerId, UUID orderId, String subject, SenderType openedByType,
-                                 UUID openedBy, UUID continuedFromId, boolean general) {
+                                 UUID openedBy, UUID continuedFromId, UUID projectId) {
         super(id);
-        this.general = general;
+        this.projectId = projectId;
+        this.general = projectId == null;
         this.customerId = customerId;
         this.orderId = orderId;
         this.subject = subject;
@@ -222,6 +230,7 @@ public class ConversationJpaEntity extends BaseEntity {
     public UUID getMergedIntoId() { return mergedIntoId; }
     public Instant getRequeuedAt() { return requeuedAt; }
     public boolean isGeneral() { return general; }
+    public UUID getProjectId() { return projectId; }
     public Instant getAwaitingReplySince() { return awaitingReplySince; }
     public Instant getEscalatedAt() { return escalatedAt; }
     public Instant getSnoozedUntil() { return snoozedUntil; }

@@ -142,12 +142,29 @@ CREATE FUNCTION pg_temp.round(round_id UUID, po_id UUID, round_no INTEGER, reaso
     LANGUAGE sql AS $$
     INSERT INTO ordering.production_order_sample_round (id, production_order_id, round_no, reprint_reason, opened_by,
                                                         opened_at)
-    VALUES (round_id, po_id, round_no, reason, md5('demo:user:editor')::uuid, NOW())
+    VALUES (round_id, po_id, round_no, reason, md5('demo:user:editor')::uuid, NOW());
+    -- D137 (V20270305000100): round 1 shows every SKU of the order, a later one those sent back in the one before.
+    INSERT INTO ordering.production_order_sample_round_line (sample_round_id, production_order_line_id)
+    SELECT round_id, l.id FROM ordering.production_order_line l
+     WHERE l.production_order_id = po_id
+       AND ($3 = 1 OR EXISTS (SELECT 1 FROM ordering.production_order_sample_round_line pl
+                                      JOIN ordering.production_order_sample_round pr ON pr.id = pl.sample_round_id
+                                     WHERE pr.production_order_id = po_id AND pr.round_no = $3 - 1
+                                       AND pl.production_order_line_id = l.id AND pl.result = 'REPRINT_REQUESTED'))
+$$;
+-- The customer's answer to every SKU of a round, before the round's own (D137).
+CREATE FUNCTION pg_temp.answer_skus(round_id UUID, answer TEXT, note TEXT) RETURNS void LANGUAGE sql AS $$
+    UPDATE ordering.production_order_sample_round_line SET result = answer, customer_note = note,
+           answered_by = pg_temp.portal(), answered_at = NOW()
+     WHERE sample_round_id = round_id
 $$;
 CREATE FUNCTION pg_temp.media(round_id UUID, media_key TEXT, media_type TEXT) RETURNS void LANGUAGE sql AS $$
-    INSERT INTO ordering.production_order_sample_media (id, sample_round_id, storage_key, file_name, content_type,
-                                                        size_bytes, uploaded_by, uploaded_at)
-    VALUES (gen_random_uuid(), round_id, media_key, 'sample', media_type, 1000, md5('demo:user:editor')::uuid, NOW())
+    INSERT INTO ordering.production_order_sample_media (id, sample_round_id, production_order_line_id, storage_key,
+                                                        file_name, content_type, size_bytes, uploaded_by, uploaded_at)
+    VALUES (gen_random_uuid(), round_id, (SELECT min(rl.production_order_line_id::text)::uuid
+                                            FROM ordering.production_order_sample_round_line rl
+                                           WHERE rl.sample_round_id = round_id),
+            media_key, 'sample', media_type, 1000, md5('demo:user:editor')::uuid, NOW())
 $$;
 
 -- Two production orders of batch 2, sent: PO1 wants a print sample, PO2's was waived.
@@ -224,6 +241,7 @@ SELECT pg_temp.expect_fail('SR15 in production while no round is approved', $q$
     UPDATE ordering.production_order SET status = 'IN_PRODUCTION', production_started_at = NOW()
      WHERE id = md5('qa25:po1')::uuid $q$);
 SELECT pg_temp.expect_ok('SR16 round 1 sent back by the customer with a note', $q$
+    SELECT pg_temp.answer_skus(md5('qa25:r1')::uuid, 'REPRINT_REQUESTED', 'the logo is smudged');
     UPDATE ordering.production_order_sample_round SET result = 'REPRINT_REQUESTED', answered_by = pg_temp.portal(),
            answered_at = NOW(), customer_note = 'the logo is smudged' WHERE id = md5('qa25:r1')::uuid $q$);
 SELECT pg_temp.expect_fail('SR17 its answer changed', $q$
@@ -260,6 +278,7 @@ SELECT pg_temp.expect_fail('SR23 a round deleted', $q$
 SELECT pg_temp.expect_fail('SR23a a photo deleted', $q$
     DELETE FROM ordering.production_order_sample_media WHERE sample_round_id = md5('qa25:r1')::uuid $q$);
 SELECT pg_temp.expect_ok('SR24 round 2 approved by the customer: mass printing starts', $q$
+    SELECT pg_temp.answer_skus(md5('qa25:r2')::uuid, 'APPROVED', NULL);
     UPDATE ordering.production_order_sample_round SET result = 'APPROVED', answered_by = pg_temp.portal(),
            answered_at = NOW() WHERE id = md5('qa25:r2')::uuid;
     UPDATE ordering.production_order SET status = 'IN_PRODUCTION', production_started_at = NOW()

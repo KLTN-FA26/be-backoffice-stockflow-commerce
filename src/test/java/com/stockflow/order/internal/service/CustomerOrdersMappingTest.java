@@ -53,7 +53,8 @@ class CustomerOrdersMappingTest {
         for (OrderStatus status : OrderStatus.values()) {
             assertThat(CustomerOrdersService.statusGroup(status)).as(status.name()).isNotNull();
         }
-        assertThat(CustomerOrdersService.statusGroup(OrderStatus.DRAFT)).isEqualTo(StatusGroup.AWAITING_PAYMENT);
+        assertThat(CustomerOrdersService.statusGroup(OrderStatus.DRAFT)).as("C1: a contract being redrawn")
+                .isEqualTo(StatusGroup.CONTRACT_UPDATING);
         assertThat(CustomerOrdersService.statusGroup(OrderStatus.PENDING_PAYMENT)).isEqualTo(StatusGroup.AWAITING_PAYMENT);
         assertThat(CustomerOrdersService.statusGroup(OrderStatus.ON_HOLD)).isEqualTo(StatusGroup.UNDER_REVIEW);
         assertThat(CustomerOrdersService.statusGroup(OrderStatus.CONFIRMED)).isEqualTo(StatusGroup.CONFIRMED);

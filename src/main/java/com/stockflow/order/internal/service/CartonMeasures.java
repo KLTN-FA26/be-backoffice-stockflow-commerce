@@ -133,6 +133,15 @@ final class CartonMeasures {
         return value != null && value.signum() > 0;
     }
 
+    /**
+     * Pricing round 2 item 10: the m³ of the lines that can be measured, unrounded - what a fee is priced on. The
+     * totals above round to three decimals for showing; pricing on that would move a fee by a rounding.
+     */
+    static BigDecimal volumeOf(List<Measured> measured) {
+        return measured.stream().filter(m -> m.missing() == null).map(CartonMeasures::volumeM3)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
     /** A line's m³: its carton's cm³ over a million, times its cartons, unrounded. */
     private static BigDecimal volumeM3(Measured m) {
         UomConversion c = m.carton();

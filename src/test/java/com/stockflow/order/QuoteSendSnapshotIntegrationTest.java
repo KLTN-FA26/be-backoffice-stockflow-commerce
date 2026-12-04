@@ -107,7 +107,7 @@ class QuoteSendSnapshotIntegrationTest {
             + "surcharges; the customer's quote and the offer it was sent with carry the address and nothing else")
     void sendKeepsTheMatchingBudgetForStaffOnly() throws Exception {
         JsonNode draft = data(asSales(post(QUOTES), Map.of("requestId", UUID.randomUUID(), "customerId", customer,
-                "validUntil", Instant.now().plus(Duration.ofDays(7)).toString(), "plannedDeliveryBatches", 2,
+                "projectId", com.stockflow.support.QuoteProjects.ofSku(jdbc, customer, sku), "validUntil", Instant.now().plus(Duration.ofDays(7)).toString(), "plannedDeliveryBatches", 2,
                 "deliveryAddressId", address, "originWarehouseId", DemoData.WAREHOUSE_HCM,
                 "lines", List.of(Map.of("sku", sku, "cartons", 6, "shippingSurchargePerCarton", 25000,
                         "tiers", List.of(Map.of("minQuantity", 2, "unitPrice", 3000))))))

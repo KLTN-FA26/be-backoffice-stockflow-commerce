@@ -98,8 +98,17 @@ public class DesignBatchSubmissionService {
     public record DesignAtVersion(UUID id, long version) {
     }
 
-    /** The quote a batch asks over its designs (BR-25.1): some of them, each at its cartons, and one date or none. */
-    public record QuoteAsk(List<DesignProjectQuoteRequestService.LineInput> lines, LocalDate desiredDeliveryDate) {
+    /**
+     * The quote a batch asks over its designs (BR-25.1): some of them, each at its cartons, one date or none, and the
+     * delivery address (flow audit 2026-12-03 §3: null for the customer's default SHIPPING one).
+     */
+    public record QuoteAsk(List<DesignProjectQuoteRequestService.LineInput> lines, LocalDate desiredDeliveryDate,
+                           UUID deliveryAddressId) {
+
+        /** Asked for the customer's default address. */
+        public QuoteAsk(List<DesignProjectQuoteRequestService.LineInput> lines, LocalDate desiredDeliveryDate) {
+            this(lines, desiredDeliveryDate, null);
+        }
     }
 
     /** A batch submitted: the round it waits in, and the project's quote request it asked, if it asked one. */
@@ -121,8 +130,10 @@ public class DesignBatchSubmissionService {
      * @return the review round they wait in, and the quote request asked
      * @throws BusinessException 400 {@code VALIDATION_FAILED} with {@code fieldErrors} on {@code quoteRequest.lines[i]
      *         .designId} (a design not in the batch, or named twice), {@code quoteRequest.lines[i].cartons},
-     *         {@code quoteRequest.desiredDeliveryDate} - before anything else, nothing submitted; 409
-     *         {@code CUSTOMER_NOT_ACTIVE} when a quote is asked; 422 {@code DESIGN_BATCH_PREFLIGHT_FAILED} with {@code details.designs} - each
+     *         {@code quoteRequest.desiredDeliveryDate} - before anything else, nothing submitted; 400
+     *         {@code QUOTE_REQUEST_ADDRESS_INVALID} on {@code quoteRequest.deliveryAddressId}, 409
+     *         {@code QUOTE_REQUEST_DESIGN_ALREADY_ASKED} on {@code quoteRequest.lines[i].whenAlreadyAsked} - before the
+     *         preflight, nothing submitted; 409 {@code CUSTOMER_NOT_ACTIVE} when a quote is asked; 422 {@code DESIGN_BATCH_PREFLIGHT_FAILED} with {@code details.designs} - each
      *         {@code {designId, issues?, roles?}} - when any does not pass; 400 for fewer than
      *         {@value DesignProjectRules#MIN_BATCH} designs or one named twice; 409 {@code DESIGN_PROJECT_ARCHIVED};
      *         404 {@code NOT_FOUND} for a design gone from the project or never in it, 409 {@code DESIGN_NOT_DRAFT},
@@ -151,6 +162,9 @@ public class DesignBatchSubmissionService {
             DesignProjectRules.requireActive(project.getStatus());
             if (quote != null) {
                 quoteRequests.requireActiveCustomer(actor, projectId);
+                // The address and every design already asked or quoted, before the preflight (flow audit 2026-12-03
+                // §3.2): all or nothing, as BR-25.1 has it.
+                quoteRequests.requireBatchAskable(projectId, actor, quote.lines(), quote.deliveryAddressId());
             }
             Map<UUID, DesignSubmissionService.Plan> found = new LinkedHashMap<>();
             // Every design refused is reported, each with its own reason, not only the first one met: the customer has
@@ -250,7 +264,8 @@ public class DesignBatchSubmissionService {
         events.publishEvent(new DesignBatchSubmittedForReview(round.getId(), projectId, project.getCustomerId(), ids,
                 now));
         UUID quoteRequestId = quote == null ? null
-                : quoteRequests.openFromBatch(project, actor, quote.lines(), quote.desiredDeliveryDate(), locked);
+                : quoteRequests.openFromBatch(project, actor, quote.lines(), quote.desiredDeliveryDate(), locked,
+                quote.deliveryAddressId());
         return new Submitted(round.getId(), quoteRequestId);
     }
 

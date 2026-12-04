@@ -128,11 +128,19 @@ class Wf02ChatToConfirmedIntegrationTest {
         // conversation (BR-11).
         UUID project = jdbc.queryForObject("SELECT project_id FROM design.design_draft WHERE id = ?", UUID.class,
                 DESIGN);
+        // The seed's DS-02b order (SO-20261120-900001, its contract sent, not signed) already carries this design: asked
+        // again, it is a quote of its own (flow audit 2026-12-03 §3.2, SEPARATE), not a change of that order.
         UUID requestId = quoteRequests.addLines(project, CUSTOMER_ACCOUNT,
-                List.of(new DesignProjectQuoteRequestService.LineInput(DESIGN, 60)), today.plusDays(30))
+                List.of(new DesignProjectQuoteRequestService.LineInput(DESIGN, 60,
+                        com.stockflow.design.internal.domain.WhenAsked.SEPARATE)), today.plusDays(30), null)
                 .request().id();
         UUID requestCard = awaitCard("QUOTE_REQUEST", "requestId", requestId);
-        assertThat(card(requestCard).path("conversation").asText()).isEqualTo(CONVERSATION.toString());
+        // Q8 (V20270301000800): a card of the project's document lands in the project's own conversation, not in the
+        // seed's general one.
+        UUID conversation = UUID.fromString(card(requestCard).path("conversation").asText());
+        assertThat(conversation).isNotEqualTo(CONVERSATION);
+        assertThat(jdbc.queryForObject("SELECT project_id FROM chat.conversation WHERE id = ?", UUID.class,
+                conversation)).isEqualTo(project);
         assertThat(card(requestCard).path("sender").asText()).as("BR-11: the system's").isEqualTo("SYSTEM");
         assertThat(card(requestCard).path("state").asText()).isEqualTo("OPEN");
         assertThat(payload(requestCard).path("scope").asText()).isEqualTo("PROJECT");
@@ -143,7 +151,7 @@ class Wf02ChatToConfirmedIntegrationTest {
         });
 
         // 2. Sales draw up the quote from the card: the customer's own tiers, the plate fee left for them to price.
-        assertThat(asStaff(() -> cardActions.staffAct(sales, CONVERSATION, requestCard, action("CREATE_QUOTE", null,
+        assertThat(asStaff(() -> cardActions.staffAct(sales, conversation, requestCard, action("CREATE_QUOTE", null,
                 null))).card().state().name()).isEqualTo("ACTED");
         UUID quoteId = UUID.fromString(payload(requestCard).path("quoteId").asText());
         assertThat(payload(requestCard).path("status").asText()).as("the request answered").isEqualTo("CLOSED");
@@ -174,7 +182,7 @@ class Wf02ChatToConfirmedIntegrationTest {
         Quotes.QuoteView sent = sendable().send(sales, quoteId, priced.version());
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
         UUID quoteCard = awaitCard("QUOTE", "quoteId", quoteId);
-        assertThat(card(quoteCard).path("conversation").asText()).isEqualTo(CONVERSATION.toString());
+        assertThat(card(quoteCard).path("conversation").asText()).isEqualTo(conversation.toString());
         assertThat(card(quoteCard).path("state").asText()).isEqualTo("OPEN");
         assertThat(payload(quoteCard).path("status").asText()).isEqualTo("SENT");
         UUID line = UUID.fromString(payload(quoteCard).path("lines").get(0).path("id").asText());
@@ -182,11 +190,11 @@ class Wf02ChatToConfirmedIntegrationTest {
 
         // 4. The customer accepts on the card: other cartons than offered refused (VC-16), the card still open; the
         // 100 cartons offered taken.
-        assertThatThrownBy(() -> cardActions.customerAct(portal, CONVERSATION, quoteCard, action("ACCEPT", version,
+        assertThatThrownBy(() -> cardActions.customerAct(portal, conversation, quoteCard, action("ACCEPT", version,
                 Map.of(line, 10)))).isInstanceOfSatisfying(BusinessException.class,
                 e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.QUOTE_ACCEPTANCE_CARTONS_FIXED));
         assertThat(card(quoteCard).path("state").asText()).isEqualTo("OPEN");
-        cardActions.customerAct(portal, CONVERSATION, quoteCard, action("ACCEPT", version, Map.of(line, 100)));
+        cardActions.customerAct(portal, conversation, quoteCard, action("ACCEPT", version, Map.of(line, 100)));
         assertThat(card(quoteCard).path("state").asText()).isEqualTo("ACTED");
         assertThat(payload(quoteCard).path("status").asText()).isEqualTo("ACCEPTED");
         Quotes.QuoteView accepted = quotes.get(sales, quoteId);
@@ -260,7 +268,7 @@ class Wf02ChatToConfirmedIntegrationTest {
         assertThat(card(quoteCard).path("state").asText()).isEqualTo("ACTED");
         assertThat(card(contractCard).path("state").asText()).isEqualTo("ACTED");
         assertThat(jdbc.queryForList("SELECT note FROM chat.conversation_event WHERE conversation_id = ? AND type = "
-                + "'CARD_ACTION' ORDER BY occurred_at", String.class, CONVERSATION))
+                + "'CARD_ACTION' ORDER BY occurred_at", String.class, conversation))
                 .as("BR-01: who pressed what").containsSubsequence("CREATE_QUOTE", "ACCEPT");
     }
 
