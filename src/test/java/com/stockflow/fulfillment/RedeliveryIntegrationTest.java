@@ -86,6 +86,9 @@ class RedeliveryIntegrationTest {
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    com.stockflow.common.storage.StagedUploads staged;
+    @Autowired com.stockflow.common.storage.FileTransfers transfers;
     @Autowired OrderService orders;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
@@ -105,6 +108,7 @@ class RedeliveryIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        com.stockflow.support.OutcomeEvidenceUploads.acceptAsPdf(staged, transfers);
         coordinator = staff("WAREHOUSE_MANAGER", HCM);
         sales = staff("SALES_STAFF");
         picker = staff("WAREHOUSE_STAFF", HCM);
@@ -1387,8 +1391,10 @@ class RedeliveryIntegrationTest {
         return json.readTree(result.andReturn().getResponse().getContentAsString()).path("data");
     }
 
+    /** A JSON body; an outcome that needs evidence gets one upload (decision 2026-12-04, OutcomeEvidenceUploads). */
     private static MockHttpServletRequestBuilder body(MockHttpServletRequestBuilder request, String content) {
-        return request.contentType("application/json").content(content);
+        return request.contentType("application/json").content(content)
+                .with(com.stockflow.support.OutcomeEvidenceUploads.attached());
     }
 
     private OrderSummary ftlOrder(int cartons, UUID customer) {

@@ -1488,6 +1488,14 @@ def deliver(sh, when, by, failure=None):
         status=status, occurred_at=when, source="MANUAL", recorded_by=by,
         note="Khách vắng nhà" if failure else "Đã giao, khách ký nhận")
     sh["events"] += 1
+    if not failure:
+        # Decision 2026-12-04 (V20270311000100): a delivery is recorded with its proof - the signed delivery note
+        # photographed by the warehouse manager; tg_shipment_delivered_proof checks it at commit.
+        pod_id = uid(f"pod:{sh['id']}")
+        scan = stored_file("documents", pod_id, "image/png", when, f"Bien ban giao nhan {sh['code']}")
+        ins("fulfillment.shipment_pod_file", when, id=pod_id, shipment_id=sh["id"], storage_key=scan["key"],
+            file_name=f"bien-ban-giao-nhan-{sh['code'].lower()}.png", content_type="image/png", size_bytes=scan["size"],
+            uploaded_by=by, uploaded_at=when)
     upd("ordering.order_shipment", sh["order_shipment"], status=status, outcome_at=when, outcome_by=by,
         failure_reason=failure, failure_note="Khách vắng nhà" if failure else None)
     sh["status"] = status
