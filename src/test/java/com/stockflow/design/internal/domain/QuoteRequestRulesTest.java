@@ -64,6 +64,8 @@ class QuoteRequestRulesTest {
         assertThat(asked.date()).isEqualTo(today.plusDays(3));
         assertThat(DesiredDelivery.asked(today.plusDays(3), List.of(), today, "").datesOrNull())
                 .as("one date: no list").isNull();
+        assertThat(QuoteRequestRules.desiredDates(today.plusDays(3), List.of(today.plusDays(3)), today, ""))
+                .as("a list of the one date: no list").isEmpty();
 
         BusinessException refused = catchThrowableOfType(BusinessException.class,
                 () -> QuoteRequestRules.desiredDates(today.plusDays(3),

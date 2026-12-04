@@ -28,7 +28,7 @@ public final class QuoteRequestRules {
      * The delivery dates a customer suggests when they want several deliveries (plan 2 of 2026-12-04, section C): each
      * given, none twice, none before {@code today}, at most {@value #MAX_DESIRED_DATES}. Ordered ascending, with
      * {@code desiredDeliveryDate} - the first delivery's date the form still asks - among them when it is given. Empty
-     * when no list was sent: the request asks one date, or none.
+     * when no list was sent, or when it comes to one date: the request asks one date, or none.
      *
      * @param field where the request sits in the body ({@code ""} or {@code "quoteRequest."})
      * @throws BusinessException 400 {@code VALIDATION_FAILED} with a field error on each
@@ -65,7 +65,7 @@ public final class QuoteRequestRules {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, errors.size() + " fault(s) in the delivery dates",
                     errors, java.util.Map.of(), "refusal.design.desiredDates", errors.size());
         }
-        return List.copyOf(ordered);
+        return ordered.size() == 1 ? List.of() : List.copyOf(ordered);
     }
 
     /**

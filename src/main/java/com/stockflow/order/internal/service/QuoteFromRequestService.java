@@ -98,7 +98,7 @@ public class QuoteFromRequestService implements QuotesFromRequests {
         List<LocalDate> suggested = asked.wantedDates().stream().filter(day -> !day.isBefore(today)).toList();
         QuoteCards.Card quote = quotes.draft(staff, new QuoteCards.Draft(quoteRequestId, asked.customerId(),
                 asked.projectId(), asked.lines(),
-                asked.wanted() == null || asked.wanted().isBefore(today) ? null : asked.wanted(), now.plus(validity),
+                firstDate(asked.wanted(), suggested, today), now.plus(validity),
                 asked.deliveryAddressId(), suggested));
         // Answered by this quote - one quote of every design on the request (14 BR-22) - the request closes, so it no
         // longer reads as waiting in the request lists, and the next order asks again. Closing publishes the request's
@@ -107,6 +107,17 @@ public class QuoteFromRequestService implements QuotesFromRequests {
         events.publishEvent(new QuoteDrawnFromRequest(quote.id(), quote.number(), asked.customerId(), scope.name(),
                 requestId, staff.userId(), now));
         return new Drawn(quote.id(), quote.number(), asked.customerId(), true);
+    }
+
+    /**
+     * The quote's requested delivery date: the one the customer asked, while it is not past; else, of several suggested,
+     * the first not past by now - so the date and the planned batches agree.
+     */
+    private static LocalDate firstDate(LocalDate wanted, List<LocalDate> suggested, LocalDate today) {
+        if (wanted != null && !wanted.isBefore(today)) {
+            return wanted;
+        }
+        return suggested.isEmpty() ? null : suggested.getFirst();
     }
 
     /** The quote's request id for a quote request: {@link QuotesFromRequests#requestKeyOf}. */
