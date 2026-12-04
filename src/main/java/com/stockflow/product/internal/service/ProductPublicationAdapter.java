@@ -235,6 +235,9 @@ class ProductPublicationAdapter implements ProductPublication {
     @Override
     public com.stockflow.product.api.VariantCommerce publishVariant(UUID productId, UUID variantId) {
         var product = lock(productId);
+        // 13 BR-19 (chốt lại 2026-12-04): the product goes up first - said before what the variant itself lacks.
+        if (product.status() != ProductStatus.PUBLISHED)
+            throw new BusinessException(ErrorCode.PRODUCT_NOT_PUBLISHED);
         boolean ownImage = products.hasPublishedImage(variantId);
         if (!ownImage && variants.commerceOf(productId, variantId).getStatus()
                 == com.stockflow.product.internal.domain.VariantStatus.ACTIVE) {
