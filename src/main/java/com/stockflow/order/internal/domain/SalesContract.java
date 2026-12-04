@@ -353,15 +353,42 @@ public final class SalesContract {
 
     /**
      * Whether it may be sent now - a draft, of a draft order, every window known and none in the past - checked before
-     * the PDF is drawn, so a refusal leaves no document behind.
+     * the PDF is drawn, so a refusal leaves no document behind. Throws the first of {@link #sendBlockers}: what the back
+     * office is shown as missing before sending is what sending refuses.
      *
      * @throws BusinessException as {@link #send}
      */
     public void requireSendable(Order order, Instant at) {
-        requireStatus(SalesContractStatus.DRAFT, "sent");
-        requireNoCreditReview();
-        requireTermsApproved();
-        requireSendableContent(order, at);
+        SendBlocker.throwFirst(sendBlockers(order, at));
+    }
+
+    /**
+     * Everything of the contract itself that keeps it from being sent at {@code at}, in the order sending asks it
+     * (plan 2 of 2026-12-04, section A): a contract no longer a draft, waiting for accounting or for a Sales Manager's
+     * review of its terms is locked, and only that is said - nothing else on it can be changed meanwhile. Otherwise:
+     * terms not approved, an order no longer a draft, content that no longer fits the order (one blocker per
+     * mismatch), and every batch whose window is missing or in the past. Reads only; empty when it may be sent.
+     */
+    public List<SendBlocker> sendBlockers(Order order, Instant at) {
+        requireOrder(order);
+        List<SendBlocker> blockers = new java.util.ArrayList<>();
+        statusRefusal(SalesContractStatus.DRAFT, "sent").ifPresent(r -> blockers.add(SendBlocker.of("NOT_DRAFT", r)));
+        if (creditReviewPending) {
+            blockers.add(SendBlocker.of("CREDIT_REVIEW_PENDING", creditReviewPendingRefusal()));
+        }
+        if (termsReview == TermsReview.PENDING) {
+            blockers.add(SendBlocker.of("TERMS_REVIEW_PENDING", termsReviewPendingRefusal()));
+        } else if (nonStandard && termsReview != TermsReview.APPROVED) {
+            blockers.add(SendBlocker.of("TERMS_REVIEW_REQUIRED", new BusinessException(
+                    ErrorCode.CONTRACT_TERMS_REVIEW_REQUIRED, ("Contract %s deviates from the standard terms: a Sales "
+                    + "Manager approves it before it is sent").formatted(contractNumber))
+                    .localized("refusal.contract.termsReviewRequired", contractNumber)));
+        }
+        if (blockers.stream().anyMatch(blocker -> !"TERMS_REVIEW_REQUIRED".equals(blocker.code()))) {
+            return blockers;
+        }
+        blockers.addAll(contentBlockers(order, at));
+        return blockers;
     }
 
     /**
@@ -418,15 +445,46 @@ public final class SalesContract {
     }
 
     private void requireSendableContent(Order order, Instant at) {
+        SendBlocker.throwFirst(contentBlockers(order, at));
+    }
+
+    /**
+     * What of the content keeps it from being sent: an order no longer a draft (and then nothing more - the contract is
+     * not edited), each mismatch with the order (§6.4) - every one under the one {@code CONTRACT_CONTENT_STALE} a send
+     * throws -, and each window missing or in the past (BR-23), under the one {@code DELIVERY_SCHEDULE_INVALID}.
+     */
+    private List<SendBlocker> contentBlockers(Order order, Instant at) {
         requireOrder(order);
-        requireDraftOrder(order);
+        List<SendBlocker> blockers = new java.util.ArrayList<>();
+        BusinessException notDraft = orderNotDraftRefusal(order);
+        if (notDraft != null) {
+            blockers.add(SendBlocker.of("ORDER_NOT_DRAFT", notDraft));
+            return blockers;
+        }
         List<String> reasons = contentMismatches(order);
         if (!reasons.isEmpty()) {
-            throw new BusinessException(ErrorCode.CONTRACT_CONTENT_STALE, ("Contract %s no longer fits its order (%s): "
-                    + "update the schedule and the plan, then send it").formatted(contractNumber, reasons), List.of(),
-                    java.util.Map.of("reasons", reasons), "refusal.contract.contentStale", contractNumber);
+            BusinessException stale = new BusinessException(ErrorCode.CONTRACT_CONTENT_STALE, ("Contract %s no longer "
+                    + "fits its order (%s): update the schedule and the plan, then send it").formatted(contractNumber,
+                    reasons), List.of(), java.util.Map.of("reasons", reasons), "refusal.contract.contentStale",
+                    contractNumber);
+            for (String reason : reasons) {
+                boolean plan = "PLAN_TOTAL_MISMATCH".equals(reason);
+                blockers.add(new SendBlocker("CONTENT_STALE", plan ? "paymentPlan" : "deliverySchedule",
+                        java.util.Map.of("reason", reason), plan ? "refusal.contract.planTotalMismatch"
+                        : "refusal.contract.unscheduledLines", List.of(), stale));
+            }
         }
-        ContractTerms.requireWindows(schedule, LocalDate.ofInstant(at, VIETNAM));
+        List<com.stockflow.common.api.FieldError> windows = ContractTerms.windowErrors(schedule,
+                LocalDate.ofInstant(at, VIETNAM));
+        if (!windows.isEmpty()) {
+            BusinessException invalid = ContractTerms.invalidSchedule(windows);
+            for (com.stockflow.common.api.FieldError window : windows) {
+                boolean missing = "refusal.contract.schedule.windowMissing".equals(window.messageKey());
+                blockers.add(SendBlocker.ofField(missing ? "WINDOW_MISSING" : "WINDOW_PAST", window,
+                        java.util.Map.of("batch", window.messageArguments().getFirst()), invalid));
+            }
+        }
+        return blockers;
     }
 
     /**
@@ -459,10 +517,14 @@ public final class SalesContract {
 
     private void requireNoCreditReview() {
         if (creditReviewPending) {
-            throw new BusinessException(ErrorCode.CONTRACT_CREDIT_REVIEW_PENDING, ("Contract %s is waiting for "
-                    + "accounting to approve the customer's credit; withdraw it first").formatted(contractNumber))
-                    .localized("refusal.contract.creditReviewPending", contractNumber);
+            throw creditReviewPendingRefusal();
         }
+    }
+
+    private BusinessException creditReviewPendingRefusal() {
+        return new BusinessException(ErrorCode.CONTRACT_CREDIT_REVIEW_PENDING, ("Contract %s is waiting for "
+                + "accounting to approve the customer's credit; withdraw it first").formatted(contractNumber))
+                .localized("refusal.contract.creditReviewPending", contractNumber);
     }
 
     private void requireCreditReview() {
@@ -763,20 +825,14 @@ public final class SalesContract {
 
     private void requireNoTermsReview() {
         if (termsReview == TermsReview.PENDING) {
-            throw new BusinessException(ErrorCode.CONTRACT_TERMS_REVIEW_PENDING, ("Contract %s is waiting for a Sales "
-                    + "Manager to approve its terms; withdraw it first").formatted(contractNumber))
-                    .localized("refusal.contract.termsReviewPending", contractNumber);
+            throw termsReviewPendingRefusal();
         }
     }
 
-    /** Sent only when it is standard or approved as it is (QĐ-4). */
-    private void requireTermsApproved() {
-        requireNoTermsReview();
-        if (nonStandard && termsReview != TermsReview.APPROVED) {
-            throw new BusinessException(ErrorCode.CONTRACT_TERMS_REVIEW_REQUIRED, ("Contract %s deviates from the "
-                    + "standard terms: a Sales Manager approves it before it is sent").formatted(contractNumber))
-                    .localized("refusal.contract.termsReviewRequired", contractNumber);
-        }
+    private BusinessException termsReviewPendingRefusal() {
+        return new BusinessException(ErrorCode.CONTRACT_TERMS_REVIEW_PENDING, ("Contract %s is waiting for a Sales "
+                + "Manager to approve its terms; withdraw it first").formatted(contractNumber))
+                .localized("refusal.contract.termsReviewPending", contractNumber);
     }
 
     /** What was decided is on the draft as it stood; once it changes, it is not. */
@@ -903,11 +959,19 @@ public final class SalesContract {
     }
 
     private void requireStatus(SalesContractStatus wanted, String verb) {
-        if (status != wanted) {
-            throw new BusinessException(ErrorCode.SALES_CONTRACT_STATUS_INVALID, "Contract %s is %s: only a %s contract "
-                    .formatted(contractNumber, status, wanted.name().toLowerCase(java.util.Locale.ROOT)) + "is " + verb)
-                    .localized("refusal.contract.status." + verb, contractNumber, status);
+        statusRefusal(wanted, verb).ifPresent(refusal -> {
+            throw refusal;
+        });
+    }
+
+    private java.util.Optional<BusinessException> statusRefusal(SalesContractStatus wanted, String verb) {
+        if (status == wanted) {
+            return java.util.Optional.empty();
         }
+        return java.util.Optional.of(new BusinessException(ErrorCode.SALES_CONTRACT_STATUS_INVALID, "Contract %s is %s: "
+                .formatted(contractNumber, status) + "only a %s contract is ".formatted(wanted.name()
+                .toLowerCase(java.util.Locale.ROOT)) + verb).localized("refusal.contract.status." + verb,
+                contractNumber, status));
     }
 
     private void requireOrder(Order order) {
@@ -917,11 +981,20 @@ public final class SalesContract {
     }
 
     private static void requireDraftOrder(Order order) {
-        if (order.status() != com.stockflow.order.api.OrderStatus.DRAFT) {
-            throw new BusinessException(ErrorCode.SALES_CONTRACT_ORDER_NOT_DRAFT, ("Order %s is %s: a contract is "
-                    + "drawn up, edited and sent for a draft order").formatted(order.orderNumber(), order.status()))
-                    .localized("refusal.contract.orderNotDraft", order.orderNumber().value(), order.status());
+        BusinessException refusal = orderNotDraftRefusal(order);
+        if (refusal != null) {
+            throw refusal;
         }
+    }
+
+    /** The refusal of a contract step for an order no longer a draft; null for a draft order. */
+    private static BusinessException orderNotDraftRefusal(Order order) {
+        if (order.status() == com.stockflow.order.api.OrderStatus.DRAFT) {
+            return null;
+        }
+        return new BusinessException(ErrorCode.SALES_CONTRACT_ORDER_NOT_DRAFT, ("Order %s is %s: a contract is "
+                + "drawn up, edited and sent for a draft order").formatted(order.orderNumber(), order.status()))
+                .localized("refusal.contract.orderNotDraft", order.orderNumber().value(), order.status());
     }
 
     private static void requireRounds(int rounds) {

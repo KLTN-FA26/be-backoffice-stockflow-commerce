@@ -67,7 +67,7 @@ class QuoteRequestsAdapter implements QuoteRequests {
                 m == null ? "NONE" : m.state(), v.deliveryAddressLabel(),
                 m == null ? null : new Merge(m.quoteId(), m.quoteNumber(), m.quoteSent(), m.state(),
                         m.mergedIntoQuoteId(), m.mergedIntoQuoteNumber(), m.mergedIntoSent(), m.declineReason(),
-                        m.decidedAt()));
+                        m.decidedAt()), v.desiredDeliveryDates());
     }
 
     @Override
@@ -102,7 +102,8 @@ class QuoteRequestsAdapter implements QuoteRequests {
         return new MergeAsk(v.id(), v.projectId(), read.customerId(), v.merge().quoteId(), read.state().name(),
                 v.merge().mergedIntoQuoteId(), v.deliveryAddressId(), read.addressKey(), v.deliveryAddressLabel(),
                 v.desiredDeliveryDate(), v.requestedAt(), v.lines().stream().map(l -> new MergeAskLine(l.designId(),
-                l.designName(), l.customerSku(), l.cartons(), v.merge().onExisting().get(l.designId()))).toList());
+                l.designName(), l.customerSku(), l.cartons(), v.merge().onExisting().get(l.designId()))).toList(),
+                v.desiredDeliveryDates());
     }
 
     @Override

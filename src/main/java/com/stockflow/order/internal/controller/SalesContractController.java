@@ -129,6 +129,22 @@ class SalesContractController {
         return ApiResponse.ok(contracts.suggestPaymentPlan(orderId));
     }
 
+    @GetMapping("/send-readiness")
+    @Operation(summary = "Whether the draft could be sent now, and every reason it could not (plan 2 of 2026-12-04, "
+            + "section A): the checks POST /sending makes before it draws the PDF, read without sending - no lock, "
+            + "nothing written. ready = no reason; each reason has a code (NOT_DRAFT, ORDER_NOT_DRAFT, "
+            + "CREDIT_REVIEW_PENDING, TERMS_REVIEW_PENDING, TERMS_REVIEW_REQUIRED, CONTENT_STALE, WINDOW_MISSING, "
+            + "WINDOW_PAST, SUPPLEMENT_OPEN, MERGE_ASK_PENDING, CUSTOMER_NOT_ACTIVE, CREDIT_NOT_APPROVED, "
+            + "NOT_YOUR_CUSTOMER; more may come), the draft's field at fault as an edit's fieldErrors name it "
+            + "(deliverySchedule[1].windowStart, paymentPlan) or none, the message in the caller's language and its "
+            + "params. A failing credit check is no reason: the send then waits for accounting")
+    @RequiresPermission(resource = OrderResources.SALES_CONTRACTS, action = Action.READ)
+    public ApiResponse<SalesContracts.SendReadiness> sendReadiness(@PathVariable UUID orderId,
+                                                                   @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(contracts.sendReadiness(user, orderId));
+    }
+
     @PostMapping("/sending")
     @Operation(summary = "Send the draft to the customer (14 §4.3 step 13): every delivery window set and not in the "
             + "past; the PDF sent is kept. A plan paying after delivery is checked against the customer's credit: "

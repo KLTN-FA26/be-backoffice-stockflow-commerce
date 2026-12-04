@@ -45,6 +45,7 @@ import com.stockflow.order.internal.domain.PlannedInstallment;
 import com.stockflow.order.internal.domain.SalesContract;
 import com.stockflow.order.internal.domain.SalesContractRepository;
 import com.stockflow.order.internal.domain.SalesContractStatus;
+import com.stockflow.order.internal.domain.SendBlocker;
 import com.stockflow.payment.api.CreditPosition;
 import com.stockflow.payment.api.PaymentService;
 import org.slf4j.Logger;
@@ -247,6 +248,57 @@ class SalesContractService implements SalesContracts {
 
     @Override
     @Transactional(readOnly = true)
+    public SendReadiness sendReadiness(CurrentUser user, UUID orderId) {
+        Order order = readInScope(orderId);
+        SalesContract contract = live(order);
+        List<SendBlocker> blockers = new java.util.ArrayList<>();
+        if (!ownership.mayActFor(user, order.customerId())) {
+            // 14 BR-25: a send asks it first, as a refusal naming the owner; read here as a reason, thrown nowhere.
+            blockers.add(SendBlocker.of("NOT_YOUR_CUSTOMER", new BusinessException(
+                    ErrorCode.CUSTOMER_OWNED_BY_OTHER_SALES, "Customer " + order.customerId() + " is looked after by "
+                    + "another salesperson").localized("refusal.contract.notYourCustomer")));
+        }
+        blockers.addAll(sendBlockers(order, contract, clock.instant()));
+        return new SendReadiness(blockers.isEmpty(), blockers.stream().map(this::readinessReason).toList());
+    }
+
+    private ReadinessReason readinessReason(SendBlocker blocker) {
+        String message = blocker.messageKey() == null || messages == null ? blocker.fallback()
+                : messages.refusal(blocker.messageKey(), blocker.fallback(), blocker.messageArguments().toArray());
+        return new ReadinessReason(blocker.code(), blocker.field(), message,
+                blocker.params().isEmpty() ? null : blocker.params());
+    }
+
+    /**
+     * Plan 2 of 2026-12-04, section A: what keeps the contract from being sent, in the order {@link #send} asks it -
+     * an open supplement (§6.5), a merge ask waiting (Q3), the contract's own rules
+     * ({@link SalesContract#sendBlockers}), an inactive customer (Q-9), a plan paying after delivery with no credit
+     * (15 BR-12). A send throws the first; the readiness lists them all. Reads only, locks nothing.
+     */
+    private List<SendBlocker> sendBlockers(Order order, SalesContract contract, Instant now) {
+        List<SendBlocker> blockers = new java.util.ArrayList<>();
+        openSupplementRefusal(order).ifPresent(refusal -> blockers.add(SendBlocker.of("SUPPLEMENT_OPEN", refusal)));
+        if (mergeAsks != null) {
+            mergeAsks.refusal(order.id().value(), order.orderNumber().value(), false)
+                    .ifPresent(refusal -> blockers.add(SendBlocker.of("MERGE_ASK_PENDING", refusal)));
+        }
+        blockers.addAll(contract.sendBlockers(order, now));
+        inactiveCustomerRefusal(order)
+                .ifPresent(refusal -> blockers.add(SendBlocker.of("CUSTOMER_NOT_ACTIVE", refusal)));
+        noCreditRefusal(order, contract)
+                .ifPresent(refusal -> blockers.add(SendBlocker.of("CREDIT_NOT_APPROVED", refusal)));
+        return blockers;
+    }
+
+    private com.stockflow.common.i18n.Messages messages;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void messages(com.stockflow.common.i18n.Messages messages) {
+        this.messages = messages;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public List<ContractView> history(UUID orderId) {
         Order order = readInScope(orderId);
         return contracts.findByOrderId(orderId).stream().map(contract -> view(contract, order, null)).toList();
@@ -392,11 +444,8 @@ class SalesContractService implements SalesContracts {
             ownership.requireMayActFor(user, order.customerId());
             SalesContract contract = live(order, version);
             Instant now = clock.instant();
-            requireNoOpenSupplement(order);   // flow audit 2026-12-03 §6.5
-            requireNoMergeAskWaiting(order, false);   // owner decision 2026-12-04 (Q3)
-            contract.requireSendable(order, now);
-            requireActiveCustomer(order);
-            requireCreditFor(order, contract);
+            // Plan 2 of 2026-12-04, section A: the checks the send readiness lists, the first one refused.
+            SendBlocker.throwFirst(sendBlockers(order, contract, now));
             ContractCreditFigures check = creditCheck(order, contract);
             if (check != null && check.fails()) {
                 return new SendStep(submitForCreditReview(user, order, contract, version, check, now), null);
@@ -612,14 +661,21 @@ class SalesContractService implements SalesContracts {
      * customer was blocked is still signed and paid, and one signed is carried out - neither passes through here.
      */
     private void requireActiveCustomer(Order order) {
+        inactiveCustomerRefusal(order).ifPresent(refusal -> {
+            throw refusal;
+        });
+    }
+
+    private Optional<BusinessException> inactiveCustomerRefusal(Order order) {
         String status = customers.findById(order.customerId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND)).status();
-        if (!"ACTIVE".equals(status)) {
-            throw new BusinessException(ErrorCode.CUSTOMER_NOT_ACTIVE, "Customer " + order.customerId() + " is "
-                    + status + "; a new contract is sent to an ACTIVE customer only")
-                    .localized("refusal.contract.customerNotActive",
-                            new com.stockflow.common.i18n.Label("CustomerStatus", status));
+        if ("ACTIVE".equals(status)) {
+            return Optional.empty();
         }
+        return Optional.of(new BusinessException(ErrorCode.CUSTOMER_NOT_ACTIVE, "Customer " + order.customerId()
+                + " is " + status + "; a new contract is sent to an ACTIVE customer only")
+                .localized("refusal.contract.customerNotActive",
+                        new com.stockflow.common.i18n.Label("CustomerStatus", status)));
     }
 
     @Override
@@ -1273,14 +1329,20 @@ class SalesContractService implements SalesContracts {
     }
 
     private void requireNoOpenSupplement(Order order) {
-        if (quoteRows == null) {
-            return;
-        }
-        quoteRows.liveSupplementOf(order.id().value()).flatMap(quoteRows::findById).ifPresent(open -> {
-            throw new BusinessException(ErrorCode.CONTRACT_SUPPLEMENT_OPEN, ("Supplementary quote %s is open for order "
-                    + "%s: settle it first").formatted(open.quoteNumber(), order.orderNumber().value()), List.of(),
-                    Map.of("quoteNumber", open.quoteNumber()), "refusal.contract.supplementOpen", open.quoteNumber());
+        openSupplementRefusal(order).ifPresent(refusal -> {
+            throw refusal;
         });
+    }
+
+    private Optional<BusinessException> openSupplementRefusal(Order order) {
+        if (quoteRows == null) {
+            return Optional.empty();
+        }
+        return quoteRows.liveSupplementOf(order.id().value()).flatMap(quoteRows::findById).map(open ->
+                new BusinessException(ErrorCode.CONTRACT_SUPPLEMENT_OPEN, ("Supplementary quote %s is open for order "
+                        + "%s: settle it first").formatted(open.quoteNumber(), order.orderNumber().value()), List.of(),
+                        Map.of("quoteNumber", open.quoteNumber()), "refusal.contract.supplementOpen",
+                        open.quoteNumber()));
     }
 
     /**
@@ -1520,12 +1582,19 @@ class SalesContractService implements SalesContracts {
      * so the customer is offered no credit accounting took back since the plan was drafted.
      */
     private void requireCreditFor(Order order, SalesContract contract) {
-        if (contract.plan().stream().anyMatch(i -> i.milestone() == PaymentMilestone.AFTER_DELIVERY)
-                && !creditApproved(customers.creditTerms(order.customerId()))) {
-            throw new BusinessException(ErrorCode.PAYMENT_SCHEDULE_NEEDS_CREDIT, ("Contract %s pays after delivery, "
-                    + "and accounting approves no credit for this customer now").formatted(contract.contractNumber()))
-                    .localized("refusal.contract.needsCreditNow", contract.contractNumber());
+        noCreditRefusal(order, contract).ifPresent(refusal -> {
+            throw refusal;
+        });
+    }
+
+    private Optional<BusinessException> noCreditRefusal(Order order, SalesContract contract) {
+        if (contract.plan().stream().noneMatch(i -> i.milestone() == PaymentMilestone.AFTER_DELIVERY)
+                || creditApproved(customers.creditTerms(order.customerId()))) {
+            return Optional.empty();
         }
+        return Optional.of(new BusinessException(ErrorCode.PAYMENT_SCHEDULE_NEEDS_CREDIT, ("Contract %s pays after "
+                + "delivery, and accounting approves no credit for this customer now").formatted(
+                contract.contractNumber())).localized("refusal.contract.needsCreditNow", contract.contractNumber()));
     }
 
     /**
@@ -1722,7 +1791,12 @@ class SalesContractService implements SalesContracts {
                 || contract.status() == SalesContractStatus.SENT;
         boolean mergeAsk = outForSigning && mergeAsks != null && mergeAsks.waitingOn(orderId).isPresent();
         boolean unsent = outForSigning && open != null && !open.visibleToCustomer();
-        return view.withSupplements(open, revising, contract.contentStaleSince(), mismatches).withAsks(mergeAsk, unsent);
+        // Plan 2 of 2026-12-04, section C: the dates the customer suggested, for the draft's batches; not past ones.
+        List<LocalDate> suggested = contract.status() == SalesContractStatus.DRAFT && quoteSearch != null
+                ? quoteSearch.suggestedDeliveryDatesOf(orderId).stream().filter(day -> !day.isBefore(today()))
+                .toList() : List.of();
+        return view.withSupplements(open, revising, contract.contentStaleSince(), mismatches).withAsks(mergeAsk, unsent)
+                .withSuggestedDeliveryDates(suggested);
     }
 
     private com.stockflow.order.internal.domain.OrderAmendments amendments;

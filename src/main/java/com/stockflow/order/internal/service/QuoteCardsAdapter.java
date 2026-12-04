@@ -59,9 +59,15 @@ class QuoteCardsAdapter implements QuoteCards {
     public Card draft(CurrentUser staff, Draft draft) {
         List<Quotes.Line> lines = draft.lines().stream()
                 .map(line -> new Quotes.Line(line.sku(), line.cartons(), List.of(), true)).toList();
-        return card(quotes.create(staff, new Quotes.Create(draft.requestId(), draft.customerId(), draft.projectId(),
-                new Quotes.Draft(draft.validUntil(), null, lines, draft.requestedDeliveryDate(), List.of(), null, null,
-                        null, draft.deliveryAddressId(), null))));
+        // Plan 2 of 2026-12-04, section C: as many deliveries planned as the customer suggested dates (null: one).
+        Integer batches = draft.suggestedDeliveryDates().isEmpty() ? null
+                : Math.min(draft.suggestedDeliveryDates().size(),
+                com.stockflow.order.internal.domain.QuoteRepository.MAX_SUGGESTED_DELIVERY_DATES);
+        Quotes.QuoteView created = quotes.create(staff, new Quotes.Create(draft.requestId(), draft.customerId(),
+                draft.projectId(), new Quotes.Draft(draft.validUntil(), null, lines, draft.requestedDeliveryDate(),
+                List.of(), batches, null, null, draft.deliveryAddressId(), null)));
+        repository.suggestDeliveryDates(created.id(), draft.suggestedDeliveryDates());
+        return card(created);
     }
 
     /**

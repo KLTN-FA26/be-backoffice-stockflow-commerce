@@ -147,7 +147,7 @@ class DesignProjectController {
      * batch and names every fault at once, as {@code quoteRequest.lines[i].designId} or {@code .cartons}.
      */
     record BatchQuoteRequest(@Size(max = 20) List<BatchQuoteLine> lines, LocalDate desiredDeliveryDate,
-                             UUID deliveryAddressId) {
+                             UUID deliveryAddressId, List<LocalDate> desiredDeliveryDates) {
     }
 
     record BatchQuoteLine(UUID designId, Integer cartons, WhenAsked whenAlreadyAsked) {
@@ -212,7 +212,7 @@ class DesignProjectController {
      */
     record ProjectQuoteRequest(@NotNull @Size(max = 20) List<@Valid @NotNull QuoteLine> lines,
                                LocalDate desiredDeliveryDate, UUID requestId, @PositiveOrZero Long version,
-                               UUID deliveryAddressId) {
+                               UUID deliveryAddressId, List<LocalDate> desiredDeliveryDates) {
     }
 
     /**
@@ -221,7 +221,7 @@ class DesignProjectController {
      */
     record QuoteRequestLines(@NotNull @Size(min = 1, max = 20) List<@Valid @NotNull QuoteLine> lines,
                              LocalDate desiredDeliveryDate, UUID deliveryAddressId, @Valid Destination destination,
-                             UUID conversationId) {
+                             UUID conversationId, List<LocalDate> desiredDeliveryDates) {
     }
 
     /**
@@ -428,7 +428,7 @@ class DesignProjectController {
                 asked == null ? null : new DesignBatchSubmissionService.QuoteAsk(asked.lines() == null ? List.of()
                         : asked.lines().stream().map(l -> l == null ? null : new DesignProjectQuoteRequestService
                         .LineInput(l.designId(), l.cartons() == null ? 0 : l.cartons(), l.whenAlreadyAsked())).toList(),
-                        asked.desiredDeliveryDate(), asked.deliveryAddressId()));
+                        asked.desiredDeliveryDate(), asked.deliveryAddressId(), asked.desiredDeliveryDates()));
         DesignProjectQuoteRequestResponse quoteRequest = submitted.quoteRequestId() == null ? null
                 : quotes.find(submitted.quoteRequestId()).map(r -> quoteRequestResponses(List.of(r), user).get(0))
                 .orElse(null);
@@ -454,7 +454,8 @@ class DesignProjectController {
     public ResponseEntity<ApiResponse<DesignProjectQuoteRequestResponse>> requestQuote(@PathVariable UUID id,
             @Valid @RequestBody ProjectQuoteRequest request, @AuthenticatedUser CurrentUser user) {
         DesignProjectQuoteRequestService.Asked asked = quotes.request(id, actor(user), request.lines().stream()
-                .map(QuoteLine::toInput).toList(), request.desiredDeliveryDate(), request.requestId(),
+                .map(QuoteLine::toInput).toList(), request.desiredDeliveryDate(), request.desiredDeliveryDates(),
+                request.requestId(),
                 request.version(), request.deliveryAddressId());
         return ResponseEntity.status(asked.created() ? HttpStatus.CREATED : HttpStatus.OK)
                 .body(ApiResponse.ok(quoteRequestResponses(List.of(asked.request()), user).get(0)));
@@ -489,11 +490,13 @@ class DesignProjectController {
                                 "refusal.quote.mergeTargetRequired")), java.util.Map.of(),
                         "refusal.quote.mergeTargetRequired");
             }
-            asked = merges.askMerge(id, actor(user), lines, request.desiredDeliveryDate(), request.deliveryAddressId(),
+            asked = merges.askMerge(id, actor(user), lines, request.desiredDeliveryDate(),
+                    request.desiredDeliveryDates(), request.deliveryAddressId(),
                     new QuoteRequestMergeService.Destination(request.destination().quoteId(),
                             request.destination().quoteVersion()), request.conversationId());
         } else {
-            asked = quotes.addLines(id, actor(user), lines, request.desiredDeliveryDate(), request.deliveryAddressId());
+            asked = quotes.addLines(id, actor(user), lines, request.desiredDeliveryDate(),
+                    request.desiredDeliveryDates(), request.deliveryAddressId());
         }
         return ResponseEntity.status(asked.created() ? HttpStatus.CREATED : HttpStatus.OK)
                 .body(ApiResponse.ok(quoteRequestResponses(List.of(asked.request()), user).get(0)));
@@ -642,7 +645,7 @@ class DesignProjectController {
                         alreadyOn(l.alreadyOn()))).toList(),
                 outcome.closedOutcome(), outcome.quoteId(), outcome.quoteNumber(), r.closeReason(),
                 r.approvedCount(), r.lines().size(), r.version(), r.deliveryAddressId(), r.deliveryAddressLabel(),
-                merge);
+                merge, r.desiredDeliveryDates().isEmpty() ? null : r.desiredDeliveryDates());
     }
 
     private static List<DesignProjectQuoteRequestResponse.AlreadyOn> alreadyOn(

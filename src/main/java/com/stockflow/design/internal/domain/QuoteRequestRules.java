@@ -18,7 +18,54 @@ public final class QuoteRequestRules {
     /** The most cartons one request asks: no order is near it; it keeps a slip of the keyboard out of the sales list. */
     public static final int MAX_CARTONS = 1_000_000;
 
+    /** The most delivery dates a request suggests (plan 2 of 2026-12-04, section C; {@code ck_dpqr_desired_dates}). */
+    public static final int MAX_DESIRED_DATES = 20;
+
     private QuoteRequestRules() {
+    }
+
+    /**
+     * The delivery dates a customer suggests when they want several deliveries (plan 2 of 2026-12-04, section C): each
+     * given, none twice, none before {@code today}, at most {@value #MAX_DESIRED_DATES}. Ordered ascending, with
+     * {@code desiredDeliveryDate} - the first delivery's date the form still asks - among them when it is given. Empty
+     * when no list was sent: the request asks one date, or none.
+     *
+     * @param field where the request sits in the body ({@code ""} or {@code "quoteRequest."})
+     * @throws BusinessException 400 {@code VALIDATION_FAILED} with a field error on each
+     *         {@code desiredDeliveryDates[i]} at fault, or on {@code desiredDeliveryDates} for too many
+     */
+    public static List<LocalDate> desiredDates(LocalDate desiredDeliveryDate, List<LocalDate> dates, LocalDate today,
+                                               String field) {
+        if (dates == null || dates.isEmpty()) {
+            return List.of();
+        }
+        List<FieldError> errors = new java.util.ArrayList<>();
+        java.util.Set<LocalDate> seen = new java.util.HashSet<>();
+        for (int i = 0; i < dates.size(); i++) {
+            LocalDate date = dates.get(i);
+            String at = field + "desiredDeliveryDates[" + i + "]";
+            if (date == null) {
+                errors.add(FieldError.localized(at, "a date", "NotNull", "refusal.design.desiredDateMissing"));
+            } else if (date.isBefore(today)) {
+                errors.add(FieldError.localized(at, "today or later", "FutureOrPresent",
+                        "refusal.design.desiredDatePast"));
+            } else if (!seen.add(date)) {
+                errors.add(FieldError.localized(at, "each date once", "Duplicate", "refusal.design.desiredDateTwice"));
+            }
+        }
+        java.util.TreeSet<LocalDate> ordered = new java.util.TreeSet<>(seen);
+        if (desiredDeliveryDate != null) {
+            ordered.add(desiredDeliveryDate);
+        }
+        if (ordered.size() > MAX_DESIRED_DATES || dates.size() > MAX_DESIRED_DATES) {
+            errors.add(FieldError.localized(field + "desiredDeliveryDates", "at most " + MAX_DESIRED_DATES + " dates",
+                    "Size", "refusal.design.desiredDatesCount", MAX_DESIRED_DATES));
+        }
+        if (!errors.isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, errors.size() + " fault(s) in the delivery dates",
+                    errors, java.util.Map.of(), "refusal.design.desiredDates", errors.size());
+        }
+        return List.copyOf(ordered);
     }
 
     /**

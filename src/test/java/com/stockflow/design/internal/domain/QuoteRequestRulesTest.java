@@ -4,6 +4,9 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import org.junit.jupiter.api.Test;
 
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -50,5 +53,32 @@ class QuoteRequestRulesTest {
     void separateIsNeverACartonsRuleOnTheSameRequest() {
         assertThatThrownBy(() -> QuoteRequestRules.askedAgain(40, 50, WhenAsked.SEPARATE, "lines[0]."))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void severalDeliveryDatesAreCheckedOrderedAndStartWithTheDate() {
+        LocalDate today = LocalDate.of(2026, 12, 4);
+        DesiredDelivery asked = DesiredDelivery.asked(today.plusDays(3),
+                List.of(today.plusDays(20), today.plusDays(3), today.plusDays(10)), today, "");
+        assertThat(asked.dates()).containsExactly(today.plusDays(3), today.plusDays(10), today.plusDays(20));
+        assertThat(asked.date()).isEqualTo(today.plusDays(3));
+        assertThat(DesiredDelivery.asked(today.plusDays(3), List.of(), today, "").datesOrNull())
+                .as("one date: no list").isNull();
+
+        BusinessException refused = catchThrowableOfType(BusinessException.class,
+                () -> QuoteRequestRules.desiredDates(today.plusDays(3),
+                        Arrays.asList(today.plusDays(3), null, today.minusDays(1), today.plusDays(3)), today, ""));
+        assertThat(refused.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(refused.fieldErrors()).extracting(e -> e.field()).containsExactly("desiredDeliveryDates[1]",
+                "desiredDeliveryDates[2]", "desiredDeliveryDates[3]");
+
+        List<LocalDate> many = new ArrayList<>();
+        for (int i = 0; i < QuoteRequestRules.MAX_DESIRED_DATES + 1; i++) {
+            many.add(today.plusDays(i));
+        }
+        assertThatThrownBy(() -> QuoteRequestRules.desiredDates(today, many, today, "quoteRequest."))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.fieldErrors())
+                        .extracting(f -> f.field()).containsExactly("quoteRequest.desiredDeliveryDates"));
+        assertThat(QuoteRequestRules.desiredDates(today, many.subList(0, 20), today, "")).hasSize(20);
     }
 }

@@ -8,6 +8,7 @@ import com.stockflow.common.error.ErrorCode;
 import com.stockflow.contracts.DesignProjectQuoteRequestClosed;
 import com.stockflow.contracts.DesignProjectQuoteRequested;
 import com.stockflow.contracts.QuoteMergeAskDecided;
+import com.stockflow.design.internal.domain.DesiredDelivery;
 import com.stockflow.design.internal.domain.DesignDecisionType;
 import com.stockflow.design.internal.domain.DesignStatus;
 import com.stockflow.design.internal.domain.MergeAsk;
@@ -110,6 +111,20 @@ public class QuoteRequestMergeService {
                                                            List<DesignProjectQuoteRequestService.LineInput> asked,
                                                            LocalDate desiredDeliveryDate, UUID deliveryAddressId,
                                                            Destination chosen, UUID conversationId) {
+        return askMerge(projectId, actor, asked, desiredDeliveryDate, null, deliveryAddressId, chosen, conversationId);
+    }
+
+    /**
+     * {@link #askMerge(UUID, UUID, List, LocalDate, UUID, Destination, UUID)} with the delivery dates the customer
+     * suggests (plan 2 of 2026-12-04, section C): given, they replace what a waiting ask suggested, as a date does.
+     */
+    @Auditable(action = AuditAction.CREATE, resourceType = "design-project", resourceId = "#projectId")
+    public DesignProjectQuoteRequestService.Asked askMerge(UUID projectId, UUID actor,
+                                                           List<DesignProjectQuoteRequestService.LineInput> asked,
+                                                           LocalDate desiredDeliveryDate,
+                                                           List<LocalDate> desiredDeliveryDates,
+                                                           UUID deliveryAddressId, Destination chosen,
+                                                           UUID conversationId) {
         Objects.requireNonNull(chosen, "destination");
         // The quote-options name a SUPPLEMENT deal by its supplementary quote; the ask locks and versions the base.
         ProjectDeals dealSource = deals.getIfAvailable();
@@ -121,6 +136,7 @@ public class QuoteRequestMergeService {
                     .localized("refusal.design.projectNoLine");
         }
         Set<UUID> named = requestService.requireValidAsk(wanted, desiredDeliveryDate);
+        DesiredDelivery desired = requestService.wish(desiredDeliveryDate, desiredDeliveryDates, "");
         DesignProjectJpaEntity project = projectService.lock(projectId, actor);
         requestService.requireActiveCustomer(actor, project);
         DesignProjectQuoteRequestService.DeliveryAddress address = requestService.addressOf(project.getCustomerId(),
@@ -191,9 +207,8 @@ public class QuoteRequestMergeService {
                             .map(DesignProjectQuoteRequestService.Conflict::designName).distinct()
                             .collect(Collectors.joining(", ")));
         }
-        LocalDate date = desiredDeliveryDate != null || pending.isEmpty() ? desiredDeliveryDate
-                : pending.get().getDesiredDeliveryDate();
-        if (pending.isPresent() && same(before, planned, pending.get().getDesiredDeliveryDate(), date)) {
+        DesiredDelivery wish = desired.given() || pending.isEmpty() ? desired : pending.get().desiredDelivery();
+        if (pending.isPresent() && same(before, planned, pending.get().desiredDelivery(), wish)) {
             return new DesignProjectQuoteRequestService.Asked(requestService.views(List.of(pending.get())).getFirst(),
                     false);
         }
@@ -207,10 +222,10 @@ public class QuoteRequestMergeService {
             // Deleted and flushed before the new lines go in: Hibernate would otherwise insert first and meet the key.
             lines.deleteAll(before);
             lines.flush();
-            request.askAgain(date);
+            request.askAgain(wish);
             request = requests.saveAndFlush(request);
         } else {
-            request = requests.saveAndFlush(DesignProjectQuoteRequestJpaEntity.mergeAsk(projectId, actor, date,
+            request = requests.saveAndFlush(DesignProjectQuoteRequestJpaEntity.mergeAsk(projectId, actor, wish,
                     address.id(), destination.quoteId()));
         }
         Set<UUID> askedNow = wanted.stream().map(DesignProjectQuoteRequestService.LineInput::designId)
@@ -231,9 +246,9 @@ public class QuoteRequestMergeService {
         projectService.record(project, actor, ProjectEventType.PROJECT_QUOTE_REQUESTED, "Request " + requestId
                 + " asks to merge into quote " + destination.quoteId() + ": " + wanted.stream()
                 .map(l -> l.designId() + " x" + l.cartons()).collect(Collectors.joining(", ")));
-        events.publishEvent(new DesignProjectQuoteRequested(requestId, projectId, project.getCustomerId(), facts, date,
-                clock.instant(), address.id(), destination.quoteId(), target.quoteId(), conversationId,
-                target.baseQuoteNumber()));
+        events.publishEvent(new DesignProjectQuoteRequested(requestId, projectId, project.getCustomerId(), facts,
+                wish.date(), clock.instant(), address.id(), destination.quoteId(), target.quoteId(), conversationId,
+                target.baseQuoteNumber(), wish.dates()));
         return new DesignProjectQuoteRequestService.Asked(requestService.views(List.of(request)).getFirst(),
                 pending.isEmpty());
     }
@@ -434,8 +449,8 @@ public class QuoteRequestMergeService {
     }
 
     private static boolean same(List<DesignProjectQuoteRequestLineJpaEntity> before, Map<UUID, Line> planned,
-                                LocalDate dateBefore, LocalDate date) {
-        if (!Objects.equals(dateBefore, date) || before.size() != planned.size()) {
+                                DesiredDelivery wishBefore, DesiredDelivery wish) {
+        if (!Objects.equals(wishBefore, wish) || before.size() != planned.size()) {
             return false;
         }
         return before.stream().allMatch(l -> {

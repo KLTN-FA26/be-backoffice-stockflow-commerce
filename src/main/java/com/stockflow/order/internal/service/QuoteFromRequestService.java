@@ -94,10 +94,12 @@ public class QuoteFromRequestService implements QuotesFromRequests {
         Instant now = clock.instant();
         LocalDate today = LocalDate.ofInstant(now, BUSINESS_ZONE);
         // Flow audit 2026-12-03 §2.2: the quote is the request's project's, delivered where the request asked (Q15).
+        // Plan 2 of 2026-12-04, section C: the dates suggested for several deliveries, those not past by now.
+        List<LocalDate> suggested = asked.wantedDates().stream().filter(day -> !day.isBefore(today)).toList();
         QuoteCards.Card quote = quotes.draft(staff, new QuoteCards.Draft(quoteRequestId, asked.customerId(),
                 asked.projectId(), asked.lines(),
                 asked.wanted() == null || asked.wanted().isBefore(today) ? null : asked.wanted(), now.plus(validity),
-                asked.deliveryAddressId()));
+                asked.deliveryAddressId(), suggested));
         // Answered by this quote - one quote of every design on the request (14 BR-22) - the request closes, so it no
         // longer reads as waiting in the request lists, and the next order asks again. Closing publishes the request's
         // own event, which the chat's card and the notifications follow.
@@ -113,7 +115,7 @@ public class QuoteFromRequestService implements QuotesFromRequests {
     }
 
     private record Asked(UUID customerId, UUID projectId, UUID deliveryAddressId, List<QuoteCards.DraftLine> lines,
-                         LocalDate wanted) {
+                         LocalDate wanted, List<LocalDate> wantedDates) {
     }
 
     /**
@@ -140,7 +142,8 @@ public class QuoteFromRequestService implements QuotesFromRequests {
         }
         // The address the customer asked for (flow audit 2026-12-03 §3): the quote starts with it; null when none.
         return new Asked(asked.customerId(), asked.projectId(), asked.deliveryAddressId(), asked.lines().stream()
-                .map(l -> new QuoteCards.DraftLine(l.customerSku(), l.cartons())).toList(), asked.desiredDeliveryDate());
+                .map(l -> new QuoteCards.DraftLine(l.customerSku(), l.cartons())).toList(), asked.desiredDeliveryDate(),
+                asked.desiredDeliveryDates());
     }
 
     private static void requireOpen(String status) {
