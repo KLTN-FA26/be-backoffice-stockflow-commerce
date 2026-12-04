@@ -48,6 +48,14 @@ class SaveAddressRequestValidationTest {
         assertThat(fields(geo(new BigDecimal("21.180561"), new BigDecimal("105.762390"), "GOONG"))).isEmpty();
     }
 
+    /** Owner decision 2026-12-04: a point the user dragged the map pin to. */
+    @Test
+    void acceptsAWholePinPoint() {
+        assertThat(fields(geo(new BigDecimal("21.180561"), new BigDecimal("105.762390"), "PIN"))).isEmpty();
+        assertThat(fields(geo(new BigDecimal("21.18"), null, "PIN"))).contains("geoWhole");
+        assertThat(fields(geo(new BigDecimal("21.18"), new BigDecimal("105.76"), "MANUAL"))).contains("geoSource");
+    }
+
     @Test
     void refusesHalfAPoint() {
         assertThat(fields(geo(new BigDecimal("21.18"), null, null))).contains("geoWhole");

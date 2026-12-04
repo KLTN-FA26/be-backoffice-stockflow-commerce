@@ -1217,6 +1217,11 @@ public enum ErrorCode {
     /** Section 3: one default per product (or every product) and number of colours (or any). */
     PLATE_FEE_DEFAULT_DUPLICATE("A default plate fee for this product and number of colours already exists; change it",
             409),
+    /**
+     * Owner decision 2026-12-04: a warehouse's freight origin is set once and never changed, so every road distance
+     * priced from it stays true. Stated again by {@code ordering.tg_freight_origin_set_once}.
+     */
+    FREIGHT_ORIGIN_LOCKED("This warehouse's freight origin is already set and cannot be changed", 409),
     /** VC-13: with the switch off a load plan carries one customer's goods to one address. */
     LOAD_PLAN_CONSOLIDATION_OFF("Orders are not combined on a vehicle now: a plan carries the goods of one customer to "
             + "one address", 409),
