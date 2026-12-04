@@ -973,7 +973,7 @@ class QuoteService implements Quotes {
     private QuotePriceCheck.Result priceCheck(UUID customerId, Quote.Offer offer) {
         // §6.3: a supplement's KEEP line is the order's, at the price already agreed - only what changes is measured.
         List<QuoteLine> measured = offer.lines().stream().filter(line -> line.amendment() == null
-                || line.amendment().role() != QuoteLine.Role.KEEP).toList();
+                || line.amendment().role() != QuoteLine.LineRole.KEEP).toList();
         List<String> skus = measured.stream().filter(line -> !line.legacy()).map(line -> line.sku().code())
                 .distinct().toList();
         Map<String, String> sources = skus.isEmpty() ? Map.of() : customerSkus.sourceSkusOf(skus);
@@ -1179,7 +1179,7 @@ class QuoteService implements Quotes {
         // §6.1: a supplement carries the order's plate fees for the lines it keeps or changes; only an added SKU's is
         // checked as a new quote's is.
         List<String> skus = quote.offer().lines().stream().filter(line -> line.amendment() == null
-                        || line.amendment().role() == QuoteLine.Role.ADD)
+                        || line.amendment().role() == QuoteLine.LineRole.ADD)
                 .map(line -> line.sku().code()).distinct().toList();
         java.util.Set<String> produced = production.producedBefore(skus);
         java.util.Set<String> withFee = quote.offer().fees().stream()
@@ -1694,7 +1694,7 @@ class QuoteService implements Quotes {
         for (QuoteAbsorption.Planned plan : planned) {
             QuoteLine line = bySku.get(plan.sku());
             boolean kept = line != null && line.amendment() != null
-                    && line.amendment().role() == QuoteLine.Role.KEEP && !plan.changed();
+                    && line.amendment().role() == QuoteLine.LineRole.KEEP && !plan.changed();
             if (kept) {
                 continue;   // an order line the merge leaves alone stays KEEP
             }
@@ -2517,7 +2517,7 @@ class QuoteService implements Quotes {
             }
             BigDecimal price = line.unitPrice().amount();
             List<Tier> agreed = List.of(new Tier(1, price));
-            QuoteLine.Amendment was = new QuoteLine.Amendment(QuoteLine.Role.CHANGE, line.id(), line.cartons(), price);
+            QuoteLine.Amendment was = new QuoteLine.Amendment(QuoteLine.LineRole.CHANGE, line.id(), line.cartons(), price);
             amendedSkus.add(line.sku().code());
             Integer at = changedAt.get(line.id());
             if (at == null) {
@@ -2527,7 +2527,7 @@ class QuoteService implements Quotes {
                         line.shippingSurchargePerCarton(), null, null,
                         com.stockflow.order.internal.domain.CartonSurcharge.perCartonOf(line.cartonSurcharge()),
                         com.stockflow.order.internal.domain.CartonSurcharge.reasonOf(line.cartonSurcharge())));
-                roles.add(new QuoteLine.Amendment(QuoteLine.Role.KEEP, line.id(), line.cartons(), price));
+                roles.add(new QuoteLine.Amendment(QuoteLine.LineRole.KEEP, line.id(), line.cartons(), price));
                 continue;
             }
             Line change = asked.get(at);
@@ -2576,14 +2576,14 @@ class QuoteService implements Quotes {
         for (int i = 0; i < kept.size(); i++) {
             QuoteLine line = kept.get(i);
             QuoteLine.Amendment role = roles.get(i);
-            if (role.role() == QuoteLine.Role.CHANGE && !com.stockflow.order.internal.domain.SupplementRules.changes(
+            if (role.role() == QuoteLine.LineRole.CHANGE && !com.stockflow.order.internal.domain.SupplementRules.changes(
                     order.findLine(role.orderLineId()).orElseThrow(), line.quantity(),
                     line.shownPriceFor(line.quantity()).amount(), line.shippingSurchargePerCarton(),
                     line.cartonSurcharge())) {
-                role = new QuoteLine.Amendment(QuoteLine.Role.KEEP, role.orderLineId(), role.cartonsBefore(),
+                role = new QuoteLine.Amendment(QuoteLine.LineRole.KEEP, role.orderLineId(), role.cartonsBefore(),
                         role.unitPriceBefore());   // written back as it is: the form sends the whole order back
             }
-            if (role.role() == QuoteLine.Role.KEEP) {
+            if (role.role() == QuoteLine.LineRole.KEEP) {
                 line = asOrdered(line, order.findLine(role.orderLineId()).orElseThrow());
                 kept.set(i, line);
             }
@@ -2869,7 +2869,7 @@ class QuoteService implements Quotes {
                 if (amendment.isObject()) {
                     // Item 13: a supplement's line as sent; an offer sent before kept no role.
                     lines.getLast().amending(new QuoteLine.Amendment(
-                            QuoteLine.Role.valueOf(amendment.path("role").asText()),
+                            QuoteLine.LineRole.valueOf(amendment.path("role").asText()),
                             amendment.path("orderLineId").isTextual()
                                     ? UUID.fromString(amendment.path("orderLineId").asText()) : null,
                             amendment.path("cartonsBefore").isNumber() ? amendment.path("cartonsBefore").asInt() : null,

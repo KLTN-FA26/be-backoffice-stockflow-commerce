@@ -189,7 +189,7 @@ public final class SupplementRules {
      */
     public static void requireChanges(String quoteNumber, List<QuoteLine> lines, List<QuoteLineRemoval> removals) {
         boolean changed = !removals.isEmpty() || lines.stream().anyMatch(line -> line.amendment() != null
-                && line.amendment().role() != QuoteLine.Role.KEEP);
+                && line.amendment().role() != QuoteLine.LineRole.KEEP);
         if (!changed) {
             throw new BusinessException(ErrorCode.QUOTE_SUPPLEMENT_EMPTY, ("Supplementary quote %s changes nothing on "
                     + "the order yet").formatted(quoteNumber)).localized("refusal.quote.supplementEmpty", quoteNumber);

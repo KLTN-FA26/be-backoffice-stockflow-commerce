@@ -106,13 +106,13 @@ class SupplementApplication {
         List<OrderLine> lines = new ArrayList<>();
         for (QuoteLine line : supplement.offer().lines()) {
             QuoteLine.Amendment role = line.amendment();
-            if (role.role() == QuoteLine.Role.KEEP) {
+            if (role.role() == QuoteLine.LineRole.KEEP) {
                 OrderLine kept = order.findLine(role.orderLineId()).orElseThrow(() -> new IllegalStateException(
                         "Order line " + role.orderLineId() + " of " + supplement.quoteNumber() + " is gone"));
                 lines.add(kept.withShippingPlan(line.batchCartons(), kept.shippingSurchargePerCarton()));
                 continue;
             }
-            OrderLine was = role.role() == QuoteLine.Role.CHANGE ? order.findLine(role.orderLineId())
+            OrderLine was = role.role() == QuoteLine.LineRole.CHANGE ? order.findLine(role.orderLineId())
                     .orElseThrow(() -> new IllegalStateException("Order line " + role.orderLineId() + " is gone"))
                     : null;
             UUID id = was != null ? was.id() : UUID.nameUUIDFromBytes(("quote-supplement-line:" + supplement.id() + ":"

@@ -77,7 +77,7 @@ public final class QuoteLine {
      * the change, so a line the customer leaves alone is there too, as KEEP - every rule of an offer (the derived
      * shipping fee, the batches, the freight estimate) then runs on the order the customer will have.
      */
-    public enum Role { KEEP, CHANGE, ADD }
+    public enum LineRole { KEEP, CHANGE, ADD }
 
     /**
      * @param role            KEEP, CHANGE or ADD
@@ -85,21 +85,21 @@ public final class QuoteLine {
      * @param cartonsBefore   its cartons when the supplement was drawn up; null for ADD
      * @param unitPriceBefore its price of one piece then; null for ADD
      */
-    public record Amendment(Role role, UUID orderLineId, Integer cartonsBefore, java.math.BigDecimal unitPriceBefore) {
+    public record Amendment(LineRole role, UUID orderLineId, Integer cartonsBefore, java.math.BigDecimal unitPriceBefore) {
 
         public Amendment {
             java.util.Objects.requireNonNull(role, "role");
-            if (role == Role.ADD && (orderLineId != null || cartonsBefore != null || unitPriceBefore != null)) {
+            if (role == LineRole.ADD && (orderLineId != null || cartonsBefore != null || unitPriceBefore != null)) {
                 throw new IllegalArgumentException("An added line continues no order line");
             }
-            if (role != Role.ADD && (cartonsBefore == null || cartonsBefore < 1 || unitPriceBefore == null
+            if (role != LineRole.ADD && (cartonsBefore == null || cartonsBefore < 1 || unitPriceBefore == null
                     || unitPriceBefore.signum() < 0)) {
                 throw new IllegalArgumentException("A kept or changed line says what the order line was");
             }
         }
 
         public static Amendment added() {
-            return new Amendment(Role.ADD, null, null, null);
+            return new Amendment(LineRole.ADD, null, null, null);
         }
     }
 
@@ -438,7 +438,7 @@ public final class QuoteLine {
         if (amendment != null && !amendment.equals(what)) {
             throw new IllegalStateException("Line " + lineNo + " already says what it does to the order");
         }
-        if (what.role() == Role.KEEP && what.cartonsBefore() != quantity) {
+        if (what.role() == LineRole.KEEP && what.cartonsBefore() != quantity) {
             throw new IllegalArgumentException("A kept line has the order line's cartons");
         }
         this.amendment = what;

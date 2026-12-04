@@ -587,7 +587,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
 
     private static QuoteLine withAmendment(QuoteLine line, QuoteLineJpaEntity l) {
         return l.getLineRole() == null ? line : line.amending(new QuoteLine.Amendment(
-                QuoteLine.Role.valueOf(l.getLineRole()), l.getAmendsOrderLineId(), l.getCartonsBefore(),
+                QuoteLine.LineRole.valueOf(l.getLineRole()), l.getAmendsOrderLineId(), l.getCartonsBefore(),
                 l.getUnitPriceBefore() == null ? null : l.getUnitPriceBefore().stripTrailingZeros()
                         .setScale(0, java.math.RoundingMode.UNNECESSARY)));
     }

@@ -18,8 +18,29 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class QuoteProjectMigrationUpgradeTest {
 
-    private static final String BEFORE = versionOf("ordering_draft_contracts_seller_stockflowcommerce");
     private static final String MIGRATION = versionOf("ordering_quote_project");
+    /**
+     * The newest migration below {@link #MIGRATION}, whatever it is: a merge of develop brings migrations versioned
+     * before this branch's, and a fixed name here would leave one of them to run with the migration under test.
+     */
+    private static final String BEFORE = versionBefore(MIGRATION);
+
+    private static String versionBefore(String version) {
+        try {
+            var target = org.flywaydb.core.api.MigrationVersion.fromVersion(version);
+            return java.util.Arrays.stream(new org.springframework.core.io.support.PathMatchingResourcePatternResolver()
+                            .getResources("classpath:db/migration/V*__*.sql"))
+                    .map(r -> java.util.Objects.requireNonNull(r.getFilename()))
+                    .map(name -> org.flywaydb.core.api.MigrationVersion.fromVersion(
+                            name.substring(1, name.indexOf("__"))))
+                    .filter(v -> v.compareTo(target) < 0)
+                    .max(java.util.Comparator.naturalOrder())
+                    .map(org.flywaydb.core.api.MigrationVersion::getVersion)
+                    .orElseThrow(() -> new IllegalStateException("No migration before " + version));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
 
     private static String versionOf(String description) {
         try {
