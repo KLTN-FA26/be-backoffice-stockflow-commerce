@@ -503,7 +503,8 @@ class ProductLifecycleIntegrationTest {
     }
 
     @Test
-    @DisplayName("a suspended PUBLISHED product leaves the storefront and new purchases; resuming gives APPROVED, publishing shows it again")
+    @DisplayName("a suspended PUBLISHED product leaves the storefront and new purchases, its variants unmarked; resuming gives"
+            + " APPROVED, publishing it and marking its variant again shows it (13 BR-19, chốt lại 2026-12-04)")
     void suspendedProductIsHiddenFromTheCatalog() throws Exception {
         Published product = publishedProduct("SUSP");
         UUID id = product.id();
@@ -527,12 +528,20 @@ class ProductLifecycleIntegrationTest {
         assertThat(products.purchasability(Set.of(sku)).get(sku.toUpperCase())).isEqualTo(Purchasability.PRODUCT_INACTIVE);
         // And the catalog's own rows follow, once it has been told (CatalogListingChanged).
         awaitCatalogHides(product);
+        UUID variant = jdbc.queryForObject("SELECT id FROM product.variants WHERE product_id = ? AND is_default",
+                UUID.class, id);
+        assertThat(jdbc.queryForObject("SELECT published_at IS NULL FROM product.variants WHERE id = ?", Boolean.class,
+                variant)).as("off the storefront, its variant is unmarked").isTrue();
 
         send("POST", approver(), "/api/v1/products/" + id + "/resumption", "{\"version\":%d}".formatted(versionOf(id)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("APPROVED"));
         assertRefused(send("GET", shopper, "/api/v1/catalog/variants/" + slug, null), 404, "NOT_FOUND");
+        assertRefused(send("POST", editor(), "/api/v1/products/" + id + "/variants/" + variant + "/publication", null),
+                409, "PRODUCT_NOT_PUBLISHED");
 
         send("POST", editor(), "/api/v1/products/" + id + "/publication", null).andExpect(status().isOk());
+        send("POST", editor(), "/api/v1/products/" + id + "/variants/" + variant + "/publication", null)
+                .andExpect(status().isOk());
         awaitCatalogShows(product);
         send("GET", shopper, "/api/v1/catalog/variants/" + slug, null).andExpect(status().isOk());
         assertThat(product(id).path("status").asText()).isEqualTo("PUBLISHED");
