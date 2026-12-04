@@ -374,7 +374,11 @@ public class ContractPaperService {
         return who.isEmpty() ? where : where + " - " + who;
     }
 
+    /** A window as the appendix prints it; one of a single day reads "deliver by" it (plan 2 of 2026-12-04, B). */
     private static String window(ResourceBundle t, LocalDate start, LocalDate end) {
+        if (start.equals(end)) {
+            return t.getString("contract-papers.appendix.windowBy").formatted(DocumentFormats.date(start));
+        }
         return t.getString("contract-papers.appendix.windowValue").formatted(DocumentFormats.date(start),
                 DocumentFormats.date(end));
     }

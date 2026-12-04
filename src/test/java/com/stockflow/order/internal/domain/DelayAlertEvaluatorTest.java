@@ -208,6 +208,18 @@ class DelayAlertEvaluatorTest {
         }
 
         @Test
+        @DisplayName("plan 2 section B: counts to the need-by day, N days before the window, not to the window")
+        void countsToTheNeedByDay() {
+            LocalDate start = TODAY.plusDays(17);
+            assertThat(holding(new Facts(List.of(), List.of(new Batch(BATCH, start, start, 1, false)), true, true,
+                    14, 0))).as("17 days to the window, 14-day lead time").doesNotContain(
+                    condition(DelayAlertType.PO_NEEDED));
+            assertThat(holding(new Facts(List.of(), List.of(new Batch(BATCH, start, start, 1, false)), true, true,
+                    14, 3))).as("needed by 3 days earlier: 14 days to the need-by day").contains(
+                    condition(DelayAlertType.PO_NEEDED));
+        }
+
+        @Test
         @DisplayName("still holds once the window started, while the batch is short")
         void windowStarted() {
             assertThat(holding(batch(2, false, TODAY.minusDays(1), TODAY.plusDays(1), true, true, 14)))

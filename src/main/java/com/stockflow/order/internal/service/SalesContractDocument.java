@@ -343,7 +343,9 @@ class SalesContractDocument {
             List<List<Cell>> rows = new ArrayList<>();
             for (SalesContracts.BatchView batch : c.deliverySchedule()) {
                 String window = batch.windowStart() == null ? t.getString("contract.pdf.windowPending")
-                        : batch.windowStart().equals(batch.windowEnd()) ? DocumentFormats.date(batch.windowStart())
+                        // Plan 2 of 2026-12-04, section B: a batch agreed as one day is "deliver by" that day.
+                        : batch.windowStart().equals(batch.windowEnd()) ? t.getString("contract.pdf.windowBy")
+                        .formatted(DocumentFormats.date(batch.windowStart()))
                         : t.getString("contract.pdf.window").formatted(DocumentFormats.date(batch.windowStart()),
                         DocumentFormats.date(batch.windowEnd()));
                 List<String> goods = new ArrayList<>();
