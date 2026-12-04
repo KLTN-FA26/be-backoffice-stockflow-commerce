@@ -545,6 +545,9 @@ stockflow:
   inventory:
     # Most lines one planned cycle count may hold (SCRUM-146); a wider scope is refused so the count stays countable.
     cycle-count-max-lines: 500
+    # Trial packing of a bin (owner decision 2026-12-04): the gap kept between cartons and to the bin's walls, mm.
+    bin-packing:
+      clearance-mm: ${BIN_PACKING_CLEARANCE_MM:10}
 
   chat:
     # Sales chat (kltn-docs 16), the owner's decisions of 2026-11-13 - ChatProperties holds the same defaults.

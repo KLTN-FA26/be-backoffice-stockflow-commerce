@@ -8,6 +8,7 @@ import com.stockflow.contracts.PutawayCompleted;
 import com.stockflow.inventory.api.InventoryService;
 import com.stockflow.inventory.api.MoveReference;
 import com.stockflow.inventory.api.MoveStockPackagesCommand;
+import com.stockflow.inventory.internal.domain.PutawayRanker;
 import com.stockflow.inventory.internal.repository.BinOccupancyQuery;
 import com.stockflow.inventory.internal.service.PutawayService;
 import com.stockflow.inventory.internal.service.PutawayService.TaskView;
@@ -166,9 +167,9 @@ class PutawayConfirmationIntegrationTest {
         return bin(warehouse, name, "5", "1.2", "1.4", 500, "ACTIVE");
     }
 
-    /** Exactly one carton: 0.5 m x 0.4 m x 0.3 m. */
+    /** Exactly one carton with the packing's 10 mm all round: 0.42 m x 0.52 m x 0.3 m. */
     private String oneCartonBin(String name) {
-        return bin(warehouse, name, "0.4", "0.5", "0.3", 500, "ACTIVE");
+        return bin(warehouse, name, "0.42", "0.52", "0.3", 500, "ACTIVE");
     }
 
     /**
@@ -328,9 +329,9 @@ class PutawayConfirmationIntegrationTest {
     }
 
     @Test
-    @DisplayName("06 BR-01: a carton turned on the horizontal fits a bin 0.5 wide x 0.4 long - unless its item may not be turned")
+    @DisplayName("06 BR-01: a carton turned on the horizontal fits a bin 0.52 wide x 0.42 long - unless its item may not be turned")
     void turnedOnTheHorizontal() {
-        String turned = bin(warehouse, "A01", "0.5", "0.4", "0.3", 500, "ACTIVE");
+        String turned = bin(warehouse, "A01", "0.52", "0.42", "0.3", 500, "ACTIVE");
         tx.executeWithoutResult(s -> jdbc.update("update product.variants set rotatable = false where id = "
                 + "(select variant_id from inventory.inventory_items where sku = ?)",
                 sku));
@@ -349,6 +350,22 @@ class PutawayConfirmationIntegrationTest {
         String bin = oneCartonBin("A01");
         moveByHand(lpn2, bin);
 
+        assertThat(refusal(() -> confirmCarton(cartonTask, lpn1, bin)).errorCode())
+                .isEqualTo(ErrorCode.LOCATION_CAPACITY_EXCEEDED);
+        assertThat(ledgerLines(cartonTask)).isZero();
+    }
+
+    @Test
+    @DisplayName("BR-03 (2026-12-04): a bin with the volume for two cartons that packs only one refuses the second "
+            + "and is not suggested")
+    void volumeLeftButNoPlaceRefused() {
+        // 0.8 x 0.52 x 0.35 m = 0.146 m³ against two 0.06 m³ cartons, but two 50 x 40 cm cartons need 0.83 m side by
+        // side with the 10 mm clearance, either way round, and 0.35 m does not take a second layer.
+        String bin = bin(warehouse, "A01", "0.8", "0.52", "0.35", 500, "ACTIVE");
+        moveByHand(lpn2, bin);
+
+        assertThat(putaway.get(cartonTask).suggestions()).extracting(PutawayRanker.Suggestion::locationCode)
+                .doesNotContain(bin);
         assertThat(refusal(() -> confirmCarton(cartonTask, lpn1, bin)).errorCode())
                 .isEqualTo(ErrorCode.LOCATION_CAPACITY_EXCEEDED);
         assertThat(ledgerLines(cartonTask)).isZero();
@@ -531,7 +548,7 @@ class PutawayConfirmationIntegrationTest {
     @DisplayName("tg_stock_package_fits_bin: the database refuses a carton written into a bin it does not fit")
     void theDatabaseSaysItToo() {
         String narrow = bin(warehouse, "A01", "0.45", "0.45", "1.4", 500, "ACTIVE");
-        String turned = bin(warehouse, "A02", "0.5", "0.4", "0.3", 500, "ACTIVE");
+        String turned = bin(warehouse, "A02", "0.52", "0.42", "0.3", 500, "ACTIVE");
 
         String carton = """
                 INSERT INTO inventory.stock_package (id, lpn, inventory_item_id, uom_conversion_id, nominal_qty,

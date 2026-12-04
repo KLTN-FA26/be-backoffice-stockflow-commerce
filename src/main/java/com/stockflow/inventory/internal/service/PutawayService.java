@@ -189,7 +189,7 @@ public class PutawayService {
         Map<String, Occupancy> occupied = inputs.occupancy(bins.stream().map(Bin::locationCode).toList(),
                 Set.of(new BinOccupancyQuery.SkuLot(task.sku(), lot)), List.of(task.stockPackageId()), reserved);
         Need need = needOf(task);
-        return PutawayRanker.rank(need, restOfLot(warehouseId, task, lot, need), bins, occupied);
+        return PutawayRanker.rank(inputs.packer(), need, restOfLot(warehouseId, task, lot, need), bins, occupied);
     }
 
     /**
@@ -221,6 +221,36 @@ public class PutawayService {
     /** The lot of a task's goods, read on its own (a putaway trip asks for each carton of its cart). */
     String lotOfTask(PutawayTaskView task) {
         return lotOf(task, new Reads());
+    }
+
+    /**
+     * What the trial packing of one bin for a task reads (owner decision 2026-12-04): the task's carton, its lot and
+     * warehouse, with the checks a read of the task makes (404 task, 403 its warehouse) and those the bin must pass to
+     * be a putaway place at all (404 location, 422 not a bin, 409 another warehouse). The bin need not be suggested:
+     * a refused one is drawn to show why.
+     */
+    public record ForPacking(UUID taskId, UUID stockPackageId, String lpn, String sku, String lotNumber,
+                             UUID warehouseId, Need need, StorageLocationView bin) {
+    }
+
+    ForPacking forPacking(UUID taskId, String locationCode) {
+        PutawayTaskView task = tasks.find(taskId).orElseThrow(PutawayService::notFound);
+        Reads reads = new Reads();
+        Source source = locate(List.of(task), false).get(task.id());
+        WarehouseScope.requireLocation(source.locationCode());
+        StorageLocationView bin = warehouses.findLocation(locationCode).orElseThrow(() ->
+                new BusinessException(ErrorCode.LOCATION_NOT_FOUND, "No location " + locationCode));
+        if (bin.kind() != StorageLocationView.Kind.BIN) {
+            throw new BusinessException(ErrorCode.PUTAWAY_TARGET_NOT_BIN, bin.locationCode() + " is not a bin");
+        }
+        StorageLocationView from = warehouses.findLocation(source.locationCode()).orElseThrow(() ->
+                new BusinessException(ErrorCode.LOCATION_NOT_FOUND, "No location " + source.locationCode()));
+        if (!from.warehouseId().equals(bin.warehouseId())) {
+            throw new BusinessException(ErrorCode.MOVE_ACROSS_WAREHOUSES,
+                    "%s is in another warehouse than the goods".formatted(bin.locationCode()));
+        }
+        return new ForPacking(task.id(), task.stockPackageId(), source.lpn(), task.sku(), lotOf(task, reads),
+                from.warehouseId(), needOf(task), bin);
     }
 
     private Need needOf(PutawayTaskView task) {
@@ -334,9 +364,12 @@ public class PutawayService {
         Need need = needOf(task);
         // Before the occupancy is read, so two putaways into one bin cannot both see it as it was.
         occupancy.lockBin(target.locationCode());
-        Occupancy occupied = occupancy.occupancyOf(List.of(target.locationCode()), task.sku(), lot,
-                task.stockPackageId()).getOrDefault(target.locationCode(), Occupancy.EMPTY);
-        PutawayRanker.Refusal refusal = PutawayRanker.refusal(need, BinSuggestionInputs.binOf(candidate), occupied);
+        // With the bin's cartons listed, for the trial packing; trip holds are not counted here, as before.
+        Occupancy occupied = inputs.occupancy(List.of(target.locationCode()),
+                        Set.of(new BinOccupancyQuery.SkuLot(task.sku(), lot)), List.of(task.stockPackageId()), List.of())
+                .getOrDefault(target.locationCode(), Occupancy.EMPTY);
+        PutawayRanker.Refusal refusal = PutawayRanker.refusal(inputs.packer(), need,
+                BinSuggestionInputs.binOf(candidate), occupied);
         if (refusal == PutawayRanker.Refusal.DOES_NOT_FIT) {
             throw CartonPlacement.doesNotFit(source.lpn(), target.locationCode());
         }

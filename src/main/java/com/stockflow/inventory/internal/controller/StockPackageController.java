@@ -10,6 +10,7 @@ import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
+import com.stockflow.inventory.internal.controller.dto.BinPackingResponse;
 import com.stockflow.inventory.internal.controller.dto.CustomerCustodyResponse;
 import com.stockflow.inventory.internal.controller.dto.EndCustodyRequest;
 import com.stockflow.inventory.internal.controller.dto.MoveSuggestionResponse;
@@ -23,6 +24,7 @@ import com.stockflow.inventory.internal.controller.dto.StockPackageResponse;
 import com.stockflow.inventory.internal.domain.ReturnedCartonOwnership;
 import com.stockflow.inventory.internal.domain.StockPackageStatus;
 import com.stockflow.inventory.internal.domain.StockStatus;
+import com.stockflow.inventory.internal.service.BinPackingService;
 import com.stockflow.inventory.internal.service.CartonQuarantineService;
 import com.stockflow.inventory.internal.service.CustomerGoodsCustody;
 import com.stockflow.inventory.internal.service.MoveSuggestionService;
@@ -94,13 +96,16 @@ class StockPackageController {
     private final CustomerGoodsCustody custody;
     private final ResponseLabels responseLabels;
     private final MoveSuggestionService moveSuggestions;
+    private final BinPackingService binPackings;
 
     private final ReturnedCartonOrigins origins;
 
     StockPackageController(StockPackageLabels labels, StockPackageLabelPdfRenderer renderer, StockPackageLookup lookup,
                            StockPackageWebMapper mapper, CartonQuarantineService quarantine, PutawayService putaway,
                            Clock clock, CustomerGoodsCustody custody, ResponseLabels responseLabels,
-                           MoveSuggestionService moveSuggestions, ReturnedCartonOrigins origins) {
+                           MoveSuggestionService moveSuggestions, ReturnedCartonOrigins origins,
+                           BinPackingService binPackings) {
+        this.binPackings = binPackings;
         this.origins = origins;
         this.responseLabels = responseLabels;
         this.custody = custody;
@@ -159,8 +164,8 @@ class StockPackageController {
     @GetMapping("/bin-suggestions")
     @Operation(summary = "Bins a group of cartons may be moved into (advice only)",
             description = "1..500 LPNs, the lpn parameter repeated; an LPN in either case, named twice, is one carton. "
-                    + "Every suggested bin fits each carton and its free room (volume and load, less what stands there "
-                    + "and what putaway trips hold) takes them all; up to 10, in putaway's order. The bins the cartons "
+                    + "Every suggested bin fits each carton, a trial packing places them all beside what stands there "
+                    + "and what putaway trips hold (10 mm apart, fully supported), and its load takes them; up to 10, in putaway's order. The bins the cartons "
                     + "stand in are never suggested. overflowAreas names the warehouse's OVERFLOW areas only when no "
                     + "bin takes the group. Nothing is held: the move (POST /api/v1/inventory/movements) checks only "
                     + "what it checks today - size, not room (11 BR-10, C24) - and refuses held cartons itself. "
@@ -169,6 +174,22 @@ class StockPackageController {
     @RequiresPermission(resource = InventoryResources.STOCK_ITEMS, action = Action.UPDATE)
     public ApiResponse<MoveSuggestionResponse> binSuggestions(@RequestParam(name = "lpn") List<String> lpns) {
         return ApiResponse.ok(mapper.toResponse(moveSuggestions.suggest(lpns)));
+    }
+
+    /**
+     * Owner decision 2026-12-04: a bin as the trial packing arranges it, for the 3D view of a location. Under the
+     * read of cartons, which the location page already needs to list them. A literal path, so it is not an LPN.
+     */
+    @GetMapping("/bin-packing")
+    @Operation(summary = "How the cartons in a bin can stand (trial packing, to draw in 3D)",
+            description = "locationCode names one bin. The cartons standing in it and the places putaway trips hold "
+                    + "there, arranged as putaway judges room: upright, 10 mm apart and from the walls, each on the "
+                    + "floor or wholly on cartons of one height. One arrangement that exists, not where the cartons "
+                    + "stand. fits=false for a bin over-filled before the rule: the cartons without a place are in "
+                    + "left (NO_SPACE). 404 LOCATION_NOT_FOUND for an unknown code or an area; 403 OUT_OF_DATA_SCOPE.")
+    @RequiresPermission(resource = InventoryResources.STOCK_PACKAGES, action = Action.READ)
+    public ApiResponse<BinPackingResponse> binPacking(@RequestParam String locationCode) {
+        return ApiResponse.ok(mapper.toResponse(binPackings.ofBin(locationCode)));
     }
 
     @GetMapping("/{lpn}")

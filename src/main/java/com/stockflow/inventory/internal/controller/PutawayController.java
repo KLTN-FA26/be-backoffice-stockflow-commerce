@@ -9,10 +9,12 @@ import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
+import com.stockflow.inventory.internal.controller.dto.BinPackingResponse;
 import com.stockflow.inventory.internal.controller.dto.PutawayConfirmationRequest;
 import com.stockflow.inventory.internal.controller.dto.PutawaySuggestionResponse;
 import com.stockflow.inventory.internal.controller.dto.PutawayTaskResponse;
 import com.stockflow.inventory.internal.controller.dto.ReturnOriginResponse;
+import com.stockflow.inventory.internal.service.BinPackingService;
 import com.stockflow.inventory.internal.service.PutawayService;
 import com.stockflow.inventory.internal.service.PutawayService.TaskView;
 import com.stockflow.inventory.internal.service.ReturnedCartonOrigins;
@@ -52,8 +54,13 @@ class PutawayController {
     private final PutawayService putaway;
     private final ResponseLabels labels;
     private final ReturnedCartonOrigins origins;
+    private final BinPackingService binPackings;
+    private final StockPackageWebMapper packingMapper;
 
-    PutawayController(PutawayService putaway, ResponseLabels labels, ReturnedCartonOrigins origins) {
+    PutawayController(PutawayService putaway, ResponseLabels labels, ReturnedCartonOrigins origins,
+                      BinPackingService binPackings, StockPackageWebMapper packingMapper) {
+        this.binPackings = binPackings;
+        this.packingMapper = packingMapper;
         this.putaway = putaway;
         this.labels = labels;
         this.origins = origins;
@@ -83,6 +90,18 @@ class PutawayController {
     @RequiresPermission(resource = InventoryResources.PUTAWAY_TASKS, action = Action.READ, scope = DataScope.WAREHOUSE)
     public ApiResponse<PutawayTaskResponse> get(@PathVariable UUID taskId) {
         return ApiResponse.ok(toResponse(putaway.get(taskId), labels, origins));
+    }
+
+    @GetMapping("/{taskId}/suggestions/{locationCode}/packing")
+    @Operation(summary = "How a bin would stand with the task's carton in it (trial packing, to draw in 3D)",
+            description = "Any bin of the task's warehouse, suggested or not: what stands there (the task's carton "
+                    + "left out), the places other putaway trips hold, and the task's carton (kind INCOMING), arranged "
+                    + "as putaway judges room - the same reads the suggestions are ranked with. refusal is the "
+                    + "ranking's verdict: DOES_NOT_FIT, NO_ROOM (room or load) or null. 404 PUTAWAY_TASK_NOT_FOUND, "
+                    + "LOCATION_NOT_FOUND; 422 PUTAWAY_TARGET_NOT_BIN for an area; 409 MOVE_ACROSS_WAREHOUSES.")
+    @RequiresPermission(resource = InventoryResources.PUTAWAY_TASKS, action = Action.READ, scope = DataScope.WAREHOUSE)
+    public ApiResponse<BinPackingResponse> packing(@PathVariable UUID taskId, @PathVariable String locationCode) {
+        return ApiResponse.ok(packingMapper.toResponse(binPackings.ofTask(taskId, locationCode)));
     }
 
     @PostMapping("/{taskId}/confirmations")

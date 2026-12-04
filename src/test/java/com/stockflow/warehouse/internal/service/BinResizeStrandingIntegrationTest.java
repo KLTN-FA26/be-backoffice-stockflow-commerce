@@ -98,18 +98,18 @@ class BinResizeStrandingIntegrationTest {
         assertThat(jdbc.queryForObject("select width from warehouse.bin where id = ?", BigDecimal.class, bin))
                 .isEqualByComparingTo("5");
 
-        resizeBin("0.4", "0.5");
+        resizeBin("0.42", "0.52");
         assertThat(jdbc.queryForObject("select width from warehouse.bin where id = ?", BigDecimal.class, bin))
-                .isEqualByComparingTo("0.4");
+                .isEqualByComparingTo("0.42");
     }
 
     @Test
     @DisplayName("a bin the cartons fit only turned on the horizontal is accepted while their item may be turned")
     void rotatableCartonFitsTurned() {
-        resizeBin("0.5", "0.4");    // 50 cm along the bin's width, 40 cm along its length: turned, they fit
+        resizeBin("0.52", "0.42");    // 50 cm (+ 10 mm each side) along the bin's width, 40 cm along its length: turned, they fit
 
         assertThat(jdbc.queryForObject("select length from warehouse.bin where id = ?", BigDecimal.class, bin))
-                .isEqualByComparingTo("0.4");
+                .isEqualByComparingTo("0.42");
     }
 
     @Test
@@ -119,13 +119,13 @@ class BinResizeStrandingIntegrationTest {
                 update product.variants set rotatable = false
                 where id = (select variant_id from inventory.uom_conversions where id = ?)""", unit);
 
-        BusinessException refused = assertThrows(BusinessException.class, () -> resizeBin("0.5", "0.4"));
+        BusinessException refused = assertThrows(BusinessException.class, () -> resizeBin("0.52", "0.42"));
         assertThat(refused.errorCode()).isEqualTo(ErrorCode.CARTONS_WOULD_NOT_FIT);
         assertThat(refused.getMessage()).contains(BIN);
 
-        resizeBin("0.4", "0.5");
+        resizeBin("0.42", "0.52");
         assertThat(jdbc.queryForObject("select width from warehouse.bin where id = ?", BigDecimal.class, bin))
-                .isEqualByComparingTo("0.4");
+                .isEqualByComparingTo("0.42");
     }
 
     @Test
@@ -160,11 +160,11 @@ class BinResizeStrandingIntegrationTest {
     }
 
     @Test
-    @DisplayName("each carton still fits, but the bin's new volume is less than theirs: refused for volume")
+    @DisplayName("each carton still fits, but they no longer pack together (2026-12-04): refused for room")
     void volumeBelowWhatIsInIt() {
-        resizeBin("0.4", "0.5");    // 0.28 m³ at 1.4 m: still takes both cartons (0.12 m³)
+        resizeBin("0.42", "0.52");    // at 1.4 m the two cartons stand one on the other
 
-        BusinessException refused = assertThrows(BusinessException.class, () -> clearHeight("0.3"));  // 0.06 m³
+        BusinessException refused = assertThrows(BusinessException.class, () -> clearHeight("0.3"));  // one layer: room for one
 
         assertThat(refused.errorCode()).isEqualTo(ErrorCode.CARTONS_WOULD_NOT_FIT);
         assertThat(refused.getMessage()).contains(BIN + " (volume)");
