@@ -620,7 +620,7 @@ class ProductionSampleIntegrationTest {
         assertThatThrownBy(() -> sql("""
                 UPDATE ordering.production_order_sample_round SET result = 'APPROVED', answered_by = ?,
                        answered_at = NOW() WHERE id = ?""", customerUser, round))
-                .as("D134: a round closes once every SKU in it is answered")
+                .as("D137: a round closes once every SKU in it is answered")
                 .hasMessageContaining("closes once every SKU in it is answered");
         assertThatThrownBy(() -> sql("""
                 UPDATE ordering.production_order_sample_round_line SET result = 'REPRINT_REQUESTED', answered_by = ?,
@@ -660,7 +660,7 @@ class ProductionSampleIntegrationTest {
     }
 
     @Test
-    @DisplayName("D134: each SKU approved on its own photos; round 2 shows the SKUs sent back; the coordinator's queue "
+    @DisplayName("D137: each SKU approved on its own photos; round 2 shows the SKUs sent back; the coordinator's queue "
             + "and the customer's reminder")
     void approvedPerSku() throws Exception {
         IssuedSku lid = issueSku();

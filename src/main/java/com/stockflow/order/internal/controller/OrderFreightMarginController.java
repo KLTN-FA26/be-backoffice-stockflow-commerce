@@ -20,7 +20,7 @@ import java.util.UUID;
  * Pricing plan 2026-12-03 section 5: the profit and loss of an order's carriage. Read under the freight P&L's grant
  * ({@code reporting-freight-pnl:READ}, owner decision 2026-12-04): the Sales Manager, the accountant and the
  * administrator; Sales, who hold the vehicle budget's READ to price with it, are refused (403). Where the screen goes is
- * open (D130); the period report is {@code GET /api/v1/reports/freight-pnl}.
+ * open (D133); the period report is {@code GET /api/v1/reports/freight-pnl}.
  */
 @RestController
 @Tag(name = "Freight settings", description = "The contingency of the vehicle budget")

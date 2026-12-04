@@ -160,7 +160,7 @@ public interface Quotes {
      * @param amount whole VND; for a plate fee, null takes the default plate fee of the SKU when there is one (pricing
      *               plan 2026-12-03 section 3), else leaves it for later (the quote is not sent before)
      * @param taxRate pricing plan section 3, a plate fee only: its own VAT percent, which Sales may set; null takes the
-     *               default plate fee's own rate, else the SKU's product class rate as before (D131 open)
+     *               default plate fee's own rate, else the SKU's product class rate as before (D134 open)
      */
     record Fee(com.stockflow.order.api.FeeKind kind, String sku, BigDecimal amount, BigDecimal taxRate) {
 

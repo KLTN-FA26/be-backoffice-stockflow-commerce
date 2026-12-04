@@ -132,7 +132,7 @@ public class ChatCardActions {
                 boolean approved = CardActions.APPROVE.equals(action);
                 String note = approved ? null : required(request.note(), "Say why the sample is to be printed again",
                         "refusal.chat.reprintNote");
-                // D134: one SKU of the round when the card names it, else every SKU still waiting.
+                // D137: one SKU of the round when the card names it, else every SKU still waiting.
                 SampleRoundCards.Card round = samples.answer(caller.customerId(), user.userId(),
                         uuid(payload, "roundId"), request.productionOrderLineId(), approved, note);
                 // Some SKU still waiting: the card stays open for it.

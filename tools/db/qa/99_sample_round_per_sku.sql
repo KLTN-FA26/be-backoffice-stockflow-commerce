@@ -1,5 +1,5 @@
 -- =============================================================================
--- Adversarial checks of print sample rounds approved per SKU (owner decision 2026-12-03, D134; migration
+-- Adversarial checks of print sample rounds approved per SKU (owner decision 2026-12-03, D137; migration
 -- V20270305000100__ordering_sample_round_per_sku):
 --   - a round shows lines (SKUs) of its own production order; round 1 every line of the order, a later round exactly
 --     the lines sent back in the round before (deferred to the commit);

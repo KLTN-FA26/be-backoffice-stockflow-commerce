@@ -21,7 +21,7 @@ import java.util.UUID;
 /**
  * Pricing plan 2026-12-03 section 5: per order and per delivery batch, the shipping fee the customer is charged against
  * the vehicle budget its quote was sent with - the profit and loss of carriage, a staff figure (Q2) the customer never
- * reads. Where the screen goes is open (D130); this only answers it.
+ * reads. Where the screen goes is open (D133); this only answers it.
  *
  * <p><b>What is compared.</b> Charged: the order's SHIPPING_FEE excl. VAT, and per batch each line's shipping surcharge
  * per carton times its cartons in that batch. Budget: the vehicle cost of each batch kept on the SENT budget row of the

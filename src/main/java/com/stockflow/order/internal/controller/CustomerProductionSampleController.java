@@ -45,7 +45,7 @@ import java.util.UUID;
 
 /**
  * The storefront's print samples to approve (4A-4; kltn-docs 13 §4.3 step 5, BR-03, BR-13; 17 §4.3 step 9; answers
- * per SKU since the owner's decision of 2026-12-03, D134): the signed-in customer's production orders with print
+ * per SKU since the owner's decision of 2026-12-03, D137): the signed-in customer's production orders with print
  * sample rounds - those waiting for them, or every one, pending first - each round's SKUs with their photos and videos,
  * and the customer's answer to each SKU - approve, or ask for a reprint with a note - or one answer for every SKU of
  * the round still waiting (the whole-round buttons kept from before). Every SKU of the order approved starts mass
@@ -78,7 +78,7 @@ class CustomerProductionSampleController {
     record LineResponse(String sku, int cartons, int unitsPerCarton, UUID productionOrderLineId, String name) {
     }
 
-    /** The customer's answers to SKUs of a round (D134), each SKU once. */
+    /** The customer's answers to SKUs of a round (D137), each SKU once. */
     @Schema(name = "SampleAnswersRequest")
     record AnswersRequest(@NotEmpty(message = "answers is required") List<@NotNull @Valid SkuAnswer> answers) {
     }
@@ -91,7 +91,7 @@ class CustomerProductionSampleController {
                      @Size(max = 500, message = "note is at most 500 characters") String note) {
     }
 
-    /** One SKU of a round, as the customer sees it: its photos and videos and their answer (D134). */
+    /** One SKU of a round, as the customer sees it: its photos and videos and their answer (D137). */
     @Schema(name = "CustomerSampleSku")
     record SkuResponse(UUID productionOrderLineId, String sku,
                        @Schema(description = "The product name of the customer's SKU") String name,
@@ -110,7 +110,7 @@ class CustomerProductionSampleController {
                          List<ProductionSampleRoundController.MediaResponse> media,
                          @Schema(description = "WAITING, APPROVED or REPRINT_REQUESTED") String status,
                          @Schema(description = "SKUs of the round still waiting for an answer") int pendingSkuCount,
-                         @Schema(description = "D134: the SKUs the round shows, each with its photos and answer")
+                         @Schema(description = "D137: the SKUs the round shows, each with its photos and answer")
                          List<SkuResponse> skus) {
 
         static RoundResponse of(SampleRound r, ProductionSampleService.RoundsView view) {
@@ -194,7 +194,7 @@ class CustomerProductionSampleController {
     }
 
     @PostMapping("/{roundId}/answers")
-    @Operation(summary = "Answer SKUs of the round (D134): each APPROVED, or REPRINT_REQUESTED with a note. Each SKU "
+    @Operation(summary = "Answer SKUs of the round (D137): each APPROVED, or REPRINT_REQUESTED with a note. Each SKU "
             + "once - 409 SAMPLE_ROUND_ANSWERED; 404 SAMPLE_ROUND_LINE_NOT_FOUND for a SKU not in the round; 409 "
             + "SAMPLE_ROUND_LINE_NO_MEDIA for one without a photo yet. The round closes when every SKU is answered; every "
             + "SKU of the order approved starts mass printing. Another customer's round is 404")

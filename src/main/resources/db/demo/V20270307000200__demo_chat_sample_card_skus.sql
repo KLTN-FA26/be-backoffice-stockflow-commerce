@@ -1,5 +1,5 @@
 -- =============================================================================
--- Sample approval cards in the shape of rounds approved per SKU (V20270305000100, D134).
+-- Sample approval cards in the shape of rounds approved per SKU (V20270305000100, D137).
 --
 -- The demo chat (V20261124000500) wrote its print sample card with "skus" as a list of SKU codes, the shape of a round
 -- answered as a whole. The card is now drawn per SKU (SampleRoundCards.Card): each SKU an object - its production-order

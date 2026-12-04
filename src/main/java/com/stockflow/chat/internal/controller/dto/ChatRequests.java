@@ -65,7 +65,7 @@ public final class ChatRequests {
      */
     public record CardAction(String action, Long version, java.util.Map<UUID, Integer> cartons, String note,
                              Integer score, String comment,
-                             @io.swagger.v3.oas.annotations.media.Schema(description = "D134: with APPROVE or "
+                             @io.swagger.v3.oas.annotations.media.Schema(description = "D137: with APPROVE or "
                                      + "REQUEST_REPRINT on a print sample card, the one SKU (production-order line) "
                                      + "answered; null answers every SKU of the round still waiting")
                              UUID productionOrderLineId) {

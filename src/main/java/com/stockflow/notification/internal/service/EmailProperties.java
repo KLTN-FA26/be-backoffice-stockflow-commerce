@@ -58,7 +58,7 @@ public record EmailProperties(
      *                         buyers; a message not sent for this reason is recorded as skipped
      *                         ({@code EINVOICE_EMAIL_DISABLED})
      * @param sampleEnabled    switches the print sample messages to the customer (a round to look at, more photos, the
-     *                         reminder; D134) on or off, apart from the order mail. <b>On unless configured</b>: the
+     *                         reminder; D137) on or off, apart from the order mail. <b>On unless configured</b>: the
      *                         owner decided on 2026-12-03 that the customer is told by e-mail as well as in the app,
      *                         because printing waits on their answer. A message not sent for this reason is recorded
      *                         as skipped ({@code SAMPLE_EMAIL_DISABLED})

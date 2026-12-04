@@ -17,7 +17,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Pricing round 2 item 1 (D133, proposed rule "collected = liquidation = invoices"): a carton surcharge goes with its
+ * Pricing round 2 item 1 (D136, proposed rule "collected = liquidation = invoices"): a carton surcharge goes with its
  * cartons. Closing cartons closes their surcharge with its VAT in the value payment settles, and the order's worth
  * ({@link Order#billable}) keeps the surcharge of the cartons still live only - what the delivery invoices carry.
  */

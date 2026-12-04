@@ -384,7 +384,7 @@ stockflow:
     # above (Mailpit locally); recording: kept in memory, never sent (the test profile). See EmailProperties.
     # -------------------------------------------------------------------------
     # The storefront's origin (e.g. https://shop.example.vn): customer e-mail links to its pages - the print-sample page
-    # /my-designs/print-samples (D134). Blank: the mail says where to look on the customer portal, with no link.
+    # /my-designs/print-samples (D137). Blank: the mail says where to look on the customer portal, with no link.
     storefront-url: ${STOREFRONT_URL:}
     email:
       provider: ${EMAIL_PROVIDER:smtp}
@@ -405,7 +405,7 @@ stockflow:
         # agreed (NĐ 254/2026/NĐ-CP Điều 12 khoản 3) - the e-mail the invoice names, and the portal - so it does not
         # wait for the order mail's later phase. Turn it off only on a server that must never write to real buyers.
         einvoice-enabled: ${EINVOICE_EMAIL_ENABLED:true}
-        # Print sample mail to the customer (a round to look at, more photos, the reminder; D134): its own switch, ON by
+        # Print sample mail to the customer (a round to look at, more photos, the reminder; D137): its own switch, ON by
         # default - the owner decided on 2026-12-03 that the customer hears by e-mail as well as in the app.
         sample-enabled: ${SAMPLE_EMAIL_ENABLED:true}
         # Mail telling the customer Sales sent them a quote, a supplementary quote or the contract to sign (flow audit
@@ -899,7 +899,7 @@ stockflow:
       unpaid-order-after: ${SALES_FOLLOW_UP_UNPAID_ORDER_AFTER:P3D}
       interval: ${SALES_FOLLOW_UP_INTERVAL:PT1H}
     sample-reminder:
-      # D134: the customer is reminded (the bell and an e-mail) of a print sample round still waiting for their answer
+      # D137: the customer is reminded (the bell and an e-mail) of a print sample round still waiting for their answer
       # after this many days, at most once a day per round; the job looks every interval.
       after-days: ${SAMPLE_REMINDER_AFTER_DAYS:2}
       interval: ${SAMPLE_REMINDER_INTERVAL:PT1H}

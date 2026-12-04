@@ -1274,7 +1274,7 @@ class QuoteService implements Quotes {
                 String taxClass = classes.containsKey(sku) ? classes.get(sku).name() : null;
                 com.stockflow.common.domain.Money amount = plates.get(sku);
                 BigDecimal rate = plateRates.get(sku);
-                // Pricing plan section 3: what Sales left empty starts from the default plate fee (D132: by product,
+                // Pricing plan section 3: what Sales left empty starts from the default plate fee (D135: by product,
                 // any number of colours), and its own VAT rate when it has one; Sales may change both on the quote.
                 if (amount == null || rate == null) {
                     PlateFeeDefaults.Prefill prefill = plateFeeDefaults == null ? null : plateFeeDefaults.prefill(sku);
@@ -1290,7 +1290,7 @@ class QuoteService implements Quotes {
                 }
                 // Pricing round 2 item 3, one fallback order everywhere (PlateFeeDefaultService.lookup, the column
                 // comment of ordering.plate_fee_default.tax_rate): Sales typed -> the default table's rate -> the
-                // STANDARD rate of the day. Never the SKU's goods class: a plate is a service, not the cups (D131 open).
+                // STANDARD rate of the day. Never the SKU's goods class: a plate is a service, not the cups (D134 open).
                 if (rate == null || taxClass == null) {
                     taxClass = com.stockflow.order.internal.domain.TaxRates.STANDARD;
                 }

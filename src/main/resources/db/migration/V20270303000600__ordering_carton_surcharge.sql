@@ -18,7 +18,7 @@
 --     there exactly when a line of it is surcharged, its amount is the sum of surcharge x cartons over those lines, and
 --     its rate (and on a quote its class) the line's.
 --
--- An e-invoice carries the surcharge of each delivery's cartons as a FEE line naming its SKU (D133, interim: per carton
+-- An e-invoice carries the surcharge of each delivery's cartons as a FEE line naming its SKU (D136, interim: per carton
 -- delivered, at the goods' rate of the day). No row exists before this file: nothing to backfill.
 -- =============================================================================
 
@@ -189,7 +189,7 @@ $$;
 
 COMMENT ON FUNCTION ordering.check_order_line_frozen() IS 'Flow audit 2026-12-03 §6.2, §6.4 (pricing plan section 4: the surcharge per carton too): an order''s lines are inserted, deleted or changed in their commercial columns only while the order is a DRAFT, by the transaction placing it with them, or by the one applying a supplementary quote to it (order_amendment).';
 
--- ---- invoicing: a delivery's invoice carries its cartons' surcharge as a fee line naming the SKU (D133, interim) ----
+-- ---- invoicing: a delivery's invoice carries its cartons' surcharge as a fee line naming the SKU (D136, interim) ----
 
 ALTER TABLE invoicing.einvoice_line
     DROP CONSTRAINT ck_einvoice_line_subject,

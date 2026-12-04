@@ -214,7 +214,7 @@ SELECT pg_temp.expect_ok('PO17 accepted, its sample approved, in production, the
      WHERE id = md5('qa21:po1')::uuid;
     INSERT INTO ordering.production_order_sample_round (id, production_order_id, round_no, opened_by, opened_at)
     VALUES (md5('qa21:r1')::uuid, md5('qa21:po1')::uuid, 1, md5('demo:user:editor')::uuid, NOW());
-    -- D134 (V20270305000100): round 1 shows every SKU of the order, each photo names its SKU.
+    -- D137 (V20270305000100): round 1 shows every SKU of the order, each photo names its SKU.
     INSERT INTO ordering.production_order_sample_round_line (sample_round_id, production_order_line_id)
     SELECT md5('qa21:r1')::uuid, l.id FROM ordering.production_order_line l
      WHERE l.production_order_id = md5('qa21:po1')::uuid;

@@ -266,7 +266,7 @@ public class ContractPaperService {
             named = named.add(plates);
         }
         // Pricing plan section 4: the carton surcharges, named as the contract names them - of the cartons not closed
-        // only (D133, proposed rule): a closure took the surcharge of its cartons off the books with them.
+        // only (D136, proposed rule): a closure took the surcharge of its cartons off the books with them.
         BigDecimal surcharges = order.cartonSurchargeLive().amount();
         if (surcharges.signum() > 0) {
             names.add(t.getString("contract.pdf.fee." + FeeKind.CARTON_SURCHARGE.name()));

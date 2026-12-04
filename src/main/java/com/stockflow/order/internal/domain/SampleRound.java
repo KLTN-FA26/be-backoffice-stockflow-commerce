@@ -12,7 +12,7 @@ import java.util.UUID;
 /**
  * One round of a production order's print sample (4A-4, kltn-docs 17 §4.3 step 9): the photos and videos the
  * coordinator uploaded of what the producer printed, each of one SKU of the round, the day a physical sample was sent
- * to the customer if one was, and the customer's answer <b>per SKU</b> (owner decision 2026-12-03, D134) - approved, or
+ * to the customer if one was, and the customer's answer <b>per SKU</b> (owner decision 2026-12-03, D137) - approved, or
  * printed again with a note (13 BR-13). The round closes when every SKU in it is answered; its own {@link #result} is
  * then derived - APPROVED when every SKU is, else REPRINT_REQUESTED - so the reports and the earlier consumers read it
  * as before. Round 2 on shows only the SKUs sent back and carries why they were printed again ({@link ReprintReason}).
@@ -136,7 +136,7 @@ public final class SampleRound {
 
     /**
      * Whether it counts against the contract's free sample rounds (17 §4.3 step 9, 2026-11-05): round 1 always, a reprint
-     * when the customer changed their mind - never one the producer printed wrong. Per round, not per SKU (D134).
+     * when the customer changed their mind - never one the producer printed wrong. Per round, not per SKU (D137).
      */
     public boolean counted() {
         return roundNo == 1 || reprintReason.counted();

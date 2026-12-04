@@ -171,7 +171,7 @@ class DeliveredShipmentsService implements DeliveredShipments {
     /**
      * Pricing plan 2026-12-03 section 4: the surcharge per carton of {@code sku}'s lines times the whole cartons
      * {@code shipment} carried of them. Cartons never delivered (cancelled, closed with the rest) are never invoiced
-     * here; D133 (the surcharge on the e-invoice) is open.
+     * here; D136 (the surcharge on the e-invoice) is open.
      */
     /** The reason of {@code sku}'s carton surcharge, the first surcharged line's (item 7); null when none. */
     static String cartonSurchargeReason(Order order, String sku) {

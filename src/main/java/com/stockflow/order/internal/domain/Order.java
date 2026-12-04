@@ -2157,7 +2157,7 @@ public final class Order extends AggregateRoot {
      */
     private BigDecimal closeUnitsOf(OrderShipment shipment, Instant at) {
         Money closed = Money.zero(total().currency());
-        // D133 (proposed rule): the carton surcharge of the cartons closed goes with them, with its VAT.
+        // D136 (proposed rule): the carton surcharge of the cartons closed goes with them, with its VAT.
         Money surchargeBefore = cartonSurchargeLive();
         for (OrderLine line : lines) {
             int carried = shipment.quantityOf(line.id());
@@ -2387,7 +2387,7 @@ public final class Order extends AggregateRoot {
         // D50: the closure's fee has its bearer too, chosen by Sales, required with the fee (a fee's bearer is its own).
         requireFeeBearer(agreedFee != null, agreedFee == null ? null : agreedFee.bearer(), agreedFee);
         Money closed = Money.zero(total().currency());
-        // D133 (proposed rule): the carton surcharge of the cartons closed goes with them, with its VAT.
+        // D136 (proposed rule): the carton surcharge of the cartons closed goes with them, with its VAT.
         Money surchargeBefore = cartonSurchargeLive();
         List<com.stockflow.contracts.OrderRemainderClosed.Line> closedLines = new ArrayList<>();
         for (OrderLine line : lines) {
@@ -2664,7 +2664,7 @@ public final class Order extends AggregateRoot {
      */
     public BigDecimal billable() {
         // Each line's units not closed with their VAT (4B-3), and the fee lines: closing units closes no plate or
-        // shipping fee, but a carton surcharge goes with its cartons (D133, proposed rule: collected = liquidation =
+        // shipping fee, but a carton surcharge goes with its cartons (D136, proposed rule: collected = liquidation =
         // invoices, and the invoices carry the surcharge of the cartons delivered only).
         Money feeLines = feesGross();
         Money surcharges = fees.stream().filter(f -> f.kind() == com.stockflow.order.api.FeeKind.CARTON_SURCHARGE)
@@ -2674,7 +2674,7 @@ public final class Order extends AggregateRoot {
     }
 
     /**
-     * D133 (proposed rule, pricing round 2 item 1): the carton surcharges, with their VAT, of the cartons not closed -
+     * D136 (proposed rule, pricing round 2 item 1): the carton surcharges, with their VAT, of the cartons not closed -
      * per SKU fee line, its gross in proportion to the surcharge of the cartons still live ({@code perCarton x} live
      * cartons of each surcharged line of the SKU, a carton partly closed still counted), rounded half up to the dong.
      * Untouched it is every fee line's gross, so an order nothing was closed of is worth its total exactly.

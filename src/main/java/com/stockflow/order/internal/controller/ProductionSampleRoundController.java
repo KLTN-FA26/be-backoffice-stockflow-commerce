@@ -61,7 +61,7 @@ class ProductionSampleRoundController {
     record OpenRequest(@NotEmpty(message = "uploadIds is required")
                        @Size(max = SampleRounds.MEDIA_PER_UPLOAD_MAX, message = "at most 10 files at once")
                        List<@NotNull UUID> uploadIds,
-                       @Schema(description = "D134: the production-order line (SKU) each upload shows, in the order of "
+                       @Schema(description = "D137: the production-order line (SKU) each upload shows, in the order of "
                                + "uploadIds - one per upload. May be left out only on a production order of one line")
                        List<UUID> productionOrderLineIds,
                        @Schema(description = "The day a physical sample went to the customer, if one did")
@@ -76,7 +76,7 @@ class ProductionSampleRoundController {
     record MediaRequest(@NotEmpty(message = "uploadIds is required")
                         @Size(max = SampleRounds.MEDIA_PER_UPLOAD_MAX, message = "at most 10 files at once")
                         List<@NotNull UUID> uploadIds,
-                        @Schema(description = "D134: the line (SKU) each upload shows, in the order of uploadIds; each "
+                        @Schema(description = "D137: the line (SKU) each upload shows, in the order of uploadIds; each "
                                 + "a SKU of the round still waiting. May be left out only on a one-line order")
                         List<UUID> productionOrderLineIds) {
     }
@@ -90,7 +90,7 @@ class ProductionSampleRoundController {
     @Schema(name = "SampleMedia")
     record MediaResponse(UUID id, String fileName, String contentType, long sizeBytes, boolean video,
                          Instant uploadedAt,
-                         @Schema(description = "D134: the line (SKU) it shows; null on a photo uploaded before the "
+                         @Schema(description = "D137: the line (SKU) it shows; null on a photo uploaded before the "
                                  + "answers per SKU, which shows the whole round") UUID productionOrderLineId) {
 
         static List<MediaResponse> of(SampleRound round) {
@@ -103,7 +103,7 @@ class ProductionSampleRoundController {
         }
     }
 
-    /** One SKU of a round: its photos and videos, and the customer's answer to it (D134). */
+    /** One SKU of a round: its photos and videos, and the customer's answer to it (D137). */
     @Schema(name = "SampleRoundSku")
     record SkuResponse(UUID productionOrderLineId, String sku,
                        @Schema(description = "The product name of a customer's own SKU; null otherwise") String name,
@@ -121,7 +121,7 @@ class ProductionSampleRoundController {
     }
 
     /**
-     * Where a line of the production order stands with its print sample (D134): APPROVED in some round, PENDING in the
+     * Where a line of the production order stands with its print sample (D137): APPROVED in some round, PENDING in the
      * round waiting, REPRINT_REQUESTED in the latest round (the next round shows it), NOT_SHOWN before round 1.
      */
     @Schema(name = "SampleLineState")
@@ -168,7 +168,7 @@ class ProductionSampleRoundController {
                          @Schema(description = "Who recorded the customer's answer (the customer's portal account, "
                                  + "or staff for them); null while it waits and when unknown")
                          String answeredByName,
-                         @Schema(description = "D134: the SKUs the round shows, each with its photos and answer")
+                         @Schema(description = "D137: the SKUs the round shows, each with its photos and answer")
                          List<SkuResponse> skus) {
     }
 
@@ -183,7 +183,7 @@ class ProductionSampleRoundController {
                           boolean freeRoundsExceeded,
                           @Schema(description = "The round waiting for the customer, if one does") UUID waitingRoundId,
                           List<RoundResponse> rounds,
-                          @Schema(description = "D134: every line (SKU) of the production order and where its sample "
+                          @Schema(description = "D137: every line (SKU) of the production order and where its sample "
                                   + "stands - what the coordinator tags uploads with")
                           List<LineStateResponse> lines) {
 

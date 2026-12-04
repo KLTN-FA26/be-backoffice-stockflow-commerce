@@ -803,7 +803,7 @@ public class DocumentCards {
 
     /**
      * The sample approval card's payload: the round with its SKUs grouped - each with its photos and videos, answer and
-     * note (D134) - and the path the customer's page asks a photo's link at.
+     * note (D137) - and the path the customer's page asks a photo's link at.
      */
     ObjectNode samplePayload(SampleRoundCards.Card round) {
         ObjectNode payload = json.valueToTree(round);

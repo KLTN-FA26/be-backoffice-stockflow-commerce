@@ -19,7 +19,7 @@ import java.util.stream.Collectors;
 
 /**
  * The print sample rounds of one production order, and the rules across them (4A-4; kltn-docs 17 §4.3 steps 9-10,
- * §5.3, BR-24; 13 BR-13; 14 BR-18; owner decision 2026-12-03, D134):
+ * §5.3, BR-24; 13 BR-13; 14 BR-18; owner decision 2026-12-03, D137):
  * <ul>
  *   <li>Rounds belong to a production order that wants a print sample. Round 1 is opened - its photos or videos
  *       uploaded - once the producer accepted the order, and that moves it to SAMPLE_PENDING; it shows every SKU (line)
@@ -145,7 +145,7 @@ public final class SampleRounds {
     }
 
     /**
-     * The customer's answers to SKUs of round {@code roundId} (13 BR-13, D134): only the customer who owns the
+     * The customer's answers to SKUs of round {@code roundId} (13 BR-13, D137): only the customer who owns the
      * production order, only while it is SAMPLE_PENDING and the round waits, each SKU once and once the round shows a
      * photo or video of it. When every SKU of the round is answered the round closes; all approved, mass printing
      * starts.
@@ -192,7 +192,7 @@ public final class SampleRounds {
 
     /**
      * The same answer for every SKU of round {@code roundId} still waiting - the round's one answer as it was given
-     * before the answers per SKU (D134), kept for the storefront's and the chat card's whole-round buttons.
+     * before the answers per SKU (D137), kept for the storefront's and the chat card's whole-round buttons.
      *
      * @throws BusinessException as {@link #answer}; {@code SAMPLE_ROUND_LINE_NO_MEDIA} when a waiting SKU has no photo
      */

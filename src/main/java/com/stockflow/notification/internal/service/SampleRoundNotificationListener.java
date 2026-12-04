@@ -18,7 +18,7 @@ import java.util.ResourceBundle;
 import java.util.UUID;
 
 /**
- * Tells the customer about their print sample (owner decision 2026-12-03, D134): a round opened for them to look at,
+ * Tells the customer about their print sample (owner decision 2026-12-03, D137): a round opened for them to look at,
  * more photos or videos added to the round waiting, and the reminder of a round waiting longer than the business
  * allows. Two ways, as {@link EInvoiceIssuedNotificationListener} does:
  *

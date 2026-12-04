@@ -143,7 +143,7 @@ CREATE FUNCTION pg_temp.round(round_id UUID, po_id UUID, round_no INTEGER, reaso
     INSERT INTO ordering.production_order_sample_round (id, production_order_id, round_no, reprint_reason, opened_by,
                                                         opened_at)
     VALUES (round_id, po_id, round_no, reason, md5('demo:user:editor')::uuid, NOW());
-    -- D134 (V20270305000100): round 1 shows every SKU of the order, a later one those sent back in the one before.
+    -- D137 (V20270305000100): round 1 shows every SKU of the order, a later one those sent back in the one before.
     INSERT INTO ordering.production_order_sample_round_line (sample_round_id, production_order_line_id)
     SELECT round_id, l.id FROM ordering.production_order_line l
      WHERE l.production_order_id = po_id
@@ -152,7 +152,7 @@ CREATE FUNCTION pg_temp.round(round_id UUID, po_id UUID, round_no INTEGER, reaso
                                      WHERE pr.production_order_id = po_id AND pr.round_no = $3 - 1
                                        AND pl.production_order_line_id = l.id AND pl.result = 'REPRINT_REQUESTED'))
 $$;
--- The customer's answer to every SKU of a round, before the round's own (D134).
+-- The customer's answer to every SKU of a round, before the round's own (D137).
 CREATE FUNCTION pg_temp.answer_skus(round_id UUID, answer TEXT, note TEXT) RETURNS void LANGUAGE sql AS $$
     UPDATE ordering.production_order_sample_round_line SET result = answer, customer_note = note,
            answered_by = pg_temp.portal(), answered_at = NOW()

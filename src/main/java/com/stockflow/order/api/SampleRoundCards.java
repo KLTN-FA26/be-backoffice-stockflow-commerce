@@ -10,7 +10,7 @@ import java.util.UUID;
  * A print sample round as the chat's approval card shows it - the card the system posts into the customer's
  * conversation, never Sales - and the customer's answer the card gives (kltn-docs 16 §4.5 steps 11-12, BR-10): the
  * same operation as under "my designs" (13 §4.3 step 5), with the same checks - only the customer who owns the
- * production order answers, each SKU once (D134), and a reprint request says why.
+ * production order answers, each SKU once (D137), and a reprint request says why.
  */
 public interface SampleRoundCards {
 
@@ -19,7 +19,7 @@ public interface SampleRoundCards {
     }
 
     /**
-     * One SKU of the round (D134): its photos and videos, and the customer's answer.
+     * One SKU of the round (D137): its photos and videos, and the customer's answer.
      *
      * @param answer null while it waits; {@code APPROVED} or {@code REPRINT_REQUESTED}
      * @param note   what to change, with a reprint request

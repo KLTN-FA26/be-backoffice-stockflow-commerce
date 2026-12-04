@@ -512,9 +512,9 @@ public enum ErrorCode {
     SAMPLE_ROUND_NOT_FOUND("Print sample round not found", 404),
     /** 4A-4 (13 BR-13): a round takes one answer, on the storefront or through the chat card, and keeps it. */
     SAMPLE_ROUND_ANSWERED("This print sample round has been answered already", 409),
-    /** D134 (owner decision 2026-12-03): the SKU named is not one the print sample round shows. */
+    /** D137 (owner decision 2026-12-03): the SKU named is not one the print sample round shows. */
     SAMPLE_ROUND_LINE_NOT_FOUND("This SKU is not in the print sample round", 404),
-    /** D134: a SKU of a print sample round is answered once the round shows a photo or video of it. */
+    /** D137: a SKU of a print sample round is answered once the round shows a photo or video of it. */
     SAMPLE_ROUND_LINE_NO_MEDIA("This SKU has no photo or video in the print sample round yet", 409),
     /** 4A-2: an INACTIVE producer takes no new production order. */
     PRODUCER_INACTIVE("This producer takes no new production order", 409),

@@ -1,7 +1,7 @@
 -- =============================================================================
 -- How many times the customer was reminded of a print sample round still waiting (audit P4, 2026-12-04).
 --
--- The daily reminder (D134, last_reminded_on) asks the customer about a round they have not answered. From the third
+-- The daily reminder (D137, last_reminded_on) asks the customer about a round they have not answered. From the third
 -- reminder without an answer, whoever looks after the customer (their Sales owner, else the Sales Managers) is told in
 -- the bell, once per round: the customer may not be reading the e-mails. The reminder claim counts each reminder in the
 -- statement that sends it; rows already there start at what last_reminded_on says (0 never reminded, else 1).

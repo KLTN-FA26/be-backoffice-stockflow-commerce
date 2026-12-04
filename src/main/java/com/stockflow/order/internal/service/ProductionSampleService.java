@@ -62,7 +62,7 @@ import java.util.stream.Collectors;
 
 /**
  * Print sample rounds (4A-4; kltn-docs 17 §4.3 steps 9-10, BR-24; 13 §4.3 step 5, BR-03, BR-13; 14 BR-18; answers per
- * SKU since the owner's decision of 2026-12-03, D134).
+ * SKU since the owner's decision of 2026-12-03, D137).
  *
  * <ul>
  *   <li><b>The Production Coordinator</b> uploads the photos and videos of what the producer printed, each naming the
@@ -127,7 +127,7 @@ public class ProductionSampleService {
         }
     }
 
-    /** What the coordinator's queue says a production order needs (D134). */
+    /** What the coordinator's queue says a production order needs (D137). */
     public enum QueueState {
         /** ACCEPTED, a sample to approve, no round yet: upload round 1. */
         NEEDS_ROUND,
@@ -348,7 +348,7 @@ public class ProductionSampleService {
     }
 
     /**
-     * The coordinator's queue of print sample work (D134): production orders with a round to open, waiting for the
+     * The coordinator's queue of print sample work (D137): production orders with a round to open, waiting for the
      * customer, or with SKUs sent back, by their batch's need date. A warehouse-bound caller sees those received at
      * their warehouses, as on the production-order list.
      *
@@ -435,7 +435,7 @@ public class ProductionSampleService {
 
     /**
      * The customer's one answer for every SKU of their round still waiting (13 BR-13; the whole-round answer kept from
-     * before D134): see {@link #answerSkus}.
+     * before D137): see {@link #answerSkus}.
      *
      * @param userId the customer's portal account: who answered
      * @throws BusinessException as {@link #answerSkus}
@@ -448,7 +448,7 @@ public class ProductionSampleService {
     }
 
     /**
-     * The customer's answers to SKUs of their round (13 BR-13, D134), each once. The round closes when every SKU in it
+     * The customer's answers to SKUs of their round (13 BR-13, D137), each once. The round closes when every SKU in it
      * is answered; every SKU of the production order approved, it goes into mass production - the sales order records
      * that printing started (BR-11), in this transaction - and its producer is told to print the batch (B31). Sent back,
      * the production order stays SAMPLE_PENDING for the coordinator to open the next round with those SKUs.
@@ -497,7 +497,7 @@ public class ProductionSampleService {
 
     /**
      * Reminds the customers of rounds waiting longer than {@code stockflow.order.sample-reminder.after-days} (default
-     * 2; D134): each round at most once a business day - the claim marks it reminded in the statement that finds it -
+     * 2; D137): each round at most once a business day - the claim marks it reminded in the statement that finds it -
      * published as {@link SampleRoundReminderDue} for the notification module. Takes no production-order lock: it
      * writes only the round's reminder day, and a round answered meanwhile is simply not claimed.
      *
@@ -655,7 +655,7 @@ public class ProductionSampleService {
     }
 
     /**
-     * The SKU each of {@code count} files shows (D134): as named, one per file; named by no one only on a production
+     * The SKU each of {@code count} files shows (D137): as named, one per file; named by no one only on a production
      * order of one line, which leaves no doubt.
      *
      * @throws BusinessException {@code VALIDATION_FAILED}

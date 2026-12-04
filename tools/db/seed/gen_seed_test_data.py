@@ -1059,7 +1059,7 @@ class ProductionOrder:
         rid = uid(f"round:{self.key}:{self.rounds}")
         ins("ordering.production_order_sample_round", when, id=rid, production_order_id=self.id, round_no=self.rounds,
             reprint_reason=reprint, opened_by=U["dieuphoi"], opened_at=when)
-        # D134: round 1 shows every SKU of the order, a later round those sent back; each photo names its SKU.
+        # D137: round 1 shows every SKU of the order, a later round those sent back; each photo names its SKU.
         shown = self.lines if self.rounds == 1 else self.sent_back
         self.shown = [pl["id"] for pl in shown]
         for line_id in self.shown:
@@ -1078,7 +1078,7 @@ class ProductionOrder:
 
     def answer(self, when, approved, note=None):
         rid = uid(f"round:{self.key}:{self.rounds}")
-        # Every SKU of the round answered alike, then the round's own answer (D134).
+        # Every SKU of the round answered alike, then the round's own answer (D137).
         for line_id in self.shown:
             upd("ordering.production_order_sample_round_line",
                 {"sample_round_id": rid, "production_order_line_id": line_id},

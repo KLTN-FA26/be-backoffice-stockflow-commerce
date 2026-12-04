@@ -11,7 +11,7 @@ import java.sql.DriverManager;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * V20270305000100 on the real upgrade path (owner decision 2026-12-03, D134): every round kept before it gets every line
+ * V20270305000100 on the real upgrade path (owner decision 2026-12-03, D137): every round kept before it gets every line
  * of its production order with the round's own answer (a reprint note too), a waiting round's lines wait; a legacy
  * photo of a two-line order keeps no line (it shows the whole round), one of a single-line order is attached to that
  * line; and a photo added afterwards must name its line.

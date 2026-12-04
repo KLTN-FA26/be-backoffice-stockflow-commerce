@@ -1834,7 +1834,7 @@ public class EInvoiceDrafts {
                 amount = FeeAllocation.carriesPlateFee(fee.sku(), invoiced) ? fee.amount() : BigDecimal.ZERO;
                 name = t.getString("einvoice.line.plateFee").formatted(fee.sku());
             } else if (fee.kind() == FeeKind.CARTON_SURCHARGE) {
-                // Pricing plan 2026-12-03 section 4 (D133 open): the surcharge of the cartons this delivery carried,
+                // Pricing plan 2026-12-03 section 4 (D136 open): the surcharge of the cartons this delivery carried,
                 // at the goods line's rate (Luat 48/2024/QH15 Dieu 7 khoan 2) - order gives this delivery's share.
                 amount = fee.amount();
                 // Pricing round 2 item 7: the line names why, as the contract and the customer's order do.

@@ -230,7 +230,7 @@ public class PlateFeeDefaultService implements PlateFeeDefaults {
     /**
      * {@inheritDoc}
      *
-     * <p>Read with no number of colours (D132): only the rows for any number of colours apply.</p>
+     * <p>Read with no number of colours (D135): only the rows for any number of colours apply.</p>
      */
     @Override
     @Transactional(readOnly = true)

@@ -35,7 +35,7 @@ public interface SampleRoundRepository {
     }
 
     /**
-     * The production orders needing print sample work from the coordinator (D134), by the batch's need date: those
+     * The production orders needing print sample work from the coordinator (D137), by the batch's need date: those
      * ACCEPTED with no round yet ({@code NEEDS_ROUND}), those whose latest round waits for the customer
      * ({@code AWAITING_CUSTOMER}), those whose latest round came back with SKUs to print again
      * ({@code REPRINT_REQUESTED}). Every filter is optional; {@code warehouseIds} null is every warehouse.

@@ -1,5 +1,5 @@
 -- =============================================================================
--- Print sample rounds approved per SKU (owner decision 2026-12-03, kltn-docs 17 §4.3 step 9, BR-24; 13 BR-13; D134).
+-- Print sample rounds approved per SKU (owner decision 2026-12-03, kltn-docs 17 §4.3 step 9, BR-24; 13 BR-13; D137).
 --
 -- Until now a round belonged to the whole production order: its photos were not tied to a SKU and the customer gave
 -- one answer for the round. A production order is one per delivery batch and may print several SKUs, so:

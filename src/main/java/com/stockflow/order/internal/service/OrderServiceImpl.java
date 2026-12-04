@@ -1848,7 +1848,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         releaseHolds(closedLines.keySet());
         // 4B-9 (15 §4.6 step 19, BR-16): a contract order's installments owe less by the goods closed with their VAT -
         // never the mould / print or shipping fee lines (D30, D32), which closeRemainder leaves out of `closed` - but the
-        // carton surcharge of the cartons closed is in it (D133, proposed rule: collected = liquidation = invoices); money
+        // carton surcharge of the cartons closed is in it (D136, proposed rule: collected = liquidation = invoices); money
         // paid above the order's new worth pays the fee first and the rest is to refund. In this transaction, under the
         // order's lock. WF-05 TT-5: the batches whose goods left are named, so the installments of those closed go first.
         // WF-05 Q-19 edge (owner 23/11): a closure that ends, after a carrier return, an order with nothing delivered

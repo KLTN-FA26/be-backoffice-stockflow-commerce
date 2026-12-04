@@ -120,7 +120,7 @@ class PermissionMatrixTest {
             Map.entry("GET /api/v1/customer/production-samples", "the caller's own print samples waiting for them, "
                     + "selected by the customer profile of the token (4A-4)"),
             Map.entry("GET /api/v1/customer/production-samples/rounds", "every print sample round of the caller's own "
-                    + "production orders, selected by the customer profile of the token (D134)"),
+                    + "production orders, selected by the customer profile of the token (D137)"),
             Map.entry("GET /api/v1/notifications/me", "the caller's own inbox: every query is recipient_id = the token's subject"),
             Map.entry("GET /api/v1/notifications/me/unread-count", "the caller's own unread count (recipient_id = the token's subject)"),
             Map.entry("POST /api/v1/notifications/me/read-all", "marks only the caller's own inbox read (recipient_id = the token's subject)"),
@@ -734,7 +734,7 @@ class PermissionMatrixTest {
                 // 4A-4: a well-formed reprint request, so only the owner check can refuse another customer's round.
                 Map.entry("POST /api/v1/customer/production-samples/{roundId}/reprint-request",
                         "{\"note\":\"stolen\"}"),
-                // D134: a well-formed per-SKU answer, so only the owner check can refuse another customer's round.
+                // D137: a well-formed per-SKU answer, so only the owner check can refuse another customer's round.
                 Map.entry("POST /api/v1/customer/production-samples/{roundId}/answers", "{\"answers\":[{"
                         + "\"productionOrderLineId\":\"" + UUID.randomUUID() + "\",\"answer\":\"APPROVED\"}]}"),
                 // F-13 (kltn-docs 16 BR-02): a conversation of the attacker's own, about the victim's order - only the

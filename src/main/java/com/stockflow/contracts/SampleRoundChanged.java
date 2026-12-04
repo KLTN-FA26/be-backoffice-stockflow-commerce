@@ -12,7 +12,7 @@ import java.util.UUID;
  * <p>Facts only: the customer's note and the photos stay on the round. Consumers receive it in-process; see
  * {@code package-info.java} for the rules on changing this contract.</p>
  *
- * <p>Since the answers per SKU (D134) the round also changes while it waits - photos added, some SKUs answered - and
+ * <p>Since the answers per SKU (D137) the round also changes while it waits - photos added, some SKUs answered - and
  * the notification module tells the customer when a round is opened or shows more (the bell and an e-mail).</p>
  *
  * @param status {@code WAITING} (opened, or some SKU still waiting for the customer), {@code APPROVED} or

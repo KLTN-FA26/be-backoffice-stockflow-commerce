@@ -115,7 +115,7 @@ class CustomerEmailRetry {
                 // The 04/SS notice told to the buyer: no file, asking for its message reads nothing either.
                 route(EInvoiceErrorNoticeNotificationListener.class, EInvoiceErrorNoticeRecorded.class,
                         einvoiceComposer::errorNoticeRecorded, errorNotices::on),
-                // D134: a print sample round to look at, more photos, the reminder. The bell posts nothing twice.
+                // D137: a print sample round to look at, more photos, the reminder. The bell posts nothing twice.
                 route(SampleRoundNotificationListener.class, SampleRoundChanged.class, sampleComposer::changed,
                         samples::on),
                 route(SampleRoundNotificationListener.class, SampleRoundReminderDue.class, sampleComposer::reminder,

@@ -255,7 +255,7 @@ class SampleRoundsTest {
     }
 
     @Test
-    @DisplayName("D134: each SKU answered on its own photos; the next round shows only the SKUs sent back; printing "
+    @DisplayName("D137: each SKU answered on its own photos; the next round shows only the SKUs sent back; printing "
             + "starts once every SKU is approved")
     void answeredPerSku() {
         ProductionOrder order = twoSkus();
