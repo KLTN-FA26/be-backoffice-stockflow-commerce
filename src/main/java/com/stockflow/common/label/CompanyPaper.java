@@ -18,7 +18,7 @@ import static com.stockflow.common.label.LabelDrawing.widthMm;
 
 /**
  * What the A4 warehouse papers drawn on the label stack share, so they read as one family: the colours and the company
- * letterhead - the StockFlowCommerce logo and wordmark, the company's lines of {@code stockflow.seller.*}, a box of the
+ * letterhead - the logo and name of {@code stockflow.seller.*} (the same a quotation is headed by), its lines, a box of the
  * form's code, number and print time, and the navy double rule under it. The LPN list ({@link LpnListSheet}) and the
  * pick sheet ({@link PickSheet}) draw it; each draws its own title and table under it.
  *
@@ -40,9 +40,8 @@ final class CompanyPaper {
     static final Color MUTED = new Color(0x5F, 0x63, 0x68);
     static final Color LINE = new Color(0xC8, 0xCC, 0xD0);
     static final Color SHADE = new Color(0xF3, 0xF4, 0xF6);
-    /** The navy and the teal of the logo's "StockFlow", as the front end sets the wordmark. */
+    /** The navy of the logo's "Stock", which the company's name and the double rule are set in. */
     static final Color NAVY = new Color(0x03, 0x20, 0x4C);
-    static final Color TEAL = new Color(0x02, 0xA5, 0x98);
 
     private static final double LOGO_MM = 20;
 
@@ -75,10 +74,11 @@ final class CompanyPaper {
      * The letterhead, down to the double rule at {@code M + 22.4} mm.
      *
      * @param logo a PNG drawn into the page, or null for a letterhead without one
+     * @param name the company's name, or null to leave its line out
      * @param box  the lines of the box at the top right, each a caption and its value
      */
     static void letterhead(PDPageContentStream out, Cell page, LabelFonts fonts, PDFont regular, PDFont bold,
-                           PDImageXObject logo, List<String> companyLines, String[][] box) throws IOException {
+                           PDImageXObject logo, String name, List<String> companyLines, String[][] box) throws IOException {
         double textLeft = M;
         if (logo != null) {
             // The logo keeps its proportions inside a square.
@@ -93,12 +93,12 @@ final class CompanyPaper {
         double boxLeft = W - M - boxWidth;
         double textWidth = boxLeft - 4 - textLeft;
 
-        double x = textLeft;
-        String[] wordmark = {"Stock", "Flow", "Commerce"};
-        for (int k = 0; k < wordmark.length; k++) {
-            color(out, k == 1 ? TEAL : NAVY);
-            text(out, page, bold, 15, wordmark[k], x, M + 6);
-            x += widthMm(bold, wordmark[k], 15);
+        if (name != null) {
+            color(out, NAVY);
+            String drawn = fonts.drawable(name);
+            // The name is set as large as fits its column, from 13 pt down to 9 pt, then cut.
+            float size = (float) Math.max(9, Math.min(13, 13 * textWidth / widthMm(bold, drawn, 13)));
+            text(out, page, bold, size, cut(bold, drawn, textWidth, size), textLeft, M + 6);
         }
         color(out, MUTED);
         text(out, page, bold, 6.6f, cut(bold, caption("tagline"), textWidth, 6.6f), textLeft, M + 10.3);

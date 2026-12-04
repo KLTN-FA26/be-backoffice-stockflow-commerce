@@ -122,7 +122,7 @@ class PickSheetPdfRendererTest {
         PickSheets.Content content = new PickSheets.Content(task(PickDestination.DISPATCH, null, "Nguyễn Văn An"),
                 walk());
         try (PDDocument doc = Loader.loadPDF(renderer.render(content, "Trần Thị Bình"))) {
-            assertThat(text(doc, 1, 1)).contains("PHIẾU LẤY HÀNG", "Ngày 01 tháng 12 năm 2026", "PK-20261201-0007",
+            assertThat(text(doc, 1, 1)).contains("CÔNG TY TNHH SẢN XUẤT BAO BÌ AN PHÁT", "PHIẾU LẤY HÀNG", "Ngày 01 tháng 12 năm 2026", "PK-20261201-0007",
                     "01/12/2026 14:30", "SF-KHO-04", "MST: 0312345678", "SO-20261128-0042",
                     "Kho thành phẩm Bình Tân", "Xuất thẳng (DISPATCH)", "Nguyễn Văn An", "Trần Thị Bình",
                     "9 thùng", "3 bin", "9.000 sản phẩm", "ĐIỂM 1", "ĐIỂM 2", "3 thùng", "5 thùng",

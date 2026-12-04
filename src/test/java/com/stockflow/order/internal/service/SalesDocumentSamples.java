@@ -51,7 +51,7 @@ final class SalesDocumentSamples {
             return new Letterhead(SELLER.name(), SELLER.taxCode(), SELLER.address(), "(028) 3765 0000",
                     "kinhdoanh@baobianphat.example", "www.baobianphat.example", "0071001234567",
                     "Ngân hàng TMCP Ngoại thương Việt Nam (Vietcombank)", "Chi nhánh Bình Tây",
-                    "Thành phố Hồ Chí Minh", new ClassPathResource("branding/seller-logo.png").getContentAsByteArray());
+                    "Thành phố Hồ Chí Minh", new ClassPathResource("branding/stockflow-logo.png").getContentAsByteArray());
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }

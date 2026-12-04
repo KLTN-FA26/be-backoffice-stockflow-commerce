@@ -51,7 +51,7 @@ public final class DocumentSamples {
                 "Số 268 Đường số 7, Phường Tân Tạo, Thành phố Hồ Chí Minh", "Trần Quốc An", "Giám đốc",
                 "(028) 3765 0000", "kinhdoanh@baobianphat.example", "www.baobianphat.example", "0071001234567",
                 "Ngân hàng TMCP Ngoại thương Việt Nam (Vietcombank)", "Chi nhánh Bình Tây", "Thành phố Hồ Chí Minh",
-                "classpath:branding/seller-logo.png"), new DefaultResourceLoader());
+                "classpath:branding/stockflow-logo.png"), new DefaultResourceLoader());
     }
 
     /** Keeps the PDF under {@code target/document-samples/} to be looked at, and returns it. */

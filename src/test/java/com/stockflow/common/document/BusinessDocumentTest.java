@@ -380,7 +380,7 @@ class BusinessDocumentTest {
     @Test
     @DisplayName("the three heads: the nation and motto, the company's own with its logo, an accounting voucher's")
     void heads() throws IOException {
-        byte[] logo = new ClassPathResource("branding/seller-logo.png").getContentAsByteArray();
+        byte[] logo = new ClassPathResource("branding/stockflow-logo.png").getContentAsByteArray();
         Layout commercial = Layout.commercial(new Color(0x1F, 0x6F, 0x54), "Số: BG-01", "AN PHÁT", "Trang %d/%d",
                 null);
         byte[] branded = BusinessDocument.draw(FONTS, commercial, "t", List.of(
