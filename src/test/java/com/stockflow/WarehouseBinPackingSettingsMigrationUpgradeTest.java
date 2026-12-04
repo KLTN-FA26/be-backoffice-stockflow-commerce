@@ -11,14 +11,14 @@ import java.sql.DriverManager;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * V20270315000100 on the real upgrade path (owner decision 2026-12-04; kltn-docs 06 §4.6, C43 re-decided): warehouses
+ * V20270316000100 on the real upgrade path (owner decision 2026-12-04; kltn-docs 06 §4.6, C43 re-decided): warehouses
  * written before it keep a factor of 70% or more, one below is raised to exactly 70%, and every one takes the 10 mm
  * clearance; from then on the factor stays in [0.7, 1] and the clearance in 0..50 mm.
  */
 class WarehouseBinPackingSettingsMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270312000100";
-    private static final String MIGRATION = "20270315000100";
+    private static final String BEFORE = "20270315000300";
+    private static final String MIGRATION = "20270316000100";
 
     @Test
     void aFactorBelowSeventyIsRaisedAndEveryWarehouseTakesTenMillimetres() throws Exception {

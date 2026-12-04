@@ -1,6 +1,6 @@
 -- =============================================================================
 -- Adversarial checks + happy paths for the warehouse capacity board (V20261125000100; BE1; kltn-docs 06 §4.6, BR-20,
--- C43): the utilization factor is in [0.7, 1] (V20270315000100, 2026-12-04) - 0, 0.6999 and anything above 1 refused
+-- C43): the utilization factor is in [0.7, 1] (V20270316000100, 2026-12-04) - 0, 0.6999 and anything above 1 refused
 -- by ck_warehouse_utilization_factor, a missing one refused by NOT NULL, 0.7, 0.85 and 1 accepted (more than four
 -- decimals is the aggregate's to refuse: the column would round); the bin clearance is 0..50 mm
 -- (ck_warehouse_bin_clearance_mm), 10 by default - every warehouse of the demo seed starts at 100%, and the board's two permissions are held by exactly

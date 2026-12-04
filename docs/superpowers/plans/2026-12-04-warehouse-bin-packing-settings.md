@@ -22,7 +22,7 @@
   clearance only, never the factor.
 - `UpdateWarehouseRequest.binClearanceMm` optional; absent keeps the current one (as the factor).
 - No new permission; no env var any more (`stockflow.inventory.bin-packing.clearance-mm` removed).
-- Migration version above every merged one: `V20270315000100__warehouse_bin_packing_settings.sql`.
+- Migration version above every merged one: `V20270316000100__warehouse_bin_packing_settings.sql`.
 - Commit messages without tool attribution (BE skill git-commits; FE author HoaiPhuongcoder, no trailers).
 - Branch `claude/festive-ride-vbumo5` in BE, FE, docs.
 
@@ -40,7 +40,7 @@
 ### Task 1: Warehouse stores and serves the two settings (BE `warehouse`)
 
 **Files:**
-- Create: `src/main/resources/db/migration/V20270315000100__warehouse_bin_packing_settings.sql`
+- Create: `src/main/resources/db/migration/V20270316000100__warehouse_bin_packing_settings.sql`
 - Create: `src/main/java/com/stockflow/warehouse/api/BinPackingSettings.java`
 - Create: `tools/db/qa/99_warehouse_bin_packing_settings.sql`
 - Modify: `warehouse/internal/domain/Warehouse.java`, `entity/WarehouseJpaEntity.java`,

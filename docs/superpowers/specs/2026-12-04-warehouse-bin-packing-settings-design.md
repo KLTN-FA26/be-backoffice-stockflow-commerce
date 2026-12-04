@@ -62,7 +62,7 @@ tell "no place for it" from "over the warehouse's limit".
 ## Where it lands in the code (for the builder)
 
 BE:
-- Migration (version above every merged one, e.g. `V20270315000100__warehouse_bin_packing_settings.sql`): raise
+- Migration (version above every merged one, e.g. `V20270316000100__warehouse_bin_packing_settings.sql`): raise
   factors < 0.7, replace `ck_warehouse_utilization_factor`, add `bin_clearance_mm smallint NOT NULL DEFAULT 10` with
   `CHECK (bin_clearance_mm BETWEEN 0 AND 50)`. Adversarial SQL under `tools/db/qa/`.
 - `warehouse`: `Warehouse` aggregate (bounds stated twice), entity, mapper, `UpdateWarehouseRequest`
