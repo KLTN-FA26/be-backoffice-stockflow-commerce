@@ -27,12 +27,14 @@ public record SaveAddressRequest(
         boolean defaultAddress,
         @PositiveOrZero Long version,
         /*
-         * kltn-docs 18 BR-13: the point of the Goong suggestion the user picked, all three or none. Bounds as
-         * GeoPoint / ck_address_geo (Vietnam, islands included).
+         * kltn-docs 18 BR-13: the point of the Goong suggestion the user picked (GOONG) or of the map pin the user
+         * dragged (PIN, owner decision 2026-12-04), all three or none. Bounds as GeoPoint / ck_address_geo (Vietnam,
+         * islands included).
          */
         @DecimalMin("6") @DecimalMax("24") BigDecimal latitude,
         @DecimalMin("102") @DecimalMax("118") BigDecimal longitude,
-        @Pattern(regexp = "GOONG") String geoSource
+        @Schema(description = "GOONG (a Goong suggestion picked) or PIN (the map pin dragged)", nullable = true)
+        @Pattern(regexp = "GOONG|PIN") String geoSource
 ) {
     /** 18 BR-13: the point is whole or absent - a lone latitude is a client bug, refused as 400. */
     @JsonIgnore

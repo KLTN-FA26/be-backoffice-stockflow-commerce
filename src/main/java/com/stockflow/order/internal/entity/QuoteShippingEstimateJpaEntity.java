@@ -183,7 +183,8 @@ public class QuoteShippingEstimateJpaEntity implements Persistable<UUID> {
 
     /**
      * Pricing round 2 item 9: the departure point the distance was asked from - {@code lat,lng} of the warehouse's
-     * freight origin, or {@code none} when it had none - so an origin moved since makes the estimate stale. Null on a
+     * freight origin, or {@code none} when it had none - so an origin set since (or reset by a migration; it is never
+     * moved, owner decision 2026-12-04) makes the estimate stale. Null on a
      * row written before (not held to it). Set once, before the row is written.
      */
     @Column(name = "freight_origin_key", updatable = false, length = 40) private String freightOriginKey;

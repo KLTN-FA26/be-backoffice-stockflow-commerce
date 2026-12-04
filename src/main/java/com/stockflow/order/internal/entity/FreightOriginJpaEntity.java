@@ -16,9 +16,13 @@ import java.util.UUID;
 
 /**
  * {@code ordering.freight_origin} (V20270303000300; pricing plan 2026-12-03 section 2.2): the point a warehouse's trucks
- * leave from, picked from a Goong suggestion. Keyed by the warehouse, so not a {@code BaseEntity}; {@link Persistable}
- * with an explicit new flag, because the key is assigned and the version a primitive (BaseEntity's javadoc says what
- * breaks otherwise).
+ * leave from, a Goong suggestion picked or the map pin dragged. Keyed by the warehouse, so not a {@code BaseEntity};
+ * {@link Persistable} with an explicit new flag, because the key is assigned and the version a primitive (BaseEntity's
+ * javadoc says what breaks otherwise).
+ *
+ * <p><b>Set once</b> (owner decision 2026-12-04): the point is given only to a new row ({@link #first}) and has no
+ * setter, so a row read back never changes where the trucks leave. {@code tg_freight_origin_set_once}
+ * (V20270315000100) refuses such an UPDATE in the database as well.</p>
  */
 @Entity
 @Table(name = "freight_origin", schema = "ordering")
@@ -43,24 +47,27 @@ public class FreightOriginJpaEntity extends AuditableEntity implements Persistab
     protected FreightOriginJpaEntity() {
     }
 
-    public FreightOriginJpaEntity(UUID warehouseId) {
+    private FreightOriginJpaEntity(UUID warehouseId, String address, BigDecimal latitude, BigDecimal longitude,
+                                   String geoSource, UUID by) {
         this.warehouseId = warehouseId;
+        this.address = address;
+        this.latitude = latitude;
+        this.longitude = longitude;
+        this.geoSource = geoSource;
+        this.updatedBy = by;
         this.fresh = true;
+    }
+
+    /** A warehouse's first and only point, and who set it. */
+    public static FreightOriginJpaEntity first(UUID warehouseId, String address, BigDecimal latitude,
+                                               BigDecimal longitude, String geoSource, UUID by) {
+        return new FreightOriginJpaEntity(warehouseId, address, latitude, longitude, geoSource, by);
     }
 
     @PostLoad
     @PostPersist
     void stored() {
         fresh = false;
-    }
-
-    /** The new point and who set it. */
-    public void apply(String address, BigDecimal latitude, BigDecimal longitude, String geoSource, UUID by) {
-        this.address = address;
-        this.latitude = latitude;
-        this.longitude = longitude;
-        this.geoSource = geoSource;
-        this.updatedBy = by;
     }
 
     @Override

@@ -12,7 +12,9 @@ import java.util.UUID;
 /**
  * {@code ordering.freight_origin_change} (V20270306000100; pricing round 2 item 9): one change of a warehouse's
  * departure point, before and after - the history the one-row-per-warehouse {@code freight_origin} does not keep.
- * Append-only; written by {@code FreightOriginChangeJpaRepository.keep}.
+ * Append-only; written by {@code FreightOriginChangeJpaRepository.keep}. Since the point is set once (owner decision
+ * 2026-12-04, V20270315000100) a new entry is a first set, with nothing before; entries with a point before are from
+ * when it could still be moved.
  */
 @Entity
 @Table(name = "freight_origin_change", schema = "ordering")

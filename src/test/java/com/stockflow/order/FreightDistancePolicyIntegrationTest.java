@@ -176,7 +176,8 @@ class FreightDistancePolicyIntegrationTest {
     // ---- departure points and the estimate (2.1, 2.2) -----------------------------------------------------------------
 
     @Test
-    @DisplayName("2.2: the Sales Manager sets a warehouse's departure point; a stale version is 409; Sales may not set it")
+    @DisplayName("2.2: the Sales Manager sets a warehouse's departure point once; a second set is 409 "
+            + "FREIGHT_ORIGIN_LOCKED; Sales may not set it")
     void origins() throws Exception {
         JsonNode before = originOf(data(as(Role.SALES_STAFF, sales, get(ORIGINS), null).andExpect(status().isOk())));
         assertThat(before.at("/version").isNull() || before.at("/version").isMissingNode()).isTrue();
@@ -188,8 +189,26 @@ class FreightDistancePolicyIntegrationTest {
         assertThat(set.at("/geoSource").asText()).isEqualTo("GOONG");
         assertThat(set.at("/updatedByName").asText()).isNotBlank();
 
+        // Owner decision 2026-12-04: set once. The same point again, another point, a dragged pin, with or without
+        // the version read: all refused, and the point stays.
         as(Role.SALES_MANAGER, manager, put(ORIGINS + "/" + warehouse), origin(null))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("OPTIMISTIC_LOCK"));
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("FREIGHT_ORIGIN_LOCKED"));
+        Map<String, Object> moved = origin(set.at("/version").asLong());
+        moved.put("latitude", new BigDecimal("10.900000"));
+        moved.put("geoSource", "PIN");
+        as(Role.SALES_MANAGER, manager, put(ORIGINS + "/" + warehouse), moved)
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("FREIGHT_ORIGIN_LOCKED"));
+        JsonNode after = originOf(data(as(Role.SALES_STAFF, sales, get(ORIGINS), null).andExpect(status().isOk())));
+        assertThat(after.at("/latitude").decimalValue()).isEqualByComparingTo(ORIGIN_LAT);
+        assertThat(after.at("/geoSource").asText()).isEqualTo("GOONG");
+        assertThat(after.at("/version").asLong()).isEqualTo(set.at("/version").asLong());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.freight_origin_change WHERE warehouse_id = ?",
+                Long.class, warehouse)).isEqualTo(1L);
+        // The database says the same (tg_freight_origin_set_once).
+        assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> tx.executeWithoutResult(s -> jdbc.update(
+                "UPDATE ordering.freight_origin SET latitude = 10.9 WHERE warehouse_id = ?", warehouse))))
+                .hasMessageContaining("tg_freight_origin_set_once");
+
         as(Role.SALES_MANAGER, manager, put(ORIGINS + "/" + Identifiers.newId()), origin(null))
                 .andExpect(status().isNotFound());
         Map<String, Object> abroad = origin(set.at("/version").asLong());
@@ -297,6 +316,23 @@ class FreightDistancePolicyIntegrationTest {
         JsonNode priced = estimate(null, null, null, "B", byCartons);
         assertThat(priced.at("/batches/0/volumeM3").decimalValue()).isEqualByComparingTo("10.58");
         assertThat(priced.at("/total").decimalValue()).isEqualByComparingTo("1637000");
+    }
+
+    @Test
+    @DisplayName("2026-12-04: a point the Sales Manager dragged the pin to is set as PIN")
+    void pinIsAccepted() throws Exception {
+        Map<String, Object> pin = origin(null);
+        pin.put("geoSource", "PIN");
+        JsonNode set = data(as(Role.SALES_MANAGER, manager, put(ORIGINS + "/" + warehouse), pin)
+                .andExpect(status().isOk()));
+        assertThat(set.at("/geoSource").asText()).isEqualTo("PIN");
+        assertThat(jdbc.queryForObject("SELECT geo_source FROM ordering.freight_origin WHERE warehouse_id = ?",
+                String.class, warehouse)).isEqualTo("PIN");
+        Map<String, Object> other = origin(null);
+        other.put("geoSource", "MANUAL");
+        tx.executeWithoutResult(s -> jdbc.update("DELETE FROM ordering.freight_origin WHERE warehouse_id = ?",
+                warehouse));
+        as(Role.SALES_MANAGER, manager, put(ORIGINS + "/" + warehouse), other).andExpect(status().isBadRequest());
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------------------
