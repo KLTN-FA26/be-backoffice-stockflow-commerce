@@ -1,5 +1,5 @@
 -- =============================================================================
--- Where an order's last release sends its cartons (V20270222000000, decided 2026-12-04; kltn-docs 07 §4.1): DISPATCH,
+-- Where an order's last release sends its cartons (V20270313000100, decided 2026-12-04; kltn-docs 07 §4.1): DISPATCH,
 -- or a STAGING area named with it. Needs the demo seed (any order, any user); rolled back.
 -- =============================================================================
 \set ON_ERROR_STOP on
