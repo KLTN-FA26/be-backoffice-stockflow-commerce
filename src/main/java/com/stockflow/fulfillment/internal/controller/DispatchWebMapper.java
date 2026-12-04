@@ -22,7 +22,7 @@ class DispatchWebMapper {
 
     LoadRowResponse toResponse(Dispatching.LoadRow r) {
         return new LoadRowResponse(r.loadId(), r.code(), r.warehouseId(), r.status(),
-                r.vehiclePlate(), r.driverName(), r.shipmentCount(), r.packageCount(),
+                r.vehiclePlate(), r.driverName(), r.shipmentCount(), r.packageCount(), r.expectedPackageCount(),
                 r.loadingStartedAt(), r.dispatchedAt(), r.version(), r.loadPlanId(), r.loadPlanCode(), r.vehicleSeq(),
                 r.waybillNo(), r.warehouseCode(), r.warehouseName(),
                 r.orders().stream().map(o -> new LoadOrderResponse(o.orderId(), o.orderNumber())).toList());

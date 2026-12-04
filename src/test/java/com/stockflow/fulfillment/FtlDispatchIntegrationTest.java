@@ -393,6 +393,15 @@ class FtlDispatchIntegrationTest {
                     .isEqualTo(shipment.toString()));
             assertThat(l.path("expectedPackageCount").asInt()).isEqualTo(1);
         }
+        // The load list carries the parcels of each vehicle too (one aggregate for the page), before anything is scanned.
+        for (JsonNode l : List.of(first, second)) {
+            JsonNode rows = data(dispatch(get(LOADS + "?warehouseId=" + HCM + "&search=" + l.path("code").asText()))
+                    .andExpect(status().isOk())).path("items");
+            assertThat(rows).singleElement().satisfies(row -> {
+                assertThat(row.path("expectedPackageCount").asInt()).isEqualTo(1);
+                assertThat(row.path("packageCount").asInt()).isZero();
+            });
+        }
         assertThat(first.path("vehicleSeq").asInt()).isEqualTo(1);
         assertThat(labels(first)).doesNotContainAnyElementsOf(labels(second));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.dispatch_load_shipment WHERE shipment_id = ? "

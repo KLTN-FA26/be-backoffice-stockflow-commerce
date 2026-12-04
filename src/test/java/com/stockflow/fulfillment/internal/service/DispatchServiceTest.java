@@ -182,9 +182,15 @@ class DispatchServiceTest {
                     any(org.springframework.data.domain.Pageable.class)))
                     .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(header),
                             org.springframework.data.domain.PageRequest.of(0, 20), 1));
+            var parcels = mock(DispatchLoadShipmentJpaRepository.LoadParcelCount.class);
+            when(parcels.getLoadId()).thenReturn(header.getId());
+            when(parcels.getParcels()).thenReturn(6L);
+            when(members.countParcelsOnLoads(any())).thenReturn(List.of(parcels));
             var page = service.list(WAREHOUSE, "loading", "LD-", 0, 20);
 
             assertThat(page.items()).singleElement().satisfies(row -> {
+                assertThat(row.expectedPackageCount()).isEqualTo(6);
+                assertThat(row.packageCount()).isZero();
                 assertThat(row.waybillNo()).isEqualTo(Bookings.SYSTEM_WAYBILL);
                 assertThat(row.status()).isEqualTo("LOADING");
                 assertThat(row.vehiclePlate()).isEqualTo("51C-123.45");

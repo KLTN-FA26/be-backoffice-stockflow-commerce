@@ -179,6 +179,10 @@ class DispatchService implements Dispatching {
                 .map(DispatchLoadJpaEntity::getLoadPlanVehicleId).filter(Objects::nonNull).collect(Collectors.toSet()));
         Map<UUID, com.stockflow.warehouse.api.WarehouseView> warehouseById = warehouses.findWarehouses(
                 found.getContent().stream().map(DispatchLoadJpaEntity::getWarehouseId).collect(Collectors.toSet()));
+        Map<UUID, Integer> expectedOf = members.countParcelsOnLoads(found.getContent().stream()
+                .map(DispatchLoadJpaEntity::getId).collect(Collectors.toSet())).stream()
+                .collect(Collectors.toMap(DispatchLoadShipmentJpaRepository.LoadParcelCount::getLoadId,
+                        c -> (int) c.getParcels()));
         Map<UUID, List<Dispatching.LoadOrder>> ordersOf = ordersOnLoads(found.getContent().stream()
                 .map(DispatchLoadJpaEntity::getId).collect(Collectors.toSet()));
         return Pages.toResponse(found, row -> {
@@ -187,7 +191,7 @@ class DispatchService implements Dispatching {
             var warehouse = warehouseById.get(row.getWarehouseId());
             return new LoadRow(row.getId(), row.getCode(), row.getWarehouseId(), row.getStatus().name(),
                     row.getVehiclePlate(), row.getDriverName(), row.getShipmentCount(), row.getPackageCount(),
-                    row.getLoadingStartedAt(), row.getDispatchedAt(), row.getVersion(),
+                    expectedOf.getOrDefault(row.getId(), 0), row.getLoadingStartedAt(), row.getDispatchedAt(), row.getVersion(),
                     vehicle == null ? null : vehicle.loadPlanId(), vehicle == null ? null : vehicle.loadPlanCode(),
                     vehicle == null ? null : vehicle.seq(), row.getWaybillNo(),
                     warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),

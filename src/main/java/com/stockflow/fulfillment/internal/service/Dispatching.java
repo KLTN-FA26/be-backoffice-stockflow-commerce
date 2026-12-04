@@ -37,7 +37,7 @@ public interface Dispatching {
      */
     record LoadRow(UUID loadId, String code, UUID warehouseId, String status,
                    String vehiclePlate, String driverName, int shipmentCount, int packageCount,
-                   Instant loadingStartedAt, Instant dispatchedAt, long version, UUID loadPlanId, String loadPlanCode,
+                   int expectedPackageCount, Instant loadingStartedAt, Instant dispatchedAt, long version, UUID loadPlanId, String loadPlanCode,
                    Integer vehicleSeq, String waybillNo, String warehouseCode, String warehouseName,
                    List<LoadOrder> orders) {
         public LoadRow {
