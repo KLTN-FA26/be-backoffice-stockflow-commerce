@@ -14,8 +14,12 @@
 --                                                suspension's or a fixed note (approved but never published)
 --             PUBLISHED, DISCONTINUED         kept
 --   variants  ACTIVE marked (published_at) of a PUBLISHED product   -> PUBLISHED
---             ACTIVE marked of a product that is not PUBLISHED      -> UNPUBLISHED (PRODUCT), unmarked
---             ACTIVE not marked, BLOCKED                            -> UNPUBLISHED (OWN), unmarked
+--             ACTIVE of a product that is not PUBLISHED             -> UNPUBLISHED (PRODUCT), unmarked: it was on
+--                                                                     sale and is off only because of its product
+--                                                                     (V20270312000100 had unmarked every one of
+--                                                                     them), so republishing the product brings it
+--                                                                     back as resuming would have
+--             ACTIVE not marked of a PUBLISHED product, BLOCKED     -> UNPUBLISHED (OWN), unmarked
 --             DRAFT, OBSOLETE                                       kept
 --
 -- Columns: suspended_at / suspend_reason are renamed unpublished_at / unpublish_reason; submitted_*, approved_*,
@@ -71,9 +75,11 @@ UPDATE product.variants v
  WHERE p.id = v.product_id
    AND v.status = 'ACTIVE' AND v.published_at IS NOT NULL AND p.status = 'PUBLISHED';
 
-UPDATE product.variants
+UPDATE product.variants v
    SET status = 'UNPUBLISHED', unpublished_cause = 'PRODUCT', published_at = NULL, published_by = NULL
- WHERE status = 'ACTIVE' AND published_at IS NOT NULL;
+  FROM product.products p
+ WHERE p.id = v.product_id
+   AND v.status = 'ACTIVE' AND p.status <> 'PUBLISHED';
 
 UPDATE product.variants
    SET status = 'UNPUBLISHED', unpublished_cause = 'OWN', published_at = NULL, published_by = NULL

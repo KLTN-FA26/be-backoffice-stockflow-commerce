@@ -190,7 +190,9 @@ public final class Product extends AggregateRoot {
      * tax class are on the row but are not stated again as a {@code CHECK} either: a published product may have
      * neither (the demo seed's were approved before a brand was asked for, and WF-05 D-8 met published products with
      * no tax class), and {@code fk_products_brand} sets the brand to null when a brand row goes. They are asked only
-     * at the moment of publishing, which is what 01 BR-05 says.</p>
+     * at the moment of publishing, which is what 01 BR-05 says - the brand only of a first publication (from DRAFT):
+     * it cannot be set any more once the product has left DRAFT, while the tax class has an action of its own in any
+     * status ({@link #changeTaxClass}).</p>
      *
      * @return whether the product moved (false when it was already PUBLISHED)
      */
@@ -204,7 +206,10 @@ public final class Product extends AggregateRoot {
             throw new BusinessException(ErrorCode.PRODUCT_CATEGORY_REQUIRED, message,
                     List.of(new FieldError("categoryId", message, ErrorCode.PRODUCT_CATEGORY_REQUIRED.name())));
         }
-        if (brandId == null) {
+        // The brand is asked of a first publication only: it can be chosen only while DRAFT (BR-13), so asking it
+        // again of an UNPUBLISHED product whose brand was never set (the demo seed) or was cleared by
+        // fk_products_brand would leave it unpublished for good.
+        if (brandId == null && status == ProductStatus.DRAFT) {
             String message = "A brand is required before publishing";
             throw new BusinessException(ErrorCode.PRODUCT_BRAND_REQUIRED, message,
                     List.of(new FieldError("brandId", message, ErrorCode.PRODUCT_BRAND_REQUIRED.name())));

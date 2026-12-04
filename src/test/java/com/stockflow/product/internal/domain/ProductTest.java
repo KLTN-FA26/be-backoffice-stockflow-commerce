@@ -113,6 +113,16 @@ class ProductTest {
         }
 
         @Test
+        @DisplayName("an UNPUBLISHED product with no brand is published again: the brand can no longer be chosen")
+        void republishedWithoutBrand() {
+            Product product = storedAs(ProductStatus.UNPUBLISHED, null, CATEGORY, TaxClass.STANDARD);
+
+            assertThat(product.publish(NOW)).isTrue();
+
+            assertThat(product.status()).isEqualTo(ProductStatus.PUBLISHED);
+        }
+
+        @Test
         @DisplayName("a DRAFT may be saved without a brand, and publishes once one is chosen")
         void brandChosenLater() {
             Product product = Product.draft("CUP-12OZ", "Ly", null, CATEGORY, null, null, TaxClass.STANDARD);

@@ -14,7 +14,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * V20270316000100 on the real upgrade path (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới): products waiting
  * for or past approval and variants ACTIVE or BLOCKED are written the old way, and come out in the four-status
  * lifecycle - a product submitted is a DRAFT again, one approved or suspended is UNPUBLISHED with when and why, a variant
- * on the storefront is PUBLISHED and every other ACTIVE or BLOCKED one UNPUBLISHED for its own cause - while Sales Staff
+ * on the storefront is PUBLISHED, an ACTIVE one of a product not PUBLISHED is UNPUBLISHED because of its product (so
+ * republishing the product brings it back), and every other ACTIVE or BLOCKED one is UNPUBLISHED for its own cause - while Sales Staff
  * lose their product writes and product-lifecycle is retired, each role that lost a grant moving its version.
  */
 class ProductLifecyclePublishMigrationUpgradeTest {
@@ -51,7 +52,9 @@ class ProductLifecyclePublishMigrationUpgradeTest {
                         + "(md5('up:v:active')::uuid, md5('up:approved')::uuid, 'UP-APPROVED-A', 'a', 'ACTIVE', TRUE, "
                         + "'DEFAULT', 0, 0, NOW()), "
                         + "(md5('up:v:blocked')::uuid, md5('up:approved')::uuid, 'UP-APPROVED-B', 'b', 'BLOCKED', FALSE, "
-                        + "'X=B', 1, 0, NOW())");
+                        + "'X=B', 1, 0, NOW()), "
+                        + "(md5('up:v:suspended')::uuid, md5('up:inactive')::uuid, 'UP-INACTIVE-A', 's', 'ACTIVE', TRUE, "
+                        + "'DEFAULT', 0, 0, NOW())");
                 // A variant of a demo PUBLISHED product blocked the old way: it had to be unmarked first.
                 RawSql.update(db, "UPDATE product.variants SET status = 'BLOCKED', published_at = NULL, "
                         + "published_by = NULL WHERE sku = 'HOP-GIAY-DEMO-BLUE-PAPER'");
@@ -76,8 +79,9 @@ class ProductLifecyclePublishMigrationUpgradeTest {
                         "HOP-GIAY-DEMO-BLUE-PAPER:UNPUBLISHED:OWN:true",
                         "HOP-GIAY-DEMO-GREY-PAPER:PUBLISHED:-:false",
                         "LY-GIAY-DEMO-12OZ:PUBLISHED:-:false",
-                        "UP-APPROVED-A:UNPUBLISHED:OWN:true",
-                        "UP-APPROVED-B:UNPUBLISHED:OWN:true");
+                        "UP-APPROVED-A:UNPUBLISHED:PRODUCT:true",
+                        "UP-APPROVED-B:UNPUBLISHED:OWN:true",
+                        "UP-INACTIVE-A:UNPUBLISHED:PRODUCT:true");
 
                 assertThat(RawSql.number(db, "SELECT count(*) FROM identity.role_permission rp "
                         + "JOIN identity.app_role r ON r.id = rp.role_id JOIN identity.permission p "
