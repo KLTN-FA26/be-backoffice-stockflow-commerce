@@ -174,10 +174,10 @@ class CustomerEmailIntegrationTest {
         assertThat(body.at("/reply_to").asText()).isEqualTo("sales@stockflow.vn");
         assertThat(body.at("/subject").asText()).isEqualTo("Đơn hàng SO-IT-1 đã được bàn giao cho đơn vị vận chuyển");
         assertThat(body.at("/tags/0/value").asText()).isEqualTo("shipment_handed-over");
-        assertThat(body.at("/html").asText()).contains("Công ty &lt;b&gt;Kiểm Thử&lt;/b&gt; &amp; Co", "Giao Hàng Nhanh",
-                "14:05 24/10/2026").doesNotContain("<b>Kiểm Thử</b>");
-        assertThat(body.at("/text").asText()).contains("Kính gửi Công ty <b>Kiểm Thử</b> & Co,",
-                "Đơn vị vận chuyển: Giao Hàng Nhanh");
+        assertThat(body.at("/html").asText()).contains("Công ty &lt;b&gt;Kiểm Thử&lt;/b&gt; &amp; Co",
+                "14:05 24/10/2026").doesNotContain("<b>Kiểm Thử</b>", "Đơn vị vận chuyển:");
+        assertThat(body.at("/text").asText()).contains("Kính gửi Công ty <b>Kiểm Thử</b> & Co,")
+                .doesNotContain("Đơn vị vận chuyển:");
 
         // The same event again - a redelivery, a restart's republication: found sent, not sent twice.
         publish(event);
