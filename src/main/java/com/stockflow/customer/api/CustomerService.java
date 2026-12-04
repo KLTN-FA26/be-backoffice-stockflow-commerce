@@ -48,6 +48,14 @@ public interface CustomerService {
      */
     java.util.Map<UUID, String> defaultShippingProvinceNames(java.util.Collection<UUID> customerIds);
 
+    /**
+     * A one-line label - "line, ward, province" - of each of these addresses, in one query: a list of quote requests
+     * names the delivery address each asks for without a call per row (flow audit 2026-12-03 §3.3). An address deleted
+     * since, and an unknown id, is absent; null or empty in, empty out. The caller decides who may read it, as for
+     * {@link #defaultShippingProvinceNames}.
+     */
+    java.util.Map<UUID, String> addressLabels(java.util.Collection<UUID> addressIds);
+
     Optional<CustomerSummary> findByUserId(UUID userId);
 
     PageResponse<CustomerSummary> list(ListCustomersQuery query);

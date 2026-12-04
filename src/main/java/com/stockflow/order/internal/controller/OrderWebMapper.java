@@ -149,7 +149,8 @@ final class OrderWebMapper {
                 summary.charges() == null ? null : summary.charges().taxTotal().amount(),
                 summary.charges() == null || summary.charges().fees() == null ? null : summary.charges().fees().stream()
                         .map(fee -> new OrderResponse.Fee(fee.kind().name(), fee.sku(), fee.amount().amount(),
-                                fee.taxRate(), fee.taxAmount().amount())).toList(),
+                                fee.taxRate(), fee.taxAmount().amount(), fee.cartonSurchargePerCarton(),
+                                fee.cartonSurchargeReason(), fee.cartons())).toList(),
                 extras.sourceQuoteId(), extras.sourceQuoteNumber()).withLoadingStarted(loadingStarted(summary))
                 .withVersion(internal ? summary.version() : null);
     }

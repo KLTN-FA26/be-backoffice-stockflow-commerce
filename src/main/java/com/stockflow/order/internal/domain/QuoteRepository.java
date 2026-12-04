@@ -43,4 +43,13 @@ public interface QuoteRepository {
 
     /** {@code QT-yyyyMMdd-nnnn} from {@code platform.document_sequence}, in the caller's transaction. */
     String nextNumber(LocalDate day);
+
+    /**
+     * Flow audit 2026-12-03 §6.5: the supplementary quote of the order still open (DRAFT, SENT, CHANGES_REQUESTED, or
+     * ACCEPTED inside the transaction applying it), if any; {@code uk_quote_supplement_live} keeps it to one.
+     */
+    Optional<UUID> liveSupplementOf(UUID orderId);
+
+    /** §6.3: n of the next {@code -BSn} of the base quote. Read under the order's lock, which every opening takes. */
+    int nextSupplementNumber(UUID baseQuoteId);
 }

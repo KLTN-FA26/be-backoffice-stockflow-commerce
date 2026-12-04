@@ -97,7 +97,14 @@ public final class QuoteShippingEstimateResponses {
             + "when nothing was priced")
     public record BudgetLine(String sku, int cartons, List<Integer> batchCartons, BigDecimal cartonVolumeM3,
                              BigDecimal volumeM3, boolean estimable, String missingReason, BigDecimal budgetShare,
-                             BigDecimal budgetPerCarton, BigDecimal suggestedSurchargePerCarton) {
+                             BigDecimal budgetPerCarton,
+                             @Schema(description = "Pricing round 2 item 4: the distance fee shared by volume, whole "
+                                     + "VND per carton, rounded up - what Sales may type as the line's shipping "
+                                     + "surcharge; null when the distance fee was not priced")
+                             BigDecimal suggestedSurchargePerCarton,
+                             @Schema(description = "The vehicle budget shared by volume, whole VND per carton, rounded "
+                                     + "up: a staff figure for the profit and loss, never the suggestion")
+                             BigDecimal budgetSurchargePerCarton) {
     }
 
     @Schema(description = "One line's surcharge as it was sent (VC-2)")
@@ -116,6 +123,45 @@ public final class QuoteShippingEstimateResponses {
                                               BudgetTotals totals, List<BudgetBatch> batches,
                                               BigDecimal estimatedCost, BigDecimal budget, List<BudgetLine> lines,
                                               BigDecimal suggestedFee, BigDecimal suggestedDifference,
-                                              String fingerprint) {
+                                              String fingerprint, DistanceShippingFee distanceShippingFee) {
+    }
+
+    /**
+     * Pricing plan 2026-12-03 section 2 (formula 2.1): the shipping fee by distance band x m3 the quote suggests, beside
+     * the vehicle budget above. Null on an estimate made before the policy existed.
+     *
+     * @param status   ROAD, BAND_BY_HAND (priced), or why not: NO_ORIGIN, NO_DESTINATION, UNAVAILABLE (choose a band:
+     *                 distanceBandCode), NOTHING_ESTIMABLE, INCOMPLETE (unmeasuredSkus)
+     * @param fee      the sum of the batches' fees, whole VND excl. VAT; null when not priced
+     * @param suggestedSurchargePerCarton per SKU: the fee shared by volume, rounded up per carton
+     * @param unmeasuredSkus SKUs whose carton cannot be measured: status INCOMPLETE, nothing priced (item 5)
+     * @param bands    the bands of the policy in force, for choosing one by hand (distanceBandCode) without the
+     *                 settings permission (BO note 2026-12-03)
+     */
+    @Schema(description = "Pricing plan 2026-12-03 section 2: the shipping fee by distance band x m3. status ROAD, "
+            + "BAND_BY_HAND, or not priced: NO_ORIGIN, NO_DESTINATION, UNAVAILABLE, NOTHING_ESTIMABLE, INCOMPLETE "
+            + "(unmeasuredSkus)")
+    public record DistanceShippingFee(UUID policyId, int policyVersionNo,
+                                      @Schema(allowableValues = {"ROAD", "BAND_BY_HAND", "NO_ORIGIN",
+                                              "NO_DESTINATION", "UNAVAILABLE", "NOTHING_ESTIMABLE", "INCOMPLETE"})
+                                      String status, BigDecimal km,
+                                      String bandCode, boolean bandChosenByHand, List<DistanceShippingFeeBatch> batches,
+                                      BigDecimal fee, java.util.Map<String, BigDecimal> suggestedSurchargePerCarton,
+                                      List<String> unmeasuredSkus, List<DistanceBand> bands) {
+    }
+
+    /**
+     * One band of the policy in force: (fromKm, toKm], the first from 0, the last open (toKm null); pricePerExtraKm
+     * on the open band only. A band with a per-km rate cannot be chosen by hand (it needs the km).
+     */
+    public record DistanceBand(String code, BigDecimal fromKm, @Schema(nullable = true) BigDecimal toKm,
+                               BigDecimal dropFee, BigDecimal pricePerM3,
+                               @Schema(nullable = true) BigDecimal pricePerExtraKm, boolean choosableByHand) {
+    }
+
+    /** One batch priced by distance: subtotal = dropFee + volumeFee + extraKmFee; fee after the minimum and rounding. */
+    public record DistanceShippingFeeBatch(int batchNo, BigDecimal volumeM3, BigDecimal dropFee, BigDecimal volumeFee,
+                                           BigDecimal extraKmFee, BigDecimal subtotal, boolean minimumApplied,
+                                           BigDecimal fee) {
     }
 }

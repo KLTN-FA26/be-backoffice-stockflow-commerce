@@ -60,6 +60,8 @@ class PutBackQueueIntegrationTest {
     @AfterEach
     void cleanUp() {
         tx.executeWithoutResult(s -> {
+            // An order past DRAFT keeps its lines (tg_order_line_frozen): a fixture rewrites them with triggers off.
+            jdbc.execute("SET LOCAL session_replication_role = replica");
             for (UUID order : orders) {
                 jdbc.update("DELETE FROM fulfillment.pick_line WHERE pick_id IN (SELECT id FROM fulfillment.pick "
                         + "WHERE order_id = ?)", order);

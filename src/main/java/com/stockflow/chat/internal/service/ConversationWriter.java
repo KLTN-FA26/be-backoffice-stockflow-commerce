@@ -155,12 +155,23 @@ public class ConversationWriter {
      */
     public Conversation open(UUID customerId, String subject, Actor opener, List<ContextResolver.Resolved> about,
                              UUID assignTo, UUID continuedFromId, boolean clockRunning) {
+        return open(customerId, subject, opener, about, assignTo, continuedFromId, clockRunning, null);
+    }
+
+    /**
+     * {@link #open(UUID, String, Actor, List, UUID, UUID, boolean)} as the conversation of {@code projectId}, or the
+     * general one for null (design §7.0). The caller holds {@link ConversationRepository#lockOpening} and found none
+     * open for that project: {@link #openOfProject} is the way in; {@code uk_conversation_open_project} /
+     * {@code uk_conversation_open_general} refuse a second one if it did not.
+     */
+    public Conversation open(UUID customerId, String subject, Actor opener, List<ContextResolver.Resolved> about,
+                             UUID assignTo, UUID continuedFromId, boolean clockRunning, UUID projectId) {
         Instant now = clock.instant();
         UUID orderId = about.isEmpty() || about.get(0).ref().kind() != ContextKind.ORDER ? null
                 : about.get(0).ref().id();
         Conversation.Due due = clockRunning ? due(now) : Conversation.Due.NONE;
         Conversation c = Conversation.open(Identifiers.newId(), customerId, subject, orderId, opener, continuedFromId,
-                now, due, about.isEmpty());
+                now, due, projectId);
         c.route(assignTo != null ? assignTo : router.agentFor(c).orElse(null), now);
         conversations.save(c);
         for (int i = 0; i < about.size(); i++) {
@@ -175,6 +186,83 @@ public class ConversationWriter {
         }
         staffNotices.given(c, opener.userId());
         return c;
+    }
+
+    /**
+     * The customer's conversation under its row lock, for a write that may bring an ended one back to life (a message,
+     * a file within its reopen window). Takes {@code chat-open:<customer>} first, as an open does, so the check below
+     * and a card opening the project's conversation meanwhile cannot both pass.
+     *
+     * @throws BusinessException {@code CHAT_CONVERSATION_ENDED} with {@code details.openConversationId} when it ended and
+     *                           its project (or the general scope) has another conversation open now: the customer
+     *                           writes there (design §7.0, one open conversation per project)
+     */
+    public Conversation lockOwnToWrite(UUID conversationId, UUID customerId) {
+        conversations.lockOpening(customerId);
+        Conversation c = lockOwn(conversationId, customerId);
+        if (c.status().isEnded()) {
+            openElsewhere(c).ifPresent(open -> {
+                throw new BusinessException(ErrorCode.CHAT_CONVERSATION_ENDED,
+                        ErrorCode.CHAT_CONVERSATION_ENDED.defaultMessage(), List.of(),
+                        java.util.Map.of("openConversationId", open.id()));
+            });
+        }
+        return c;
+    }
+
+    /** Another conversation of {@code c}'s project (or general scope) that has not ended; the caller holds chat-open. */
+    public Optional<Conversation> openElsewhere(Conversation c) {
+        return conversations.findOpenOfProject(c.customerId(), c.projectId()).filter(open -> !open.id().equals(c.id()));
+    }
+
+    /** What {@link #openOfProject} gave: the project's conversation that was open, or the one it opened. */
+    public record Scoped(Conversation conversation, boolean reused) {
+    }
+
+    /**
+     * The customer's one open conversation of {@code projectId} - their general one for null - under its row lock, or a
+     * new one when none is open (owner decision Q8, design §7.0: one conversation per project plus one general, so a
+     * project's cards and messages always meet in the same thread). The documents of {@code about} not on it yet are
+     * attached. Takes {@code chat-open:<customer>} first ({@link ConversationRepository#lockOpening}, lock order in
+     * {@code chat/package-info.java}): two writers that both find none would otherwise both open one, and the second
+     * would fail on {@code uk_conversation_open_project}.
+     *
+     * @param continuedFromId the ended conversation a new one continues; null for none (ignored when one is open)
+     */
+    public Scoped openOfProject(UUID customerId, UUID projectId, String subject, Actor opener,
+                                List<ContextResolver.Resolved> about, UUID assignTo, UUID continuedFromId,
+                                boolean clockRunning) {
+        conversations.lockOpening(customerId);
+        Optional<Conversation> open = conversations.findOpenOfProject(customerId, projectId);
+        if (open.isPresent()) {
+            Conversation c = lock(open.get().id());
+            for (ContextResolver.Resolved document : about) {
+                attach(c, document.ref(), opener.isCustomer() || opener.isStaff() ? opener : Actor.system());
+            }
+            return new Scoped(c, true);
+        }
+        return new Scoped(open(customerId, subject, opener, about, assignTo, continuedFromId, clockRunning,
+                projectId), false);
+    }
+
+    /**
+     * Attaches {@code ref} to {@code c} unless it is there already, as {@code by}. The first context of a conversation
+     * is its primary one.
+     *
+     * @return the context's id
+     */
+    public UUID attach(Conversation c, com.stockflow.chat.internal.domain.ContextRef ref, Actor by) {
+        Optional<ConversationContext> existing = conversations.findContext(c.id(), ref);
+        if (existing.isPresent()) {
+            return existing.get().id();
+        }
+        Instant now = clock.instant();
+        boolean first = conversations.contextsOf(c.id()).isEmpty();
+        ConversationContext attached = conversations.attach(new ConversationContext(Identifiers.newId(), c.id(), ref,
+                first, by.userId(), now));
+        c.contextAttached(by, attached.id(), now);
+        conversations.append(c.pullLog());
+        return attached.id();
     }
 
     /**
@@ -226,6 +314,22 @@ public class ConversationWriter {
             tellStaff(c, clock.instant());
         }
         return new Posted(stored, false);
+    }
+
+    /**
+     * Stores a message copied into {@code c} (locked by the caller) without what a person's message does: no state
+     * moves, no read marker, nobody belled - a message Sales moved from another conversation (design §7.0) was already
+     * read and answered where it was written. Both sides' clients are told it is there.
+     */
+    public ChatMessage storeCopy(Conversation c, LongFunction<ChatMessage> build) {
+        Instant now = clock.instant();
+        long seq = c.acceptSystemMessage(now);
+        conversations.save(c);
+        ChatMessage stored = messages.save(build.apply(seq));
+        conversations.append(c.pullLog());
+        broadcaster.message(ChatEvent.MESSAGE_CREATED, views.message(stored), customerAccounts(c));
+        tellStaff(c, now);
+        return stored;
     }
 
     /**

@@ -345,7 +345,7 @@ class AssistantSalesIntegrationTest {
         Quotes.Draft draft = new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), "Prices exclude VAT",
                 List.of(line));
         Quotes.QuoteView quote = WithCurrentUser.call(salesUser, DataScope.ALL,
-                () -> quotes.create(salesUser, new Quotes.Create(UUID.randomUUID(), DemoData.CUSTOMER_ID, draft)));
+                () -> quotes.create(salesUser, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), DemoData.CUSTOMER_ID, draft)));
         UUID manager = staff("SALES_MANAGER");
 
         String body = http.asRole(Role.SALES_MANAGER, manager, get(BASE + "/quotes/" + quote.id() + "/price-review"))
@@ -384,16 +384,14 @@ class AssistantSalesIntegrationTest {
      * and an internal note of the staff that must never reach a reply to the customer.
      */
     private UUID conversation(ConfirmedOrders.Signed signed, UUID agent) {
-        UUID conversation = Identifiers.newId();
         UUID customerSender = tx.execute(s -> ReferenceRows.user(entityManager));
         String name = jdbc.queryForObject("SELECT full_name FROM customer.customer WHERE id = ?", String.class,
                 DemoData.CUSTOMER_ID);
+        UUID conversation = Identifiers.newId();
+        // One open general conversation per customer (V20270301000800): the demo customer's is closed for this one.
+        com.stockflow.support.ChatRows.openGeneral(jdbc, tx, conversation, DemoData.CUSTOMER_ID, signed.orderId(),
+                "Hoi don hang");
         tx.executeWithoutResult(s -> {
-            jdbc.update("""
-                    INSERT INTO chat.conversation (id, customer_id, order_id, subject, status, opened_by_type,
-                                                   status_changed_at, version, created_at)
-                    VALUES (?, ?, ?, 'Hoi don hang', 'QUEUED', 'CUSTOMER', NOW(), 0, NOW())""",
-                    conversation, DemoData.CUSTOMER_ID, signed.orderId());
             jdbc.update("""
                     INSERT INTO chat.conversation_context (id, conversation_id, kind, order_id, is_primary,
                                                            attached_at, version, created_at)

@@ -174,7 +174,10 @@ public class ConversationMerger {
         return subject == null || subject.isBlank() ? otherwise : "«" + subject + "»";
     }
 
-    /** The conversations {@code c} may be merged into by {@code by}: the customer's other open ones it accepts. */
+    /**
+     * The conversations {@code c} may be merged into by {@code by}: the customer's other open ones it accepts, which
+     * are only those of the same project (or, for a general conversation, none but general ones - and there is one).
+     */
     public List<Conversation> candidates(Actor by, Conversation c) {
         List<Conversation> found = new ArrayList<>();
         for (Conversation other : conversations.findAllById(conversations.openOf(c.customerId()))) {

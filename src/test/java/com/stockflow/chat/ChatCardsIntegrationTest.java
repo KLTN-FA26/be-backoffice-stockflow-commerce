@@ -138,7 +138,7 @@ class ChatCardsIntegrationTest {
         // Approved (the design module's decision): the card follows, and Sales draw up the draft from it.
         when(quoteRequests.projectRequest(requestId)).thenReturn(Optional.of(oneLine(requestId, project, design,
                 alice, "APPROVED", "ACME-CUP-01")));
-        when(quoteRequests.openProjectRequestOf(design)).thenReturn(Optional.of(requestId));
+        when(quoteRequests.openProjectRequestsOf(design)).thenReturn(List.of(requestId));
         documentCards.designChanged(design);
         UUID quote = quoteRow(alice);
         when(quotes.draft(any(), any())).thenReturn(quoteCard(quote, alice, "DRAFT", 1));
@@ -309,13 +309,13 @@ class ChatCardsIntegrationTest {
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_CARD_ACTION_NOT_ALLOWED"));
         cardAction(null, alice.account(), conversation, card, "{\"action\":\"REQUEST_REPRINT\"}")
                 .andExpect(status().isBadRequest());
-        when(samples.answer(alice.customer(), alice.account(), round, false, "Lech mau logo"))
+        when(samples.answer(alice.customer(), alice.account(), round, null, false, "Lech mau logo"))
                 .thenReturn(round(round, alice, "REPRINT_REQUESTED"));
         cardAction(null, alice.account(), conversation, card,
                 "{\"action\":\"REQUEST_REPRINT\",\"note\":\"Lech mau logo\"}")
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.card.state").value("ACTED"))
                 .andExpect(jsonPath("$.data.card.payload.status").value("REPRINT_REQUESTED"));
-        verify(samples, never()).answer(any(), eq(sales), any(), any(Boolean.class), any());
+        verify(samples, never()).answer(any(), eq(sales), any(), any(), any(Boolean.class), any());
     }
 
     @Test
@@ -349,6 +349,57 @@ class ChatCardsIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"text\":\"Anh chuyen vao STK 0000 000 000 giup em\"}"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("Audit round 2 C2: transfer details sent from the general conversation land in the conversation of "
+            + "the contract's project, naming the project - not in whichever conversation Sales had open")
+    void transferDetailsGoWhereTheContractsCardsGo() throws Exception {
+        UUID general = openAsCustomer(alice, "Chuyen khoan");
+        claim(sales, general);
+        UUID project = project(alice);
+        UUID order = order(alice);
+        UUID contract = contractOfProject(alice, project, order);
+        UUID installment = Identifiers.newId();
+        when(installments.transfer(installment)).thenReturn(Optional.of(new CustomerInstallments.Transfer(installment,
+                alice.customer(), contract, "HD-C2-1", order, "SO-C2", 1, "Dot 1", new BigDecimal("1000000"),
+                new BigDecimal("1000000"), "VND", LocalDate.now(), "DUE", false, "HD-C2-1 DOT1")));
+
+        JsonNode sent = json.readTree(body(perform(Role.SALES_STAFF, sales,
+                post(STAFF + "/" + general + "/cards/transfer-details").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"installmentId\":\"" + installment + "\"}")).andExpect(status().isCreated())))
+                .path("data");
+        UUID landed = UUID.fromString(sent.path("conversationId").asText());
+        assertThat(landed).as("not the general conversation Sales had open").isNotEqualTo(general);
+        assertThat(jdbc.queryForObject("SELECT project_id FROM chat.conversation WHERE id = ?", UUID.class, landed))
+                .isEqualTo(project);
+        assertThat(sent.path("card").path("payload").path("projectId").asText()).isEqualTo(project.toString());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.message WHERE conversation_id = ? AND card_kind ="
+                + " 'PAYMENT_INFO'", Long.class, general)).isZero();
+    }
+
+    /** A contract of {@code order}, placed from a quote of {@code project}: the contract's project is that quote's. */
+    private UUID contractOfProject(Portal who, UUID project, UUID order) {
+        UUID quote = Identifiers.newId();
+        UUID contract = Identifiers.newId();
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO ordering.quote (id, quote_number, request_id, customer_id, status, revision, valid_until,
+                        version, created_at, project_id, sent_at, sent_by, responded_at, responded_by,
+                        converted_order_id, converted_at)
+                    VALUES (?, ?, ?, ?, 'CONVERTED', 1, NOW() + interval '7 days', 0, NOW(), ?, NOW(), ?, NOW(), ?, ?,
+                        NOW())""", quote, "QT-C2-" + quote.toString().substring(24), UUID.randomUUID(), who.customer(),
+                    project, sales, who.account(), order);
+            jdbc.update("""
+                    INSERT INTO ordering.sales_contract (id, contract_number, order_id, status, seller_name,
+                        seller_tax_code, seller_address, seller_representative, seller_representative_title, buyer_name,
+                        buyer_address, buyer_representative, buyer_representative_title, free_sample_rounds, sent_at,
+                        sent_by, sent_document_key, cancelled_at, cancelled_by, cancellation_reason)
+                    VALUES (?, ?, ?, 'CANCELLED', 'Seller', '0312345678', 'Addr', 'Rep', 'Director', 'Buyer', 'Addr',
+                        'Rep', 'Director', 0, NOW(), ?, 'contracts/k.pdf', NOW(), ?, 'redrawn')""",
+                    contract, "HD-C2-" + contract.toString().substring(24), order, sales, sales);
+        });
+        return contract;
     }
 
     @Test
@@ -421,6 +472,34 @@ class ChatCardsIntegrationTest {
                 .andExpect(jsonPath("$.data.total.answered").value(1));
     }
 
+    @Test
+    @DisplayName("Audit B1: the survey is answered only while the conversation is RESOLVED - the customer writing again "
+            + "reopens it and closes the card, which then offers no RATE")
+    void csatClosesWhenTheConversationReopens() throws Exception {
+        UUID conversation = openAsCustomer(alice, "Hoi gia");
+        claim(sales, conversation);
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/messages")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"text\":\"Da xu ly\"}")).andExpect(status().isCreated());
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/status")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"RESOLVED\"}")).andExpect(status().isOk());
+        UUID survey = jdbc.queryForObject("SELECT id FROM chat.message WHERE conversation_id = ? AND card_kind ="
+                + " 'CSAT_SURVEY'", UUID.class, conversation);
+        assertThat(cardState(survey)).isEqualTo("OPEN");
+
+        http.asCustomer(alice.account(), post(MINE + "/" + conversation + "/messages")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"text\":\"Con mot cau nua\"}"))
+                .andExpect(status().isCreated());
+        assertThat(jdbc.queryForObject("SELECT status FROM chat.conversation WHERE id = ?", String.class,
+                conversation)).isNotEqualTo("RESOLVED");
+        assertThat(cardState(survey)).as("nothing to rate any more").isEqualTo("CLOSED");
+        cardAction(null, alice.account(), conversation, survey, "{\"action\":\"RATE\",\"score\":4}")
+                .andExpect(status().is4xxClientError());
+    }
+
+    private String cardState(UUID message) {
+        return jdbc.queryForObject("SELECT card_state FROM chat.message WHERE id = ?", String.class, message);
+    }
+
     // ---- helpers
 
     private StaffFixtures people() {
@@ -472,8 +551,8 @@ class ChatCardsIntegrationTest {
         UUID quote = Identifiers.newId();
         tx.executeWithoutResult(s -> jdbc.update("""
                 INSERT INTO ordering.quote (id, quote_number, request_id, customer_id, status, revision, valid_until,
-                    version, created_at)
-                VALUES (?, ?, ?, ?, 'DRAFT', 1, NOW() + interval '7 days', 0, NOW())""", quote,
+                    version, created_at, legacy_no_project)
+                VALUES (?, ?, ?, ?, 'DRAFT', 1, NOW() + interval '7 days', 0, NOW(), true)""", quote,
                 "QT-CHAT-" + quote.toString().substring(24), UUID.randomUUID(), who.customer()));
         return quote;
     }
@@ -499,7 +578,9 @@ class ChatCardsIntegrationTest {
 
     private static SampleRoundCards.Card round(UUID round, Portal who, String status) {
         return new SampleRoundCards.Card(round, 1, Identifiers.newId(), "PO-1", "SAMPLE_PENDING", Identifiers.newId(),
-                who.customer(), status, null, Instant.now(), Instant.now(), List.of("ACME-CUP-01"), List.of(),
+                who.customer(), status, null, Instant.now(), Instant.now(),
+                List.of(new SampleRoundCards.Sku(Identifiers.newId(), "ACME-CUP-01", null, List.of(), null, null)),
+                List.of(),
                 List.of());
     }
 

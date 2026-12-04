@@ -83,11 +83,16 @@ class QuoteServiceTest {
     /** 14 BR-25, BR-26: who may work on the customer's quotes, and its owner when one is drawn up. */
     private final CustomerOwnership ownership = mock(CustomerOwnership.class);
     private final QuoteShippingSnapshots shippingSnapshots = mock(QuoteShippingSnapshots.class);
+    /** Flow audit 2026-12-03 §2: every quote here is drawn up for this project of the customer, holding every SKU. */
+    private final UUID project = UUID.randomUUID();
+    private final com.stockflow.design.api.SkuDesigns skuDesigns = mock(com.stockflow.design.api.SkuDesigns.class);
+    private final com.stockflow.design.api.CustomerDesigns customerDesigns =
+            mock(com.stockflow.design.api.CustomerDesigns.class);
     private final QuoteService service = new QuoteService(quotes, search, customers, units, quotedOrders,
             orders, new ObjectMapper(), Clock.fixed(NOW, ZoneOffset.UTC), catalog, events, products, customerSkus,
-            taxRates, production, mock(com.stockflow.design.api.SkuDesigns.class), identities,
-            new LineNames(products, customerSkus), priceReviews, BigDecimal.TEN, ownership, shippingSnapshots,
-            QuoteFreightFixtures.activeWarehouses());
+            taxRates, production, skuDesigns, identities,
+            new LineNames(products, customerSkus), priceReviews, () -> BigDecimal.TEN, ownership, shippingSnapshots,
+            QuoteFreightFixtures.activeWarehouses(), customerDesigns);
 
     private final UUID customer = UUID.randomUUID();
     private final UUID portalUser = UUID.randomUUID();
@@ -98,6 +103,16 @@ class QuoteServiceTest {
 
     @BeforeEach
     void stubs() {
+        when(customerDesigns.project(project)).thenReturn(Optional.of(new com.stockflow.design.api.CustomerDesign(
+                project, customer, "Project", "ACTIVE", NOW)));
+        when(skuDesigns.ofSkus(any())).thenAnswer(call -> {
+            java.util.Map<String, com.stockflow.design.api.SkuDesign> found = new java.util.HashMap<>();
+            for (Object sku : (java.util.Collection<?>) call.getArgument(0)) {
+                found.put((String) sku, new com.stockflow.design.api.SkuDesign((String) sku, UUID.randomUUID(),
+                        "Design", null, null, project, "Project"));
+            }
+            return found;
+        });
         when(customers.findById(customer)).thenReturn(Optional.of(new CustomerSummary(customer, portalUser, "A", "a@x.vn",
                 null, null, null, "ACTIVE", 0, NOW)));
         when(customers.findByUserId(portalUser)).thenReturn(Optional.of(new CustomerSummary(customer, portalUser, "A",
@@ -209,7 +224,7 @@ class QuoteServiceTest {
     }
 
     private Quotes.Create create(String sku, int cartons, List<Quotes.Tier> tiers) {
-        return new Quotes.Create(UUID.randomUUID(), customer, new Quotes.Draft(NOW.plusSeconds(3600), null, List.of(new Quotes.Line(sku, cartons, tiers))));
+        return new Quotes.Create(UUID.randomUUID(), customer, project, new Quotes.Draft(NOW.plusSeconds(3600), null, List.of(new Quotes.Line(sku, cartons, tiers))));
     }
 
     @Test
@@ -395,7 +410,9 @@ class QuoteServiceTest {
             assertThat(line.quantity()).as("60 cartons of 50 pieces").isEqualTo(3000);
             assertThat(line.unitPrice()).isEqualTo(Money.vnd(1800));
             assertThat(line.designSnapshotId()).as("the SKU is its design").isNull();
-            assertThat(line.carton()).isEqualTo(new PlaceOrderCommand.Carton(CARTON, 60, 50));
+            // The fixture accepts 60 of a line planned as 20 in one batch: a split of other cartons stays behind.
+            assertThat(line.carton()).isEqualTo(new PlaceOrderCommand.Carton(CARTON, 60, 50, null,
+                    java.math.BigDecimal.ZERO));
         });
         assertThat(quote.status()).isEqualTo(QuoteStatus.CONVERTED);
         assertThat(quote.convertedOrderId()).isEqualTo(orderId);
@@ -459,11 +476,11 @@ class QuoteServiceTest {
         java.time.LocalDate today = java.time.LocalDate.of(2026, 10, 14);
         Quotes.Line line = new Quotes.Line(SKU, 20, List.of(new Quotes.Tier(10, new BigDecimal("2000"))));
 
-        service.create(sales, new Quotes.Create(UUID.randomUUID(), customer, new Quotes.Draft(NOW.plusSeconds(3600), null, List.of(line), today)));
+        service.create(sales, new Quotes.Create(UUID.randomUUID(), customer, project, new Quotes.Draft(NOW.plusSeconds(3600), null, List.of(line), today)));
         verify(quotes).save(saved.capture());
         assertThat(saved.getValue().offer().requestedDeliveryDate()).isEqualTo(today);
 
-        assertThatThrownBy(() -> service.create(sales, new Quotes.Create(UUID.randomUUID(), customer,
+        assertThatThrownBy(() -> service.create(sales, new Quotes.Create(UUID.randomUUID(), customer, project,
                 new Quotes.Draft(NOW.plusSeconds(3600), null, List.of(line),
                         today.minusDays(1)))))
                 .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.VALIDATION_FAILED));
@@ -494,7 +511,7 @@ class QuoteServiceTest {
     // ------------------------------------------------------------------------------------- 4B-3: VAT and fee lines
 
     private Quotes.Create createWithFees(List<Quotes.Fee> fees) {
-        return new Quotes.Create(UUID.randomUUID(), customer, new Quotes.Draft(NOW.plusSeconds(3600), null, List.of(new Quotes.Line(SKU, 20, List.of(new Quotes.Tier(10,
+        return new Quotes.Create(UUID.randomUUID(), customer, project, new Quotes.Draft(NOW.plusSeconds(3600), null, List.of(new Quotes.Line(SKU, 20, List.of(new Quotes.Tier(10,
                 new BigDecimal("2000"))))), null, fees));
     }
 
@@ -744,7 +761,7 @@ class QuoteServiceTest {
         when(quotes.nextNumber(any())).thenReturn("QT-9");
         ArgumentCaptor<Quote> saved = ArgumentCaptor.forClass(Quote.class);
 
-        Quotes.QuoteView view = service.create(sales, new Quotes.Create(UUID.randomUUID(), customer, new Quotes.Draft(
+        Quotes.QuoteView view = service.create(sales, new Quotes.Create(UUID.randomUUID(), customer, project, new Quotes.Draft(
                 NOW.plusSeconds(3600), null, List.of(new Quotes.Line(SKU, 20, List.of(new Quotes.Tier(10,
                 new BigDecimal("2000"))))), null, List.of(), 3, " 79 ", "Thành phố Hồ Chí Minh")));
 

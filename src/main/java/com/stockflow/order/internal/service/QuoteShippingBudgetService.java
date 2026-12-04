@@ -10,6 +10,7 @@ import com.stockflow.customer.api.CustomerService;
 import com.stockflow.order.api.FreightBudgetSettings;
 import com.stockflow.order.internal.domain.DeliveryBatchSplit;
 import com.stockflow.order.internal.domain.FreightBudgetMath;
+import com.stockflow.order.internal.domain.FreightDistancePricing;
 import com.stockflow.order.internal.domain.QuoteDeliveryAddress;
 import com.stockflow.order.internal.entity.QuoteShippingEstimateJpaEntity;
 import com.stockflow.order.internal.repository.QuoteShippingEstimateJpaRepository;
@@ -86,7 +87,16 @@ public class QuoteShippingBudgetService {
      * @param deliveryProvinceCode ... a province alone (a draft, VC-7)
      */
     public record Request(UUID quoteId, UUID customerId, UUID originWarehouseId, UUID deliveryAddressId,
-                          String deliveryProvinceCode, int plannedDeliveryBatches, List<RequestLine> lines) {
+                          String deliveryProvinceCode, int plannedDeliveryBatches, List<RequestLine> lines,
+                          String distanceBandCode) {
+
+        /** Pricing plan 2026-12-03 section 2: {@code distanceBandCode} is the band Sales choose when there is no road
+         *  distance (an address without a point, Goong not answering); null to ask the distance. */
+        public Request(UUID quoteId, UUID customerId, UUID originWarehouseId, UUID deliveryAddressId,
+                       String deliveryProvinceCode, int plannedDeliveryBatches, List<RequestLine> lines) {
+            this(quoteId, customerId, originWarehouseId, deliveryAddressId, deliveryProvinceCode,
+                    plannedDeliveryBatches, lines, null);
+        }
     }
 
     /** @param batchCartons null: the even split (VC-10) */
@@ -111,6 +121,78 @@ public class QuoteShippingBudgetService {
         this.warehouses = warehouses;
         this.ownership = ownership;
         this.clock = clock;
+    }
+
+    /** The shipping fee policy in force and the road distances; set after construction (pricing plan section 2). */
+    private FreightDistancePolicyService freightPolicies;
+    private FreightDistanceService freightDistances;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void distanceFreight(FreightDistancePolicyService freightPolicies, FreightDistanceService freightDistances) {
+        this.freightPolicies = freightPolicies;
+        this.freightDistances = freightDistances;
+    }
+
+    /** What the distance pricing gives the row: the figures the customer reads, as stored. */
+    private record Freight(UUID policyId, int policyVersionNo, String status, BigDecimal km, String bandCode,
+                           List<FreightDistancePricing.BatchFee> batches, BigDecimal fee, String originKey,
+                           FreightDistancePolicyService.PolicyView policy) {
+    }
+
+    /**
+     * Pricing plan 2026-12-03 section 2, formula 2.1: each batch's m3 of the cartons that can be measured, priced by the
+     * band of the road distance from the warehouse (or the band Sales chose), never refused for what cannot be priced:
+     * the status says why. Asked with no transaction open - the distance may call Goong.
+     */
+    private Freight priceByDistance(Request request, QuoteDeliveryAddress address, List<BigDecimal> volumes,
+                                    List<String> unmeasured) {
+        if (freightPolicies == null) {
+            return null;
+        }
+        FreightDistancePolicyService.PolicyView policy = freightPolicies.current();
+        String originKey = freightDistances.originKey(request.originWarehouseId());
+        String chosen = blankToNull(request.distanceBandCode());
+        FreightDistanceService.Distance road = address == null || address.geo() == null ? null
+                : freightDistances.roadDistance(request.originWarehouseId(), address.geo());
+        FreightDistancePricing.Distance distance = null;
+        String status;
+        if (chosen != null) {
+            // Pricing round 2 item 6: a band by hand only where the route has no road distance.
+            if (road != null && road.status() == FreightDistanceService.Status.ROAD) {
+                throw FreightDistancePolicyService.bandByHandWithRoad(road.km());
+            }
+            distance = FreightDistancePricing.Distance.chosenBand(chosen);
+            status = QuoteShippingEstimateService.BAND_BY_HAND;
+        } else if (road == null) {
+            status = FreightDistanceService.Status.NO_DESTINATION.name();
+        } else {
+            status = road.status().name();
+            if (road.status() == FreightDistanceService.Status.ROAD) {
+                distance = FreightDistancePricing.Distance.road(road.km());
+            }
+        }
+        if (volumes.stream().anyMatch(v -> v == null || v.signum() <= 0)) {
+            // A batch of cartons none of which can be measured: its trip cannot be priced, and pricing the others
+            // alone would put a fee on the quote that leaves it out (as the budget does, review fix 2026-12-01).
+            return new Freight(policy.id(), policy.versionNo(), NOTHING_ESTIMABLE, null, null, null, null, originKey,
+                    policy);
+        }
+        if (!unmeasured.isEmpty()) {
+            // Pricing round 2 item 5: a line that cannot be measured has no m3, and pricing the rest would put a fee on
+            // the quote that leaves its cartons out without a word. Not priced; the SKUs are named (unmeasuredSkus).
+            if (distance != null) {
+                // A band chosen by hand is still checked against the policy, so a wrong or open band is said now.
+                FreightDistancePricing.price(policy.policy(), distance, volumes);
+            }
+            return new Freight(policy.id(), policy.versionNo(), QuoteShippingEstimateService.INCOMPLETE, null, null,
+                    null, null, originKey, policy);
+        }
+        if (distance == null) {
+            return new Freight(policy.id(), policy.versionNo(), status, null, null, null, null, originKey, policy);
+        }
+        FreightDistancePricing.Estimate priced = FreightDistancePricing.price(policy.policy(), distance, volumes);
+        return new Freight(policy.id(), policy.versionNo(), status, priced.km(), priced.bandCode(), priced.batches(),
+                priced.total(), originKey, policy);
     }
 
     /** Everything priced from, read in one short transaction. */
@@ -164,6 +246,13 @@ public class QuoteShippingBudgetService {
         if (answer != null && answer.batches() != null) {
             answer.batches().forEach(b -> byBatch.put(b.batchNo(), b));
         }
+        List<BigDecimal> volumes = new ArrayList<>();
+        for (int k = 0; k < batches; k++) {
+            // Item 10: priced on the unrounded m3 (the totals round to three decimals for showing).
+            volumes.add(CartonMeasures.volumeOf(batchMeasured(measured, splits, k)));
+        }
+        List<String> unmeasured = QuoteShippingEstimateService.unmeasuredSkus(measured);
+        Freight freight = priceByDistance(request, address, volumes, unmeasured);
         List<BudgetBatch> priced = new ArrayList<>();
         String reason = null;
         BigDecimal cost = BigDecimal.ZERO;
@@ -217,8 +306,14 @@ public class QuoteShippingBudgetService {
             FreightBudgetMath.LineBudget b = math.lines().get(i);
             lines.add(new LineBudget(m.sku(), m.cartons(), splits.get(i), b.cartonVolumeM3(), b.volumeM3(),
                     b.estimable(), m.missing() == null ? null : m.missing().name(), b.budgetShare(),
-                    b.budgetPerCarton(), b.suggestedSurchargePerCarton()));
+                    b.budgetPerCarton(), null, b.suggestedSurchargePerCarton()));
         }
+        // Pricing round 2 item 4: the per-carton suggestion is the distance fee's; the vehicle budget's stays a staff
+        // figure for the profit and loss (budgetSurchargePerCarton).
+        lines = QuoteShippingEstimateService.withDistanceSuggestions(lines, freight == null ? null : freight.fee());
+        BigDecimal suggestedFee = QuoteShippingEstimateService.suggestedFeeOf(lines);
+        BigDecimal suggestedDifference = suggestedFee == null || math.budget() == null ? null
+                : suggestedFee.subtract(math.budget());
         String routeKind = answer != null && answer.routeKind() != null ? answer.routeKind()
                 : (address == null ? QuoteFreightPricing.RouteKind.PROVINCE_ONLY
                         : QuoteFreightPricing.RouteKind.UNKNOWN).name();
@@ -237,13 +332,27 @@ public class QuoteShippingBudgetService {
                     .budget(request.originWarehouseId(), read.provinceCode(), routeKind, read.contingencyPercent(),
                             status, reason, estimatedCost, math.budget(), estimates.json().valueToTree(priced),
                             estimates.json().valueToTree(lines), null, null);
+            if (freight != null) {
+                row.freight(freight.policyId(), freight.policyVersionNo(), freight.status(), freight.km(),
+                        freight.bandCode(), freight.batches() == null ? null
+                                : estimates.json().valueToTree(freight.batches()), freight.fee());
+                row.freightOrigin(freight.originKey());
+            }
             estimateId = estimates.store(row);
         }
+        QuoteShippingEstimateService.DistanceFreight distanceFreight = freight == null ? null
+                : new QuoteShippingEstimateService.DistanceFreight(freight.policyId(), freight.policyVersionNo(),
+                        freight.status(), freight.km(), freight.bandCode(),
+                        QuoteShippingEstimateService.BAND_BY_HAND.equals(freight.status()),
+                        freight.batches() == null ? List.of() : freight.batches(), freight.fee(),
+                        QuoteShippingEstimateService.suggestedPerCarton(freight.fee(), lines), unmeasured,
+                        QuoteShippingEstimateService.bandsOf(freight.policy().policy()));
         return new Budget(estimateId, request.quoteId(), now, estimates.displayName(user.userId()),
                 request.originWarehouseId(), read.provinceCode(), routeKind, read.contingencyPercent(), status, reason,
                 new QuoteShippingEstimateService.Totals(totals.cartons(), totals.volumeM3(), totals.weightKg(),
                         List.of(), totals.missing()), List.copyOf(priced), estimatedCost, math.budget(),
-                List.copyOf(lines), math.suggestedFee(), math.suggestedDifference(), fingerprint);
+                List.copyOf(lines), suggestedFee, suggestedDifference, fingerprint, distanceFreight);
+
     }
 
     /** VC-10: each line's split as given, else even; the three rules of §1.2 (400 on a breach). */

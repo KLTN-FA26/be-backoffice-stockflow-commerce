@@ -272,7 +272,7 @@ class CustomerPricingIntegrationTest {
         createPrice(buyer.customerId(), sku, tiers(Map.of(2, 11_000L, 5, 10_000L))).andExpect(status().isCreated());
 
         CurrentUser salesUser = salesUser();
-        Quotes.QuoteView quote = quotes.create(salesUser, new Quotes.Create(UUID.randomUUID(), buyer.customerId(),
+        Quotes.QuoteView quote = quotes.create(salesUser, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), buyer.customerId(),
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                         List.of(new Quotes.Line(sku, 5, null)))));
         assertThat(quote.lines().getFirst().moq()).as("2 cartons").isEqualTo(2);
@@ -285,7 +285,7 @@ class CustomerPricingIntegrationTest {
                 .containsExactly(11_000L, 10_000L);
 
         // Tiers Sales types in win over the customer's price.
-        Quotes.QuoteView typed = quotes.create(salesUser, new Quotes.Create(UUID.randomUUID(), buyer.customerId(),
+        Quotes.QuoteView typed = quotes.create(salesUser, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), buyer.customerId(),
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                         List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(1, new BigDecimal("12000"))))))));
         assertThat(typed.lines().getFirst().tiers()).extracting(t -> t.unitPrice().longValue()).containsExactly(12_000L);
@@ -297,7 +297,7 @@ class CustomerPricingIntegrationTest {
         Buyer buyer = buyer("ACTIVE");
         String sku = ownSku(buyer);
         com.stockflow.support.CustomerSkuRows.withoutStandardPrice(jdbc, tx, sku);
-        Quotes.Create create = new Quotes.Create(UUID.randomUUID(), buyer.customerId(),
+        Quotes.Create create = com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), buyer.customerId(),
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                         List.of(new Quotes.Line(sku, 5, null))));
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> quotes.create(salesUser(), create))
@@ -378,8 +378,8 @@ class CustomerPricingIntegrationTest {
                 .extracting(t -> t.unitPrice().longValue()).containsExactly(8_000L);
     }
 
-    private static Quotes.Create quote(Buyer buyer, String sku, String unitPrice) {
-        return new Quotes.Create(UUID.randomUUID(), buyer.customerId(),
+    private Quotes.Create quote(Buyer buyer, String sku, String unitPrice) {
+        return com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), buyer.customerId(),
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                         List.of(new Quotes.Line(sku, 1, List.of(new Quotes.Tier(1, new BigDecimal(unitPrice)))))));
     }

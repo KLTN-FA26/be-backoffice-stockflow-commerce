@@ -83,9 +83,22 @@ public interface SalesContracts {
      * One revision of the contract as it was sent. {@code sentBy} and {@code sentByName} are not shown to the customer.
      *
      * @param changeRequestReason what the customer asked for after reading it; null while it stands
+     * @param changeCause  flow audit 2026-12-03 §6.4: why the revision ended - {@code CUSTOMER_REQUEST} (the customer
+     *                     asked for changes) or {@code SUPPLEMENT} (a supplementary quote the customer accepted changed
+     *                     the order); null while it stands. Read it, never the wording of {@code changeRequestReason}
+     * @param supplementNumber for {@code SUPPLEMENT}, the supplementary quote's number ({@code QT-...-BSn}); else null
      */
     record RevisionView(int revision, Instant sentAt, UUID sentBy, String sentByName, String changeRequestReason,
-                        Instant changeRequestedAt, boolean documentAvailable) { }
+                        Instant changeRequestedAt, boolean documentAvailable, String changeCause,
+                        String supplementNumber) {
+
+        /** Without why it ended. */
+        public RevisionView(int revision, Instant sentAt, UUID sentBy, String sentByName, String changeRequestReason,
+                            Instant changeRequestedAt, boolean documentAvailable) {
+            this(revision, sentAt, sentBy, sentByName, changeRequestReason, changeRequestedAt, documentAvailable, null,
+                    null);
+        }
+    }
 
     /**
      * A filter of the back office's contract list.
@@ -213,7 +226,17 @@ public interface SalesContracts {
     record CreditReviewWaiting(UUID reviewId, UUID orderId, String orderNumber, UUID contractId, String contractNumber,
                                long contractVersion, UUID customerId, String checkOutcome, BigDecimal creditLimit,
                                BigDecimal exposure, BigDecimal afterDelivery, BigDecimal overdueAmount,
-                               UUID submittedBy, Instant submittedAt) { }
+                               UUID submittedBy, Instant submittedAt, OpenSupplement openSupplement) {
+
+        /** Without the open supplement (audit C5). */
+        CreditReviewWaiting(UUID reviewId, UUID orderId, String orderNumber, UUID contractId, String contractNumber,
+                            long contractVersion, UUID customerId, String checkOutcome, BigDecimal creditLimit,
+                            BigDecimal exposure, BigDecimal afterDelivery, BigDecimal overdueAmount,
+                            UUID submittedBy, Instant submittedAt) {
+            this(reviewId, orderId, orderNumber, contractId, contractNumber, contractVersion, customerId, checkOutcome,
+                    creditLimit, exposure, afterDelivery, overdueAmount, submittedBy, submittedAt, null);
+        }
+    }
 
     /**
      * A plan suggested for the draft contract {@code contractId} read at {@code version}: what {@code paymentPlan}
@@ -254,6 +277,19 @@ public interface SalesContracts {
      * {@code plannedDeliveryBatches}. A warning only: the agreement with the customer decides.
      */
     record ScheduleWarning(int plannedDeliveryBatches, int scheduledBatches) {
+    }
+
+    /**
+     * The order's supplementary quote still open (§6.5).
+     *
+     * @param quoteNumber       its number, {@code QT-...-BSn}
+     * @param visibleToCustomer whether it was sent to the customer (they have it to answer)
+     */
+    record OpenSupplement(UUID quoteId, String quoteNumber, boolean visibleToCustomer) {
+    }
+
+    /** The supplement that reopened the contract at {@code revision} (§6.4). */
+    record RevisingFor(UUID supplementQuoteId, String supplementNumber, int revision, Instant appliedAt) {
     }
 
     /**
@@ -302,6 +338,26 @@ public interface SalesContracts {
      * @param signerWarnings   F7 / L14: what on the signers is worth a second look - a title that reads like a name, a
      *                         seller's signer other than the representative with no authorization; never a refusal.
      *                         Empty when nothing; null on the customer's copy
+     * @param openSupplement   flow audit 2026-12-03 §6.5: the order's supplementary quote still open - while there is
+     *                         one, nothing is sent or signed ({@code CONTRACT_SUPPLEMENT_OPEN}), so {@code canSign} is
+     *                         false. On the customer's copy only once that supplement was sent to them; null when none
+     * @param revisingFor      §6.4: the supplement whose application reopened this contract, while it is the draft of
+     *                         that revision - what the portal says instead of the content ("đang soạn lại theo
+     *                         QT-...-BSn"); null otherwise
+     * @param contentStaleSince §6.4: since when the schedule and the plan no longer fit the order after a supplement
+     *                         (Sales save them again before sending); null when they were redone or saved since, and
+     *                         on the customer's copy
+     * @param contentMismatches what of a DRAFT's schedule and plan does not fit the order now -
+     *                         {@code UNSCHEDULED_LINES}, {@code PLAN_TOTAL_MISMATCH} - the reasons a send would be
+     *                         refused with ({@code CONTRACT_CONTENT_STALE}); empty when it fits, null once sent and on
+     *                         the customer's copy
+     * @param mergeAskPending  owner decision 2026-12-04 (Q3): a merge ask of the customer waits on the quote the order
+     *                         came from - while it does, the contract is neither sent nor signed
+     *                         ({@code CONTRACT_MERGE_ASK_PENDING}) and {@code canSign} is false; Sales add the goods or
+     *                         decline the ask on the quote first. Only on a DRAFT or SENT contract; on both copies
+     * @param supplementInPreparation audit C2: the order's supplementary quote is open and was not sent to the customer
+     *                         yet - the portal says the company is adjusting the order and the customer signs later
+     *                         instead of hiding the sign button silently; {@code canSign} is false. On both copies
      */
     record ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status, Party seller,
                         Party buyer, int freeSampleRounds, Totals totals, List<BatchView> deliverySchedule,
@@ -317,7 +373,75 @@ public interface SalesContracts {
                         boolean canSign, boolean canRequestChanges, CustomerSignatureView customerSignature,
                         CompanySignatureView companySignature, String verificationCode,
                         Integer plannedDeliveryBatches, ScheduleWarning scheduleWarning, boolean signingPending,
-                        List<SignerWarning> signerWarnings) {
+                        List<SignerWarning> signerWarnings, OpenSupplement openSupplement,
+                        RevisingFor revisingFor, Instant contentStaleSince, List<String> contentMismatches,
+                        boolean mergeAskPending, boolean supplementInPreparation) {
+
+        /** Without the supplements (§6): a view drawn for a paper, or a test. */
+        public ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status,
+                            Party seller, Party buyer, int freeSampleRounds, Totals totals,
+                            List<BatchView> deliverySchedule, List<InstallmentView> paymentPlan, Instant sentAt,
+                            UUID sentBy, LocalDate signedOn, String signedFileName, Instant signedAt, UUID signedBy,
+                            Instant cancelledAt, UUID cancelledBy, String cancellationReason, Instant completedAt,
+                            long version, CreditWarning creditWarning, Integer returnWindowDays,
+                            boolean appendixAvailable, String creditReview, CreditReviewView latestCreditReview,
+                            int revision, LocalDate signBy, boolean overdueToSign, String specialTerms,
+                            Integer penaltyPercent, Integer quantityTolerancePercent, Integer warrantyMonths,
+                            SellerSigner sellerSigner, BuyerSigner buyerSigner, StandardTermsView standardTerms,
+                            boolean nonStandardTerms, String termsReview, TermsReviewView termsReviewDetail,
+                            Instant customerSignedAt, boolean canSign, boolean canRequestChanges,
+                            CustomerSignatureView customerSignature, CompanySignatureView companySignature,
+                            String verificationCode, Integer plannedDeliveryBatches,
+                            ScheduleWarning scheduleWarning, boolean signingPending,
+                            List<SignerWarning> signerWarnings) {
+            this(id, contractNumber, orderId, orderNumber, status, seller, buyer, freeSampleRounds, totals,
+                    deliverySchedule, paymentPlan, sentAt, sentBy, signedOn, signedFileName, signedAt, signedBy,
+                    cancelledAt, cancelledBy, cancellationReason, completedAt, version, creditWarning,
+                    returnWindowDays, appendixAvailable, creditReview, latestCreditReview, revision, signBy,
+                    overdueToSign, specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths,
+                    sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
+                    customerSignedAt, canSign, canRequestChanges, customerSignature, companySignature,
+                    verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending, signerWarnings, null,
+                    null, null, null, false, false);
+        }
+
+        /**
+         * The same view with the order's supplements told (§6.4, §6.5): an open supplement takes signing away - the
+         * customer answers the supplement, or Sales cancel it, first.
+         */
+        public ContractView withSupplements(OpenSupplement open, RevisingFor revising, Instant staleSince,
+                                            List<String> mismatches) {
+            return new ContractView(
+                    id, contractNumber, orderId, orderNumber, status, seller, buyer, freeSampleRounds, totals,
+                    deliverySchedule, paymentPlan, sentAt, sentBy, signedOn, signedFileName, signedAt, signedBy,
+                    cancelledAt, cancelledBy, cancellationReason, completedAt, version, creditWarning,
+                    returnWindowDays, appendixAvailable, creditReview, latestCreditReview, revision, signBy,
+                    overdueToSign, specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths,
+                    sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
+                    customerSignedAt, canSign && open == null, canRequestChanges, customerSignature,
+                    companySignature, verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending,
+                    signerWarnings, open, revising, staleSince, mismatches, mergeAskPending, supplementInPreparation);
+        }
+
+        /**
+         * The same view with what keeps the contract from being sent or signed told before the click (owner decision
+         * 2026-12-04, Q3 and C2): a merge ask of the customer waiting on the order's base quote, and a supplementary
+         * quote Sales are still drawing up that the customer was not sent. Neither refuses here: {@code canSign} is
+         * false while either holds.
+         */
+        public ContractView withAsks(boolean mergeAsk, boolean supplementUnsent) {
+            return new ContractView(
+                    id, contractNumber, orderId, orderNumber, status, seller, buyer, freeSampleRounds, totals,
+                    deliverySchedule, paymentPlan, sentAt, sentBy, signedOn, signedFileName, signedAt, signedBy,
+                    cancelledAt, cancelledBy, cancellationReason, completedAt, version, creditWarning,
+                    returnWindowDays, appendixAvailable, creditReview, latestCreditReview, revision, signBy,
+                    overdueToSign, specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths,
+                    sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
+                    customerSignedAt, canSign && !mergeAsk && !supplementUnsent, canRequestChanges, customerSignature,
+                    companySignature, verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending,
+                    signerWarnings, openSupplement, revisingFor, contentStaleSince, contentMismatches, mergeAsk,
+                    supplementUnsent);
+        }
 
         /**
          * Without whether signing is pending and the signer warnings (L16, F7): worked out from the status - pending
@@ -392,7 +516,8 @@ public interface SalesContracts {
                     overdueToSign, specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths,
                     sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
                     customerSignedAt, canSign, canRequestChanges, customer, company, code, plannedDeliveryBatches,
-                    scheduleWarning, signingPending, signerWarnings);
+                    scheduleWarning, signingPending, signerWarnings, openSupplement, revisingFor, contentStaleSince,
+                    contentMismatches, mergeAskPending, supplementInPreparation);
         }
 
         /** Before the contract's content and signing were looked at: a view drawn for a paper, or a test. */

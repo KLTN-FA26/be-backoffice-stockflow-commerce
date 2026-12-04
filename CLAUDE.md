@@ -467,13 +467,18 @@ from a refusal (BR-07).
 ### Returns
 
 Goods that come back never go straight into stock. A return receipt (`ReturnReceiptService`,
-`/api/v1/goods-receipts/returns`, 4D-2) is opened for one shipment the carrier returned or one approved return request,
-into a QUARANTINE area; it shares `procurement.goods_receipts` but is its own aggregate (`ReturnReceipt`, with
-`@SQLRestriction("receipt_type = 'RETURN'")`; `GoodsReceiptJpaEntity` excludes those rows). Cartons are scanned by LPN and
-checked against `fulfillment :: api` `ShipmentCartons`. Confirming is one transaction: receipt `FOR UPDATE` →
-`CartonReturns.receive` (SKU locks → cartons; each carton CONSUMED → IN_STOCK sealed, QUARANTINE, in its own
-lot) → receipt `CLOSED` (no putaway) → `ReturnedGoodsReceived` after commit. A warehouse manager then releases a
-quarantined carton to putaway or writes it off (4D-1).
+`/api/v1/goods-receipts/returns`, 4D-2) is opened for one shipment the carrier returned or one approved return request;
+it shares `procurement.goods_receipts` but is its own aggregate (`ReturnReceipt`, with
+`@SQLRestriction("receipt_type = 'RETURN'")`; `GoodsReceiptJpaEntity` excludes those rows). Where the cartons go depends on
+why they came back (`V20270211000200`, team decision 2026-12-02: quarantine is for faulty goods, not for sound goods
+waiting to be delivered again): a return request's receipt, and a carrier's return for LOST / DAMAGED, go into a
+QUARANTINE area; a carrier's return for any reason Sales decide (or none) names no quarantine area - each carton goes
+back AVAILABLE to the DISPATCH area it left from (`fulfillment.pick.dispatch_location_code`), where it may wait to be
+delivered again or be put away by an optional putaway task (source `CARRIER_RETURN`, `V20270211000400`). Cartons are
+scanned by LPN and checked against `fulfillment :: api` `ShipmentCartons`. Confirming is one transaction: receipt
+`FOR UPDATE` → `CartonReturns.receive` (SKU locks → cartons; each carton CONSUMED → IN_STOCK sealed, in its own lot,
+QUARANTINE or AVAILABLE as above) → receipt `CLOSED` → `ReturnedGoodsReceived` after commit. A warehouse manager then
+releases a quarantined carton to putaway or writes it off (4D-1).
 
 A return request (`ReturnRequestService`, 4D-3) is approved on its photos and its goods always come back (17 BR-18):
 `REQUESTED → AWAITING_RETURN →` (receipt confirmed) `RECEIVED → SETTLEMENT_PENDING → RESOLVED`; `ReturnedGoodsListener`

@@ -47,7 +47,7 @@ class QuoteFreightTest {
     }
 
     private static Quote draft(Quote.Offer offer) {
-        return Quote.draft(UUID.randomUUID(), "QT-20261201-0001", UUID.randomUUID(), UUID.randomUUID(), offer);
+        return Quote.draft(UUID.randomUUID(), "QT-20261201-0001", UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), offer);
     }
 
     private static ErrorCode code(Throwable e) {

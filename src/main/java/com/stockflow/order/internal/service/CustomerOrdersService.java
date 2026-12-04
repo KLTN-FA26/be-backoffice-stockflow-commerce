@@ -104,14 +104,13 @@ class CustomerOrdersService implements CustomerOrders {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "placedTo is before placedFrom");
         }
         List<OrderStatus> shown = visible(query.statuses());
-        if (shown.isEmpty()) {
-            // Only DRAFT asked for: nothing the customer may see - and an empty filter would read as "every status".
-            return Pages.toResponse(org.springframework.data.domain.Page.<Card>empty(
-                    Pages.of(query.page(), query.size())));
-        }
+        // Audit C1: a DRAFT the customer reads is one whose contract they were sent and that is being redrawn.
+        boolean reopened = query.statuses() == null || query.statuses().isEmpty()
+                || query.statuses().contains(OrderStatus.DRAFT);
         var criteria = new OrderSearchRepository.Criteria(query.search(), shown, customerId,
                 query.placedFrom() == null ? null : query.placedFrom().atStartOfDay(BUSINESS_ZONE).toInstant(),
-                query.placedTo() == null ? null : query.placedTo().plusDays(1).atStartOfDay(BUSINESS_ZONE).toInstant());
+                query.placedTo() == null ? null : query.placedTo().plusDays(1).atStartOfDay(BUSINESS_ZONE).toInstant(),
+                null, null, null, false, reopened);
         var page = search.search(criteria, Pages.of(query.page(), query.size(), SORT.parse(query.sort())));
         List<UUID> ids = page.getContent().stream().map(OrderSummary::orderId).toList();
         Map<UUID, Integer> lineCounts = search.lineCounts(ids);
@@ -140,7 +139,8 @@ class CustomerOrdersService implements CustomerOrders {
 
     /**
      * Each order's first item named as a quote row names it ({@code QuoteService} summaries): the design its SKU was made
-     * to, else the SKU. One read of the designs for the whole page, whatever its size.
+     * to, else its product and variant (G3, flow audit 2026-12-03 round 3: a customer does not know their SKU codes),
+     * else the SKU. One read of the designs and one of the names for the whole page, whatever its size.
      */
     private Map<UUID, String> firstItemNames(Map<UUID, String> firstSkus) {
         if (firstSkus.isEmpty()) {
@@ -148,10 +148,12 @@ class CustomerOrdersService implements CustomerOrders {
         }
         Map<String, com.stockflow.design.api.SkuDesign> designs = skuDesigns.ofSkus(firstSkus.values().stream()
                 .distinct().toList());
+        Map<String, LineNames.Names> skuNames = lineNames.of(firstSkus.values());
         Map<UUID, String> names = new java.util.HashMap<>();
         firstSkus.forEach((orderId, sku) -> {
             com.stockflow.design.api.SkuDesign design = designs.get(sku);
-            names.put(orderId, design != null && design.name() != null ? design.name() : sku);
+            names.put(orderId, design != null && design.name() != null ? design.name()
+                    : QuoteService.itemName(skuNames, sku));
         });
         return names;
     }
@@ -160,8 +162,9 @@ class CustomerOrdersService implements CustomerOrders {
     public Detail myOrder(UUID customerId, UUID orderId) {
         OrderSummary summary = orders.findById(orderId)
                 .filter(order -> customerId.equals(order.customerId()))
-                // 17 §5.2: a DRAFT order - its contract still being drawn up - is not the customer's to see.
-                .filter(order -> order.status() != OrderStatus.DRAFT)
+                // 17 §5.2: a DRAFT order - its contract still being drawn up - is not the customer's to see; one whose
+                // contract they were sent and that is being redrawn is (audit C1), as CONTRACT_UPDATING.
+                .filter(order -> order.status() != OrderStatus.DRAFT || contractReopened(order.orderId()))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order with id " + orderId));
         // What each SKU is called, for the whole order at once: the customer does not know their SKUs by code.
         Map<String, LineNames.Names> names = lineNames.of(summary.lines().stream()
@@ -379,8 +382,33 @@ class CustomerOrdersService implements CustomerOrders {
      * list of cancellable statuses. A customer cancels at once until the order is released; after that, up to the
      * first labelled carton (08 BR-04), asks (one request at a time).
      */
+    /**
+     * Audit C1: the order went back to DRAFT after the customer was sent its contract - they asked for changes
+     * ({@code Order.reopenContract}) or a supplement was applied ({@code reopenContractForAmendment}) - so its live
+     * contract is a draft at revision 2 or later: the rule the portal's contract is read by
+     * ({@code SalesContractService.portalContract}). A first draft is Sales' work and stays out of sight.
+     */
+    private boolean contractReopened(UUID orderId) {
+        return salesContracts != null && salesContracts.findLiveByOrderId(orderId)
+                .filter(c -> c.status() == com.stockflow.order.internal.domain.SalesContractStatus.DRAFT
+                        && c.revision() > 1)
+                .isPresent();
+    }
+
+    private com.stockflow.order.internal.domain.SalesContractRepository salesContracts;
+
+    /** The orders' contracts, for the reopened drafts the customer keeps seeing (C1); by setter, as {@link #batches}. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void salesContracts(com.stockflow.order.internal.domain.SalesContractRepository contracts) {
+        this.salesContracts = contracts;
+    }
+
     private AllowedActions allowedActions(OrderSummary summary) {
         OrderStatus status = summary.status();
+        if (status == OrderStatus.DRAFT) {
+            // C1: the contract is being redrawn - the customer answers the next revision, nothing else meanwhile.
+            return new AllowedActions(false, false);
+        }
         boolean cancel = status.customerMayCancelDirectly();
         var lifecycle = summary.lifecycle();
         boolean packed = lifecycle != null && lifecycle.packedForGood();
@@ -417,8 +445,9 @@ class CustomerOrdersService implements CustomerOrders {
     static StatusGroup statusGroup(OrderStatus status, OrderSummary.Lifecycle lifecycle, boolean partlyReturned) {
         StatusGroup returned = partlyReturned ? StatusGroup.PARTIALLY_RETURNED : StatusGroup.RETURNED;
         return switch (status) {
-            // A DRAFT order is not the customer's to see (17 §5.2): the reads leave it out; were one read, it waits.
-            case DRAFT, PENDING_PAYMENT -> StatusGroup.AWAITING_PAYMENT;
+            // A first DRAFT is not the customer's to see (17 §5.2); one they read is a contract being redrawn (C1).
+            case DRAFT -> StatusGroup.CONTRACT_UPDATING;
+            case PENDING_PAYMENT -> StatusGroup.AWAITING_PAYMENT;
             case PENDING_CONTRACT -> StatusGroup.AWAITING_CONTRACT;
             case ON_HOLD -> StatusGroup.UNDER_REVIEW;
             case CONFIRMED -> StatusGroup.CONFIRMED;
@@ -604,7 +633,8 @@ class CustomerOrdersService implements CustomerOrders {
         return new CustomerOrders.Charges(charges.netTotal().amount(), charges.taxTotal().amount(),
                 charges.fees() == null ? List.of() : charges.fees().stream()
                         .map(fee -> new CustomerOrders.Fee(fee.kind().name(), fee.sku(), fee.amount().amount(),
-                                fee.taxRate(), fee.taxAmount().amount()))
+                                fee.taxRate(), fee.taxAmount().amount(), fee.cartonSurchargePerCarton(),
+                                fee.cartonSurchargeReason(), fee.cartons()))
                         .toList());
     }
 }

@@ -112,13 +112,20 @@ public class QuoteRequestAnswers {
 
     /**
      * The card's payload once answered: the project's request as it was, its status CLOSED - drawing the quote closed
-     * it - then the quote on it.
+     * it - then the quote on it, and its outcome QUOTED. The request's closing event is delivered at the same time and
+     * may refresh the card first, leaving outcome CLOSED (or none yet): that is the same close, so it reads QUOTED here
+     * as {@code DocumentCards.keepQuote} reads it when the refresh comes second (audit round 2 C3). An outcome of its
+     * own (MERGED, CLOSED_BY_STAFF) is kept.
      */
-    private ObjectNode answered(JsonNode old, UUID quoteId, String quoteNumber) {
+    static ObjectNode answered(JsonNode old, UUID quoteId, String quoteNumber) {
         ObjectNode next = (ObjectNode) old.deepCopy();
         next.put("status", "CLOSED");
         next.put("quoteId", quoteId.toString());
         next.put("quoteNumber", quoteNumber);
+        String outcome = next.path("outcome").asText(null);
+        if (outcome == null || "CLOSED".equals(outcome)) {
+            next.put("outcome", "QUOTED");
+        }
         return next;
     }
 }

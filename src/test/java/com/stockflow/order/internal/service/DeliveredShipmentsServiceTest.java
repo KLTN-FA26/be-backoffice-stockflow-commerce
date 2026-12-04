@@ -185,8 +185,9 @@ class DeliveredShipmentsServiceTest {
                 .containsExactly(tuple("CUP-12OZ", "8", "10.00"), tuple("LID-90", "5", "10.00"));
         assertThat(delivered.fees()).extracting(DeliveredShipment.Fee::kind, fee -> fee.taxRate().toPlainString(),
                 fee -> fee.contractTaxRate().toPlainString()).containsExactly(
-                // the plate fee follows its SKU's class; the shipping fee, which names no product, STANDARD (D31)
-                tuple(FeeKind.PLATE_FEE, "8", "10.00"), tuple(FeeKind.SHIPPING_FEE, "8", "10.00"));
+                // pricing round 2 item 2: the plate fee keeps the rate it was quoted at (its own, not its SKU's class);
+                // the shipping fee, which names no product, STANDARD of the day (D31)
+                tuple(FeeKind.PLATE_FEE, "10.00", "10.00"), tuple(FeeKind.SHIPPING_FEE, "8", "10.00"));
     }
 
     @Test
@@ -234,7 +235,7 @@ class DeliveredShipmentsServiceTest {
 
     @Test
     @DisplayName("BE-31 (Q-21): a SKU whose product has no tax class is taxed at the highest rate, 10%, and says its "
-            + "class is unknown - the plate fee of such a SKU too; the shipping fee is STANDARD and known")
+            + "class is unknown - the plate fee keeps its own rate; the shipping fee is STANDARD and known")
     void noTaxClassIsTheHighestRateFlagged() {
         order.recordShipmentDelivered(S1, FIRST_DELIVERY, STAFF);
         when(products.taxClassesOf(any())).thenReturn(Map.of());
@@ -244,9 +245,9 @@ class DeliveredShipmentsServiceTest {
 
         assertThat(delivered.lines().getFirst().taxRate()).isEqualByComparingTo("10");
         assertThat(delivered.lines().getFirst().taxClassUnknown()).isTrue();
-        assertThat(delivered.fees().get(0).taxRate()).as("the plate fee's SKU has no class either")
-                .isEqualByComparingTo("10");
-        assertThat(delivered.fees().get(0).taxClassUnknown()).isTrue();
+        // Pricing round 2 item 2: the plate fee takes the rate it was quoted at, whatever its SKU's class.
+        assertThat(delivered.fees().get(0).taxRate()).as("the plate fee's own rate").isEqualByComparingTo("10");
+        assertThat(delivered.fees().get(0).taxClassUnknown()).isFalse();
         assertThat(delivered.fees().get(1).taxRate()).as("the shipping fee is STANDARD").isEqualByComparingTo("8");
         assertThat(delivered.fees().get(1).taxClassUnknown()).isFalse();
     }

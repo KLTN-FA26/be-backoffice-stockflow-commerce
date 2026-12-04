@@ -296,6 +296,63 @@ public final class OrderLine {
         return net.plus(Vat.of(net, invoicedRate));
     }
 
+    /**
+     * Flow audit 2026-12-03 §6.2: the line's cartons in each delivery batch the quote planned (VC-10) and the shipping
+     * surcharge per carton accepted (VC-2), kept from the quote line. What a supplementary quote rebuilds the order's
+     * shipping on for the lines it leaves alone: their surcharge is a price agreed, never re-quoted. Null on a line placed
+     * before, or from a quote line without them.
+     */
+    private List<Integer> batchCartons;
+    private java.math.BigDecimal shippingSurchargePerCarton;
+
+    /**
+     * The delivery plan and the surcharge of a line in cartons, as the quote line had them; set when the line is placed
+     * or read back. {@code ck_order_line_batch_cartons} and {@code ck_order_line_shipping_surcharge} say it again.
+     */
+    public OrderLine withShippingPlan(List<Integer> batchCartons, java.math.BigDecimal surchargePerCarton) {
+        if ((batchCartons != null || surchargePerCarton != null) && cartons == null) {
+            throw new IllegalArgumentException("Only a line in cartons has a delivery plan or a surcharge per carton");
+        }
+        if (batchCartons != null && (batchCartons.isEmpty() || batchCartons.stream().anyMatch(c -> c == null || c < 0)
+                || batchCartons.stream().mapToLong(Integer::longValue).sum() != cartons)) {
+            throw new IllegalArgumentException("The cartons per batch " + batchCartons + " are not the line's "
+                    + cartons + " cartons");
+        }
+        if (surchargePerCarton != null && (surchargePerCarton.signum() < 0
+                || surchargePerCarton.stripTrailingZeros().scale() > 0)) {
+            throw new IllegalArgumentException("A surcharge per carton is whole VND, 0 or more");
+        }
+        this.batchCartons = batchCartons == null ? null : List.copyOf(batchCartons);
+        this.shippingSurchargePerCarton = surchargePerCarton;
+        return this;
+    }
+
+    /** The cartons in each planned delivery batch; null when the line has none. */
+    public List<Integer> batchCartons() { return batchCartons; }
+    /** The shipping surcharge per carton accepted; null when the line has none. */
+    public java.math.BigDecimal shippingSurchargePerCarton() { return shippingSurchargePerCarton; }
+
+    /**
+     * Pricing plan 2026-12-03 section 4: the surcharge per carton accepted on the quote line, with its reason. Its money
+     * is the order's CARTON_SURCHARGE fee line of the SKU; the line keeps the figure a supplementary quote carries on.
+     */
+    private CartonSurcharge cartonSurcharge;
+
+    /**
+     * The surcharge per carton as the quote line had it; set when the line is placed or read back. Only a line in
+     * cartons carries one ({@code ck_order_line_carton_surcharge} says it again); null puts none.
+     */
+    public OrderLine withCartonSurcharge(CartonSurcharge surcharge) {
+        if (surcharge != null && cartons == null) {
+            throw new IllegalArgumentException("Only a line in cartons has a surcharge per carton");
+        }
+        this.cartonSurcharge = surcharge;
+        return this;
+    }
+
+    /** The surcharge per carton accepted, with its reason; null when the line has none. */
+    public CartonSurcharge cartonSurcharge() { return cartonSurcharge; }
+
     /** The SKU's carton unit the line was ordered in; null for a line not ordered in cartons. */
     public UUID uomConversionId() { return uomConversionId; }
     /** Cartons ordered; null for a line not ordered in cartons. */

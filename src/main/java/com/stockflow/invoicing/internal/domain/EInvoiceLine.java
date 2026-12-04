@@ -41,7 +41,8 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
      * BR-16) is the price of the trip that carried again the goods of a shipment that came back - carriage too, for no
      * SKU, and the one kind that names its delivery failure case.
      */
-    public enum FeeKind { PLATE_FEE, SHIPPING_FEE, ADDRESS_CHANGE_FEE, REDELIVERY_FEE }
+    /** {@code CARTON_SURCHARGE}: pricing plan 2026-12-03 section 4, a line's surcharge per carton, for its SKU. */
+    public enum FeeKind { PLATE_FEE, SHIPPING_FEE, ADDRESS_CHANGE_FEE, REDELIVERY_FEE, CARTON_SURCHARGE }
 
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
 
@@ -63,6 +64,9 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
         }
         if (kind == Kind.FEE && (feeKind == null || orderLineId != null || unitsPerCarton != null)) {
             throw new IllegalArgumentException("A fee line says which fee, and names no order line or carton");
+        }
+        if (feeKind == FeeKind.CARTON_SURCHARGE && sku == null) {
+            throw new IllegalArgumentException("A carton surcharge is for its SKU");
         }
         if (feeKind == FeeKind.ADDRESS_CHANGE_FEE && sku != null) {
             throw new IllegalArgumentException("An address-change surcharge is for no SKU");

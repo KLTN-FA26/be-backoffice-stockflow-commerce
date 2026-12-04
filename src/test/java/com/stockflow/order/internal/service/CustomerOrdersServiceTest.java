@@ -137,7 +137,28 @@ class CustomerOrdersServiceTest {
         }
 
         @Test
-        @DisplayName("a first line whose SKU was made to no design is named by its SKU")
+        @DisplayName("G3: a first line whose SKU was made to no design is named by its product and variant")
+        void firstItemByProductAndVariant() {
+            Order order = OrderFixtures.released();
+            OrderSummary row = OrderFixtures.summaryOf(order);
+            UUID id = order.id().value();
+            when(search.search(any(), any(Pageable.class))).thenReturn(new PageImpl<>(List.of(row)));
+            when(search.firstLineSkus(List.of(id))).thenReturn(Map.of(id, "PLAIN-SKU"));
+            when(skuDesigns.ofSkus(any())).thenReturn(Map.of());
+            when(lineNames.of(any())).thenReturn(Map.of("PLAIN-SKU", new LineNames.Names("Ly giay 12oz", "Logo do")));
+
+            PageResponse<CustomerOrders.Card> page = service.myOrders(order.customerId(), query(null, null));
+
+            assertThat(page.items()).singleElement()
+                    .satisfies(card -> assertThat(card.firstItemName()).isEqualTo("Ly giay 12oz (Logo do)"));
+            assertThat(new LineNames.Names("Ly giay 12oz", null).label()).isEqualTo("Ly giay 12oz");
+            assertThat(new LineNames.Names(null, "Logo do").label()).isEqualTo("Logo do");
+            assertThat(new LineNames.Names("Ly", "ly").label()).isEqualTo("Ly");
+            assertThat(LineNames.Names.NONE.label()).isNull();
+        }
+
+        @Test
+        @DisplayName("a first line whose SKU is known by no name is named by its SKU")
         void firstItemWithoutDesign() {
             Order order = OrderFixtures.released();
             OrderSummary row = OrderFixtures.summaryOf(order);

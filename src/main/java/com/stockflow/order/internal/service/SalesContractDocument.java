@@ -84,7 +84,22 @@ class SalesContractDocument {
      *                 existed is previewed as it was signed
      */
     record Facts(SalesContracts.ContractView contract, Order order, LocalDate dated, Letterhead head,
-                 Map<String, String> names, boolean issued, Integer failedDeliveryReplyDays) {
+                 Map<String, String> names, boolean issued, Integer failedDeliveryReplyDays,
+                 List<com.stockflow.order.internal.domain.OrderAmendments.Amendment> amendments) {
+
+        /**
+         * @param amendments the supplementary quotes applied to the order (flow audit 2026-12-03 §6.4), each a legal
+         *                   basis of the revision it reopened: the customer signs an order a quote of its own changed
+         */
+        Facts {
+            amendments = amendments == null ? List.of() : List.copyOf(amendments);
+        }
+
+        /** Without supplementary quotes. */
+        Facts(SalesContracts.ContractView contract, Order order, LocalDate dated, Letterhead head,
+              Map<String, String> names, boolean issued, Integer failedDeliveryReplyDays) {
+            this(contract, order, dated, head, names, issued, failedDeliveryReplyDays, List.of());
+        }
 
         /** Without the failed-delivery point. */
         Facts(SalesContracts.ContractView contract, Order order, LocalDate dated, Letterhead head,
@@ -120,9 +135,13 @@ class SalesContractDocument {
                 null));
         blocks.add(new Title(t.getString("contract.pdf.title"),
                 t.getString("document.number") + " " + c.contractNumber(), null));
-        for (String basis : List.of(t.getString("contract.pdf.basis.civil"), t.getString("contract.pdf.basis.trade"),
-                t.getString("contract.pdf.basis.order").formatted(c.orderNumber()),
-                t.getString("contract.pdf.basis.need"))) {
+        List<String> bases = new ArrayList<>(List.of(t.getString("contract.pdf.basis.civil"),
+                t.getString("contract.pdf.basis.trade"), t.getString("contract.pdf.basis.order").formatted(c.orderNumber())));
+        // Flow audit 2026-12-03 §6.4: the order was changed by a quote the customer accepted after it - a basis too.
+        facts.amendments().forEach(amendment -> bases.add(t.getString("contract.pdf.basis.amendment").formatted(
+                amendment.quoteNumber(), amendment.contractRevision() == null ? 1 : amendment.contractRevision())));
+        bases.add(t.getString("contract.pdf.basis.need"));
+        for (String basis : bases) {
             blocks.add(Paragraph.italic(basis).firstIndent(28).after(1));
         }
         String date = DocumentFormats.longDate(facts.dated());
@@ -252,8 +271,32 @@ class SalesContractDocument {
                     line.lineTotal().amount(), rate));
         }
         for (OrderFee fee : facts.order().fees()) {
-            rows.add(SalesDocumentLines.goodsRow(++no, fee.sku() == null ? null : fee.sku().code(),
-                    t.getString("contract.pdf.fee." + fee.kind().name()), List.of(),
+            String kind = t.getString("contract.pdf.fee." + fee.kind().name());
+            // Pricing plan section 4: a carton surcharge is printed with the reason its line keeps.
+            if (fee.kind() == com.stockflow.order.api.FeeKind.CARTON_SURCHARGE && fee.sku() != null) {
+                List<com.stockflow.order.internal.domain.OrderLine> surcharged = facts.order().lines().stream()
+                        .filter(line -> line.sku().code().equals(fee.sku().code()) && line.cartonSurcharge() != null
+                                && line.cartons() != null).toList();
+                String reason = surcharged.isEmpty() ? null : surcharged.getFirst().cartonSurcharge().reason();
+                if (reason != null) {
+                    kind = kind + ": " + reason;
+                }
+                // Pricing round 2 item 12: "x đ/thùng × n thùng", in cartons, when every line of the SKU has the same
+                // surcharge per carton (the usual case); else the fee whole, as before.
+                BigDecimal perCarton = surcharged.isEmpty() ? null : surcharged.getFirst().cartonSurcharge().perCarton();
+                if (perCarton != null && surcharged.stream()
+                        .allMatch(line -> line.cartonSurcharge().perCarton().compareTo(perCarton) == 0)) {
+                    int cartons = surcharged.stream().mapToInt(com.stockflow.order.internal.domain.OrderLine::cartons)
+                            .sum();
+                    rows.add(SalesDocumentLines.goodsRow(++no, fee.sku().code(), kind,
+                            List.of(t.getString("document.fee.perCarton").formatted(DocumentFormats.money(perCarton),
+                                    DocumentFormats.number(cartons))),
+                            t.getString("document.unit.carton"), DocumentFormats.number(cartons), perCarton,
+                            fee.amount().amount(), fee.taxRate() == null ? BigDecimal.ZERO : fee.taxRate()));
+                    continue;
+                }
+            }
+            rows.add(SalesDocumentLines.goodsRow(++no, fee.sku() == null ? null : fee.sku().code(), kind, List.of(),
                     t.getString("document.unit.fee"), "1", fee.amount().amount(), fee.amount().amount(),
                     fee.taxRate() == null ? BigDecimal.ZERO : fee.taxRate()));
         }

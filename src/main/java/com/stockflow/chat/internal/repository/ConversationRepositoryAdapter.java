@@ -92,6 +92,21 @@ class ConversationRepositoryAdapter implements ConversationRepository {
             Conversation.WaitingOn.SUPERVISOR, "c.status = 'ESCALATED'",
             Conversation.WaitingOn.NONE, "(c.status in " + ENDED + " or (c.status = 'ACTIVE' and"
                     + " c.awaiting_reply_since is null))");
+    /**
+     * {@code Conversation#waitingOn}'s {@code since} as SQL (G6): the badge's time, so the longest-wait order and the
+     * badge never disagree. Null - last in that order - for a conversation waiting on the customer or on nobody. The
+     * oldest open internal question is the one {@code InternalRequestRepository#oldestOpenOf} gives the badge.
+     * {@code ConversationWaitingOrderIntegrationTest} keeps the two in step.
+     */
+    static final String WAITING_SINCE = "case"
+            + " when c.status in ('NEW', 'QUEUED') then least(c.awaiting_reply_since, coalesce(c.requeued_at,"
+            + " c.created_at))"
+            + " when c.status = 'ESCALATED' then coalesce(c.escalated_at, c.status_changed_at)"
+            + " when c.status = 'WAITING_ON_INTERNAL' then coalesce((select min(ir.asked_at) from chat.internal_request"
+            + " ir where ir.conversation_id = c.id and ir.status = 'OPEN'), c.status_changed_at)"
+            + " when c.status in ('ASSIGNED', 'REOPENED') then coalesce(c.awaiting_reply_since, c.status_changed_at)"
+            + " when c.status = 'ACTIVE' then c.awaiting_reply_since"
+            + " end";
     private static final String PRIORITY = "(c.requeued_at is not null) desc, " + OVERDUE
             + " desc, coalesce(c.last_message_at, c.created_at) desc, c.id desc";
 
@@ -141,7 +156,7 @@ class ConversationRepositoryAdapter implements ConversationRepository {
         Conversation.Snapshot s = conversation.snapshot();
         ConversationJpaEntity entity = conversations.findById(s.id()).orElseGet(() -> new ConversationJpaEntity(s.id(),
                 s.customerId(), s.orderId(), s.subject(), s.openedByType(), s.openedBy(), s.continuedFromId(),
-                s.general()));
+                s.projectId()));
         entity.apply(s.status(), s.assignedAgentId(), s.assignedAt(), s.statusChangedAt(), s.firstResponseDueAt(),
                 s.firstRespondedAt(), s.firstResponseAlertedAt(), s.resolutionDueAt(), s.resolutionAlertedAt(),
                 s.escalationReason(), s.escalatedToId(), s.resolvedAt(), s.resolvedBy(), s.autoClosedAt(),
@@ -161,6 +176,20 @@ class ConversationRepositoryAdapter implements ConversationRepository {
                 .setParameter("customer", customerId);
         if (ref != null) {
             query.setParameter("aboutKind", ref.kind().name()).setParameter("aboutId", ref.id());
+        }
+        @SuppressWarnings("unchecked")
+        List<UUID> found = query.getResultList();
+        return found.stream().findFirst().flatMap(this::findById);
+    }
+
+    @Override
+    public Optional<Conversation> findOpenOfProject(UUID customerId, UUID projectId) {
+        Query query = entityManager.createNativeQuery("select c.id from chat.conversation c where c.customer_id ="
+                + " :customer and c.status not in " + ENDED
+                + (projectId == null ? " and c.project_id is null" : " and c.project_id = :project")
+                + " order by c.created_at desc, c.id desc limit 1").setParameter("customer", customerId);
+        if (projectId != null) {
+            query.setParameter("project", projectId);
         }
         @SuppressWarnings("unchecked")
         List<UUID> found = query.getResultList();
@@ -204,16 +233,6 @@ class ConversationRepositoryAdapter implements ConversationRepository {
     }
 
     @Override
-    public List<UUID> openGeneralOf(UUID customerId) {
-        @SuppressWarnings("unchecked")
-        List<UUID> found = entityManager.createNativeQuery("select c.id from chat.conversation c where c.customer_id ="
-                        + " :customer and c.general and c.status not in " + ENDED
-                        + " order by c.created_at desc, c.id desc")
-                .setParameter("customer", customerId).getResultList();
-        return found;
-    }
-
-    @Override
     public List<Conversation> mergedInto(UUID targetId) {
         @SuppressWarnings("unchecked")
         List<UUID> found = entityManager.createNativeQuery("select c.id from chat.conversation c where"
@@ -232,13 +251,24 @@ class ConversationRepositoryAdapter implements ConversationRepository {
 
     @Override
     public Slice<Conversation> ofCustomer(UUID customerId, ContextRef about, ReadScope scope, int page, int size) {
+        return ofCustomer(customerId, about, null, scope, false, page, size);
+    }
+
+    @Override
+    public Slice<Conversation> ofCustomer(UUID customerId, ContextRef about, UUID projectId, ReadScope scope,
+                                          boolean generalFirst, int page, int size) {
         StringBuilder where = new StringBuilder(" where c.customer_id = :customer");
         Map<String, Object> params = new HashMap<>();
         params.put("customer", customerId);
+        if (projectId != null) {
+            where.append(" and c.project_id = :project");
+            params.put("project", projectId);
+        }
         about(where, params, about);
         ReadScopeSql.append(where, params, scope);
-        return slice(where.toString(), " order by coalesce(c.last_message_at, c.created_at) desc, c.id desc", params,
-                page, size);
+        String first = generalFirst ? "(c.project_id is null and c.status not in " + ENDED + ") desc, " : "";
+        return slice(where.toString(), " order by " + first
+                + "coalesce(c.last_message_at, c.created_at) desc, c.id desc", params, page, size);
     }
 
     @Override
@@ -260,6 +290,10 @@ class ConversationRepositoryAdapter implements ConversationRepository {
         if (filter.customerId() != null) {
             where.append(" and c.customer_id = :customer");
             params.put("customer", filter.customerId());
+        }
+        if (filter.projectId() != null) {
+            where.append(" and c.project_id = :project");
+            params.put("project", filter.projectId());
         }
         about(where, params, filter.about());
         ReadScopeSql.append(where, params, filter.scope());
@@ -294,7 +328,7 @@ class ConversationRepositoryAdapter implements ConversationRepository {
         }
         String order = switch (filter.sort()) {
             case PRIORITY -> PRIORITY;
-            case WAITING_LONGEST -> "c.awaiting_reply_since asc nulls last, " + PRIORITY;
+            case WAITING_LONGEST -> WAITING_SINCE + " asc nulls last, " + PRIORITY;
             case RECENT -> "coalesce(c.last_message_at, c.created_at) desc, c.id desc";
         };
         return slice(where.toString(), " order by " + order, params, page, size);
@@ -557,7 +591,7 @@ class ConversationRepositoryAdapter implements ConversationRepository {
                 e.getLastMessageAt(), e.getLastMessageSeq(),
                 e.getCsatScore() == null ? null : e.getCsatScore().intValue(), e.getCsatComment(),
                 e.getCsatSubmittedAt(), e.getContinuedFromId(), e.getMergedIntoId(), e.getRequeuedAt(),
-                e.isGeneral(), e.getAwaitingReplySince(), e.getEscalatedAt(), e.getSnoozedUntil(), e.getSnoozedBy(),
+                e.getProjectId(), e.getAwaitingReplySince(), e.getEscalatedAt(), e.getSnoozedUntil(), e.getSnoozedBy(),
                 e.getMergedAt(), e.getMergedBy(), e.getCreatedAt(), e.getVersion()));
     }
 }

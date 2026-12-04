@@ -240,8 +240,9 @@ SELECT pg_temp.expect_fail('BR19 a window change that names a chat message that 
     VALUES (gen_random_uuid(), md5('qa29:b2')::uuid, md5('qa29:order')::uuid, CURRENT_DATE + 48, CURRENT_DATE + 50,
             CURRENT_DATE + 52, CURRENT_DATE + 53, 'SELLER_DELAY', 'later', gen_random_uuid(),
             md5('demo:user:editor')::uuid, NOW()) $q$);
--- Review fix R4 (17 BR-28): consent by chat is a message the customer sent, in their own conversation (about this order
--- or about none). An agent's message, and a message of another customer's conversation, are no consent.
+-- Review fix R4 (17 BR-28): consent by chat is a message the order's customer sent, not taken back, in one of their own
+-- conversations (any of them since V20270310000100). An agent's message, and a message of another customer's
+-- conversation, are no consent.
 INSERT INTO customer.customer (id, full_name, email, tax_code, status, version, created_at)
 VALUES (md5('qa29:other-customer')::uuid, 'QA other customer', 'qa29-other@example.com', '0399999929', 'ACTIVE', 0,
         NOW());
@@ -277,6 +278,51 @@ SELECT pg_temp.expect_ok('BR19c consent by the customer''s own message: batch 2 
         new_window_start, new_window_end, reason_code, note, evidence_message_id, changed_by, changed_at)
     VALUES (gen_random_uuid(), md5('qa29:b2')::uuid, md5('qa29:order')::uuid, CURRENT_DATE + 48, CURRENT_DATE + 50,
             CURRENT_DATE + 49, CURRENT_DATE + 51, 'SELLER_DELAY', 'later', md5('qa29:msg-own')::uuid,
+            md5('demo:user:editor')::uuid, NOW()) $q$);
+-- V20270310000100 (17 BR-28): a conversation lives long - one general per customer, one per design project
+-- (V20270301000800) - and its order_id is only the order it was opened about. Consent is a message the order's customer
+-- sent, not taken back, in ANY of their conversations: one in their project conversation opened about another order of
+-- theirs counts; a staff message there, or one the customer took back, does not.
+INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, status, total_amount, tax_amount,
+                                     currency, placed_at, created_at)
+SELECT md5('qa29:order-a')::uuid, 'SO-QA-DB-A', o.customer_id, gen_random_uuid(), 'DRAFT', 0, 0, 'VND', NOW(), NOW()
+  FROM ordering.customer_order o WHERE o.id = md5('qa29:order')::uuid;
+INSERT INTO chat.conversation (id, customer_id, order_id, project_id, general, subject, status, opened_by_type,
+                               status_changed_at, version, created_at)
+SELECT md5('qa29:conv-a')::uuid, o.customer_id, md5('qa29:order-a')::uuid, pg_temp.qa_design_project(o.customer_id),
+       false, 'Mau in', 'QUEUED', 'CUSTOMER', NOW(), 0, NOW()
+  FROM ordering.customer_order o WHERE o.id = md5('qa29:order')::uuid;
+INSERT INTO chat.message (id, conversation_id, seq, sender_type, sender_id, body, sent_at, deleted_at, version,
+                          created_at)
+VALUES (md5('qa29:msg-a-agent')::uuid, md5('qa29:conv-a')::uuid, 1, 'AGENT', md5('demo:user:editor')::uuid,
+        'Em doi dot 2 cua don kia nhe', NOW(), NULL, 0, NOW()),
+       (md5('qa29:msg-a-gone')::uuid, md5('qa29:conv-a')::uuid, 2, 'CUSTOMER', md5('demo:user:editor')::uuid,
+        'Dong y', NOW(), NOW(), 0, NOW()),
+       (md5('qa29:msg-a-own')::uuid, md5('qa29:conv-a')::uuid, 3, 'CUSTOMER', md5('demo:user:editor')::uuid,
+        'Dong y doi dot 2 cua don SO-QA-DB', NOW(), NULL, 0, NOW());
+SELECT pg_temp.expect_fail('BR19d consent by a staff message in the customer''s conversation about another order', $q$
+    INSERT INTO ordering.delivery_batch_window_change (id, delivery_batch_id, order_id, old_window_start, old_window_end,
+        new_window_start, new_window_end, reason_code, note, evidence_message_id, changed_by, changed_at)
+    VALUES (gen_random_uuid(), md5('qa29:b2')::uuid, md5('qa29:order')::uuid, CURRENT_DATE + 49, CURRENT_DATE + 51,
+            CURRENT_DATE + 49, CURRENT_DATE + 52, 'CUSTOMER_REQUEST', 'later', md5('qa29:msg-a-agent')::uuid,
+            md5('demo:user:editor')::uuid, NOW()) $q$);
+SELECT pg_temp.expect_fail('BR19e consent by a message the customer took back', $q$
+    INSERT INTO ordering.delivery_batch_window_change (id, delivery_batch_id, order_id, old_window_start, old_window_end,
+        new_window_start, new_window_end, reason_code, note, evidence_message_id, changed_by, changed_at)
+    VALUES (gen_random_uuid(), md5('qa29:b2')::uuid, md5('qa29:order')::uuid, CURRENT_DATE + 49, CURRENT_DATE + 51,
+            CURRENT_DATE + 49, CURRENT_DATE + 52, 'CUSTOMER_REQUEST', 'later', md5('qa29:msg-a-gone')::uuid,
+            md5('demo:user:editor')::uuid, NOW()) $q$);
+SELECT pg_temp.expect_fail('BR19f another customer''s message is still no consent', $q$
+    INSERT INTO ordering.delivery_batch_window_change (id, delivery_batch_id, order_id, old_window_start, old_window_end,
+        new_window_start, new_window_end, reason_code, note, evidence_message_id, changed_by, changed_at)
+    VALUES (gen_random_uuid(), md5('qa29:b2')::uuid, md5('qa29:order')::uuid, CURRENT_DATE + 49, CURRENT_DATE + 51,
+            CURRENT_DATE + 49, CURRENT_DATE + 52, 'CUSTOMER_REQUEST', 'later', md5('qa29:msg-other')::uuid,
+            md5('demo:user:editor')::uuid, NOW()) $q$);
+SELECT pg_temp.expect_ok('BR19g consent by the customer''s message in their conversation opened about another order: batch 2 ends on day 52', $q$
+    INSERT INTO ordering.delivery_batch_window_change (id, delivery_batch_id, order_id, old_window_start, old_window_end,
+        new_window_start, new_window_end, reason_code, note, evidence_message_id, changed_by, changed_at)
+    VALUES (gen_random_uuid(), md5('qa29:b2')::uuid, md5('qa29:order')::uuid, CURRENT_DATE + 49, CURRENT_DATE + 51,
+            CURRENT_DATE + 49, CURRENT_DATE + 52, 'CUSTOMER_REQUEST', 'later', md5('qa29:msg-a-own')::uuid,
             md5('demo:user:editor')::uuid, NOW()) $q$);
 SELECT pg_temp.expect_ok('BR20 half of batch 1 handed over on the first day of its window', $q$
     INSERT INTO ordering.order_shipment (id, order_id, status, amount, handed_over_at, delivery_batch_id)

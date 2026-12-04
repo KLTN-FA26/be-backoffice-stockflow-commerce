@@ -28,6 +28,13 @@ public interface ConversationRepository extends AggregateRepository<Conversation
     Optional<Conversation> findOpenAbout(UUID customerId, ContextRef ref);
 
     /**
+     * The customer's one conversation of {@code projectId} that has not ended, or with null their general one (design
+     * §7.0; {@code uk_conversation_open_project}, {@code uk_conversation_open_general} keep it one). Looked up under
+     * {@link #lockOpening}, so two writers that find none do not both open one.
+     */
+    Optional<Conversation> findOpenOfProject(UUID customerId, UUID projectId);
+
+    /**
      * Serialises opening a conversation of {@code customerId} until this transaction ends (CHAT-HOP-DONG D2): a
      * transaction-scoped advisory lock {@code chat-open:<customerId>}, taken before the open ones are looked up and
      * counted, so two opens at once neither both pass the cap nor both open a general conversation. Taken before any
@@ -46,9 +53,6 @@ public interface ConversationRepository extends AggregateRepository<Conversation
                        long escalatedToMe) {
     }
 
-    /** The customer's open general conversations (D2: the cap counts them), the newest first. */
-    List<UUID> openGeneralOf(UUID customerId);
-
     /** The conversations merged into {@code targetId} (D7), the oldest merge first. */
     List<Conversation> mergedInto(UUID targetId);
 
@@ -61,6 +65,14 @@ public interface ConversationRepository extends AggregateRepository<Conversation
      * the customer id is its scope).
      */
     Slice<Conversation> ofCustomer(UUID customerId, ContextRef about, ReadScope scope, int page, int size);
+
+    /**
+     * {@link #ofCustomer(UUID, ContextRef, ReadScope, int, int)}, only the conversations of {@code projectId} when it
+     * is given, and with {@code generalFirst} the open general conversation ahead of the rest (the customer's list,
+     * design §7.0: "Trao đổi chung" always on top, then the projects by their latest activity).
+     */
+    Slice<Conversation> ofCustomer(UUID customerId, ContextRef about, UUID projectId, ReadScope scope,
+                                   boolean generalFirst, int page, int size);
 
     /** The conversations of {@code ids} that exist, in no particular order; one statement however many. */
     List<Conversation> findAllById(Collection<UUID> ids);

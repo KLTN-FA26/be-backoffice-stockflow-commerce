@@ -214,11 +214,21 @@ SELECT pg_temp.expect_ok('PO17 accepted, its sample approved, in production, the
      WHERE id = md5('qa21:po1')::uuid;
     INSERT INTO ordering.production_order_sample_round (id, production_order_id, round_no, opened_by, opened_at)
     VALUES (md5('qa21:r1')::uuid, md5('qa21:po1')::uuid, 1, md5('demo:user:editor')::uuid, NOW());
-    INSERT INTO ordering.production_order_sample_media (id, sample_round_id, storage_key, file_name, content_type,
-                                                        size_bytes, uploaded_by, uploaded_at)
-    VALUES (gen_random_uuid(), md5('qa21:r1')::uuid, 'print-samples/2026/11/09/qa21.jpg', 'sample.jpg', 'image/jpeg',
-            1000, md5('demo:user:editor')::uuid, NOW());
+    -- D137 (V20270305000100): round 1 shows every SKU of the order, each photo names its SKU.
+    INSERT INTO ordering.production_order_sample_round_line (sample_round_id, production_order_line_id)
+    SELECT md5('qa21:r1')::uuid, l.id FROM ordering.production_order_line l
+     WHERE l.production_order_id = md5('qa21:po1')::uuid;
+    INSERT INTO ordering.production_order_sample_media (id, sample_round_id, production_order_line_id, storage_key,
+                                                        file_name, content_type, size_bytes, uploaded_by, uploaded_at)
+    SELECT gen_random_uuid(), md5('qa21:r1')::uuid, l.id, 'print-samples/2026/11/09/qa21-' || l.id || '.jpg',
+           'sample.jpg', 'image/jpeg', 1000, md5('demo:user:editor')::uuid, NOW()
+      FROM ordering.production_order_line l WHERE l.production_order_id = md5('qa21:po1')::uuid;
     UPDATE ordering.production_order SET status = 'SAMPLE_PENDING' WHERE id = md5('qa21:po1')::uuid;
+    UPDATE ordering.production_order_sample_round_line rl SET result = 'APPROVED', answered_at = NOW(),
+           answered_by = (SELECT c.user_id FROM customer.customer c JOIN ordering.customer_order o
+                                                                        ON o.customer_id = c.id
+                           WHERE o.id = md5('qa21:order')::uuid)
+     WHERE rl.sample_round_id = md5('qa21:r1')::uuid;
     UPDATE ordering.production_order_sample_round r SET result = 'APPROVED', answered_at = NOW(),
            answered_by = (SELECT c.user_id FROM customer.customer c JOIN ordering.customer_order o
                                                                         ON o.customer_id = c.id

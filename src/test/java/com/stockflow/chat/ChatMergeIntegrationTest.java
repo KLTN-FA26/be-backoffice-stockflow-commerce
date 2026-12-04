@@ -76,101 +76,45 @@ class ChatMergeIntegrationTest {
     }
 
     @Test
-    @DisplayName("D7: merged - open cards re-posted (the old copy says where), contexts copied, questions moved, markers "
-            + "advanced, the source CLOSED into the target, the target takes the wait; audited, logged on both")
-    void mergeMovesWhatIsLive() throws Exception {
+    @DisplayName("Audit round 2 C1: a merge stays inside one project - the general conversation and a project's are "
+            + "never merged (no candidate, 409 mergeOtherProject); nothing moves, both stay open, the view offers no "
+            + "merge")
+    void noMergeAcrossProjects() throws Exception {
         UUID order = chat.order(alice.customer());
         UUID source = chat.id(chat.open(alice, "{\"contextKind\":\"ORDER\",\"contextId\":\"" + order
                 + "\",\"text\":\"Don cua toi\"}"));
         chat.claim(sales, source);
         UUID target = chat.openFresh(alice, "Hoi ve don hang");
         chat.claim(sales, target);
-        chat.reply(sales, target, "Chao anh").andExpect(status().isCreated());
-        chat.move(Role.SALES_STAFF, sales, target, "{\"status\":\"WAITING_ON_CUSTOMER\"}").andExpect(status().isOk());
         UUID card = chatApi.postCard(new PostCardCommand(alice.customer(), new ChatContextRef(ChatContextKind.ORDER,
                 order), ChatCardKind.ORDER_STATUS, "{\"status\":\"SHIPPED\"}", "Don da giao", null)).messageId();
-        assertThat(conversationOf(card)).isEqualTo(source);
-        UUID request = chat.id(chat.ask(Role.SALES_STAFF, sales, source, accountant, "Cong no?", false));
-        chat.send(alice, source, "Khi nao giao?").andExpect(status().isCreated());
-        Instant waitingSince = instant("SELECT awaiting_reply_since FROM chat.conversation WHERE id = ?", source);
+        UUID asked = chat.id(chat.ask(Role.SALES_STAFF, sales, source, accountant, "Cong no?", false));
 
         chat.staff(Role.SALES_STAFF, sales, get(STAFF + "/" + source + "/merge-candidates")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[0].id").value(target.toString()));
-        JsonNode merged = chat.data(chat.staff(Role.SALES_STAFF, sales, merge(source, target))
-                .andExpect(status().isOk()));
-        assertThat(merged.path("id").asText()).isEqualTo(target.toString());
-        assertThat(merged.path("mergedFrom").get(0).path("id").asText()).isEqualTo(source.toString());
-
-        assertThat(jdbc.queryForObject("SELECT status || '/' || merged_into_id || '/' || merged_by FROM"
-                + " chat.conversation WHERE id = ?", String.class, source))
-                .isEqualTo("CLOSED/" + target + "/" + sales);
-        assertThat(chat.statusOf(target)).as("the source's customer waits for an answer").isEqualTo("ACTIVE");
-        assertThat(instant("SELECT awaiting_reply_since FROM chat.conversation WHERE id = ?", target))
-                .isEqualTo(waitingSince);
-        assertThat(jdbc.queryForObject("SELECT card_state || '/' || (card_payload ->> 'movedTo') FROM chat.message"
-                + " WHERE id = ?", String.class, card)).startsWith("SUPERSEDED/");
-        UUID moved = UUID.fromString(jdbc.queryForObject("SELECT card_payload ->> 'movedTo' FROM chat.message WHERE"
-                + " id = ?", String.class, card));
-        assertThat(jdbc.queryForObject("SELECT conversation_id || '/' || card_state FROM chat.message WHERE id = ?",
-                String.class, moved)).isEqualTo(target + "/OPEN");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation_context WHERE conversation_id = ? AND"
-                + " order_id = ?", Long.class, target, order)).isOne();
-        assertThat(jdbc.queryForObject("SELECT conversation_id FROM chat.internal_request WHERE id = ?", UUID.class,
-                request)).isEqualTo(target);
-        assertThat(jdbc.queryForObject("SELECT last_read_seq FROM chat.participant_read WHERE conversation_id = ? AND"
-                + " user_id = ?", Long.class, source, sales)).isEqualTo(jdbc.queryForObject("SELECT last_message_seq"
-                + " FROM chat.conversation WHERE id = ?", Long.class, source));
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation_event WHERE type = 'MERGED' AND"
-                + " conversation_id IN (?, ?)", Long.class, source, target)).isEqualTo(2);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.message WHERE conversation_id IN (?, ?) AND kind ="
-                + " 'SYSTEM' AND visibility = 'CUSTOMER' AND body LIKE '%gộp%'", Long.class, source, target))
-                .isEqualTo(2);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM platform.audit_log WHERE resource_type ="
-                + " 'chat-conversation' AND resource_id = ?", Long.class, source.toString())).isPositive();
-
-        // After: the customer cannot write in the source, and reopening it leads to the target.
-        chat.send(alice, source, "Con do khong?").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CHAT_CONVERSATION_ENDED"));
-        chat.customer(alice, post(MINE + "/" + source + "/reopen")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.id").value(target.toString()));
-        chat.customer(alice, get(MINE + "/" + source + "/messages")).andExpect(status().isOk());
-        assertThat(conversations.openedBetween(clock.instant().minus(Duration.ofDays(1)),
-                clock.instant().plus(Duration.ofDays(1)), sales, 1000))
-                .as("a merged duplicate is no conversation never answered").noneMatch(f -> f.id().equals(source))
-                .anyMatch(f -> f.id().equals(target));
+                .andExpect(jsonPath("$.data.length()").value(0));
+        chat.staff(Role.SALES_STAFF, sales, get(STAFF + "/" + source)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.canMerge").value(false));
         chat.staff(Role.SALES_STAFF, sales, merge(source, target)).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("CHAT_MERGE_NOT_ALLOWED"));
+        chat.staff(Role.SALES_MANAGER, manager, merge(target, source)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_MERGE_NOT_ALLOWED"));
+
+        assertThat(chat.statusOf(source)).isNotEqualTo("CLOSED");
+        assertThat(chat.statusOf(target)).isNotEqualTo("CLOSED");
+        assertThat(jdbc.queryForObject("SELECT conversation_id || '/' || card_state FROM chat.message WHERE id = ?",
+                String.class, card)).isEqualTo(source + "/OPEN");
+        assertThat(jdbc.queryForObject("SELECT conversation_id FROM chat.internal_request WHERE id = ?", UUID.class,
+                asked)).isEqualTo(source);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation WHERE id IN (?, ?) AND merged_into_id"
+                + " IS NOT NULL", Long.class, source, target)).isZero();
     }
 
     @Test
-    @DisplayName("review MAJOR 1: both conversations ask the same person - the merge withdraws the source's question "
-            + "(MERGED) and tells them; the target's stays")
-    void mergeWithTheSamePersonAskedTwice() throws Exception {
-        UUID source = chat.active(alice, sales);
-        UUID target = chat.openFresh(alice, "Hoi them");
-        UUID asked = chat.id(chat.ask(Role.SALES_STAFF, sales, source, accountant, "Cong no?", false));
-        UUID kept = chat.id(chat.ask(Role.SALES_STAFF, sales, target, accountant, "Hoa don?", false));
-
-        chat.staff(Role.SALES_STAFF, sales, merge(source, target)).andExpect(status().isOk());
-
-        assertThat(jdbc.queryForObject("SELECT status || '/' || withdrawn_reason || '/' || conversation_id FROM"
-                + " chat.internal_request WHERE id = ?", String.class, asked))
-                .isEqualTo("WITHDRAWN/MERGED/" + source);
-        assertThat(jdbc.queryForObject("SELECT status || '/' || conversation_id FROM chat.internal_request WHERE"
-                + " id = ?", String.class, kept)).isEqualTo("OPEN/" + target);
-        assertThat(chat.bells(accountant)).last().asString().contains("rút").contains("gộp")
-                .doesNotContain(alice.name());
-    }
-
-    @Test
-    @DisplayName("D7: only the same agent or a supervisor merges, only the same customer's; another reader of the "
-            + "target reads the merged source")
+    @DisplayName("D7: who may merge is asked after whose conversations they are - another customer's is 404 to whoever "
+            + "may not read it, refused to whoever may; the accountant has no merge at all")
     void whoMergesWhat() throws Exception {
         UUID mine = chat.active(alice, sales);
         UUID theirs = chat.openFresh(alice, "Hoi them");
-        chat.staff(Role.SALES_MANAGER, manager, post(STAFF + "/" + theirs + "/assignment")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"agentId\":\"" + otherSales + "\"}"))
-                .andExpect(status().isOk());
         UUID bobs = chat.openGeneral(bob, "Xin chao");
         chat.claim(otherSales, bobs);
 
@@ -181,45 +125,45 @@ class ChatMergeIntegrationTest {
         chat.staff(Role.SALES_MANAGER, manager, merge(mine, bobs)).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("CHAT_MERGE_NOT_ALLOWED"));
         chat.staff(Role.ACCOUNTANT, accountant, merge(mine, theirs)).andExpect(status().isForbidden());
-
-        chat.staff(Role.SALES_MANAGER, manager, merge(mine, theirs)).andExpect(status().isOk());
-        assertThat(chat.statusOf(mine)).isEqualTo("CLOSED");
-        assertThat(chat.bells(sales)).as("B10: the source's agent hears where it went")
-                .anySatisfy(bell -> assertThat(bell).contains("gộp").contains(alice.code())
-                        .doesNotContain(alice.name()));
-        // The target's agent reads the source.
-        chat.staff(Role.SALES_STAFF, otherSales, get(STAFF + "/" + mine)).andExpect(status().isOk());
     }
 
     @Test
-    @DisplayName("D7 lock order: two merges of the same pair, opposite ways, at once - both conversations locked in "
-            + "ascending id, so one merges and the other is refused, never a deadlock")
-    void crossedMergesDoNotDeadlock() throws Exception {
-        UUID first = chat.active(alice, sales);
-        UUID second = chat.openFresh(alice, "Hoi them");
-        // The token is stubbed here, once: stubbing the shared JwtDecoder mock from two threads is not safe.
-        String token = new SecuredMvc(mvc, decoder).token(Role.SALES_STAFF, sales);
-        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
-        try {
-            java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
-            java.util.concurrent.Future<Integer> one = pool.submit(() -> {
-                start.await();
-                return mvc.perform(merge(first, second).header("Authorization", token)).andReturn().getResponse()
-                        .getStatus();
-            });
-            java.util.concurrent.Future<Integer> other = pool.submit(() -> {
-                start.await();
-                return mvc.perform(merge(second, first).header("Authorization", token)).andReturn().getResponse()
-                        .getStatus();
-            });
-            start.countDown();
-            assertThat(java.util.List.of(one.get(60, java.util.concurrent.TimeUnit.SECONDS),
-                    other.get(60, java.util.concurrent.TimeUnit.SECONDS))).containsExactlyInAnyOrder(200, 409);
-        } finally {
-            pool.shutdownNow();
-        }
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation WHERE id IN (?, ?) AND merged_into_id"
-                + " IS NOT NULL", Long.class, first, second)).isOne();
+    @DisplayName("C1 at the database: tg_conversation_merge_project refuses a merge into another project's "
+            + "conversation however it is written")
+    void theDatabaseRefusesAMergeAcrossProjects() throws Exception {
+        UUID general = chat.active(alice, sales);
+        UUID project = chat.openFresh(alice, "Hoi them");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> tx.executeWithoutResult(s -> jdbc.update(
+                "UPDATE chat.conversation SET merged_into_id = ?, merged_at = NOW(), merged_by = ?, status = 'CLOSED',"
+                        + " closed_at = NOW(), status_changed_at = NOW() WHERE id = ?", project, sales, general)))
+                .hasMessageContaining("same project");
+    }
+
+    @Test
+    @DisplayName("Audit round 2 C5: Sales opening the customer's conversation with a first message reuse the open one - "
+            + "taking it when it is queued and posting the message; one someone else answers comes back with the "
+            + "message not posted (messageNotSent NOT_ASSIGNEE), never a 409 that loses the open")
+    void staffOpenOfAReusedConversation() throws Exception {
+        UUID queued = chat.openGeneral(alice, "Xin chao");
+        assertThat(chat.statusOf(queued)).isEqualTo("QUEUED");
+        JsonNode taken = chat.data(chat.staff(Role.SALES_STAFF, sales, post(STAFF)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"customerId\":\"" + alice.customer()
+                        + "\",\"text\":\"Em chao anh\"}")).andExpect(status().isCreated()));
+        assertThat(taken.path("id").asText()).isEqualTo(queued.toString());
+        assertThat(taken.path("reused").asBoolean()).isTrue();
+        assertThat(taken.path("assignedAgentId").asText()).isEqualTo(sales.toString());
+        assertThat(taken.path("messageNotSent").isMissingNode() || taken.path("messageNotSent").isNull()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.message WHERE conversation_id = ? AND sender_id = ?"
+                + " AND kind = 'TEXT'", Long.class, queued, sales)).isOne();
+
+        JsonNode notPosted = chat.data(chat.staff(Role.SALES_MANAGER, manager, post(STAFF)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"customerId\":\"" + alice.customer()
+                        + "\",\"text\":\"Anh quan ly day\"}")).andExpect(status().isCreated()));
+        assertThat(notPosted.path("id").asText()).isEqualTo(queued.toString());
+        assertThat(notPosted.path("messageNotSent").asText()).isEqualTo("NOT_ASSIGNEE");
+        assertThat(notPosted.path("assignedAgentId").asText()).as("not taken from its agent").isEqualTo(sales.toString());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.message WHERE conversation_id = ? AND sender_id = ?",
+                Long.class, queued, manager)).isZero();
     }
 
     @Test
@@ -283,8 +227,9 @@ class ChatMergeIntegrationTest {
     }
 
     @Test
-    @DisplayName("D2/D3: a fresh conversation is a new general one with a subject, up to the cap; without fresh the "
-            + "general one is reused even after a document was attached to it (F2)")
+    @DisplayName("Q8 (replacing D2/D3's fresh general conversations): the customer has one open general conversation - "
+            + "opening again, fresh or not, reuses it even after a document was attached to it (F2); another open one "
+            + "is a project's")
     void secondGeneralConversation() throws Exception {
         UUID general = chat.openGeneral(alice, "Xin chao");
         chat.claim(sales, general);
@@ -296,43 +241,40 @@ class ChatMergeIntegrationTest {
                 .andExpect(jsonPath("$.data.id").value(general.toString()))
                 .andExpect(jsonPath("$.data.reused").value(true))
                 .andExpect(jsonPath("$.data.general").value(true));
+        chat.open(alice, "{\"fresh\":true,\"subject\":\"Chu de moi\"}").andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.id").value(general.toString()));
 
-        chat.open(alice, "{\"fresh\":true,\"subject\":\"ab\"}").andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
-        UUID second = chat.openFresh(alice, "Thiet ke moi");
-        UUID third = chat.openFresh(alice, "Bao gia moi");
-        assertThat(second).isNotEqualTo(general).isNotEqualTo(third);
-        chat.open(alice, "{\"fresh\":true,\"subject\":\"Con nua\"}").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CHAT_TOO_MANY_OPEN_CONVERSATIONS"))
-                .andExpect(jsonPath("$.details.openConversationIds.length()").value(3));
+        UUID project = chat.openFresh(alice, "Thiet ke moi");
+        assertThat(project).isNotEqualTo(general);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation WHERE customer_id = ? AND status NOT IN"
+                + " ('RESOLVED', 'AUTO_CLOSED', 'CLOSED')", Long.class, alice.customer())).isEqualTo(2L);
     }
 
     @Test
-    @DisplayName("D2 under concurrency: two fresh opens at once with one place left under the cap - the per-customer "
-            + "chat-open lock lets exactly one through")
+    @DisplayName("Q8 under concurrency: two fresh opens at once - the per-customer chat-open lock and "
+            + "uk_conversation_open_general leave one open general conversation, both answered with it")
     void theCapHoldsUnderConcurrency() throws Exception {
-        chat.openGeneral(alice, "Xin chao");
-        chat.openFresh(alice, "Thiet ke moi");
         String token = new SecuredMvc(mvc, decoder).token(Role.CUSTOMER, alice.account());
         java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
             java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
-            java.util.concurrent.Callable<Integer> open = () -> {
+            java.util.concurrent.Callable<String> open = () -> {
                 start.await();
-                return mvc.perform(post(MINE).header("Authorization", token)
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"fresh\":true,\"subject\":\"Cung luc\"}"))
-                        .andReturn().getResponse().getStatus();
+                return chat.data(mvc.perform(post(MINE).header("Authorization", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fresh\":true,\"subject\":\"Cung luc\",\"text\":\"Chao\"}"))
+                        .andExpect(status().isCreated())).path("id").asText();
             };
-            java.util.concurrent.Future<Integer> one = pool.submit(open);
-            java.util.concurrent.Future<Integer> other = pool.submit(open);
+            java.util.concurrent.Future<String> one = pool.submit(open);
+            java.util.concurrent.Future<String> other = pool.submit(open);
             start.countDown();
-            assertThat(java.util.List.of(one.get(60, java.util.concurrent.TimeUnit.SECONDS),
-                    other.get(60, java.util.concurrent.TimeUnit.SECONDS))).containsExactlyInAnyOrder(201, 409);
+            assertThat(one.get(60, java.util.concurrent.TimeUnit.SECONDS))
+                    .isEqualTo(other.get(60, java.util.concurrent.TimeUnit.SECONDS));
         } finally {
             pool.shutdownNow();
         }
         assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation WHERE customer_id = ? AND general AND"
-                + " status NOT IN ('RESOLVED', 'AUTO_CLOSED', 'CLOSED')", Long.class, alice.customer())).isEqualTo(3L);
+                + " status NOT IN ('RESOLVED', 'AUTO_CLOSED', 'CLOSED')", Long.class, alice.customer())).isEqualTo(1L);
     }
 
     @Test

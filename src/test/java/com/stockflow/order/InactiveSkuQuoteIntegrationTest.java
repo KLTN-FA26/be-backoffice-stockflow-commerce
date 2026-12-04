@@ -130,7 +130,7 @@ class InactiveSkuQuoteIntegrationTest {
     }
 
     private Quotes.QuoteView drafted() {
-        return quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId, draft()));
+        return quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft()));
     }
 
     private Quotes.QuoteView sent() {

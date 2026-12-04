@@ -70,12 +70,24 @@ class QuoteController {
     private static final String VALID_UNTIL_TO = "ISO date: only the quotes valid until that day or earlier "
             + "(validUntil <= validUntilTo, a business day in Vietnam)";
 
+    private static final String PROJECT_ID = "Only the quotes of this design project (flow audit 2026-12-03 §2)";
+
+    private static final String LEGACY = "true: only the legacy quotes, drawn up before quotes had a project";
+
     private final Quotes quotes;
     private final QuoteDocumentService documents;
     /** Role screens Q-1: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
     private final SalesReach reach;
 
-    QuoteController(Quotes quotes, QuoteDocumentService documents, SalesReach reach) {
+    private final com.stockflow.order.internal.service.QuoteMergeService merges;
+
+    private final com.stockflow.order.internal.service.QuoteSupplementService supplements;
+
+    QuoteController(Quotes quotes, QuoteDocumentService documents, SalesReach reach,
+                    com.stockflow.order.internal.service.QuoteMergeService merges,
+                    com.stockflow.order.internal.service.QuoteSupplementService supplements) {
+        this.merges = merges;
+        this.supplements = supplements;
         this.quotes = quotes;
         this.documents = documents;
         this.reach = reach;
@@ -88,7 +100,7 @@ class QuoteController {
     public ApiResponse<QuoteResponse> create(@Valid @RequestBody QuoteRequests.Create request,
                                              @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.create(user, new Quotes.Create(request.requestId(),
-                request.customerId(), new Quotes.Draft(request.validUntil(), request.terms(), QuoteWebMapper.lines(request.lines()),
+                request.customerId(), request.projectId(), new Quotes.Draft(request.validUntil(), request.terms(), QuoteWebMapper.lines(request.lines()),
                 request.requestedDeliveryDate(), QuoteWebMapper.fees(request.fees()), request.plannedDeliveryBatches(),
                 request.deliveryProvinceCode(), request.deliveryProvinceName(), request.deliveryAddressId(),
                 request.originWarehouseId())))));
@@ -111,10 +123,12 @@ class QuoteController {
             @RequestParam(defaultValue = "false") boolean responsibleToMe,
             @Parameter(description = VALID_UNTIL_TO)
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate validUntilTo,
+            @Parameter(description = PROJECT_ID) @RequestParam(required = false) UUID projectId,
+            @Parameter(description = LEGACY) @RequestParam(defaultValue = "false") boolean legacy,
             @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(quotes.list(user, new Quotes.Criteria(customerId, statuses, search, page,
                 size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort, "PENDING".equalsIgnoreCase(priceReview),
-                responsibleCustomers(user, responsibleToMe), validUntilTo))
+                responsibleCustomers(user, responsibleToMe), validUntilTo, projectId, legacy))
                 .map(QuoteWebMapper::toResponse));
     }
 
@@ -140,10 +154,12 @@ class QuoteController {
             @RequestParam(defaultValue = "false") boolean responsibleToMe,
             @Parameter(description = VALID_UNTIL_TO + "; as the list")
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate validUntilTo,
+            @Parameter(description = PROJECT_ID + "; as the list") @RequestParam(required = false) UUID projectId,
+            @Parameter(description = LEGACY + "; as the list") @RequestParam(defaultValue = "false") boolean legacy,
             @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.statusCounts(user, new Quotes.Criteria(customerId,
                 statuses, search, 0, Pages.DEFAULT_PAGE_SIZE, null, "PENDING".equalsIgnoreCase(priceReview),
-                responsibleCustomers(user, responsibleToMe), validUntilTo))));
+                responsibleCustomers(user, responsibleToMe), validUntilTo, projectId, legacy))));
     }
 
     /**
@@ -183,10 +199,25 @@ class QuoteController {
     public ApiResponse<QuoteResponse> edit(@PathVariable UUID quoteId, @Valid @RequestBody QuoteRequests.Edit request,
                                            @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.edit(user, quoteId, request.version(),
-                new Quotes.Draft(request.validUntil(), request.terms(), QuoteWebMapper.lines(request.lines()), request.requestedDeliveryDate(),
+                request.projectId(), new Quotes.Draft(request.validUntil(), request.terms(), QuoteWebMapper.lines(request.lines()), request.requestedDeliveryDate(),
                         QuoteWebMapper.fees(request.fees()), request.plannedDeliveryBatches(),
                         request.deliveryProvinceCode(), request.deliveryProvinceName(), request.deliveryAddressId(),
-                        request.originWarehouseId()))));
+                        request.originWarehouseId(), request.removedOrderLineIds() == null ? List.of()
+                        : request.removedOrderLineIds()))));
+    }
+
+    @PostMapping("/{baseQuoteId}/supplements")
+    @ResponseStatus(HttpStatus.CREATED)
+    @Operation(summary = "Flow audit 2026-12-03 §6.2: open the supplementary quote (QT-...-BSn) of the order a "
+            + "CONVERTED quote became, while its contract is DRAFT or SENT and nothing of the order is held; it starts "
+            + "with every order line kept. The one already open is returned (at most one per order). 409 "
+            + "QUOTE_SUPPLEMENT_NOT_ALLOWED (details.reason)")
+    @RequiresPermission(resource = OrderResources.QUOTES, action = Action.CREATE)
+    public ApiResponse<QuoteResponse> openSupplement(@PathVariable UUID baseQuoteId,
+                                                     @Valid @RequestBody QuoteRequests.SupplementOpening request,
+                                                     @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(QuoteWebMapper.toResponse(supplements.open(user, baseQuoteId, request.requestId(),
+                request.validUntil())));
     }
 
     @PostMapping("/{quoteId}/sending")
@@ -205,7 +236,9 @@ class QuoteController {
 
     @PostMapping("/{quoteId}/price-approval")
     @Operation(summary = "14 BR-10: the Sales Manager approves the prices of a quote waiting for approval; it is sent at "
-            + "once. Not by whoever sent it for approval (403 QUOTE_PRICE_REVIEW_SELF)")
+            + "once. Not by whoever sent it for approval (403 QUOTE_PRICE_REVIEW_SELF); not while a customer's merge ask "
+            + "waits on it (409 QUOTE_MERGE_ASK_PENDING, details.pendingMergeAsks; the quote's pendingMergeAskCount "
+            + "says so beforehand) - Sales absorb or decline the ask and send again; rejecting stays open")
     @RequiresPermission(resource = OrderResources.QUOTE_PRICE_APPROVALS, action = Action.APPROVE)
     public ApiResponse<QuoteResponse> approvePrice(@PathVariable UUID quoteId,
                                                    @Valid @RequestBody QuoteRequests.PriceApproval request,
@@ -264,6 +297,40 @@ class QuoteController {
     public ApiResponse<QuoteResponse> reopen(@PathVariable UUID quoteId, @Valid @RequestBody QuoteRequests.Version request,
                                              @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.reopen(user, quoteId, request.version())));
+    }
+
+    @PostMapping("/{quoteId}/merge-asks/{requestId}/absorption")
+    @Operation(summary = "Flow audit 2026-12-03 §4.4: merge the customer's merge ask into the quote at its version - "
+            + "a draft (a waiting price review is withdrawn) or one asked to change (reopened, the next revision); "
+            + "the request closes as MERGED. Again on an ask merged into this quote: the quote, unchanged. 409 "
+            + "QUOTE_MERGE_ASK_NOT_PENDING, QUOTE_MERGE_CONVERT_FIRST (accepted), QUOTE_MERGE_TARGET_INVALID")
+    @RequiresPermission(resource = OrderResources.QUOTES, action = Action.UPDATE)
+    public ApiResponse<QuoteResponse> absorbMergeAsk(@PathVariable UUID quoteId, @PathVariable UUID requestId,
+                                                     @Valid @RequestBody QuoteRequests.Version request,
+                                                     @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(QuoteWebMapper.toResponse(merges.absorb(user, quoteId, requestId, request.version())));
+    }
+
+    @PostMapping("/{quoteId}/merge-asks/{requestId}/decline")
+    @Operation(summary = "Flow audit 2026-12-03 §4.4: decline the customer's merge ask with a reason they read; it "
+            + "becomes a request of its own, or closes when its address has one open. 409 QUOTE_MERGE_ASK_NOT_PENDING")
+    @RequiresPermission(resource = OrderResources.QUOTES, action = Action.UPDATE)
+    public ApiResponse<QuoteResponse> declineMergeAsk(@PathVariable UUID quoteId, @PathVariable UUID requestId,
+                                                      @Valid @RequestBody QuoteRequests.MergeDecline request,
+                                                      @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(QuoteWebMapper.toResponse(merges.decline(user, quoteId, requestId, request.reason())));
+    }
+
+    @PostMapping("/{quoteId}/withdrawal")
+    @Operation(summary = "SENT -> DRAFT: Sales take a sent quote back to revise it, with a reason the customer reads "
+            + "(flow audit 2026-12-03 §5). The next revision; the customer keeps reading the offer last sent and "
+            + "cannot answer it meanwhile (409 QUOTE_BEING_REVISED). 409 QUOTE_EXPIRED past its validity")
+    @RequiresPermission(resource = OrderResources.QUOTES, action = Action.UPDATE)
+    public ApiResponse<QuoteResponse> withdraw(@PathVariable UUID quoteId,
+                                               @Valid @RequestBody QuoteRequests.Withdrawal request,
+                                               @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.withdraw(user, quoteId, request.version(),
+                request.reason())));
     }
 
     @PostMapping("/{quoteId}/cancellation")

@@ -157,6 +157,45 @@ public class QuoteLineJpaEntity {
      * The shipping of a carton line (VC-2, VC-10, VC-11). The array is rewritten only when it changed, so saving the
      * quote for another reason does not touch the column.
      */
+    /** Flow audit 2026-12-03 §6: on a supplement, what the line does to the order; all null on a standard quote. */
+    @Column(name = "line_role", length = 8)
+    private String lineRole;
+
+    @Column(name = "amends_order_line_id")
+    private UUID amendsOrderLineId;
+
+    @Column(name = "cartons_before")
+    private Integer cartonsBefore;
+
+    @Column(name = "unit_price_before", precision = 19, scale = 4)
+    private BigDecimal unitPriceBefore;
+
+    public void applyAmendment(String role, UUID orderLineId, Integer cartonsBefore, BigDecimal unitPriceBefore) {
+        this.lineRole = role;
+        this.amendsOrderLineId = orderLineId;
+        this.cartonsBefore = cartonsBefore;
+        this.unitPriceBefore = unitPriceBefore;
+    }
+
+    public String getLineRole() { return lineRole; }
+    public UUID getAmendsOrderLineId() { return amendsOrderLineId; }
+    public Integer getCartonsBefore() { return cartonsBefore; }
+    public BigDecimal getUnitPriceBefore() { return unitPriceBefore; }
+
+    /** Pricing plan 2026-12-03 section 4: a surcharge per carton and the reason the customer reads; both null for none. */
+    @Column(name = "carton_surcharge_per_carton", precision = 19, scale = 4)
+    private BigDecimal cartonSurchargePerCarton;
+    @Column(name = "carton_surcharge_reason", length = 200)
+    private String cartonSurchargeReason;
+
+    public BigDecimal getCartonSurchargePerCarton() { return cartonSurchargePerCarton; }
+    public String getCartonSurchargeReason() { return cartonSurchargeReason; }
+
+    public void applyCartonSurcharge(BigDecimal perCarton, String reason) {
+        this.cartonSurchargePerCarton = perCarton;
+        this.cartonSurchargeReason = reason;
+    }
+
     public void applyShipping(List<Integer> batchCartons, BigDecimal shippingSurchargePerCarton,
                               BigDecimal freightBudgetPerCarton) {
         Integer[] next = batchCartons == null ? null : batchCartons.toArray(Integer[]::new);
@@ -181,6 +220,8 @@ public class QuoteLineJpaEntity {
         this.batchCartons = null;
         this.shippingSurchargePerCarton = null;
         this.freightBudgetPerCarton = null;
+        this.cartonSurchargePerCarton = null;
+        this.cartonSurchargeReason = null;
         this.sku = null;
         this.uomConversionId = null;
         this.unitsPerCarton = null;

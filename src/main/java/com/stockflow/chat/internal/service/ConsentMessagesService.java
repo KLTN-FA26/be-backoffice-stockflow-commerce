@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /**
  * The chat module's answer to order about a message offered as a customer's consent (4B-8, kltn-docs 17 BR-28): its
- * conversation's customer and order, whether the customer sent it, and what it says. See {@link ConsentMessages} for
+ * conversation's customer, whether the customer sent it and took it back, and what it says. See {@link ConsentMessages} for
  * why order does not read the chat itself.
  *
  * <p><b>The picker reads the chat, so it asks the chat's read rule.</b> The window-move and address-change pickers
@@ -51,16 +51,16 @@ public class ConsentMessagesService implements ConsentMessages {
     /**
      * {@inheritDoc}
      *
-     * <p>The rule is asked once per conversation the messages are in - a handful for one customer and order - over the
+     * <p>The rule is asked once per conversation the messages are in - a handful for one customer - over the
      * conversations as they are now.</p>
      */
     @Override
     @Transactional(readOnly = true)
-    public List<Excerpt> customerMessages(UUID customerId, UUID orderId, int limit, CurrentUser reader) {
+    public List<Excerpt> customerMessages(UUID customerId, int limit, CurrentUser reader) {
         if (reader == null || reader.userId() == null) {
             return List.of();
         }
-        List<ConsentMessagesAdapter.Offered> offered = reads.customerMessages(customerId, orderId, limit);
+        List<ConsentMessagesAdapter.Offered> offered = reads.customerMessages(customerId, limit);
         if (offered.isEmpty()) {
             return List.of();
         }

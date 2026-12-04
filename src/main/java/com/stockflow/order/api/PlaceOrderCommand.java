@@ -77,8 +77,9 @@ public record PlaceOrderCommand(
             if (kind == null) throw new IllegalArgumentException("kind is required");
             if (amount == null || amount.isNegative()) throw new IllegalArgumentException("amount is not negative");
             if (taxRate == null) throw new IllegalArgumentException("taxRate is required");
-            if ((kind == FeeKind.PLATE_FEE) != (sku != null)) {
-                throw new IllegalArgumentException("a plate fee names its SKU; the shipping fee names none");
+            if (kind.namesSku() != (sku != null)) {
+                throw new IllegalArgumentException("a plate fee and a carton surcharge name their SKU; the shipping fee "
+                        + "names none");
             }
         }
     }
@@ -137,13 +138,36 @@ public record PlaceOrderCommand(
      *
      * @param uomConversionId the SKU's carton unit
      * @param unitsPerCarton  pieces per carton fixed on the quote line
+     * @param batchCartons    the line's cartons in each delivery batch the quote planned (VC-10); null when the quote
+     *                        line had none. Kept on the order line (flow audit 2026-12-03 §6.2): a supplementary quote
+     *                        rebuilds the order's shipping on it for the lines it leaves alone
+     * @param shippingSurchargePerCarton the surcharge per carton accepted (VC-2); null when the quote line had none
+     * @param cartonSurchargePerCarton   pricing plan 2026-12-03 section 4: the surcharge per carton accepted with its
+     *                                   reason; both null when the quote line had none
      */
-    public record Carton(UUID uomConversionId, int cartons, int unitsPerCarton) {
+    public record Carton(UUID uomConversionId, int cartons, int unitsPerCarton, java.util.List<Integer> batchCartons,
+                         java.math.BigDecimal shippingSurchargePerCarton, java.math.BigDecimal cartonSurchargePerCarton,
+                         String cartonSurchargeReason) {
+
+        /** Without the delivery plan and the surcharge (a quote line saved before VC-2, VC-10). */
+        public Carton(UUID uomConversionId, int cartons, int unitsPerCarton) {
+            this(uomConversionId, cartons, unitsPerCarton, null, null);
+        }
+
+        /** Without a surcharge per carton (pricing plan section 4). */
+        public Carton(UUID uomConversionId, int cartons, int unitsPerCarton, java.util.List<Integer> batchCartons,
+                      java.math.BigDecimal shippingSurchargePerCarton) {
+            this(uomConversionId, cartons, unitsPerCarton, batchCartons, shippingSurchargePerCarton, null, null);
+        }
 
         public Carton {
             if (uomConversionId == null) throw new IllegalArgumentException("uomConversionId is required");
             if (cartons < 1) throw new IllegalArgumentException("cartons must be at least 1");
             if (unitsPerCarton < 2) throw new IllegalArgumentException("a carton holds more than one piece");
+            batchCartons = batchCartons == null ? null : java.util.List.copyOf(batchCartons);
+            if ((cartonSurchargePerCarton == null) != (cartonSurchargeReason == null)) {
+                throw new IllegalArgumentException("a surcharge per carton goes with its reason");
+            }
         }
     }
 }

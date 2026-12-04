@@ -47,8 +47,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 @IntegrationTest
 @Import(PostgresContainer.class)
-@TestPropertySource(properties = {"stockflow.upload-inspection.enabled=false",
-        "stockflow.order.quote.price-approval-percent=10"})
+@TestPropertySource(properties = {"stockflow.upload-inspection.enabled=false"})
 class QuotePriceApprovalIntegrationTest {
 
     private static final int PER_CARTON = 10;
@@ -102,7 +101,7 @@ class QuotePriceApprovalIntegrationTest {
     }
 
     private Quotes.QuoteView drafted(int unitPrice) {
-        return quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId, new Quotes.Draft(
+        return quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, new Quotes.Draft(
                 Instant.now().plus(7, ChronoUnit.DAYS), null,
                 List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(1, BigDecimal.valueOf(unitPrice))))))));
     }
@@ -235,7 +234,7 @@ class QuotePriceApprovalIntegrationTest {
     void aLineWithoutTiersStartsFromTheStandardPrice() {
         standardPrice(1200);
 
-        Quotes.QuoteView quote = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId, new Quotes.Draft(
+        Quotes.QuoteView quote = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, new Quotes.Draft(
                 Instant.now().plus(7, ChronoUnit.DAYS), null, List.of(new Quotes.Line(sku, 3, List.of())))));
 
         assertThat(quote.lines().getFirst().tiers()).extracting(Quotes.Tier::unitPrice)

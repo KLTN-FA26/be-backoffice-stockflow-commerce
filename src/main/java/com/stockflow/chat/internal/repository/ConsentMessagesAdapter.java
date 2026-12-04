@@ -18,7 +18,7 @@ import java.util.UUID;
 
 /**
  * The reads behind the chat module's answer to order about a message offered as a customer's consent (4B-8, kltn-docs
- * 17 BR-28): its conversation's customer and order, whether the customer sent it, and what it says (the picker and the
+ * 17 BR-28): its conversation's customer, whether the customer sent it and took it back, and what it says (the picker and the
  * window's history). {@code ConsentMessagesService} answers {@link ConsentMessages} with these, and decides which of
  * the picker's messages the caller may read - a rule of the service layer, which this adapter may not call.
  */
@@ -40,7 +40,7 @@ public class ConsentMessagesAdapter {
     public Optional<ConsentMessages.Message> find(UUID messageId) {
         return messages.findById(messageId).flatMap(message -> conversations.findById(message.getConversationId())
                 .map(conversation -> new ConsentMessages.Message(messageId, conversation.getCustomerId(),
-                        conversation.getOrderId(), message.getSenderType() == SenderType.CUSTOMER)));
+                        message.getSenderType() == SenderType.CUSTOMER, message.getDeletedAt() != null)));
     }
 
     /** A message the picker may offer, with the conversation it is in - whose readers decide who sees it. */
@@ -48,11 +48,11 @@ public class ConsentMessagesAdapter {
     }
 
     /**
-     * The customer's own messages in their conversations about {@code orderId} or about none, newest first, at most
-     * {@code limit}: what {@link ConsentMessages#customerMessages} offers before the caller's reach is applied.
+     * The customer's own messages in any of their conversations, newest first, at most {@code limit}: what
+     * {@link ConsentMessages#customerMessages} offers before the caller's reach is applied.
      */
-    public List<Offered> customerMessages(UUID customerId, UUID orderId, int limit) {
-        List<MessageJpaEntity> found = messages.sentByCustomer(customerId, orderId, SenderType.CUSTOMER,
+    public List<Offered> customerMessages(UUID customerId, int limit) {
+        List<MessageJpaEntity> found = messages.sentByCustomer(customerId, SenderType.CUSTOMER,
                 CONSENT_KINDS, PageRequest.of(0, Math.max(1, limit)));
         List<ConsentMessages.Excerpt> excerpts = excerptsOf(found);
         List<Offered> out = new ArrayList<>(found.size());

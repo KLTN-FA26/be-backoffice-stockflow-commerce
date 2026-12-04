@@ -42,6 +42,24 @@ public interface ChatMessageRepository {
     Map<UUID, Long> unread(Collection<UUID> conversationIds, UUID readerId, Audience audience);
 
     /**
+     * Per conversation, its newest card still OPEN - the one thing it waits on now, a quote to accept, a contract to
+     * sign - but a rating survey, which waits on nobody's work (design §7.0: the list's {@code latestStatus}). One
+     * statement for a whole page; a conversation with none is left out.
+     */
+    Map<UUID, ChatMessage> latestOpenCardOf(Collection<UUID> conversationIds);
+
+    /** Where a card is: its conversation, its message and its place in it. */
+    record CardLocation(UUID conversationId, UUID messageId, long seq) {
+    }
+
+    /**
+     * Per document id, the newest card of {@code kind} in {@code customerId}'s conversations whose payload names it in
+     * {@code field} - not a copy a merge moved elsewhere (SUPERSEDED, D7): the project dossier's "jump to the card"
+     * (design §7.4). One statement for all of them.
+     */
+    Map<UUID, CardLocation> cardsNaming(UUID customerId, CardKind kind, String field, Collection<UUID> documentIds);
+
+    /**
      * The badge of a reader: in how many conversations, and how many messages, they have not read. For a customer
      * ({@code customerId} set), their conversations; for the staff ({@code assignedTo} set), those in their charge that
      * they may still read ({@code scope}): an ended conversation of a customer who moved to another salesperson stays

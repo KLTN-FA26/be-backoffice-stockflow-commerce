@@ -143,6 +143,62 @@ public class QuoteShippingEstimateJpaEntity implements Persistable<UUID> {
         return this;
     }
 
+    /**
+     * The shipping fee by distance of a {@link #BUDGET} row (pricing plan 2026-12-03 section 2): the policy version it
+     * was priced under, why not when it was not, the km, the band, the batches and their fee. Set once, before the row is
+     * written, as {@link #budget} is.
+     */
+    public QuoteShippingEstimateJpaEntity freight(UUID policyId, Integer policyVersion, String status, BigDecimal km,
+                                                  String bandCode, JsonNode batches, BigDecimal fee) {
+        if (!fresh) {
+            throw new IllegalStateException("An estimate row is written once");
+        }
+        this.freightPolicyId = policyId;
+        this.freightPolicyVersion = policyVersion;
+        this.freightStatus = status;
+        this.freightKm = km;
+        this.freightBandCode = bandCode;
+        this.freightBatches = batches;
+        this.freightFee = fee;
+        return this;
+    }
+
+    @Column(name = "freight_policy_id", updatable = false) private UUID freightPolicyId;
+    @Column(name = "freight_policy_version", updatable = false) private Integer freightPolicyVersion;
+    @Column(name = "freight_status", updatable = false, length = 20) private String freightStatus;
+    @Column(name = "freight_km", updatable = false, precision = 6, scale = 1) private BigDecimal freightKm;
+    @Column(name = "freight_band_code", updatable = false, length = 10) private String freightBandCode;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "freight_batches", updatable = false, columnDefinition = "jsonb")
+    private JsonNode freightBatches;
+    @Column(name = "freight_fee", updatable = false, precision = 19, scale = 4) private BigDecimal freightFee;
+
+    public UUID getFreightPolicyId() { return freightPolicyId; }
+    public Integer getFreightPolicyVersion() { return freightPolicyVersion; }
+    public String getFreightStatus() { return freightStatus; }
+    public BigDecimal getFreightKm() { return freightKm; }
+    public String getFreightBandCode() { return freightBandCode; }
+    public JsonNode getFreightBatches() { return freightBatches; }
+    public BigDecimal getFreightFee() { return freightFee; }
+
+    /**
+     * Pricing round 2 item 9: the departure point the distance was asked from - {@code lat,lng} of the warehouse's
+     * freight origin, or {@code none} when it had none - so an origin moved since makes the estimate stale. Null on a
+     * row written before (not held to it). Set once, before the row is written.
+     */
+    @Column(name = "freight_origin_key", updatable = false, length = 40) private String freightOriginKey;
+
+    public QuoteShippingEstimateJpaEntity freightOrigin(String originKey) {
+        if (!fresh) {
+            throw new IllegalStateException("An estimate row is written once");
+        }
+        this.freightOriginKey = originKey;
+        return this;
+    }
+
+    public String getFreightOriginKey() { return freightOriginKey; }
+
+
     @PostLoad
     @PostPersist
     void stored() {

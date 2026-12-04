@@ -146,6 +146,18 @@ public class ChatLifecycle {
         c.close(now);
         internalRequests.withdrawOnEnd(c, Actor.system());
         writer.save(c, agent);
+        ChatCards surveys = cards == null ? null : cards.getIfAvailable();
+        if (surveys != null) {
+            surveys.closeSurveysUnlessResolved(c);   // audit B1: closed for good, nothing to rate any more
+        }
         return true;
+    }
+
+    /** The cards, for the survey a closed conversation no longer asks (audit B1); set after construction. */
+    private org.springframework.beans.factory.ObjectProvider<ChatCards> cards;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void cards(org.springframework.beans.factory.ObjectProvider<ChatCards> cards) {
+        this.cards = cards;
     }
 }

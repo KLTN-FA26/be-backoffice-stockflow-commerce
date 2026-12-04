@@ -15,20 +15,50 @@ import java.util.UUID;
  * <p>R5-5: {@code closedOutcome}, {@code quoteId}, {@code quoteNumber}: what closed it. {@code version} moves with
  * every change of the request or its lines; the customer's edit of every line
  * ({@code POST /design-projects/{id}/quote-requests}) may name it, to be refused a request changed since.</p>
+ *
+ * <p>Flow audit 2026-12-03 §3: one request is open per project and delivery address. {@code deliveryAddressId} and
+ * its one-line {@code deliveryAddressLabel}, read from the book now: null when none was asked for, or deleted since.</p>
  */
 public record DesignProjectQuoteRequestResponse(UUID id, UUID projectId, String projectName, UUID customerId,
                                                 String customerName, LocalDate desiredDeliveryDate, UUID requestedBy,
                                                 Instant requestedAt, String status, Instant closedAt, UUID closedBy,
                                                 List<Line> lines, String closedOutcome, UUID quoteId,
                                                 String quoteNumber, String closeReason, int approvedCount,
-                                                int lineCount, long version) {
+                                                int lineCount, long version, UUID deliveryAddressId,
+                                                String deliveryAddressLabel, Merge merge) {
+
+    /**
+     * Flow audit 2026-12-03 §4: the merge ask this request is - null on an ordinary request. {@code state} PENDING,
+     * ABSORBED, DECLINED or WITHDRAWN; a quote's number is shown to the customer once that quote was sent.
+     * {@code onExisting} is REPLACE / ADD by design id for the designs already on the quote.
+     */
+    public record Merge(UUID quoteId, String quoteNumber, String state, UUID mergedIntoQuoteId,
+                        String mergedIntoQuoteNumber, String declineReason, Instant decidedAt,
+                        java.util.Map<UUID, String> onExisting) {
+    }
+
 
     /**
      * One design of the request.
      *
      * @param designStatus DRAFT (returned, with {@code returnReason}), PENDING_REVIEW, APPROVED or ARCHIVED
+     * @param alreadyOn    where else it is quoted: a quote in progress, an order not signed (SUPPLEMENT), a signed
+     *                     contract (a reorder); empty when nowhere
      */
     public record Line(UUID designId, String designName, String designStatus, String customerSku, int cartons,
-                       String returnReason) {
+                       String returnReason, List<AlreadyOn> alreadyOn) {
+    }
+
+    /**
+     * Where a design is already asked or quoted (flow audit 2026-12-03 §3.2).
+     *
+     * @param where  REQUEST, MERGE_ASK (a merge ask waiting for Sales: {@code requestId}, and {@code quoteId} the
+     *               quote it asks into), QUOTE, SUPPLEMENT or SIGNED_CONTRACT
+     * @param number the quote's number, or the order's once there is one; null for a request and a quote never sent
+     * @param quoteId the quote; for SUPPLEMENT the order's open supplementary quote, null while it has none
+     * @param baseQuoteId for SUPPLEMENT the quote the order was placed from (what a merge ask names); null otherwise
+     */
+    public record AlreadyOn(String where, UUID requestId, UUID quoteId, String number, int cartons,
+                            UUID baseQuoteId) {
     }
 }

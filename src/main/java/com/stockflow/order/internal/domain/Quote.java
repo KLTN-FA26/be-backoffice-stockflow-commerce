@@ -180,6 +180,8 @@ public final class Quote {
                         throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A quote has one shipping fee at most")
                                 .localized("refusal.quote.oneShippingFee");
                     }
+                } else if (fee.kind() == com.stockflow.order.api.FeeKind.CARTON_SURCHARGE) {
+                    continue; // requireDerivedCartonSurcharges, below
                 } else if (!onQuote.contains(fee.sku().code())) {
                     throw new BusinessException(ErrorCode.VALIDATION_FAILED,
                             "A plate fee is for a SKU on the quote, not " + fee.sku().code())
@@ -191,6 +193,55 @@ public final class Quote {
                 }
             }
             requireDerivedShippingFee(lines, fees);
+            requireDerivedCartonSurcharges(lines, fees);
+        }
+
+        /**
+         * Pricing plan 2026-12-03 section 4: the CARTON_SURCHARGE fee lines are the lines' surcharges per carton - one
+         * per surcharged SKU, surcharge x cartons, at the line's tax class and rate (a surcharge is part of the goods'
+         * taxable price, Luat 48/2024/QH15 art. 7.2) - and never a figure typed beside them.
+         * {@code check_quote_carton_surcharges} says it again at the commit.
+         */
+        private static void requireDerivedCartonSurcharges(List<QuoteLine> lines, List<QuoteFee> fees) {
+            Map<String, QuoteLine> surcharged = new java.util.HashMap<>();
+            for (QuoteLine line : lines) {
+                if (line.cartonSurcharge() != null) {
+                    surcharged.put(line.sku().code(), line);
+                }
+            }
+            var charged = new HashSet<String>();
+            for (QuoteFee fee : fees) {
+                if (fee.kind() != com.stockflow.order.api.FeeKind.CARTON_SURCHARGE) {
+                    continue;
+                }
+                QuoteLine line = surcharged.get(fee.sku().code());
+                boolean agrees = line != null && charged.add(fee.sku().code())
+                        && fee.amount().amount().compareTo(line.cartonSurchargeAmount()) == 0
+                        && java.util.Objects.equals(fee.taxClass(), line.taxClass())
+                        && (fee.taxRate() == null ? line.taxRate() == null
+                                : line.taxRate() != null && fee.taxRate().compareTo(line.taxRate()) == 0);
+                if (!agrees) {
+                    throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A carton surcharge is its line's "
+                            + "surcharge per carton x cartons, at the line's VAT; it is not typed")
+                            .localized("refusal.quote.cartonSurchargeDerived", fee.sku().code());
+                }
+            }
+            if (!charged.equals(surcharged.keySet())) {
+                throw new IllegalArgumentException("Every surcharged line has its CARTON_SURCHARGE fee line");
+            }
+        }
+
+        /** Pricing plan section 4: the CARTON_SURCHARGE fee lines the lines' surcharges make, one per surcharged SKU. */
+        public static List<QuoteFee> derivedCartonSurcharges(List<QuoteLine> lines) {
+            List<QuoteFee> derived = new java.util.ArrayList<>();
+            for (QuoteLine line : lines) {
+                if (line.cartonSurcharge() != null) {
+                    derived.add(new QuoteFee(com.stockflow.common.id.Identifiers.newId(), com.stockflow.order.api.FeeKind.CARTON_SURCHARGE,
+                            line.sku(), new com.stockflow.common.domain.Money(line.cartonSurchargeAmount(),
+                            com.stockflow.common.domain.Money.VND), line.taxClass(), line.taxRate()));
+                }
+            }
+            return derived;
         }
 
         /**
@@ -319,6 +370,52 @@ public final class Quote {
      * leaves it as it was. Null when the customer had no owner. Not who is told anything: that is the owner of today.
      */
     private UUID salesOwnerId;
+    /**
+     * Flow audit 2026-12-03 §2: the design project the quote is drawn up for - every line names a SKU of a design in it
+     * now (tg_quote_line_in_project; the service checks first, QUOTE_LINE_OUTSIDE_PROJECT). Null only on a legacy quote,
+     * drawn up before quotes had a project, until Sales binds one to it while it is a draft ({@link #bindProject}).
+     */
+    private UUID projectId;
+    /** Drawn up before quotes had a project and none was found for it: a trace that never changes (tg_quote_project). */
+    private boolean legacyNoProject;
+    /**
+     * Why a quote the customer has seen is a draft again (ck_quote_revision_cause: set exactly while revising): the
+     * customer asked for changes, or Sales took it back. Null otherwise.
+     */
+    private RevisionCause revisionCause;
+    /** The reason Sales gave, which the customer reads, when Sales took the quote back; null otherwise. */
+    private String revisionNote;
+
+    /** Why a quote that was sent is a draft again. */
+    public enum RevisionCause { CUSTOMER_CHANGES, SALES_WITHDRAWN }
+
+    /** Flow audit 2026-12-03 §6: a quote, or a supplementary quote amending the order a quote became. */
+    public enum Kind { STANDARD, SUPPLEMENT }
+
+    /**
+     * What makes a quote a supplementary one (§6): the converted quote it continues, the order it amends, and n of its
+     * number's {@code -BSn}. {@code ck_quote_supplement_shape} and {@code tg_quote_supplement} say it again.
+     */
+    public record Supplement(UUID baseQuoteId, UUID amendsOrderId, int number) {
+
+        public Supplement {
+            Objects.requireNonNull(baseQuoteId, "baseQuoteId");
+            Objects.requireNonNull(amendsOrderId, "amendsOrderId");
+            if (number < 1 || number > 99) {
+                throw new IllegalArgumentException("A supplement is numbered 1 to 99 per quote");
+            }
+        }
+
+        /** The number a supplement of {@code baseQuoteNumber} carries: {@code QT-...-BSn}. */
+        public static String numberOf(String baseQuoteNumber, int number) {
+            return baseQuoteNumber + "-BS" + number;
+        }
+    }
+
+    /** §6: null on a standard quote. */
+    private Supplement supplement;
+    /** §6: the order lines a supplement removes; empty on a standard quote. */
+    private List<QuoteLineRemoval> removals = List.of();
 
     private Quote(UUID id, String quoteNumber, UUID requestId, UUID customerId, QuoteStatus status, int revision,
                   Offer offer) {
@@ -337,17 +434,56 @@ public final class Quote {
         this.offer = Objects.requireNonNull(offer, "offer");
     }
 
-    public static Quote draft(UUID id, String quoteNumber, UUID requestId, UUID customerId, Offer offer) {
-        return draft(id, quoteNumber, requestId, customerId, offer, null);
+    public static Quote draft(UUID id, String quoteNumber, UUID requestId, UUID customerId, UUID projectId,
+                              Offer offer) {
+        return draft(id, quoteNumber, requestId, customerId, projectId, offer, null);
     }
 
-    /** A new draft, with the customer's Sales owner of this moment (14 BR-26); null when it has none. */
-    public static Quote draft(UUID id, String quoteNumber, UUID requestId, UUID customerId, Offer offer,
-                              UUID salesOwnerId) {
+    /**
+     * A new draft of one design project (flow audit 2026-12-03 §2: a new quote always has one), with the customer's
+     * Sales owner of this moment (14 BR-26); null when it has none.
+     */
+    public static Quote draft(UUID id, String quoteNumber, UUID requestId, UUID customerId, UUID projectId,
+                              Offer offer, UUID salesOwnerId) {
+        Objects.requireNonNull(projectId, "projectId");
         offer.requireMoq();
         Quote quote = new Quote(id, quoteNumber, requestId, customerId, QuoteStatus.DRAFT, 1, offer);
         quote.salesOwnerId = salesOwnerId;
+        quote.projectId = projectId;
         return quote;
+    }
+
+    /**
+     * A new supplementary quote (§6.3) of the converted quote {@code base}, for the order it became: of the base's
+     * customer and project, its lines the whole order as it stands (every one KEEP) until Sales change it. Nothing in it
+     * is the base's to change: the base stays CONVERTED, its conversion key and its order untouched.
+     */
+    public static Quote openSupplement(UUID id, Quote base, int number, UUID requestId, Offer offer,
+                                       UUID salesOwnerId) {
+        Objects.requireNonNull(base, "base");
+        if (base.supplement != null || base.status != QuoteStatus.CONVERTED || base.projectId == null) {
+            throw new IllegalArgumentException("A supplement continues a converted standard quote of a project");
+        }
+        requireRoles(offer);
+        Quote quote = new Quote(id, Supplement.numberOf(base.quoteNumber, number), requestId, base.customerId,
+                QuoteStatus.DRAFT, 1, offer);
+        quote.supplement = new Supplement(base.id, base.convertedOrderId, number);
+        quote.projectId = base.projectId;
+        quote.salesOwnerId = salesOwnerId;
+        return quote;
+    }
+
+    private static void requireRoles(Offer offer) {
+        if (offer.lines().stream().anyMatch(line -> line.amendment() == null)) {
+            throw new IllegalArgumentException("Every line of a supplement says what it does to the order");
+        }
+    }
+
+    /** Rehydration of what makes it a supplement, and the lines it removes. */
+    public Quote restoreSupplement(Supplement what, List<QuoteLineRemoval> removed) {
+        this.supplement = what;
+        this.removals = List.copyOf(removed == null ? List.of() : removed);
+        return this;
     }
 
     /** Rehydration from the rows: no transition is replayed. */
@@ -375,10 +511,30 @@ public final class Quote {
                                 UUID respondedBy, String customerFeedback, String cancellationReason,
                                 UUID convertedOrderId, Instant convertedAt, boolean priceReviewPending,
                                 UUID salesOwnerId) {
+        return restore(id, quoteNumber, requestId, customerId, status, revision, offer, sentAt, sentBy, respondedAt,
+                respondedBy, customerFeedback, cancellationReason, convertedOrderId, convertedAt, priceReviewPending,
+                salesOwnerId, null, true, sentAt != null && status == QuoteStatus.DRAFT
+                        ? RevisionCause.CUSTOMER_CHANGES : null, null);
+    }
+
+    /** Rehydration from the rows, with the project, the legacy mark and why a sent quote is a draft again. */
+    public static Quote restore(UUID id, String quoteNumber, UUID requestId, UUID customerId, QuoteStatus status,
+                                int revision, Offer offer, Instant sentAt, UUID sentBy, Instant respondedAt,
+                                UUID respondedBy, String customerFeedback, String cancellationReason,
+                                UUID convertedOrderId, Instant convertedAt, boolean priceReviewPending,
+                                UUID salesOwnerId, UUID projectId, boolean legacyNoProject,
+                                RevisionCause revisionCause, String revisionNote) {
         if (priceReviewPending && status != QuoteStatus.DRAFT) {
             throw new IllegalArgumentException("Only a draft waits for its prices to be approved");
         }
+        if (projectId == null && !legacyNoProject) {
+            throw new IllegalArgumentException("Only a legacy quote has no project");
+        }
         Quote quote = new Quote(id, quoteNumber, requestId, customerId, status, revision, offer);
+        quote.projectId = projectId;
+        quote.legacyNoProject = legacyNoProject;
+        quote.revisionCause = revisionCause;
+        quote.revisionNote = revisionNote;
         quote.priceReviewPending = priceReviewPending;
         quote.sentAt = sentAt;
         quote.sentBy = sentBy;
@@ -397,6 +553,26 @@ public final class Quote {
         return status == QuoteStatus.SENT && !now.isBefore(offer.validUntil()) ? QuoteStatus.EXPIRED : status;
     }
 
+    /**
+     * A legacy draft (no project) is bound to a project by Sales (flow audit 2026-12-03 §2.3). Only once and only on a
+     * draft: a quote never moves from one project to another (tg_quote_project). The service checks the project is the
+     * customer's and its lines are in it.
+     */
+    public void bindProject(UUID project) {
+        Objects.requireNonNull(project, "project");
+        if (project.equals(projectId)) {
+            return;
+        }
+        if (projectId != null) {
+            throw new BusinessException(ErrorCode.QUOTE_PROJECT_FIXED,
+                    "Quote %s belongs to project %s; its project cannot change".formatted(quoteNumber, projectId))
+                    .localized("refusal.quote.projectFixed", quoteNumber);
+        }
+        requireStatus(QuoteStatus.DRAFT, "edit");
+        requireNoPriceReview("edited");
+        projectId = project;
+    }
+
     /** Only a draft changes; a quote already sent is revised by the customer asking for changes. */
     public void revise(Offer replacement) {
         Objects.requireNonNull(replacement, "replacement");
@@ -404,6 +580,23 @@ public final class Quote {
         requireNoPriceReview("edited");
         replacement.requireMoq();
         offer = replacement;
+    }
+
+    /**
+     * A supplement's draft revised (§6.3): the whole order after the change, every line saying what it does to it, and
+     * the order lines it removes - replaced together, as {@link #revise} replaces an offer.
+     */
+    public void reviseSupplement(Offer replacement, List<QuoteLineRemoval> removed) {
+        requireSupplement();
+        requireRoles(replacement);
+        revise(replacement);
+        this.removals = List.copyOf(removed);
+    }
+
+    private void requireSupplement() {
+        if (supplement == null) {
+            throw new IllegalStateException("Quote " + quoteNumber + " is not a supplementary quote");
+        }
     }
 
     /** DRAFT → SENT. The validity must still lie ahead: a quote is never sent already expired. */
@@ -415,6 +608,7 @@ public final class Quote {
         status = QuoteStatus.SENT;
         sentAt = now;
         sentBy = by;
+        clearRevisionCause();
     }
 
     /**
@@ -443,6 +637,7 @@ public final class Quote {
         status = QuoteStatus.SENT;
         sentAt = now;
         this.sentBy = sentBy;
+        clearRevisionCause();
     }
 
     /** 14 BR-10: the Sales Manager rejected the prices; the draft is Sales' to edit again. */
@@ -655,6 +850,16 @@ public final class Quote {
     }
 
     /**
+     * SENT → CHANGES_REQUESTED by the system for the customer, who asked to merge designs into the quote (flow audit
+     * 2026-12-03 §4.3, Q2): the same move as their own {@link #requestChanges}, with what they asked in words - cut to
+     * what the feedback holds, since the ask itself is kept whole on the request.
+     */
+    public void requestChangesForMerge(String feedback, UUID by, Instant now) {
+        String text = feedback == null ? "" : feedback.strip();
+        requestChanges(text.length() > MAX_TEXT ? text.substring(0, MAX_TEXT - 1) + "…" : text, by, now);
+    }
+
+    /**
      * CHANGES_REQUESTED → DRAFT, the next revision. The feedback stays on the history row of the
      * request; the quote row starts the new revision clean.
      */
@@ -665,6 +870,40 @@ public final class Quote {
         respondedBy = null;
         customerFeedback = null;
         offer.lines().forEach(QuoteLine::clearAcceptance);
+        revisionCause = RevisionCause.CUSTOMER_CHANGES;
+        revisionNote = null;
+    }
+
+    /**
+     * SENT → DRAFT: Sales take a sent quote back to change it (flow audit 2026-12-03 §5, decision Q4), with a reason the
+     * customer reads. The next revision, like {@link #reopen}; {@code sentAt} stays, so the customer keeps reading the
+     * offer last sent while Sales revise it ({@link #revisingSentQuote}). A quote past its validity is not taken back:
+     * it has expired, and a new quote is drawn up instead.
+     */
+    public void withdraw(String reason, Instant now) {
+        Objects.requireNonNull(now, "now");
+        String text = reason == null ? "" : reason.strip();
+        if (text.isEmpty() || text.length() > MAX_CANCELLATION_REASON) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "Taking a quote back must say why, in at most " + MAX_CANCELLATION_REASON + " characters")
+                    .localized("refusal.quote.withdrawalReasonRequired", MAX_CANCELLATION_REASON);
+        }
+        requireStatus(QuoteStatus.SENT, "withdraw");
+        if (!now.isBefore(offer.validUntil())) {
+            throw new BusinessException(ErrorCode.QUOTE_EXPIRED,
+                    "Quote %s was valid until %s".formatted(quoteNumber, offer.validUntil()))
+                    .localized("refusal.quote.expired", quoteNumber, VALID_UNTIL.format(offer.validUntil()));
+        }
+        move(QuoteStatus.DRAFT, "withdraw");
+        revision = Math.incrementExact(revision);
+        offer.lines().forEach(QuoteLine::clearAcceptance);
+        revisionCause = RevisionCause.SALES_WITHDRAWN;
+        revisionNote = text;
+    }
+
+    private void clearRevisionCause() {
+        revisionCause = null;
+        revisionNote = null;
     }
 
     /** SENT → EXPIRED once the validity has passed; false when there is nothing to expire. */
@@ -690,14 +929,53 @@ public final class Quote {
         }
         move(QuoteStatus.CANCELLED, "cancel");
         cancellationReason = text;
+        clearRevisionCause();
         priceReviewPending = false;   // cancelled while it waited, it waits no more (the service closes the review)
     }
+
+    /**
+     * §6.5: its order was cancelled, so a supplement still open goes with it - whatever its state short of applied:
+     * nothing remains for the customer to answer, nor for Sales to send. A supplement already applied, or ended, stays as
+     * it is.
+     *
+     * @return whether it was open and is cancelled now
+     */
+    public boolean cancelWithOrder(String reason) {
+        requireSupplement();
+        if (status != QuoteStatus.DRAFT && status != QuoteStatus.SENT && status != QuoteStatus.CHANGES_REQUESTED
+                && status != QuoteStatus.ACCEPTED) {
+            return false;
+        }
+        String text = reason == null ? "" : reason.strip();
+        if (text.isEmpty()) {
+            throw new IllegalArgumentException("A cancellation says why");
+        }
+        status = QuoteStatus.CANCELLED;
+        cancellationReason = text.length() > MAX_CANCELLATION_REASON ? text.substring(0, MAX_CANCELLATION_REASON) : text;
+        clearRevisionCause();
+        priceReviewPending = false;
+        return true;
+    }
+
+    /** §6: whether this is a supplementary quote; it is applied to its order when accepted, never converted. */
+    public boolean isSupplement() { return supplement != null; }
+
+    public Kind kind() { return supplement == null ? Kind.STANDARD : Kind.SUPPLEMENT; }
+
+    /** §6: what makes it a supplement; null on a standard quote. */
+    public Supplement supplement() { return supplement; }
+
+    /** §6: the order lines a supplement removes; empty on a standard quote. */
+    public List<QuoteLineRemoval> removals() { return removals; }
 
     /** ACCEPTED → CONVERTED: the one sales order this quote became. */
     public void convert(UUID orderId, Instant now) {
         Objects.requireNonNull(orderId, "orderId");
         Objects.requireNonNull(now, "now");
         requireCartonLines("converted");
+        if (supplement != null && !supplement.amendsOrderId().equals(orderId)) {
+            throw new IllegalArgumentException("A supplement is applied to the order it amends");
+        }
         move(QuoteStatus.CONVERTED, "convert");
         convertedOrderId = orderId;
         convertedAt = now;
@@ -775,6 +1053,10 @@ public final class Quote {
     public UUID sentBy() { return sentBy; }
     /** 14 BR-26: the customer's Sales owner when the quote was drawn up; null when it had none. */
     public UUID salesOwnerId() { return salesOwnerId; }
+    public UUID projectId() { return projectId; }
+    public boolean legacyNoProject() { return legacyNoProject; }
+    public RevisionCause revisionCause() { return revisionCause; }
+    public String revisionNote() { return revisionNote; }
     public Instant respondedAt() { return respondedAt; }
     public UUID respondedBy() { return respondedBy; }
     public String customerFeedback() { return customerFeedback; }

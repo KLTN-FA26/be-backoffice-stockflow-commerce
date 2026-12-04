@@ -40,6 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -106,6 +107,7 @@ class QuoteSecurityIntegrationTest {
      */
     private Map<String, Object> createBody(UUID customer, String sku) {
         return Map.of("requestId", UUID.randomUUID(), "customerId", customer,
+                "projectId", com.stockflow.support.QuoteProjects.ofSku(jdbc, customer, sku),
                 "validUntil", Instant.now().plus(Duration.ofDays(7)).toString(),
                 "deliveryAddressId", addressOf(customer), "originWarehouseId", com.stockflow.support.DemoData.WAREHOUSE_HCM,
                 "lines", List.of(Map.of("sku", sku, "cartons", 3, "shippingSurchargePerCarton", 0,
@@ -162,6 +164,7 @@ class QuoteSecurityIntegrationTest {
                     + "version, created_at) VALUES (?, ?, 1, 2800, 0, NOW())", UUID.randomUUID(), price);
         });
         send(post(QUOTES), sales, Map.of("requestId", UUID.randomUUID(), "customerId", customerA,
+                "projectId", com.stockflow.support.QuoteProjects.ofSku(jdbc, customerA, sku),
                 "validUntil", Instant.now().plus(Duration.ofDays(7)).toString(),
                 "lines", List.of(Map.of("sku", sku, "cartons", 3))))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.data.lines[0].tiers.length()").value(1));
@@ -239,6 +242,68 @@ class QuoteSecurityIntegrationTest {
         assertThat(pdfText(sentPdf).replace(" ", "")).contains(sku).doesNotContain("BẢNNHÁP");
         send(get(document), b, null).andExpect(status().isNotFound());
         send(get(QUOTES + "/" + UUID.randomUUID() + "/document"), sales, null).andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("flow audit 2026-12-03 §2, §5 over HTTP: the quote names its project, PUT never moves it to another; "
+            + "Sales take a sent quote back with a reason the customer reads, the customer cannot take it back nor "
+            + "answer it meanwhile")
+    void theProjectIsFixedAndSalesTakeASentQuoteBack() throws Exception {
+        UUID userA = user();
+        UUID customerA = customerOf(userA);
+        String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerA, 10).sku();
+        UUID project = com.stockflow.support.QuoteProjects.ofSku(jdbc, customerA, sku);
+        UUID otherProject = UUID.randomUUID();
+        tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+                VALUES (?, ?, ?, 'Du an khac', 'ACTIVE', NOW())""", otherProject, customerA, userA));
+        String sales = token(user(), "SALES_STAFF");
+        String a = token(userA, "CUSTOMER");
+        JsonNode draft = data(send(post(QUOTES), sales, createBody(customerA, sku)).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.projectId").value(project.toString()))
+                .andExpect(jsonPath("$.data.projectName").value("Test project"))
+                .andExpect(jsonPath("$.data.noProject").value(false)));
+        String id = draft.path("id").asText();
+        java.util.Map<String, Object> edit = new java.util.HashMap<>(createBody(customerA, sku));
+        edit.remove("requestId");
+        edit.remove("customerId");
+        edit.put("version", draft.path("version").asLong());
+        edit.put("projectId", otherProject);
+        send(put(QUOTES + "/" + id), a, edit).andExpect(status().isForbidden());
+        send(put(QUOTES + "/" + id), sales, edit).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("QUOTE_PROJECT_FIXED"));
+        edit.put("projectId", project);
+        JsonNode edited = data(send(put(QUOTES + "/" + id), sales, edit).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.projectId").value(project.toString())));
+        send(get(QUOTES).param("projectId", otherProject.toString()), sales, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(0));
+        send(get(QUOTES).param("projectId", project.toString()), sales, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].projectName").value("Test project"));
+
+        budget(sales, customerA, sku, edited);
+        JsonNode sent = data(send(post(QUOTES + "/" + id + "/sending"), sales,
+                Map.of("version", edited.path("version").asLong())).andExpect(status().isOk()));
+        long version = sent.path("version").asLong();
+        String withdrawal = QUOTES + "/" + id + "/withdrawal";
+        send(post(withdrawal), a, Map.of("version", version, "reason", "Not mine")).andExpect(status().isForbidden());
+        send(post(withdrawal), sales, Map.of("version", version, "reason", " ")).andExpect(status().isBadRequest());
+        send(post(withdrawal), sales, Map.of("version", version, "reason", "Sai đơn giá thùng"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("DRAFT"))
+                .andExpect(jsonPath("$.data.revision").value(2))
+                .andExpect(jsonPath("$.data.revising").value(true))
+                .andExpect(jsonPath("$.data.revisionCause").value("SALES_WITHDRAWN"))
+                .andExpect(jsonPath("$.data.revisionNote").value("Sai đơn giá thùng"));
+        JsonNode seen = data(send(get(QUOTES + "/" + id), a, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.revision").value(1))
+                .andExpect(jsonPath("$.data.revising").value(true))
+                .andExpect(jsonPath("$.data.revisionCause").value("SALES_WITHDRAWN"))
+                .andExpect(jsonPath("$.data.revisionNote").value("Sai đơn giá thùng"))
+                .andExpect(jsonPath("$.data.customerFeedback").doesNotExist()));
+        send(post(QUOTES + "/" + id + "/acceptance"), a, Map.of("version", seen.path("version").asLong()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("QUOTE_BEING_REVISED"));
+        send(post(withdrawal), sales, Map.of("version", seen.path("version").asLong(), "reason", "Again"))
+                .andExpect(status().isConflict());
     }
 
     private static String pdfText(byte[] pdf) throws Exception {

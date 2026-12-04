@@ -77,6 +77,9 @@ public class SalesContractJpaEntity extends BaseEntity {
      */
     @Column(name = "failed_delivery_reply_days")
     private Integer failedDeliveryReplyDays;
+    /** Flow audit 2026-12-03 §6.4: set while an amendment left the schedule or plan to Sales; DRAFT only. */
+    @Column(name = "content_stale_since")
+    private Instant contentStaleSince;
     @Column(name = "sent_document_key", length = 512)
     private String sentDocumentKey;
 
@@ -236,6 +239,12 @@ public class SalesContractJpaEntity extends BaseEntity {
     }
 
     public Integer getFailedDeliveryReplyDays() { return failedDeliveryReplyDays; }
+
+    public void contentStaleSince(Instant since) {
+        this.contentStaleSince = since;
+    }
+
+    public Instant getContentStaleSince() { return contentStaleSince; }
 
     public void applyLiquidated(Instant at) {
         this.liquidatedAt = at;

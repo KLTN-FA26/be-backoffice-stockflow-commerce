@@ -325,6 +325,10 @@ class ContractNegotiationIntegrationTest {
         SalesContracts.ContractView withdrawn = as(sales, () -> contracts.withdrawTermsReview(sales, orderId,
                 pending.version()));
         assertThat(withdrawn.termsReview()).isEqualTo("NONE");
+        // The hand-off of step 6 suspected the withdrawal was read-only and lost: it is written (the class's
+        // @Transactional is a writing one) - read back from the table, outside the call's own view.
+        assertThat(jdbc.queryForObject("SELECT terms_review || ':' || (version = ?) FROM ordering.sales_contract "
+                + "WHERE id = ?", String.class, withdrawn.version(), withdrawn.id())).isEqualTo("NONE:true");
         assertThatThrownBy(() -> as(sales, () -> contracts.withdrawTermsReview(sales, orderId, withdrawn.version())))
                 .extracting(ContractNegotiationIntegrationTest::code)
                 .isEqualTo(ErrorCode.CONTRACT_TERMS_REVIEW_NOT_PENDING);

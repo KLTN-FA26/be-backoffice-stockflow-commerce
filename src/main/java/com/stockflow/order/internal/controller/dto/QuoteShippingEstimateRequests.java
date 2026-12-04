@@ -63,7 +63,17 @@ public final class QuoteShippingEstimateRequests {
             @Min(value = 1, message = "plannedDeliveryBatches is 1 to 20")
             @Max(value = 20, message = "plannedDeliveryBatches is 1 to 20") Integer plannedDeliveryBatches,
             @NotEmpty(message = "at least one line") @Size(max = 50, message = "at most 50 lines")
-            List<@Valid @NotNull BudgetLine> lines) {
+            List<@Valid @NotNull BudgetLine> lines,
+            @Schema(description = "Pricing plan 2026-12-03 section 2: the distance band Sales choose when there is no "
+                    + "road distance (shippingFee.status NO_ORIGIN, NO_DESTINATION or UNAVAILABLE); omit to ask the "
+                    + "distance", example = "B")
+            @Size(max = 10, message = "distanceBandCode is at most 10 characters") String distanceBandCode) {
+
+        public Budget(UUID quoteId, UUID customerId, UUID originWarehouseId, UUID deliveryAddressId,
+                      String deliveryProvinceCode, Integer plannedDeliveryBatches, List<BudgetLine> lines) {
+            this(quoteId, customerId, originWarehouseId, deliveryAddressId, deliveryProvinceCode,
+                    plannedDeliveryBatches, lines, null);
+        }
     }
 
     /**

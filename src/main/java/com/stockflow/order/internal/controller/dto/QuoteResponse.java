@@ -31,6 +31,14 @@ import java.util.UUID;
  * @param originWarehouseId VC-9: staff only (null on the customer's copy), with its name
  * @param shippingFeeDerived VC-1: every carton line carries its surcharge, so the SHIPPING_FEE line is their sum; false
  *                      on the customer's copy
+ * @param projectId     flow audit 2026-12-03 §2: the design project of the quote; null on a legacy quote
+ * @param projectName   its name
+ * @param noProject     a legacy quote, drawn up before quotes had a project (Sales may bind one to its draft)
+ * @param revising      flow audit §5.3: the customer was sent this quote and Sales are revising it; the customer reads
+ *                      the offer last sent
+ * @param revisionCause CUSTOMER_CHANGES or SALES_WITHDRAWN while revising, else null
+ * @param revisionNote  Sales' reason when they took the quote back (SALES_WITHDRAWN), which the customer reads
+ * @param pendingMergeAsks the customers' merge asks waiting on the quote (flow audit 2026-12-03 §4.4), Sales' view only
  */
 public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String status, int revision,
                             Instant validUntil, String terms,
@@ -46,7 +54,63 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
                             PriceReview priceReview, PriceCheck priceCheck, Integer plannedDeliveryBatches,
                             String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
                             DeliveryAddress deliveryAddress, UUID originWarehouseId, String originWarehouseName,
-                            boolean shippingFeeDerived, Freight freight) {
+                            boolean shippingFeeDerived, Freight freight, UUID projectId, String projectName,
+                            boolean noProject, boolean revising, String revisionCause, String revisionNote,
+                            List<com.stockflow.order.internal.service.Quotes.PendingMergeAsk> pendingMergeAsks,
+                            com.stockflow.order.internal.service.Quotes.SupplementView supplement,
+                            ShippingFeeDetail shippingFeeDetail,
+                            @io.swagger.v3.oas.annotations.media.Schema(example = "1", description = "Owner decision "
+                                    + "2026-12-04 (Q7): how many customer merge asks wait where they stop this quote "
+                                    + "being sent or its prices approved (409 QUOTE_MERGE_ASK_PENDING) - pendingMergeAsks "
+                                    + "on the quote, plus, on a supplement, those on its base quote. Above 0 the Sales "
+                                    + "Manager's Approve is refused until Sales absorb or decline the ask; 0 on the "
+                                    + "customer's copy")
+                            int pendingMergeAskCount,
+                            @io.swagger.v3.oas.annotations.media.Schema(description = "Audit Q2: on a supplementary "
+                                    + "quote, the customer's merge asks waiting on its base quote (where they asked), "
+                                    + "which stop the supplement being sent or approved. Absorb one with POST "
+                                    + "/quotes/{baseQuoteId}/merge-asks/{requestId}/absorption {version: "
+                                    + "baseQuoteVersion} (its lines go into this supplement), decline it with POST "
+                                    + "/quotes/{baseQuoteId}/merge-asks/{requestId}/decline. Empty on a standard quote "
+                                    + "and on the customer's copy")
+                            List<com.stockflow.order.internal.service.Quotes.BaseQuotePendingMergeAsk>
+                                    baseQuotePendingMergeAsks) {
+
+    /**
+     * Pricing plan 2026-12-03 section 2 (Q3): the shipping fee by distance band x m3 behind the quote's SHIPPING_FEE -
+     * the customer reads the one kept when the offer was sent; Sales on a draft their newest estimate. Never the vehicle
+     * budget. Null when none was priced, and on a legacy quote.
+     *
+     * @param status       ROAD, BAND_BY_HAND, or why not priced: NO_ORIGIN, NO_DESTINATION, UNAVAILABLE,
+     *                     NOTHING_ESTIMABLE, INCOMPLETE (a carton cannot be measured: unmeasuredSkus names it)
+     * @param distanceFee  the sum of the batches' fees by the policy, whole VND excl. VAT; null when not priced
+     * @param shippingFee  the quote's SHIPPING_FEE as it stands (Sales may set another figure, 14 BR-20)
+     * @param unmeasuredSkus SKUs whose carton cannot be measured: status INCOMPLETE, nothing priced (pricing round 2
+     *                     item 5)
+     * @param roundingDifference shippingFee - distanceFee: the per-carton surcharges are the fee shared by volume
+     *                     rounded up per carton, so the fee charged is at least the fee computed (item 11); null when
+     *                     nothing was priced
+     */
+    public record ShippingFeeDetail(int revision, boolean sent, UUID policyId, int policyVersionNo,
+                                    @io.swagger.v3.oas.annotations.media.Schema(allowableValues = {"ROAD",
+                                            "BAND_BY_HAND", "NO_ORIGIN", "NO_DESTINATION", "UNAVAILABLE",
+                                            "NOTHING_ESTIMABLE", "INCOMPLETE"}, description = "Priced (ROAD, "
+                                            + "BAND_BY_HAND) or why not; INCOMPLETE: a carton cannot be measured, "
+                                            + "unmeasuredSkus names the SKUs")
+                                    String status, BigDecimal km, String bandCode, boolean bandChosenByHand,
+                                    List<ShippingFeeBatch> batches, BigDecimal distanceFee, BigDecimal shippingFee,
+                                    Instant computedAt, List<String> unmeasuredSkus, BigDecimal roundingDifference) {
+    }
+
+    /**
+     * One delivery batch priced by distance: subtotal = dropFee + volumeFee + extraKmFee, then minimum and rounding;
+     * chargedFee = the lines' shipping surcharges x their cartons in the batch, what the offer charges for this trip
+     * (item 11; null when the fee was typed, not derived from the lines).
+     */
+    public record ShippingFeeBatch(int batchNo, BigDecimal volumeM3, BigDecimal dropFee, BigDecimal volumeFee,
+                                   BigDecimal extraKmFee, BigDecimal subtotal, boolean minimumApplied,
+                                   BigDecimal fee, BigDecimal chargedFee) {
+    }
 
     /**
      * VC-7, VC-8: where the goods go, as the quote kept it when Sales chose it - what the customer accepts and the order
@@ -103,12 +167,18 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
                        BigDecimal acceptedTax, String purchasability, String designName, String previewUrl,
                        String productName, String variantName, List<Integer> batchCartons,
                        BigDecimal shippingSurchargePerCarton, BigDecimal freightBudgetPerCarton,
-                       BigDecimal cartonPrice, BigDecimal acceptedCartonPrice) {
+                       BigDecimal cartonPrice, BigDecimal acceptedCartonPrice,
+                       BigDecimal cartonSurchargePerCarton, String cartonSurchargeReason) {
     }
 
     /** A fee line with its VAT (14 BR-17, BR-20, BR-21); {@code amount} null for a plate fee not priced yet. */
+    /**
+     * @param reason                   CARTON_SURCHARGE: why, as the customer reads it (pricing plan section 4)
+     * @param cartonSurchargePerCarton CARTON_SURCHARGE: per carton; amount = it x cartons
+     * @param cartons                  CARTON_SURCHARGE: the line's cartons
+     */
     public record Fee(UUID id, String kind, String sku, BigDecimal amount, String taxClass, BigDecimal taxRate,
-                      BigDecimal tax) {
+                      BigDecimal tax, String reason, BigDecimal cartonSurchargePerCarton, Integer cartons) {
     }
 
     /** Goods, fees, VAT and the total with it. */

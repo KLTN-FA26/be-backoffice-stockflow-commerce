@@ -81,6 +81,8 @@ class TaskCandidatesIntegrationTest {
     @AfterEach
     void cleanUp() {
         tx.executeWithoutResult(s -> rowOrders.forEach(order -> {
+            // An order past DRAFT keeps its lines (tg_order_line_frozen): a fixture rewrites them with triggers off.
+            jdbc.execute("SET LOCAL session_replication_role = replica");
             jdbc.update("DELETE FROM fulfillment.pack WHERE pick_id IN (SELECT id FROM fulfillment.pick WHERE order_id = ?)",
                     order);
             jdbc.update("DELETE FROM fulfillment.pick WHERE order_id = ?", order);
@@ -155,11 +157,15 @@ class TaskCandidatesIntegrationTest {
     private void printLine(UUID order, int quantity) throws Exception {
         var design = com.stockflow.support.ConfirmedDesigns.confirmed(storage, jdbc, tx, entityManager,
                 DemoData.CUSTOMER_ID);
-        tx.executeWithoutResult(s -> jdbc.update("""
+        tx.executeWithoutResult(s -> {
+            // A legacy line added to an order placed earlier: tg_order_line_frozen would refuse it, triggers are off.
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("""
                 INSERT INTO ordering.order_line (id, order_id, sku, quantity, unit_price, currency, design_snapshot_id,
                                                  design_checksum)
                 VALUES (?, ?, ?, ?, 10, 'VND', ?, ?)""", Identifiers.newId(), order, DemoData.SKU_STOCKED, quantity,
-                design.snapshotId(), design.checksum()));
+                design.snapshotId(), design.checksum());
+        });
     }
 
     @Test

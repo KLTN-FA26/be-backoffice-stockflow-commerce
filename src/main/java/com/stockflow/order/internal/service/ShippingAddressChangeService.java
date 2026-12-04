@@ -219,12 +219,10 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
             return null;
         }
         if (signed && change.evidenceMessageId() != null) {
-            // 17 BR-28, copied: the consent is a message the customer sent, in their own conversation (about this
-            // order, or about none).
+            // 17 BR-28, copied: the consent is a message the order's customer sent, not taken back, in any of their own
+            // conversations (ConsentMessages.Message#isConsentOf).
             boolean theirs = consentMessages.find(change.evidenceMessageId())
-                    .filter(m -> m.fromCustomer() && order.customerId() != null
-                            && order.customerId().equals(m.customerId())
-                            && (m.orderId() == null || m.orderId().equals(order.id().value())))
+                    .filter(m -> m.isConsentOf(order.customerId()))
                     .isPresent();
             if (!theirs) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("The consent is a chat message the customer "
@@ -291,7 +289,7 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
         if (order.customerId() == null) {
             return List.of();
         }
-        return consentMessages.customerMessages(order.customerId(), order.id().value(), CONSENT_MESSAGES_LIMIT, user)
+        return consentMessages.customerMessages(order.customerId(), CONSENT_MESSAGES_LIMIT, user)
                 .stream().map(m -> new DeliveryBatchService.ConsentMessageView(m.messageId(), m.kind(), m.text(),
                         m.subject(), m.sentAt())).toList();
     }

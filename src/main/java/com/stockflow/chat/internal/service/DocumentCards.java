@@ -171,16 +171,49 @@ public class DocumentCards {
         if (request.closeReason() != null) {
             payload.put("closeReason", request.closeReason());
         }
+        payload.put("deliveryAddressLabel", request.deliveryAddressLabel());
+        QuoteRequests.Merge merge = request.merge();
+        if (merge != null) {
+            // Design §7.6: "merged into QT-..." / declined with Sales' reason, read from the request's own row. A quote
+            // number the customer never saw (never sent) is not shown: the card is the customer's too.
+            ObjectNode node = payload.putObject("merge");
+            node.put("state", merge.state());
+            // Audit B3: the quote the ask names - where Sales absorb or decline it (/admin/quotes/{quoteId}). An id only:
+            // its number stays hidden until the customer was sent the quote.
+            node.put("quoteId", merge.quoteId() == null ? null : merge.quoteId().toString());
+            node.put("quoteNumber", merge.quoteSent() ? merge.quoteNumber() : null);
+            node.put("intoQuoteNumber", merge.mergedIntoSent() ? merge.mergedIntoQuoteNumber() : null);
+            node.put("declineReason", merge.declineReason());
+            node.putPOJO("decidedAt", merge.decidedAt());
+        } else {
+            payload.putNull("merge");
+        }
+        payload.put("outcome", outcomeOf(request));
         return payload;
     }
 
     /**
-     * A design moved (decided, submitted again): the card of its project's open quote request shows its line as it is
-     * now - approved with its SKU, or back to draft with the reason - and "approved x/y" with it (12 BR-25, B40: the
-     * card follows the design).
+     * How a closed request ended, for the card's last line (design §7.6): MERGED into a quote, CLOSED_BY_STAFF with a
+     * reason, otherwise CLOSED - QUOTED once the card names the quote drawn from it ({@link #keepQuote}); null while
+     * open.
+     */
+    private static String outcomeOf(QuoteRequests.ProjectRequest request) {
+        if (request.merge() != null && "ABSORBED".equals(request.merge().state())) {
+            return "MERGED";
+        }
+        if (!"CLOSED".equals(request.status())) {
+            return null;
+        }
+        return request.closeReason() != null ? "CLOSED_BY_STAFF" : "CLOSED";
+    }
+
+    /**
+     * A design moved (decided, submitted again): the card of each open quote request naming it - one per delivery
+     * address of its project (flow audit 2026-12-03 §3) - shows its line as it is now - approved with its SKU, or back
+     * to draft with the reason - and "approved x/y" with it (12 BR-25, B40: the card follows the design).
      */
     public void designChanged(UUID designId) {
-        quoteRequests.openProjectRequestOf(designId).ifPresent(this::projectQuoteRequestChanged);
+        quoteRequests.openProjectRequestsOf(designId).forEach(this::projectQuoteRequestChanged);
     }
 
     // ---- quotes (16 §4.3 step 7) ------------------------------------------------------------------------------------
@@ -225,6 +258,9 @@ public class DocumentCards {
         // changes holds revision N's card while Sales write N+1; cancelling N+1 before sending it left that card
         // "changes requested" for good. It takes the end state on its own payload - never the unsent draft's terms.
         boolean ended = state == CardState.CANCELLED || state == CardState.EXPIRED;
+        // Flow audit 2026-12-03 §5.3: Sales took the sent quote back. The card of the revision sent keeps its offer and
+        // says Sales are revising it, with their reason, so the customer does not answer it (QUOTE_BEING_REVISED).
+        boolean withdrawn = "SENT".equals(event.fromStatus()) && "DRAFT".equals(event.toStatus());
         for (ChatMessage card : messages.cardsAbout(ref, CardKind.QUOTE)) {
             if (card.card().state() == CardState.SUPERSEDED) {
                 continue;
@@ -238,6 +274,13 @@ public class DocumentCards {
                 ObjectNode endedPayload = kept.deepCopy();
                 endedPayload.put("status", event.toStatus());
                 cards.update(card.id(), state, endedPayload, actor, null, detail);
+            } else if (withdrawn && old instanceof ObjectNode kept) {
+                ObjectNode revising = kept.deepCopy();
+                revising.put("status", event.toStatus());
+                revising.put("revising", true);
+                revising.put("revisionCause", quote.revisionCause());
+                revising.put("revisionNote", quote.revisionNote());
+                cards.update(card.id(), null, revising, actor, null, detail);
             } else {
                 cards.update(card.id(), null, null, actor, null, detail);
             }
@@ -288,6 +331,23 @@ public class DocumentCards {
         };
         existing.stream().filter(c -> c.card().state() != CardState.SUPERSEDED).forEach(c -> cards.update(c.id(),
                 state, payload, Actor.system(), null, null));
+    }
+
+    /**
+     * A supplementary quote amended the order (flow audit 2026-12-03 §6.4): the cards of its contract show it was
+     * revised by that supplement ({@code amendedBy}, design §7.6) and the figures as they are now; their state follows
+     * the contract's own events ({@link #contractChanged}).
+     */
+    public void orderAmended(com.stockflow.contracts.OrderAmended event) {
+        if (event.contractId() == null) {
+            return;
+        }
+        contracts.contract(event.orderId(), event.contractId()).ifPresent(contract -> {
+            JsonNode payload = contractPayload(contract);
+            messages.cardsAbout(new ContextRef(ContextKind.CONTRACT, contract.id()), CardKind.CONTRACT).stream()
+                    .filter(c -> c.card().state() != CardState.SUPERSEDED)
+                    .forEach(c -> cards.update(c.id(), null, payload, Actor.system(), null, null));
+        });
     }
 
     /** The latest revision's quote card shows the converted order as the customer may now see it; its state stays. */
@@ -363,7 +423,14 @@ public class DocumentCards {
     /** Whether {@code payload}, once stored, reads as {@code stored}: compared as text, the way the card keeps it. */
     private boolean sameAsStored(ObjectNode payload, JsonNode stored) {
         try {
-            return cards.readPayload(json.writeValueAsString(payload)).equals(stored);
+            // The project the card was posted with is the chat's own addition (ChatCards#post), kept on every update.
+            JsonNode mine = stored;
+            if (!payload.has("projectId") && stored instanceof ObjectNode object && object.has("projectId")) {
+                ObjectNode without = object.deepCopy();
+                without.remove(List.of("projectId", "projectName"));
+                mine = without;
+            }
+            return cards.readPayload(json.writeValueAsString(payload)).equals(mine);
         } catch (com.fasterxml.jackson.core.JsonProcessingException unwritable) {
             return false;
         }
@@ -411,7 +478,11 @@ public class DocumentCards {
 
     // ---- print samples (16 §4.5, BR-10) -----------------------------------------------------------------------------
 
-    /** A round waits for the customer: its approval card, the earlier ones superseded. Answered: the card shows it. */
+    /**
+     * A round waits for the customer: its approval card, posted by the system (never by Sales), the earlier ones
+     * superseded. Photos added or some SKUs answered: the card shows them and stays open. Every SKU answered: the card
+     * shows the result and is acted on.
+     */
     public void sampleRoundChanged(SampleRoundChanged event) {
         Optional<SampleRoundCards.Card> found = samples.round(event.roundId());
         if (found.isEmpty()) {
@@ -630,6 +701,9 @@ public class DocumentCards {
                     : failure.redeliveredShipmentId().toString());
             payload.putNull("redeliveredShipmentCode");
             payload.putPOJO("updatedAt", failure.updatedAt());
+            // Audit D3: goods still on their way back (a redelivery waits for them), and when Sales decide by.
+            payload.put("awaitingReceipt", failure.awaitingReceipt());
+            payload.putPOJO("dueAt", failure.dueAt());
             CardState state = switch (failure.status()) {
                 case "REDELIVERED" -> CardState.ACTED;
                 case "CANCELLED" -> CardState.CANCELLED;
@@ -727,7 +801,11 @@ public class DocumentCards {
         return payload;
     }
 
-    private ObjectNode samplePayload(SampleRoundCards.Card round) {
+    /**
+     * The sample approval card's payload: the round with its SKUs grouped - each with its photos and videos, answer and
+     * note (D137) - and the path the customer's page asks a photo's link at.
+     */
+    ObjectNode samplePayload(SampleRoundCards.Card round) {
         ObjectNode payload = json.valueToTree(round);
         payload.remove("customerId");
         payload.put("mediaPath", "/api/v1/customer/production-samples/" + round.roundId() + "/media/{mediaId}/view-url");
@@ -740,6 +818,9 @@ public class DocumentCards {
         if (old.hasNonNull("quoteId")) {
             fresh.set("quoteId", old.get("quoteId"));
             fresh.set("quoteNumber", old.get("quoteNumber"));
+            if ("CLOSED".equals(fresh.path("outcome").asText(null))) {
+                fresh.put("outcome", "QUOTED");
+            }
         }
         return fresh;
     }

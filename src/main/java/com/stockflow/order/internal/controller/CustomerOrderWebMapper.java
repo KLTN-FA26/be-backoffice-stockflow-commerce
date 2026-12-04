@@ -24,6 +24,13 @@ final class CustomerOrderWebMapper {
 
     /** With where the order came from: its quote and the design of each line's SKU (R5-3, R5-7). */
     static CustomerOrderDetailResponse toResponse(CustomerOrders.Detail detail, OrderSources.Extras extras) {
+        return toResponse(detail, extras, java.util.List.of(), null);
+    }
+
+    /** With the order's supplements (flow audit 2026-12-03 §6.4-§6.5). */
+    static CustomerOrderDetailResponse toResponse(CustomerOrders.Detail detail, OrderSources.Extras extras,
+            java.util.List<com.stockflow.order.internal.service.OrderSupplementViews.Amendment> amendments,
+            com.stockflow.order.internal.service.OrderSupplementViews.OpenSupplement openSupplement) {
         // A shipment line names its order line, which carries the SKU's names: no second lookup.
         java.util.Map<java.util.UUID, CustomerOrders.Line> byLine = new java.util.HashMap<>();
         detail.lines().forEach(line -> byLine.put(line.lineId(), line));
@@ -54,14 +61,15 @@ final class CustomerOrderWebMapper {
                         }).toList())).toList(),
                 detail.charges().netTotal(), detail.charges().taxTotal(),
                 detail.charges().fees().stream().map(fee -> new CustomerOrderDetailResponse.Fee(fee.kind(), fee.sku(),
-                        fee.amount(), fee.taxRate(), fee.taxAmount())).toList(),
+                        fee.amount(), fee.taxRate(), fee.taxAmount(), fee.cartonSurchargePerCarton(),
+                        fee.cartonSurchargeReason(), fee.cartons())).toList(),
                 extras.sourceQuoteId(), extras.sourceQuoteNumber(), detail.shippingAddressChangedAt(),
                 detail.deliveryFailures().stream().map(failure -> new CustomerOrderDetailResponse.DeliveryFailure(
                         failure.shipmentId(), failure.state(), failure.decisionDueAt(), failure.redeliveryMode(),
                         failure.travelsWithBatchSeq(), failure.redeliveryFeeNet(), failure.redeliveryFeeTax(),
                         failure.redeliveryFeeNet() == null ? null
                                 : failure.redeliveryFeeNet().add(failure.redeliveryFeeTax()),
-                        failure.redeliveryShipmentId())).toList());
+                        failure.redeliveryShipmentId())).toList(), amendments, openSupplement);
     }
 
     private static CustomerOrderDetailResponse.Line toResponse(CustomerOrders.Line line,

@@ -329,6 +329,48 @@ public enum ErrorCode {
     QUOTE_NOT_PRICED("A line of this quote has no price yet; Sales enters it before the quote is sent", 409),
     /** 4B-2, QD-16: a quote drafted on blanks and designs before the customer's own SKUs is kept to read. */
     QUOTE_LINES_LEGACY("This quote was drafted on blanks and designs; quote the customer's own SKUs instead", 409),
+    /** Flow audit 2026-12-03 §2: a new quote is drawn up for one design project of its customer. */
+    QUOTE_PROJECT_REQUIRED("A quote is drawn up for one design project", 400),
+    /**
+     * Flow audit 2026-12-03 §2: every line of a quote names a SKU of a design in the quote's project now
+     * ({@code details.skus}, {@code details.projectId}; tg_quote_line_in_project says it again).
+     */
+    QUOTE_LINE_OUTSIDE_PROJECT("These SKUs are not of designs in the quote's project", 409),
+    /** Flow audit 2026-12-03 §2: a project is bound once, to a legacy draft; it never changes afterwards. */
+    QUOTE_PROJECT_FIXED("The quote's project cannot change", 409),
+    /**
+     * Flow audit 2026-12-03 §5: Sales took the sent quote back to revise it; the customer answers the next revision.
+     */
+    QUOTE_BEING_REVISED("Sales are revising this quote; wait for the new version", 409),
+    /**
+     * Flow audit 2026-12-03 §4.3: the quote a merge ask names takes no merge now. {@code details.reason}: EXPIRED,
+     * CANCELLED, ACCEPTED_CONVERT_FIRST, CUSTOMER_SIGNED, SIGNED, ORDER_NOT_DRAFT, ORDER_CANCELLED, LEGACY,
+     * OTHER_ADDRESS, SUPPLEMENT (merge into the quote it supplements), SUPPLEMENT_REQUIRED (a converted quote: its
+     * order's supplementary quote takes the merge), or a status the quote is in.
+     */
+    QUOTE_MERGE_TARGET_INVALID("This quote cannot take more products now", 409),
+    /** §4.3: the quote changed since the customer chose it; {@code details.quoteVersion} is its version now. */
+    QUOTE_MERGE_TARGET_CHANGED("The quote just changed; reload and choose again", 409),
+    /** §4.4, §4.5: the merge ask was decided already (absorbed, declined or withdrawn). */
+    QUOTE_MERGE_ASK_NOT_PENDING("This merge request is no longer waiting", 409),
+    /** §4.4, Q13: an accepted quote takes no merge; Sales convert it and add the products in a supplementary quote. */
+    QUOTE_MERGE_CONVERT_FIRST("The customer accepted this quote: create its order, then add the products in a "
+            + "supplementary quote", 409),
+    /** §4.2, §6.3, decision 9.5: a quote drawn up before projects takes no merge and no supplement. */
+    QUOTE_LEGACY_NO_MERGE("This quote predates projects; it takes no merges or supplements", 409),
+    /**
+     * Flow audit 2026-12-03 §6.3: the order can no longer be amended by a supplementary quote; {@code details.reason} is
+     * ORDER_NOT_DRAFT, ORDER_CANCELLED, CONTRACT_CUSTOMER_SIGNED, CONTRACT_SIGNED or ORDER_WITHOUT_SHIPPING_PLAN.
+     */
+    QUOTE_SUPPLEMENT_NOT_ALLOWED("The order can no longer be changed by a supplementary quote", 409),
+    /** §6.3: a supplementary quote sent changes at least one line. */
+    QUOTE_SUPPLEMENT_EMPTY("A supplementary quote changes at least one line", 400),
+    /** §6.1: a supplementary quote leaves the order a line; an order with none is cancelled instead. */
+    QUOTE_SUPPLEMENT_EMPTIES_ORDER("A supplementary quote cannot remove every line; cancel the order instead", 409),
+    /** §6.3: {@code details.reason} USE_CHANGE, CHANGE_AND_REMOVE, NOT_ON_ORDER or SKU_OF_OTHER_LINE. */
+    QUOTE_SUPPLEMENT_LINE_INVALID("This line cannot be added, changed or removed this way", 400),
+    /** §6.4: a supplementary quote is applied to its order when accepted, never converted. */
+    QUOTE_SUPPLEMENT_NOT_CONVERTIBLE("A supplementary quote is applied to its order when accepted", 409),
     /** 4B-3 (kltn-docs 14 §4.1 step 3, BR-21): a line's VAT follows its product's tax class, which is not set yet. */
     QUOTE_TAX_CLASS_MISSING("A product on this quote has no tax class; set it before the quote is sent", 409),
     /** 4B-3 (kltn-docs 14 BR-17): a SKU produced for the first time is sent with its plate fee. */
@@ -356,6 +398,25 @@ public enum ErrorCode {
     SALES_CONTRACT_ORDER_NOT_CARTONS("A sales contract schedules cartons of the customer's own SKUs; this order has lines not ordered in cartons", 409),
     /** 4B-4 (14 §5.2, BR-14): the contract's state machine. */
     SALES_CONTRACT_STATUS_INVALID("The sales contract is not in a status that allows this", 409),
+    /** Flow audit 2026-12-03 §6.5: a supplementary quote of the order is open; {@code details.quoteNumber} names it. */
+    CONTRACT_SUPPLEMENT_OPEN("A supplementary quote is open for this order: settle it first", 409),
+    /** Audit round 2 Q4: a request waiting for a merge is declined (with a reason) or merged, not closed. */
+    QUOTE_REQUEST_MERGE_PENDING("This request waits for a merge into a quote: decline or merge it instead", 409),
+    /** Audit round 2 Q7: a quote with a merge ask waiting is not sent until Sales merge or decline it. */
+    QUOTE_MERGE_ASK_PENDING("A merge ask waits on this quote: merge or decline it before sending or approving its prices", 409),
+    /** Audit round 2 Q3: the customer signs while a supplement they cannot see yet is drawn up; Sales are told. */
+    CONTRACT_SUPPLEMENT_IN_PREPARATION("The company is preparing a change to this order: signing waits for it", 409),
+    /**
+     * Owner decision 2026-12-04 (audit Q3): a merge ask of the customer waits on the quote the order came from; the
+     * contract is neither sent nor signed until Sales add the goods or decline it. {@code details.count},
+     * {@code details.quoteNumber}.
+     */
+    CONTRACT_MERGE_ASK_PENDING("The customer asked to add goods to this order: add them or decline the ask before the contract is sent or signed", 409),
+    /**
+     * §6.4: the order changed and the schedule or the plan no longer fits it; {@code details.reasons} lists
+     * UNSCHEDULED_LINES and / or PLAN_TOTAL_MISMATCH.
+     */
+    CONTRACT_CONTENT_STALE("The order changed: update the delivery schedule and the payment plan before sending", 409),
     /**
      * 15 BR-11 (2026-11-26): a contract waiting for accounting to approve the customer's credit is neither edited nor
      * sent; Sales withdraws it first.
@@ -451,6 +512,10 @@ public enum ErrorCode {
     SAMPLE_ROUND_NOT_FOUND("Print sample round not found", 404),
     /** 4A-4 (13 BR-13): a round takes one answer, on the storefront or through the chat card, and keeps it. */
     SAMPLE_ROUND_ANSWERED("This print sample round has been answered already", 409),
+    /** D137 (owner decision 2026-12-03): the SKU named is not one the print sample round shows. */
+    SAMPLE_ROUND_LINE_NOT_FOUND("This SKU is not in the print sample round", 404),
+    /** D137: a SKU of a print sample round is answered once the round shows a photo or video of it. */
+    SAMPLE_ROUND_LINE_NO_MEDIA("This SKU has no photo or video in the print sample round yet", 409),
     /** 4A-2: an INACTIVE producer takes no new production order. */
     PRODUCER_INACTIVE("This producer takes no new production order", 409),
     /** 4A-2 (17 BR-05): the print files changed since the design was approved. */
@@ -1146,6 +1211,12 @@ public enum ErrorCode {
     /** VC-8: a quote sent before it had an address names the order's shipping address by hand; no default is taken. */
     QUOTE_CONVERSION_ADDRESS_REQUIRED("This quote has no delivery address: choose the customer's shipping address for "
             + "the order", 422),
+    // ---- Pricing settings (pricing plan 2026-12-03 sections 1-3)
+    /** Section 3: the default plate fee named does not exist (or was removed). */
+    PLATE_FEE_DEFAULT_NOT_FOUND("Default plate fee not found", 404),
+    /** Section 3: one default per product (or every product) and number of colours (or any). */
+    PLATE_FEE_DEFAULT_DUPLICATE("A default plate fee for this product and number of colours already exists; change it",
+            409),
     /** VC-13: with the switch off a load plan carries one customer's goods to one address. */
     LOAD_PLAN_CONSOLIDATION_OFF("Orders are not combined on a vehicle now: a plan carries the goods of one customer to "
             + "one address", 409),
@@ -1369,6 +1440,24 @@ public enum ErrorCode {
      * request (BR-23.4; FE request 2026-11-25, point A): the request asks over the project's designs.
      */
     DESIGN_IN_OPEN_QUOTE_REQUEST("An open quote request of its project names this design", 409),
+    /**
+     * A design a quote in progress of its project names stays in that project (flow audit 2026-12-03 §2.4, decision
+     * Q10): the quote's lines must stay in the quote's project. {@code details.quoteNumbers}.
+     */
+    DESIGN_ON_LIVE_QUOTE("A quote in progress names this design; it stays in its project", 409),
+    /**
+     * Flow audit 2026-12-03 §3: a quote request is delivered to one of the customer's own SHIPPING addresses
+     * ({@code field deliveryAddressId}).
+     */
+    QUOTE_REQUEST_ADDRESS_INVALID("Choose one of your shipping addresses", 400),
+    /**
+     * Flow audit 2026-12-03 §3.2: a design asked for again is never overwritten silently; the customer chooses to
+     * replace the cartons, add to them or ask separately. {@code details.conflicts[]}: designId, designName, where
+     * (REQUEST | QUOTE), requestId, quoteId, quoteNumber, cartonsNow, cartonsAsked, choices, and reason when the choice
+     * made is not one of them (SAME_ADDRESS_HAS_ONE_REQUEST, USE_MERGE).
+     */
+    QUOTE_REQUEST_DESIGN_ALREADY_ASKED("You already asked for this design: choose to replace the cartons, add to "
+            + "them, or ask separately", 409),
     /**
      * A design is cloned only onto another ACTIVE variant of its own product (FE request 2026-11-13 E-3; BR-01, BR-02):
      * not onto its own variant, nor one of another product, nor one that cannot be designed on.

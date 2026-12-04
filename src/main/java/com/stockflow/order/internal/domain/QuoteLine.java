@@ -67,6 +67,41 @@ public final class QuoteLine {
     private final java.math.BigDecimal shippingSurchargePerCarton;
     /** VC-11: the budget of one carton from the estimate the revision was sent with; null before the send. */
     private java.math.BigDecimal freightBudgetPerCarton;
+    /** Flow audit 2026-12-03 §6: on a supplementary quote, what the line does to the order; null on a standard quote. */
+    private Amendment amendment;
+    /** Pricing plan 2026-12-03 section 4: a surcharge per carton with its reason; null when the line has none. */
+    private CartonSurcharge cartonSurcharge;
+
+    /**
+     * What a line of a supplementary quote does to the order it amends (§6): a supplement holds the whole order after
+     * the change, so a line the customer leaves alone is there too, as KEEP - every rule of an offer (the derived
+     * shipping fee, the batches, the freight estimate) then runs on the order the customer will have.
+     */
+    public enum LineRole { KEEP, CHANGE, ADD }
+
+    /**
+     * @param role            KEEP, CHANGE or ADD
+     * @param orderLineId     the order line a KEEP / CHANGE line continues; null for ADD, and once that line is gone
+     * @param cartonsBefore   its cartons when the supplement was drawn up; null for ADD
+     * @param unitPriceBefore its price of one piece then; null for ADD
+     */
+    public record Amendment(LineRole role, UUID orderLineId, Integer cartonsBefore, java.math.BigDecimal unitPriceBefore) {
+
+        public Amendment {
+            java.util.Objects.requireNonNull(role, "role");
+            if (role == LineRole.ADD && (orderLineId != null || cartonsBefore != null || unitPriceBefore != null)) {
+                throw new IllegalArgumentException("An added line continues no order line");
+            }
+            if (role != LineRole.ADD && (cartonsBefore == null || cartonsBefore < 1 || unitPriceBefore == null
+                    || unitPriceBefore.signum() < 0)) {
+                throw new IllegalArgumentException("A kept or changed line says what the order line was");
+            }
+        }
+
+        public static Amendment added() {
+            return new Amendment(LineRole.ADD, null, null, null);
+        }
+    }
 
     private QuoteLine(UUID id, int lineNo, Measure measure, Sku sku, UUID uomConversionId, int unitsPerCarton,
                       UUID designSnapshotId, String printSpec, int quantity, List<PriceTier> tiers,
@@ -364,6 +399,51 @@ public final class QuoteLine {
     public java.math.BigDecimal shippingSurchargePerCarton() { return shippingSurchargePerCarton; }
     /** VC-11: the budget of one carton as the revision was sent; null before, or without a measure or a budget. */
     public java.math.BigDecimal freightBudgetPerCarton() { return freightBudgetPerCarton; }
+
+    /** §6: what this line of a supplementary quote does to the order; null on a standard quote. */
+    public Amendment amendment() { return amendment; }
+
+    /** Pricing plan section 4: the line's surcharge per carton with its reason; null when it has none. */
+    public CartonSurcharge cartonSurcharge() { return cartonSurcharge; }
+
+    /**
+     * Pricing plan section 4: puts a surcharge per carton on the line, once - when the offer is drawn up, or read back.
+     * Only a carton line carries one ({@code ck_quote_line_carton_surcharge} says it again); null puts none.
+     */
+    public QuoteLine withCartonSurcharge(CartonSurcharge surcharge) {
+        if (surcharge == null) {
+            return this;
+        }
+        if (measure != Measure.CARTON) {
+            throw new IllegalArgumentException("Only a carton line carries a surcharge per carton");
+        }
+        if (cartonSurcharge != null && !cartonSurcharge.equals(surcharge)) {
+            throw new IllegalStateException("Line " + lineNo + " already has its surcharge per carton");
+        }
+        this.cartonSurcharge = surcharge;
+        return this;
+    }
+
+    /** The line's surcharge over its cartons, whole VND; null when it has none. */
+    public java.math.BigDecimal cartonSurchargeAmount() {
+        return cartonSurcharge == null ? null : cartonSurcharge.of(quantity);
+    }
+
+    /**
+     * §6: marks the line as a supplement's, once - when the supplement's offer is drawn up, or read back. A KEEP line is
+     * the order line's cartons, as {@code ck_quote_line_keep} says again.
+     */
+    public QuoteLine amending(Amendment what) {
+        java.util.Objects.requireNonNull(what, "what");
+        if (amendment != null && !amendment.equals(what)) {
+            throw new IllegalStateException("Line " + lineNo + " already says what it does to the order");
+        }
+        if (what.role() == LineRole.KEEP && what.cartonsBefore() != quantity) {
+            throw new IllegalArgumentException("A kept line has the order line's cartons");
+        }
+        this.amendment = what;
+        return this;
+    }
 
     /** The VAT of {@code net}, the line's total at some price; null while the line has no rate. */
     public Money taxOf(Money net) {

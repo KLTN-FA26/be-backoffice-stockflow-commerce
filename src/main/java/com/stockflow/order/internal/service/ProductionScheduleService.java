@@ -101,7 +101,7 @@ public class ProductionScheduleService {
                              String customerCode, String contactName, String shippingProvince,
                              UUID shippingWarehouseId, String warehouseCode, UUID deliveryBatchId, int seq,
                              LocalDate windowStart, LocalDate windowEnd, int shortCartons, List<ShortLine> lines,
-                             List<Flag> alerts) {
+                             List<Flag> alerts, String holdReason) {
     }
 
     /** The schedule: open production orders by need-by day, then the short batches by window; truncated when cut. */
@@ -210,9 +210,12 @@ public class ProductionScheduleService {
      * @param total                     the short batches found ({@code truncated}: there were more)
      * @param awaitingShippingWarehouse of them, those whose order has no shipping warehouse yet - not drawn up until
      *                                  Sales choose it (L6)
+     * @param onHold                    of them, those with a shipping warehouse whose order is on hold - followed for
+     *                                  their delays, but not drawn up until the hold is resolved ({@code PRODUCIBLE});
+     *                                  so {@code total - awaitingShippingWarehouse - onHold} is what can be drawn up now
      * @param items                     the first {@code limit} of them
      */
-    public record ShortBatchSummary(int total, int awaitingShippingWarehouse, boolean truncated,
+    public record ShortBatchSummary(int total, int awaitingShippingWarehouse, int onHold, boolean truncated,
                                     List<ShortBatch> items) {
     }
 
@@ -224,7 +227,9 @@ public class ProductionScheduleService {
         Schedule all = schedule(null, null, null, null, false, MAX_LIMIT);
         List<ShortBatch> found = all.shortBatches();
         int waiting = (int) found.stream().filter(batch -> batch.shippingWarehouseId() == null).count();
-        return new ShortBatchSummary(found.size(), waiting, all.truncated(),
+        int held = (int) found.stream()
+                .filter(batch -> batch.shippingWarehouseId() != null && batch.holdReason() != null).count();
+        return new ShortBatchSummary(found.size(), waiting, held, all.truncated(),
                 List.copyOf(found.subList(0, Math.min(limit, found.size()))));
     }
 
@@ -260,7 +265,17 @@ public class ProductionScheduleService {
                     customer == null ? null : customer.name(), customer == null ? null : customer.code(),
                     order.contactName(), address == null ? null : address.provinceName(),
                     followed.shippingWarehouseId(), warehouseCode, batch.id(), batch.seq(), window.start(),
-                    window.end(), shortCartons(), shortLines, alerts);
+                    window.end(), shortCartons(), shortLines, alerts, holdReason());
+        }
+
+        /**
+         * Live run 03/12, bug 9: the order's hold, when it is on one. Shortages stay followed through a hold (their delay
+         * alerts must not vanish), so the batch shows; but no production order is drawn up for it until the hold is
+         * resolved, and the coordinator has to see why rather than be refused.
+         */
+        String holdReason() {
+            return order.status() == OrderStatus.ON_HOLD && order.holdReason() != null
+                    ? order.holdReason().name() : null;
         }
     }
 

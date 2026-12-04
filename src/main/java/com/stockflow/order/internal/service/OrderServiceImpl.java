@@ -215,6 +215,12 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             if (line.carton() != null) {
                 orderLine.withCartons(line.carton().uomConversionId(), line.carton().cartons(),
                         line.carton().unitsPerCarton());
+                // Flow audit 2026-12-03 §6.2: the delivery plan and the surcharge accepted, kept with the line.
+                orderLine.withShippingPlan(line.carton().batchCartons(), line.carton().shippingSurchargePerCarton());
+                // Pricing plan 2026-12-03 section 4: the surcharge per carton accepted, with its reason.
+                orderLine.withCartonSurcharge(line.carton().cartonSurchargePerCarton() == null ? null
+                        : new com.stockflow.order.internal.domain.CartonSurcharge(
+                                line.carton().cartonSurchargePerCarton(), line.carton().cartonSurchargeReason()));
             }
             if (line.taxRate() != null) {
                 // 4B-3 (14 BR-21): the rate fixed on the accepted quote line; the tax is the line's total at it.
@@ -1841,7 +1847,8 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         // it is (its goods are fulfillment's to put back, G4-4).
         releaseHolds(closedLines.keySet());
         // 4B-9 (15 §4.6 step 19, BR-16): a contract order's installments owe less by the goods closed with their VAT -
-        // never the mould / print or shipping fee lines (D30, D32), which closeRemainder leaves out of `closed`; money
+        // never the mould / print or shipping fee lines (D30, D32), which closeRemainder leaves out of `closed` - but the
+        // carton surcharge of the cartons closed is in it (D136, proposed rule: collected = liquidation = invoices); money
         // paid above the order's new worth pays the fee first and the rest is to refund. In this transaction, under the
         // order's lock. WF-05 TT-5: the batches whose goods left are named, so the installments of those closed go first.
         // WF-05 Q-19 edge (owner 23/11): a closure that ends, after a carrier return, an order with nothing delivered
@@ -1978,9 +1985,26 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                         : null,
                 lifecycleOf(order),
                 new OrderSummary.Charges(order.netTotal(), order.taxTotal(), order.fees().stream()
-                        .map(fee -> new OrderSummary.FeeSummary(fee.kind(), fee.sku() == null ? null : fee.sku().code(),
-                                fee.amount(), fee.taxRate(), fee.taxAmount())).toList()),
+                        .map(fee -> feeSummary(order, fee)).toList()),
                 order.version());
+    }
+
+    /**
+     * A fee line as read; a carton surcharge with its make-up (pricing round 2 item 7): the surcharge per carton and
+     * the reason of the SKU's surcharged lines (the first line's when they differ - Order.requireCartonSurcharges keeps
+     * the amount the sum), and their cartons as placed, which the amount is charged on.
+     */
+    static OrderSummary.FeeSummary feeSummary(Order order, com.stockflow.order.internal.domain.OrderFee fee) {
+        String sku = fee.sku() == null ? null : fee.sku().code();
+        if (fee.kind() != com.stockflow.order.api.FeeKind.CARTON_SURCHARGE || sku == null) {
+            return new OrderSummary.FeeSummary(fee.kind(), sku, fee.amount(), fee.taxRate(), fee.taxAmount());
+        }
+        List<OrderLine> surcharged = order.lines().stream().filter(line -> line.cartonSurcharge() != null
+                && line.cartons() != null && line.sku().code().equals(sku)).toList();
+        Integer cartons = surcharged.isEmpty() ? null : surcharged.stream().mapToInt(OrderLine::cartons).sum();
+        return new OrderSummary.FeeSummary(fee.kind(), sku, fee.amount(), fee.taxRate(), fee.taxAmount(),
+                surcharged.isEmpty() ? null : surcharged.getFirst().cartonSurcharge().perCarton(),
+                surcharged.isEmpty() ? null : surcharged.getFirst().cartonSurcharge().reason(), cartons);
     }
 
     /** The hold, the milestones, how much of each line went out and the shipments (G3-2). */

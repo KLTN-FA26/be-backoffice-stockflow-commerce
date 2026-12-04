@@ -71,7 +71,7 @@ public final class Conversation extends AggregateRoot {
                            Instant autoClosedAt, Instant closedAt, Instant reopenUntil,
                            Instant lastCustomerMessageAt, Instant lastMessageAt, long lastMessageSeq,
                            Integer csatScore, String csatComment, Instant csatSubmittedAt, UUID continuedFromId,
-                           UUID mergedIntoId, Instant requeuedAt, boolean general, Instant awaitingReplySince,
+                           UUID mergedIntoId, Instant requeuedAt, UUID projectId, Instant awaitingReplySince,
                            Instant escalatedAt, Instant snoozedUntil, UUID snoozedBy, Instant mergedAt, UUID mergedBy,
                            Instant createdAt, long version) {
     }
@@ -151,7 +151,7 @@ public final class Conversation extends AggregateRoot {
     private Instant csatSubmittedAt;
     private UUID mergedIntoId;
     private Instant requeuedAt;
-    private final boolean general;
+    private final UUID projectId;
     private Instant awaitingReplySince;
     private Instant escalatedAt;
     private Instant snoozedUntil;
@@ -192,7 +192,7 @@ public final class Conversation extends AggregateRoot {
         this.continuedFromId = s.continuedFromId();
         this.mergedIntoId = s.mergedIntoId();
         this.requeuedAt = s.requeuedAt();
-        this.general = s.general();
+        this.projectId = s.projectId();
         this.awaitingReplySince = s.awaitingReplySince();
         this.escalatedAt = s.escalatedAt();
         this.snoozedUntil = s.snoozedUntil();
@@ -214,8 +214,9 @@ public final class Conversation extends AggregateRoot {
      *
      * @param continuedFromId the ended conversation this one continues (the customer wrote after its reopen window);
      *                        null for a fresh one
-     * @param orderId         the order it is about, when opened from an order (the legacy column the consent check
-     *                        reads); null otherwise
+     * @param orderId         the order it was opened about, when opened from an order (a legacy column; no rule reads
+     *                        it since a conversation lives long - the consent check takes any of the customer's
+     *                        conversations, 17 BR-28); null otherwise
      */
     public static Conversation open(UUID id, UUID customerId, String subject, UUID orderId, Actor opener,
                                     UUID continuedFromId, Instant now, Duration firstResponseTarget) {
@@ -239,16 +240,17 @@ public final class Conversation extends AggregateRoot {
      */
     public static Conversation open(UUID id, UUID customerId, String subject, UUID orderId, Actor opener,
                                     UUID continuedFromId, Instant now, Due due) {
-        return open(id, customerId, subject, orderId, opener, continuedFromId, now, due, false);
+        return open(id, customerId, subject, orderId, opener, continuedFromId, now, due, null);
     }
 
     /**
-     * {@link #open(UUID, UUID, String, UUID, Actor, UUID, Instant, Due)}, saying whether it is opened about no document
-     * ({@code general}, D3): fixed here for good, so a document attached later does not change what kind of
-     * conversation it is (F2).
+     * {@link #open(UUID, UUID, String, UUID, Actor, UUID, Instant, Due)} in the scope of a design project: the one open
+     * conversation of the customer about that project (owner decision Q8 of 2026-12-03, design §7.0), or with null the
+     * customer's general conversation. Fixed here for good ({@code tg_conversation_project}): a card
+     * of another project never moves a conversation, it goes to that project's own one.
      */
     public static Conversation open(UUID id, UUID customerId, String subject, UUID orderId, Actor opener,
-                                    UUID continuedFromId, Instant now, Due due, boolean general) {
+                                    UUID continuedFromId, Instant now, Due due, UUID projectId) {
         if (opener.isCustomer() || opener.isStaff()) {
             Objects.requireNonNull(opener.userId(), "opener");
         }
@@ -259,7 +261,7 @@ public final class Conversation extends AggregateRoot {
         Conversation c = new Conversation(new Snapshot(id, customerId, orderId, title, ConversationStatus.NEW,
                 opener.type(), opener.userId(), null, null, now, due.firstResponse(), null, null, due.resolution(),
                 null, null, null, null, null, null, null, null, null, null, 0, null, null, null, continuedFromId, null,
-                null, general, null, null, null, null, null, null, now, 0));
+                null, projectId, null, null, null, null, null, null, now, 0));
         c.record(continuedFromId == null ? ConversationEventType.OPENED : ConversationEventType.CONTINUED, opener, now,
                 null, null, null, continuedFromId == null ? null : "{\"continuedFrom\":\"" + continuedFromId + "\"}");
         return c;
@@ -770,8 +772,8 @@ public final class Conversation extends AggregateRoot {
 
     /**
      * Why {@code by} may not merge this conversation into {@code target} - the key of its localized refusal
-     * ({@code mergeSelf}, {@code mergeOtherCustomer}, {@code mergeEnded}, {@code mergeAlreadyMerged},
-     * {@code mergeNotInCharge}) - or null when they may.
+     * ({@code mergeSelf}, {@code mergeOtherCustomer}, {@code mergeOtherProject}, {@code mergeEnded},
+     * {@code mergeAlreadyMerged}, {@code mergeNotInCharge}) - or null when they may.
      */
     public String mergeRefusal(Actor by, Conversation target) {
         if (target == null || target.id().equals(id)) {
@@ -779,6 +781,11 @@ public final class Conversation extends AggregateRoot {
         }
         if (!target.customerId().equals(customerId)) {
             return "mergeOtherCustomer";
+        }
+        // One conversation per project (owner decision Q8): merging across projects would put one project's quote
+        // or contract cards in another project's thread, the mix-up the per-project conversation exists to end.
+        if (!java.util.Objects.equals(projectId, target.projectId())) {
+            return "mergeOtherProject";
         }
         if (mergedIntoId != null || target.mergedIntoId() != null) {
             return "mergeAlreadyMerged";
@@ -818,10 +825,18 @@ public final class Conversation extends AggregateRoot {
     /**
      * Whom the conversation waits on now, since when, and who that is (D12.1) - pure: the oldest open internal
      * question's time and the person asked are the caller's to give.
+     *
+     * <p>This is the one definition of how long a conversation has waited: the badge reads it, and the inbox's
+     * longest-wait order ({@code InboxFilter.Sort.WAITING_LONGEST}) is the same rule in SQL
+     * ({@code ConversationRepositoryAdapter.WAITING_SINCE}), so the row that says it waited longest is the first one
+     * (flow audit 2026-12-03 round 3, G6: the order read {@code awaiting_reply_since} alone, and a conversation nobody
+     * had claimed - waiting longest of all - came last). Waiting on the customer, or on nobody, it has no place in that
+     * order. An unclaimed conversation waits since it came to the queue - or, put back in it, since the customer's
+     * unanswered message if that is older: the customer has waited since then, whoever held it meanwhile.</p>
      */
     public Waiting waitingOn(Instant oldestOpenRequestAt, UUID oldestOpenRequestAssignee) {
         return switch (status) {
-            case NEW, QUEUED -> new Waiting(WaitingOn.SALES_CLAIM, requeuedAt != null ? requeuedAt : createdAt, null);
+            case NEW, QUEUED -> new Waiting(WaitingOn.SALES_CLAIM, unclaimedSince(), null);
             case ESCALATED -> new Waiting(WaitingOn.SUPERVISOR, escalatedAt != null ? escalatedAt : statusChangedAt,
                     escalatedToId);
             case WAITING_ON_INTERNAL -> new Waiting(WaitingOn.INTERNAL,
@@ -833,6 +848,13 @@ public final class Conversation extends AggregateRoot {
                     : new Waiting(WaitingOn.SALES, awaitingReplySince, assignedAgentId);
             case RESOLVED, AUTO_CLOSED, CLOSED -> Waiting.NONE;
         };
+    }
+
+    /** The earlier of the customer's unanswered message and the moment it came to the queue (requeued, or opened). */
+    private Instant unclaimedSince() {
+        Instant queued = requeuedAt != null ? requeuedAt : createdAt;
+        return awaitingReplySince != null && (queued == null || awaitingReplySince.isBefore(queued))
+                ? awaitingReplySince : queued;
     }
 
     /**
@@ -1065,7 +1087,7 @@ public final class Conversation extends AggregateRoot {
                 assignedAt, statusChangedAt, firstResponseDueAt, firstRespondedAt, firstResponseAlertedAt,
                 resolutionDueAt, resolutionAlertedAt, escalationReason, escalatedToId, resolvedAt, resolvedBy,
                 autoClosedAt, closedAt, reopenUntil, lastCustomerMessageAt, lastMessageAt, lastMessageSeq, csatScore,
-                csatComment, csatSubmittedAt, continuedFromId, mergedIntoId, requeuedAt, general, awaitingReplySince,
+                csatComment, csatSubmittedAt, continuedFromId, mergedIntoId, requeuedAt, projectId, awaitingReplySince,
                 escalatedAt, snoozedUntil, snoozedBy, mergedAt, mergedBy, createdAt, version);
     }
 
@@ -1202,8 +1224,10 @@ public final class Conversation extends AggregateRoot {
     public Instant requeuedAt() { return requeuedAt; }
     public Instant createdAt() { return createdAt; }
     public long version() { return version; }
-    /** Opened about no document (D3); never changes. */
-    public boolean general() { return general; }
+    /** The customer's general conversation, of no project (design §7.0); never changes. */
+    public boolean general() { return projectId == null; }
+    /** The design project it is the conversation of (design §7.0); null for the general one. Never changes. */
+    public UUID projectId() { return projectId; }
     /** The first unanswered customer message (D12.1); null when nobody waits for a reply. */
     public Instant awaitingReplySince() { return awaitingReplySince; }
     /** The supervisor it was escalated to (D6); null when none was named. */

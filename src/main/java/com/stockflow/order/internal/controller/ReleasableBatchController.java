@@ -47,6 +47,10 @@ class ReleasableBatchController {
     /** How many candidate orders are looked at, earliest signed first; {@code truncated} says there were more. */
     static final int CANDIDATES = 200;
     static final int MAX_LIMIT = 100;
+    /** What the row lists: every kind of release (audit D1 added the two redelivery kinds). */
+    static final java.util.Set<String> LISTED = java.util.Set.of(OrderReleases.ReleasePlan.BATCH,
+            OrderReleases.ReleasePlan.ORDER, OrderReleases.ReleasePlan.REDELIVERY,
+            OrderReleases.ReleasePlan.REDELIVERY_WITH_NEXT_BATCH);
 
     /** One order the warehouse may release now: the batch (or the whole order, kind ORDER) and where from. */
     @Schema(name = "ReleasableBatch")
@@ -54,12 +58,17 @@ class ReleasableBatchController {
                                    @Schema(description = "The customer's registered name; null when it is gone")
                                    String customerName,
                                    String customerCode, UUID warehouseId, String warehouseCode, String warehouseName,
-                                   @Schema(description = "ORDER, BATCH (REDELIVERY kinds are not listed)")
+                                   @Schema(description = "ORDER (the whole order), BATCH (the next delivery batch), "
+                                           + "REDELIVERY (audit D1: Sales decided to deliver the goods of a failed "
+                                           + "delivery again on a trip of their own - deliveryBatchId is the batch that "
+                                           + "failed) or REDELIVERY_WITH_NEXT_BATCH (the returned goods ride with the "
+                                           + "next batch, released in one step - deliveryBatchId is that next batch)")
                                    String kind,
                                    UUID deliveryBatchId, Integer batchSeq,
                                    @Schema(description = "The batch's window in force; null for kind ORDER")
                                    LocalDate windowStart, LocalDate windowEnd,
-                                   @Schema(description = "The cartons it releases, all held")
+                                   @Schema(description = "The cartons of the batch it releases, all held; null for "
+                                           + "REDELIVERY (the returned goods are held as it is released)")
                                    Integer cartons) {
     }
 
@@ -106,8 +115,9 @@ class ReleasableBatchController {
         boolean truncated = found.size() > CANDIDATES;
         List<Map.Entry<UUID, OrderReleases.ReleaseReadiness>> ready = found.entrySet().stream().limit(CANDIDATES)
                 .filter(e -> e.getValue().releasable())
-                .filter(e -> OrderReleases.ReleasePlan.BATCH.equals(e.getValue().kind())
-                        || OrderReleases.ReleasePlan.ORDER.equals(e.getValue().kind()))
+                // Audit D1: Sales' decision to deliver again is the warehouse's to release too, on its own trip or with
+                // the next batch (which then stays listed, as that kind).
+                .filter(e -> e.getValue().kind() != null && LISTED.contains(e.getValue().kind()))
                 .toList();
         List<UUID> ids = ready.stream().map(Map.Entry::getKey).toList();
         Map<UUID, DeliveryBatchService.Schedule> schedules = ids.isEmpty() ? Map.of() : batches.schedules(ids);
