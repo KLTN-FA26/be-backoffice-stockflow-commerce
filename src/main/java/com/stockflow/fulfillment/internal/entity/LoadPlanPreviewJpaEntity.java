@@ -19,7 +19,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * {@code fulfillment.load_plan_preview} (V20270222000300; XEP-THU): the planner's answer to a calculation the
+ * {@code fulfillment.load_plan_preview} (V20270222000500; XEP-THU): the planner's answer to a calculation the
  * dispatcher has seen but not saved, kept until it is accepted, discarded or expires. Written once and then only
  * deleted, so every column is insert-only. The JSON columns hold the service's own records
  * ({@code LoadPlanPreviewStore.StoredPreview}, {@code StoredInputs}); the service reads and writes them.

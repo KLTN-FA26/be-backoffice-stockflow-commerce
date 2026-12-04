@@ -250,7 +250,7 @@ class PermissionMatrixTest {
             Map.entry("PUT /api/v1/fulfillment/load-plans/{loadPlanId}/placements", "fulfillment-load-plans:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/load-plans/{loadPlanId}/vehicles/{seq}/recalculation",
                     "fulfillment-load-plans:UPDATE"),
-            // XEP-THU (V20270222000300): a calculation shown before it is stored; the plan's own permission.
+            // XEP-THU (V20270222000500): a calculation shown before it is stored; the plan's own permission.
             Map.entry("POST /api/v1/fulfillment/load-plans/{loadPlanId}/previews", "fulfillment-load-plans:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/load-plans/{loadPlanId}/vehicles/{seq}/previews",
                     "fulfillment-load-plans:UPDATE"),
