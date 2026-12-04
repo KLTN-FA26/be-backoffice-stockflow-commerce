@@ -1,5 +1,6 @@
 package com.stockflow.warehouse.internal.service;
 
+import com.stockflow.warehouse.api.BinPackingSettings;
 import com.stockflow.warehouse.api.BinSize;
 import com.stockflow.warehouse.api.PutawayCandidate;
 import com.stockflow.warehouse.api.StorageLocationView;
@@ -105,6 +106,15 @@ class WarehouseServiceImpl implements WarehouseService {
         }
         return locations.findWarehouseHeader(warehouseId).map(w -> new WarehouseView(w.id(), w.prefix(), w.name(),
                 w.address(), w.status() == WarehouseStatus.ACTIVE));
+    }
+
+    @Override
+    public Optional<BinPackingSettings> binPackingSettings(UUID warehouseId) {
+        if (warehouseId == null) {
+            return Optional.empty();
+        }
+        return warehouses.findById(warehouseId).map(w ->
+                new BinPackingSettings(w.utilizationFactor(), w.binClearanceMm()));
     }
 
     @Override

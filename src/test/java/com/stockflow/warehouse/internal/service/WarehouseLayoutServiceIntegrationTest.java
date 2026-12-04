@@ -8,6 +8,8 @@ import com.stockflow.common.security.PermissionCatalog;
 import com.stockflow.common.security.PermissionCode;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
+import com.stockflow.warehouse.api.BinPackingSettings;
+import com.stockflow.warehouse.api.WarehouseService;
 import com.stockflow.warehouse.internal.domain.MapUnit;
 import com.stockflow.warehouse.internal.domain.Warehouse;
 import com.stockflow.warehouse.internal.domain.WarehouseRepository;
@@ -40,6 +42,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class WarehouseLayoutServiceIntegrationTest {
 
     @Autowired WarehouseLayoutService layout;
+    @Autowired WarehouseService warehouseService;
     @Autowired WarehouseRepository warehouseRepository;
     @Autowired PermissionCatalog permissionCatalog;
     @Autowired JdbcTemplate jdbc;
@@ -102,12 +105,16 @@ class WarehouseLayoutServiceIntegrationTest {
 
             WarehouseSummary updated = layout.update(new UpdateWarehouseCommand(hanoi.id(),
                     "Kho Hà Nội mới", "2 Phố Huế", "Kho trả hàng", new BigDecimal("45"),
-                    new BigDecimal("25"), hanoi.version(), new BigDecimal("0.85")));
+                    new BigDecimal("25"), hanoi.version(), new BigDecimal("0.85"), 20));
 
             assertThat(updated.prefix()).isEqualTo("HN");
             assertThat(updated.name()).isEqualTo("Kho Hà Nội mới");
             assertThat(updated.mapWidth()).isEqualByComparingTo("45");
             assertThat(updated.utilizationFactor()).isEqualByComparingTo("0.85");
+            assertThat(updated.binClearanceMm()).isEqualTo(20);
+            assertThat(warehouseService.binPackingSettings(hanoi.id())).as("what inventory judges a bin's room by")
+                    .contains(new BinPackingSettings(new BigDecimal("0.8500"), 20));
+            assertThat(warehouseService.binPackingSettings(Identifiers.newId())).isEmpty();
             assertThat(updated.version()).isEqualTo(hanoi.version() + 1);
             entityManager.flush();
             assertThat(jdbc.queryForObject("select utilization_factor from warehouse.warehouse where id = ?",
@@ -115,11 +122,12 @@ class WarehouseLayoutServiceIntegrationTest {
 
             // Absent, the factor stays: a client that does not know the capacity board does not reset it.
             WarehouseSummary renamed = layout.update(new UpdateWarehouseCommand(hanoi.id(), "Kho Hà Nội 3",
-                    "2 Phố Huế", null, new BigDecimal("45"), new BigDecimal("25"), updated.version(), null));
+                    "2 Phố Huế", null, new BigDecimal("45"), new BigDecimal("25"), updated.version(), null, null));
             assertThat(renamed.utilizationFactor()).isEqualByComparingTo("0.85");
+            assertThat(renamed.binClearanceMm()).as("absent keeps the current one").isEqualTo(20);
             assertThat(errorOf(() -> layout.update(new UpdateWarehouseCommand(hanoi.id(), "Kho Hà Nội 3",
                     "2 Phố Huế", null, new BigDecimal("45"), new BigDecimal("25"), renamed.version(),
-                    BigDecimal.ZERO)))).as("C43: above 0").isEqualTo(ErrorCode.VALIDATION_FAILED);
+                    BigDecimal.ZERO, null)))).as("C43: 70% or more").isEqualTo(ErrorCode.VALIDATION_FAILED);
         }
 
         @Test
@@ -128,7 +136,7 @@ class WarehouseLayoutServiceIntegrationTest {
             WarehouseSummary hanoi = registerHanoi();
 
             assertThat(errorOf(() -> layout.update(new UpdateWarehouseCommand(hanoi.id(), "X", "Y",
-                    null, hanoi.mapWidth(), hanoi.mapHeight(), hanoi.version() + 1, null))))
+                    null, hanoi.mapWidth(), hanoi.mapHeight(), hanoi.version() + 1, null, null))))
                     .isEqualTo(ErrorCode.OPTIMISTIC_LOCK);
         }
 
@@ -190,7 +198,7 @@ class WarehouseLayoutServiceIntegrationTest {
         private WarehouseSummary resize(WarehouseSummary current, String width, String height) {
             return layout.update(new UpdateWarehouseCommand(current.id(), current.name(),
                     current.address(), current.returnAddress(), new BigDecimal(width),
-                    new BigDecimal(height), current.version(), null));
+                    new BigDecimal(height), current.version(), null, null));
         }
     }
 

@@ -57,11 +57,16 @@ public class WarehouseJpaEntity extends BaseEntity {
     private WarehouseStatus status;
 
     /**
-     * The share of the bins' computed volume the capacity board counts, (0, 1] (kltn-docs 06 §4.6, C43;
-     * {@code ck_warehouse_utilization_factor}); 1 unless the warehouse manager set another.
+     * The share of the bins' computed volume the capacity board counts and putaway fills a bin to, [0.7, 1]
+     * (kltn-docs 06 §4.6, C43 as re-decided 2026-12-04; {@code ck_warehouse_utilization_factor}); 1 unless the
+     * warehouse manager set another.
      */
     @Column(name = "utilization_factor", nullable = false, precision = 5, scale = 4)
     private BigDecimal utilizationFactor = BigDecimal.ONE;
+
+    /** The trial packing's gap in this warehouse's bins, 0..50 mm ({@code ck_warehouse_bin_clearance_mm}). */
+    @Column(name = "bin_clearance_mm", nullable = false)
+    private int binClearanceMm = 10;
 
     protected WarehouseJpaEntity() {
     }
@@ -82,14 +87,17 @@ public class WarehouseJpaEntity extends BaseEntity {
 
     public WarehouseJpaEntity(UUID id, String prefix, String name, String address,
                               String returnAddress, MapUnit mapUnit, BigDecimal mapWidth,
-                              BigDecimal mapHeight, WarehouseStatus status, BigDecimal utilizationFactor) {
+                              BigDecimal mapHeight, WarehouseStatus status, BigDecimal utilizationFactor,
+                              int binClearanceMm) {
         this(id, prefix, name, address, returnAddress, mapUnit, mapWidth, mapHeight, status);
         this.utilizationFactor = utilizationFactor;
+        this.binClearanceMm = binClearanceMm;
     }
 
     /** Everything a warehouse may change after registration; prefix and map unit never do. */
     public void apply(String name, String address, String returnAddress, BigDecimal mapWidth,
-                      BigDecimal mapHeight, WarehouseStatus status, BigDecimal utilizationFactor) {
+                      BigDecimal mapHeight, WarehouseStatus status, BigDecimal utilizationFactor,
+                      int binClearanceMm) {
         this.name = name;
         this.address = address;
         this.returnAddress = returnAddress;
@@ -97,6 +105,7 @@ public class WarehouseJpaEntity extends BaseEntity {
         this.mapHeight = mapHeight;
         this.status = status;
         this.utilizationFactor = utilizationFactor;
+        this.binClearanceMm = binClearanceMm;
     }
 
     public String getPrefix() { return prefix; }
@@ -108,4 +117,5 @@ public class WarehouseJpaEntity extends BaseEntity {
     public BigDecimal getMapHeight() { return mapHeight; }
     public WarehouseStatus getStatus() { return status; }
     public BigDecimal getUtilizationFactor() { return utilizationFactor; }
+    public int getBinClearanceMm() { return binClearanceMm; }
 }

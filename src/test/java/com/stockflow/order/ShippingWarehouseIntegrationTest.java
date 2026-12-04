@@ -470,9 +470,11 @@ class ShippingWarehouseIntegrationTest {
         try {
             stock(full, 500);
             stock(roomy, 250);
-            // C43: the full one counts almost none of its bins (factor 0.0001), so its 10 cartons leave it short of room.
-            tx.executeWithoutResult(s -> jdbc.update(
-                    "UPDATE warehouse.warehouse SET utilization_factor = 0.0001 WHERE id = ?", full.id()));
+            // The full one's level lowered to 0.1 m (0.6 m³ of bin): its 10 cartons leave it short of room. A factor
+            // may not go below 70% any more (C43), so the room is taken from the bin, not from the factor.
+            tx.executeWithoutResult(s -> jdbc.update("""
+                    UPDATE warehouse.shelf_level l SET usable_height = 0.1
+                      FROM warehouse.shelf sh WHERE sh.id = l.shelf_id AND sh.warehouse_id = ?""", full.id()));
             UUID orderId = confirmedOrder();
 
             List<Option> ranked = shippingWarehouses.options(orderId).warehouses();

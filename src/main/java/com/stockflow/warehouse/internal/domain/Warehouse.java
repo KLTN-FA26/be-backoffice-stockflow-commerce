@@ -3,6 +3,7 @@ package com.stockflow.warehouse.internal.domain;
 import com.stockflow.common.domain.AggregateRoot;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.warehouse.api.BinPackingSettings;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -28,8 +29,12 @@ import java.util.UUID;
  *
  * <p>{@code utilizationFactor} is the share of its bins' computed volume the warehouse can really fill once working
  * space and the gaps between cartons are taken out (kltn-docs 06 §4.6 step 2): one factor for the whole warehouse, 1
- * (100%) until its manager sets it, always in (0, 1] (C43). Only the capacity board reads it; putaway checks a bin
- * against its full volume (05 BR-03). The database states the bound again, {@code ck_warehouse_utilization_factor}.</p>
+ * (100%) until its manager sets it. Since 2026-12-04 (owner decision, C43 re-decided) it is also the putaway fill limit:
+ * a bin takes cartons only while their volume stays within this share of its own (05 BR-03), so it is kept in
+ * [0.7, 1] - below 70% a bin would be refused long before its cartons crowd it. {@code binClearanceMm} is the gap the
+ * trial packing keeps between cartons and to a bin's walls in this warehouse, 0..50 mm, 10 unless its manager set
+ * another. The database states both bounds again ({@code ck_warehouse_utilization_factor},
+ * {@code ck_warehouse_bin_clearance_mm}).</p>
  */
 public final class Warehouse extends AggregateRoot {
 
@@ -37,6 +42,11 @@ public final class Warehouse extends AggregateRoot {
     static final int ADDRESS_MAX_LENGTH = 500;
     /** {@code numeric(5,4)}: 0.8500 is 85%. */
     static final int UTILIZATION_FACTOR_SCALE = 4;
+    /** The lowest fill limit a manager may set (owner decision 2026-12-04). */
+    public static final BigDecimal MIN_UTILIZATION_FACTOR = new BigDecimal("0.7");
+    /** One default for the whole module: what inventory falls back to is what a new warehouse starts with. */
+    public static final int DEFAULT_BIN_CLEARANCE_MM = BinPackingSettings.DEFAULT.clearanceMm();
+    public static final int MAX_BIN_CLEARANCE_MM = 50;
 
     private final UUID id;
     private final String prefix;
@@ -48,6 +58,7 @@ public final class Warehouse extends AggregateRoot {
     private BigDecimal mapHeight;
     private WarehouseStatus status;
     private BigDecimal utilizationFactor;
+    private int binClearanceMm;
     private final long version;
     private final Instant createdAt;
 
@@ -57,7 +68,8 @@ public final class Warehouse extends AggregateRoot {
      */
     public Warehouse(UUID id, String prefix, String name, String address, String returnAddress,
                      MapUnit mapUnit, BigDecimal mapWidth, BigDecimal mapHeight,
-                     WarehouseStatus status, BigDecimal utilizationFactor, long version, Instant createdAt) {
+                     WarehouseStatus status, BigDecimal utilizationFactor, int binClearanceMm, long version,
+                     Instant createdAt) {
         this.id = Objects.requireNonNull(id, "id");
         this.prefix = prefix;
         this.name = name;
@@ -68,6 +80,7 @@ public final class Warehouse extends AggregateRoot {
         this.mapHeight = mapHeight;
         this.status = Objects.requireNonNull(status, "status");
         this.utilizationFactor = Objects.requireNonNull(utilizationFactor, "utilizationFactor");
+        this.binClearanceMm = binClearanceMm;
         this.version = version;
         this.createdAt = createdAt;
     }
@@ -86,7 +99,7 @@ public final class Warehouse extends AggregateRoot {
                 mapUnit,
                 DomainChecks.positiveMeasure("mapWidth", mapWidth),
                 DomainChecks.positiveMeasure("mapHeight", mapHeight),
-                WarehouseStatus.ACTIVE, BigDecimal.ONE, 0L, null);
+                WarehouseStatus.ACTIVE, BigDecimal.ONE, DEFAULT_BIN_CLEARANCE_MM, 0L, null);
     }
 
     /** @param expectedVersion the version the caller's edit was based on */
@@ -140,15 +153,16 @@ public final class Warehouse extends AggregateRoot {
     }
 
     /**
-     * C43: one factor for the whole warehouse, in (0, 1] - a warehouse that fills none of its bins has no capacity to
-     * plan with, and one cannot hold more than its bins. At most four decimals, the column's ({@code numeric(5,4)}).
+     * C43: one factor for the whole warehouse, in [0.7, 1] - since 2026-12-04 it also stops putaway filling a bin
+     * past it, and below 70% that would refuse bins with plenty of room; one cannot hold more than its bins. At most
+     * four decimals, the column's ({@code numeric(5,4)}).
      */
     public void changeUtilizationFactor(BigDecimal factor) {
         if (factor == null) {
             throw DomainChecks.invalid("utilizationFactor is required");
         }
-        if (factor.signum() <= 0 || factor.compareTo(BigDecimal.ONE) > 0) {
-            throw DomainChecks.invalid("utilizationFactor must be above 0 and at most 1 (100%%): %s"
+        if (factor.compareTo(MIN_UTILIZATION_FACTOR) < 0 || factor.compareTo(BigDecimal.ONE) > 0) {
+            throw DomainChecks.invalid("utilizationFactor must be at least 0.7 (70%%) and at most 1 (100%%): %s"
                     .formatted(factor.toPlainString()));
         }
         if (factor.stripTrailingZeros().scale() > UTILIZATION_FACTOR_SCALE) {
@@ -156,6 +170,18 @@ public final class Warehouse extends AggregateRoot {
                     .formatted(UTILIZATION_FACTOR_SCALE, factor.toPlainString()));
         }
         this.utilizationFactor = factor.setScale(UTILIZATION_FACTOR_SCALE, RoundingMode.UNNECESSARY);
+    }
+
+    /**
+     * The gap the trial packing keeps in this warehouse's bins (owner decision 2026-12-04): whole millimetres, 0..50 -
+     * more than 5 cm between cartons is no longer a gap but a bin left half empty.
+     */
+    public void changeBinClearance(int clearanceMm) {
+        if (clearanceMm < 0 || clearanceMm > MAX_BIN_CLEARANCE_MM) {
+            throw DomainChecks.invalid("binClearanceMm must be 0..%d mm: %d"
+                    .formatted(MAX_BIN_CLEARANCE_MM, clearanceMm));
+        }
+        this.binClearanceMm = clearanceMm;
     }
 
     public void activate() {
@@ -180,6 +206,7 @@ public final class Warehouse extends AggregateRoot {
     public BigDecimal mapHeight() { return mapHeight; }
     public WarehouseStatus status() { return status; }
     public BigDecimal utilizationFactor() { return utilizationFactor; }
+    public int binClearanceMm() { return binClearanceMm; }
     public long version() { return version; }
     public Instant createdAt() { return createdAt; }
 }

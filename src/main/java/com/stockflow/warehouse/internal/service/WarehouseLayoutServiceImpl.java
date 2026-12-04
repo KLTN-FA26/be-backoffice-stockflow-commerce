@@ -90,7 +90,8 @@ class WarehouseLayoutServiceImpl implements WarehouseLayoutService {
     @Auditable(action = AuditAction.UPDATE, resourceType = "warehouse", resourceId = "#command.warehouseId()",
             details = "{prefix: #result?.prefix(), name: #command.name(), address: #command.address(), "
                     + "returnAddress: #command.returnAddress(), mapWidth: #command.mapWidth(), "
-                    + "mapHeight: #command.mapHeight(), utilizationFactor: #result?.utilizationFactor()}")
+                    + "mapHeight: #command.mapHeight(), utilizationFactor: #result?.utilizationFactor(), "
+                    + "binClearanceMm: #result?.binClearanceMm()}")
     public WarehouseSummary update(UpdateWarehouseCommand command) {
         Warehouse warehouse = WarehouseLocks.lock(warehouses, command.warehouseId());
         warehouse.updateDetails(command.name(), command.address(), command.returnAddress(),
@@ -99,6 +100,9 @@ class WarehouseLayoutServiceImpl implements WarehouseLayoutService {
                 warehouses.findOccupiedExtent(warehouse.id()));
         if (command.utilizationFactor() != null) {
             warehouse.changeUtilizationFactor(command.utilizationFactor());
+        }
+        if (command.binClearanceMm() != null) {
+            warehouse.changeBinClearance(command.binClearanceMm());
         }
         return toSummary(warehouses.save(warehouse));
     }
@@ -231,7 +235,7 @@ class WarehouseLayoutServiceImpl implements WarehouseLayoutService {
         return new WarehouseSummary(warehouse.id(), warehouse.prefix(), warehouse.name(),
                 warehouse.address(), warehouse.returnAddress(), warehouse.mapUnit(),
                 warehouse.mapWidth(), warehouse.mapHeight(), warehouse.status(), warehouse.utilizationFactor(),
-                warehouse.version(), warehouse.createdAt());
+                warehouse.binClearanceMm(), warehouse.version(), warehouse.createdAt());
     }
 
     private static ZoneSummary toSummary(Zone zone) {

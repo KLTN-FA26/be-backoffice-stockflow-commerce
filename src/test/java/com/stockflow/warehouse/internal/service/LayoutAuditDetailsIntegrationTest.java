@@ -96,13 +96,13 @@ class LayoutAuditDetailsIntegrationTest {
         WarehouseSummary hcm = warehouses.get(WAREHOUSE_HCM);
         warehouses.update(new UpdateWarehouseCommand(WAREHOUSE_HCM, "Kho HCM audited",
                 hcm.address(), hcm.returnAddress(), hcm.mapWidth(), hcm.mapHeight(), hcm.version(),
-                new BigDecimal("0.85")));
+                new BigDecimal("0.85"), null));
         assertThat(details("warehouse", WAREHOUSE_HCM)).startsWith("{\"prefix\":\"HCM\",")
                 .contains("\"name\":\"Kho HCM audited\"", "\"utilizationFactor\":0.85");
 
         long flushed = warehouses.get(WAREHOUSE_HCM).version();
         warehouses.update(new UpdateWarehouseCommand(WAREHOUSE_HCM, "Kho HCM audited again", hcm.address(),
-                hcm.returnAddress(), hcm.mapWidth(), hcm.mapHeight(), flushed, null));
+                hcm.returnAddress(), hcm.mapWidth(), hcm.mapHeight(), flushed, null, null));
         assertThat(details("warehouse", WAREHOUSE_HCM))
                 .contains("\"name\":\"Kho HCM audited again\"", "\"utilizationFactor\":0.85");
     }

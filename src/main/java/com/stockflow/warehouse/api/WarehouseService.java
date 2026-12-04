@@ -92,6 +92,13 @@ public interface WarehouseService {
     Optional<WarehouseView> findWarehouse(UUID warehouseId);
 
     /**
+     * The clearance and fill limit putaway judges this warehouse's bins by (2026-12-04).
+     *
+     * @return empty when no warehouse has this id; the caller then judges by {@link BinPackingSettings#DEFAULT}
+     */
+    Optional<BinPackingSettings> binPackingSettings(UUID warehouseId);
+
+    /**
      * Whether a warehouse has this prefix, in either case: what a location code starts with (docs 06 BR-13). Lets a
      * reader tell a location code of another warehouse from a code that is no location at all ({@code EVAL-CUP-12OZ}),
      * before refusing the first as out of scope.

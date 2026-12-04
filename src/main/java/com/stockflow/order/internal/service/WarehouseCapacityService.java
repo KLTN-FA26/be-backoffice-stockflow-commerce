@@ -93,7 +93,7 @@ public class WarehouseCapacityService {
      */
     @Schema(name = "WarehouseCapacityBoard")
     public record Board(UUID warehouseId, String warehouseCode, String warehouseName, boolean active,
-                        @Schema(description = "(0, 1]: 0.85 is 85%") BigDecimal utilizationFactor,
+                        @Schema(description = "[0.7, 1]: 0.85 is 85%") BigDecimal utilizationFactor,
                         @Schema(description = "Σ the computed volume of the usable bins, before the factor")
                         BigDecimal binVolumeM3,
                         BigDecimal capacityM3, BigDecimal occupiedM3, BigDecimal occupiedKg, BigDecimal incomingM3,

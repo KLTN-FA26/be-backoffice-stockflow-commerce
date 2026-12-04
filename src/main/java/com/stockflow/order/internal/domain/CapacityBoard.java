@@ -28,7 +28,8 @@ import java.util.Optional;
  * the ones it is made of. Percentages have two decimals.</p>
  *
  * @param binVolumeM3       Σ the computed volume of the usable bins, before the factor
- * @param utilizationFactor (0, 1]
+ * @param utilizationFactor (0, 1] here; a warehouse keeps it in [0.7, 1] since 2026-12-04 (C43), but the board
+ *                          computes any share it is handed
  */
 public record CapacityBoard(BigDecimal binVolumeM3, BigDecimal utilizationFactor, BigDecimal occupiedM3,
                             BigDecimal incomingM3, BigDecimal pendingM3, BigDecimal outgoingM3) {

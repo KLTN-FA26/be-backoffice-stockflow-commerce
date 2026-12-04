@@ -149,6 +149,16 @@ class WarehouseCapacityIntegrationTest extends ProductionOrderDispatchFixtures {
                 + "WHERE id = ?", value, warehouse.id()));
     }
 
+    /**
+     * Every level of {@code warehouse} lowered to {@code height}: how a test shrinks a warehouse's room now that the
+     * factor may not go below 70% (C43), which kept tight warehouses at 10-15% before.
+     */
+    private void clearHeight(Warehouse warehouse, String height) {
+        tx.executeWithoutResult(s -> jdbc.update("""
+                UPDATE warehouse.shelf_level l SET usable_height = ?::numeric
+                  FROM warehouse.shelf sh WHERE sh.id = l.shelf_id AND sh.warehouse_id = ?""", height, warehouse.id()));
+    }
+
     private ProductionOrder drawn(UUID orderId, int batch) {
         return productionOrders.drawUp(orderId, batch, producer.id(), coordinator);
     }
@@ -258,7 +268,12 @@ class WarehouseCapacityIntegrationTest extends ProductionOrderDispatchFixtures {
         m3(ofDraft.neededM3(), "0.672", "its 8 cartons");
         assertThat(ofDraft.exceedsProjected()).isFalse();
         assertThat(ofDraft.exceedsIfAllApproved()).isFalse();
-        factor(w, "0.1");
+        // The same 1.04 m³ as a 10% factor once gave: 100% of bins a tenth as high (0.84 + 0.2).
+        factor(w, "1");
+        clearHeight(w, "0.14");
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE warehouse.shelf_level SET usable_height = 0.1 WHERE id = "
+                + "(SELECT level_id FROM warehouse.bin b JOIN warehouse.storage_location l ON l.id = b.location_id "
+                + "WHERE l.location_code = ?)", layout.binD()));
         WarehouseCapacityService.ProductionOrderCapacity tight = capacity.ofProductionOrder(
                 productionOrders.detail(draft.id()).order());
         m3(tight.board().projectedFreeM3(), "-1.06", "1.04 - 1.092 - 1.008: negative, shown as it is");
@@ -346,7 +361,7 @@ class WarehouseCapacityIntegrationTest extends ProductionOrderDispatchFixtures {
     void warnOnceWhenItTurnsNegative() {
         Warehouse w = warehouse();          // one bin of 8.4 m³
         UUID manager = managerOf(w);
-        factor(w, "0.15");                  // capacity 1.26 m³
+        clearHeight(w, "0.21");             // capacity 1.26 m³: 5 x 1.2 x 0.21
         UUID first = confirmedOrder(w);
         UUID second = confirmedOrder(w);
         ProductionOrder batchOne = drawn(first, 1);     // 12 cartons: 1.008 m³
@@ -387,7 +402,7 @@ class WarehouseCapacityIntegrationTest extends ProductionOrderDispatchFixtures {
     void binOccupancy() {
         Layout layout = layout();
         Warehouse w = layout.warehouse();
-        factor(w, "0.5");
+        factor(w, "0.8");
         cartons(layout.binA(), 10);
         cartons(layout.binD(), 1);
         cartons(layout.receiving(), 2);
@@ -402,10 +417,10 @@ class WarehouseCapacityIntegrationTest extends ProductionOrderDispatchFixtures {
         assertThat(a.skus()).isEqualTo(1);
         assertThat(a.units()).isEqualTo(10 * PER_CARTON);
         assertThat(a.usable()).isTrue();
-        m3(a.capacityM3(), "4.2", "8.4 m3 x 0.5");
+        m3(a.capacityM3(), "6.72", "8.4 m3 x 0.8");
         m3(a.occupiedM3(), "0.84", "10 cartons of 0.084 m3");
-        m3(a.freeM3(), "3.36", "capacity - occupied");
-        m3(a.occupiedPercent(), "20", "0.84 / 4.2");
+        m3(a.freeM3(), "5.88", "capacity - occupied");
+        m3(a.occupiedPercent(), "12.5", "0.84 / 6.72");
         m3(a.maxWeightKg(), "250", "the bin's limit");
         assertThat(a.freeKg()).isNotNull();
         m3(a.heldByTripsM3(), "0", "no trip on its way");

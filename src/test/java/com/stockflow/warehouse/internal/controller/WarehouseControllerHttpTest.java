@@ -44,7 +44,7 @@ class WarehouseControllerHttpTest {
     private static WarehouseSummary hanoi(long version) {
         return new WarehouseSummary(WAREHOUSE_ID, "HN", "Kho Hà Nội", "1 Phố Huế", null, MapUnit.M,
                 new BigDecimal("40.000"), new BigDecimal("25.000"), WarehouseStatus.ACTIVE, new BigDecimal("0.8500"),
-                version, null);
+                25, version, null);
     }
 
     @Test
@@ -91,27 +91,42 @@ class WarehouseControllerHttpTest {
 
         mvc.perform(put("/api/v1/warehouses/{id}", WAREHOUSE_ID).contentType("application/json").content("""
                         {"name":"Kho Hà Nội","address":"1 Phố Huế","mapWidth":40,"mapHeight":25,"version":3,
-                         "utilizationFactor":0.85}
+                         "utilizationFactor":0.85,"binClearanceMm":25}
                         """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.version").value(4))
-                .andExpect(jsonPath("$.data.utilizationFactor").value(0.85));
+                .andExpect(jsonPath("$.data.utilizationFactor").value(0.85))
+                .andExpect(jsonPath("$.data.binClearanceMm").value(25));
 
         ArgumentCaptor<UpdateWarehouseCommand> sent = ArgumentCaptor.forClass(UpdateWarehouseCommand.class);
         verify(layout).update(sent.capture());
         assertThat(sent.getValue().warehouseId()).isEqualTo(WAREHOUSE_ID);
         assertThat(sent.getValue().expectedVersion()).isEqualTo(3L);
         assertThat(sent.getValue().utilizationFactor()).isEqualByComparingTo("0.85");
+        assertThat(sent.getValue().binClearanceMm()).isEqualTo(25);
     }
 
     /** kltn-docs 06 §4.6, C43: the factor is in (0, 1], at most four decimals - refused before the service. */
     @Test
     void aUtilizationFactorOutsideZeroToOneIsRejectedBeforeTheService() throws Exception {
-        for (String factor : new String[] {"0", "1.0001", "-0.5", "0.12345"}) {
+        for (String factor : new String[] {"0", "1.0001", "-0.5", "0.12345", "0.6999"}) {
             mvc.perform(put("/api/v1/warehouses/{id}", WAREHOUSE_ID).contentType("application/json").content("""
                             {"name":"Kho","address":"1 Phố Huế","mapWidth":40,"mapHeight":25,"version":3,
                              "utilizationFactor":%s}
                             """.formatted(factor)))
+                    .andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(layout);
+    }
+
+    /** Owner decision 2026-12-04: the bin clearance is whole millimetres, 0..50; absent keeps the current one. */
+    @Test
+    void aBinClearanceOutsideZeroToFiftyIsRejectedBeforeTheService() throws Exception {
+        for (String mm : new String[] {"-1", "51", "10.5"}) {
+            mvc.perform(put("/api/v1/warehouses/{id}", WAREHOUSE_ID).contentType("application/json").content("""
+                            {"name":"Kho","address":"1 Phố Huế","mapWidth":40,"mapHeight":25,"version":3,
+                             "binClearanceMm":%s}
+                            """.formatted(mm)))
                     .andExpect(status().isBadRequest());
         }
         verifyNoInteractions(layout);

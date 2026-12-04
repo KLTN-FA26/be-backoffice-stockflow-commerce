@@ -18,7 +18,8 @@ import java.util.UUID;
  *
  * @param prefix            the warehouse's prefix: every location code of it starts {@code <prefix>-}
  * @param active            the warehouse is ACTIVE; an inactive one has no usable bin, so no capacity
- * @param utilizationFactor (0, 1]; capacity is {@code binVolumeM3 x utilizationFactor} at every level (C43)
+ * @param utilizationFactor [0.7, 1], also putaway's fill limit since 2026-12-04; capacity is
+ *                          {@code binVolumeM3 x utilizationFactor} at every level (C43)
  * @param binVolumeM3       Σ the computed volume of its usable bins, before the factor, six decimals
  * @param groups            zones, then the shelves of no zone, then shelves, then storage areas - each by name or
  *                          code; nothing of a shelf or area taken off the layout (INACTIVE)

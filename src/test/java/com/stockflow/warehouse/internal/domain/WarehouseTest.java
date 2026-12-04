@@ -104,22 +104,43 @@ class WarehouseTest {
         }
 
         @Test
-        @DisplayName("C43: the utilization factor starts at 100% and stays in (0, 1], four decimals at most")
+        @DisplayName("C43 (re-decided 2026-12-04): the utilization factor starts at 100% and stays in [70%, 100%], "
+                + "four decimals at most")
         void utilizationFactor() {
             Warehouse warehouse = hanoi();
             assertThat(warehouse.utilizationFactor()).isEqualByComparingTo("1");
 
             warehouse.changeUtilizationFactor(new BigDecimal("0.85"));
             assertThat(warehouse.utilizationFactor()).isEqualByComparingTo("0.85");
+            warehouse.changeUtilizationFactor(new BigDecimal("0.7"));
+            assertThat(warehouse.utilizationFactor()).isEqualByComparingTo("0.7");
             warehouse.changeUtilizationFactor(new BigDecimal("1.0000"));
             assertThat(warehouse.utilizationFactor()).isEqualByComparingTo("1");
 
-            for (String refused : new String[] {"0", "-0.1", "1.0001", "0.00001"}) {
+            for (String refused : new String[] {"0", "-0.1", "1.0001", "0.00001", "0.6999", "0.5"}) {
                 assertThat(errorOf(() -> warehouse.changeUtilizationFactor(new BigDecimal(refused))))
                         .as(refused).isEqualTo(ErrorCode.VALIDATION_FAILED);
             }
             assertThat(errorOf(() -> warehouse.changeUtilizationFactor(null))).isEqualTo(ErrorCode.VALIDATION_FAILED);
             assertThat(warehouse.utilizationFactor()).as("a refused factor changes nothing").isEqualByComparingTo("1");
+        }
+
+        @Test
+        @DisplayName("owner decision 2026-12-04: the bin clearance starts at 10 mm and stays in 0..50 mm")
+        void binClearance() {
+            Warehouse warehouse = hanoi();
+            assertThat(warehouse.binClearanceMm()).isEqualTo(10);
+
+            warehouse.changeBinClearance(0);
+            assertThat(warehouse.binClearanceMm()).isZero();
+            warehouse.changeBinClearance(50);
+            assertThat(warehouse.binClearanceMm()).isEqualTo(50);
+
+            for (int refused : new int[] {-1, 51}) {
+                assertThat(errorOf(() -> warehouse.changeBinClearance(refused)))
+                        .as("%d mm", refused).isEqualTo(ErrorCode.VALIDATION_FAILED);
+            }
+            assertThat(warehouse.binClearanceMm()).as("a refused clearance changes nothing").isEqualTo(50);
         }
     }
 
