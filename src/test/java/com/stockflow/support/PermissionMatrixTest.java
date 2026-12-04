@@ -330,6 +330,15 @@ class PermissionMatrixTest {
             Map.entry("POST /api/v1/fulfillment/load-plans/{loadPlanId}/controlled-cancellation",
                     "fulfillment-controlled-cancellations:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/shipments/{shipmentId}/delivery-outcome", "fulfillment-delivery-outcomes:UPDATE"),
+            // Decision 2026-12-04 (V20270311000100): every outcome set by hand comes with its evidence, uploaded first.
+            Map.entry("POST /api/v1/fulfillment/shipments/{shipmentId}/delivery-outcome/uploads",
+                    "fulfillment-delivery-outcomes:UPDATE"),
+            Map.entry("POST /api/v1/fulfillment/shipments/{shipmentId}/delivery-outcome-correction/uploads",
+                    "fulfillment-delivery-corrections:UPDATE"),
+            Map.entry("GET /api/v1/fulfillment/shipments/{shipmentId}/delivery-outcome-corrections",
+                    "fulfillment-shipments:READ"),
+            Map.entry("GET /api/v1/fulfillment/shipments/{shipmentId}/delivery-outcome-corrections/{correctionId}/files/"
+                    + "{fileId}/download-url", "fulfillment-shipments:READ"),
             Map.entry("POST /api/v1/customers/{customerId}/status", "customer-status:APPROVE"),
             Map.entry("GET /api/v1/catalog/products/availability", "catalog-storefront:READ"),
             // QĐ-A (V20270102000100): born permission-guarded; listed so the guards cannot drift.

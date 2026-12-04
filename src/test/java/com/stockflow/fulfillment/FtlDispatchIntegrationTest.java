@@ -101,6 +101,9 @@ class FtlDispatchIntegrationTest {
     @Autowired MockMvc mvc;
     private CartonStationSupport.Parts parts;
     @MockitoBean JwtDecoder decoder;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    com.stockflow.common.storage.StagedUploads staged;
+    @Autowired com.stockflow.common.storage.FileTransfers transfers;
     @Autowired OrderService orders;
     @Autowired CustomerService customers;
     @Autowired JdbcTemplate jdbc;
@@ -121,6 +124,7 @@ class FtlDispatchIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        com.stockflow.support.OutcomeEvidenceUploads.acceptAsPdf(staged, transfers);
         parts = new CartonStationSupport.Parts(this::packer, tx, jdbc, json);
         coordinator = staff("WAREHOUSE_MANAGER", HCM);
         sales = staff("SALES_STAFF");
@@ -196,8 +200,10 @@ class FtlDispatchIntegrationTest {
         return json.readTree(result.andReturn().getResponse().getContentAsString());
     }
 
+    /** A JSON body; an outcome that needs evidence gets one upload (decision 2026-12-04, OutcomeEvidenceUploads). */
     private static MockHttpServletRequestBuilder body(MockHttpServletRequestBuilder request, String content) {
-        return request.contentType("application/json").content(content);
+        return request.contentType("application/json").content(content)
+                .with(com.stockflow.support.OutcomeEvidenceUploads.attached());
     }
 
     /**
@@ -982,8 +988,9 @@ class FtlDispatchIntegrationTest {
                 .andExpect(status().isCreated()));
         assertThat(kept.path("shipmentId").asText()).isEqualTo(shipment.toString());
         assertThat(kept.path("uploadedByName").asText()).isEqualTo("test-" + manager);
+        // The delivery kept its evidence as the first proof (decision 2026-12-04); the one added afterwards follows it.
         assertThat(data(dispatch(get(BASE + "/shipments/" + shipment + "/pod-files")).andExpect(status().isOk())))
-                .singleElement().satisfies(f -> {
+                .hasSize(2).last().satisfies(f -> {
                     assertThat(f.path("fileName").asText()).isEqualTo("bien-ban.pdf");
                     assertThat(f.path("uploadedByName").asText()).isEqualTo("test-" + manager);
                 });
@@ -1025,7 +1032,7 @@ class FtlDispatchIntegrationTest {
         JsonNode listed = data(sales(get(documents)).andExpect(status().isOk()));
         assertThat(listed).singleElement().satisfies(s -> {
             assertThat(s.path("shipmentCode").asText()).isEqualTo(shipmentCode);
-            assertThat(s.path("podFiles")).singleElement()
+            assertThat(s.path("podFiles")).hasSize(2).last()
                     .satisfies(f -> assertThat(f.path("fileName").asText()).isEqualTo("pod-signed.pdf"));
             assertThat(s.path("vehicles")).singleElement().satisfies(v -> {
                 assertThat(v.path("loadCode").asText()).isEqualTo(loadCode);

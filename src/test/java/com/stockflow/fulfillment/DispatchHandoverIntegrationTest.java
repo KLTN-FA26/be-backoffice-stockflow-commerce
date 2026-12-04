@@ -108,6 +108,9 @@ class DispatchHandoverIntegrationTest {
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    com.stockflow.common.storage.StagedUploads staged;
+    @Autowired com.stockflow.common.storage.FileTransfers transfers;
     @Autowired OrderService orders;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
@@ -135,6 +138,7 @@ class DispatchHandoverIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        com.stockflow.support.OutcomeEvidenceUploads.acceptAsPdf(staged, transfers);
         coordinator = staff("WAREHOUSE_MANAGER", HCM);
         sales = staff("SALES_STAFF");
         manager = staff("WAREHOUSE_MANAGER", HCM);
@@ -222,8 +226,10 @@ class DispatchHandoverIntegrationTest {
         return json.readTree(result.andReturn().getResponse().getContentAsString()).path("data");
     }
 
+    /** A JSON body; an outcome that needs evidence gets one upload (decision 2026-12-04, OutcomeEvidenceUploads). */
     private static MockHttpServletRequestBuilder body(MockHttpServletRequestBuilder request, String content) {
-        return request.contentType("application/json").content(content);
+        return request.contentType("application/json").content(content)
+                .with(com.stockflow.support.OutcomeEvidenceUploads.attached());
     }
 
     /** How a contract asks to be paid (15 §4.1-§4.3). */

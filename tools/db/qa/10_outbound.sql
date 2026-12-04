@@ -432,12 +432,20 @@ SELECT pg_temp.expect_ok('F96 the system dropping a carrier order names nobody',
 -- 3-5: the journey milestones are typed by the warehouse manager (V20270206000120); their checks are in 99_manual_shipping.
 
 -- 3-6: a delivery corrected by hand, a proof of delivery (V20261108001800).
-SELECT pg_temp.expect_ok('F103 a delivery corrected to a failure, with its reason and why', $q$
-    INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, failure_reason,
-                                                         reason, corrected_by, corrected_at, undone_delivered_at)
-    SELECT md5('qa:doc:f103')::uuid, id, 'DELIVERED', 'DELIVERY_FAILED', 'CUSTOMER_ABSENT',
-           'the customer says nothing arrived', md5('demo:user:approver')::uuid, NOW(), NOW() - INTERVAL '1 day'
-      FROM fulfillment.shipment LIMIT 1 $q$);
+-- Decision 2026-12-04 (V20270311000100): a correction comes with its evidence, written in the same transaction.
+SELECT pg_temp.expect_ok('F103 a delivery corrected to a failure, with its reason, why and its evidence', $q$
+    WITH c AS (
+        INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, failure_reason,
+                                                             reason, corrected_by, corrected_at, undone_delivered_at)
+        SELECT md5('qa:doc:f103')::uuid, id, 'DELIVERED', 'DELIVERY_FAILED', 'CUSTOMER_ABSENT',
+               'the customer says nothing arrived', md5('demo:user:approver')::uuid, NOW(), NOW() - INTERVAL '1 day'
+          FROM fulfillment.shipment LIMIT 1
+        RETURNING id)
+    INSERT INTO fulfillment.delivery_outcome_correction_file (id, correction_id, storage_key, file_name, content_type,
+                                                              size_bytes, uploaded_by, uploaded_at)
+    SELECT md5('qa:doc:f103:file')::uuid, c.id, 'documents/2026/12/04/qa-f103.jpg', 'khach-bao.jpg', 'image/jpeg',
+           10, md5('demo:user:approver')::uuid, NOW()
+      FROM c $q$);
 -- Audit r3 EINV-1 (V20261224000200): a correction of a delivery keeps the delivery it undid, never a later one.
 SELECT pg_temp.expect_fail('F103a a delivery corrected to a failure without the delivery it undid', $q$
     INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, failure_reason,
@@ -464,5 +472,27 @@ SELECT pg_temp.expect_fail('F106 a proof of delivery outside the documents', $q$
     SELECT gen_random_uuid(), id, 'images/2026/11/09/qa-pod.jpg', 'pod.jpg', 'image/jpeg', 10,
            md5('demo:user:approver')::uuid, NOW()
       FROM fulfillment.shipment LIMIT 1 $q$);
+-- Decision 2026-12-04 (V20270311000100): every outcome set by hand has its evidence when the transaction commits.
+SELECT pg_temp.expect_fail_by('F107 a correction to a failure without its evidence', 'has no evidence', $q$
+    INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, failure_reason,
+                                                         reason, corrected_by, corrected_at, undone_delivered_at)
+    SELECT gen_random_uuid(), id, 'DELIVERED', 'DELIVERY_FAILED', 'CUSTOMER_ABSENT', 'x',
+           md5('demo:user:approver')::uuid, NOW(), NOW() - INTERVAL '1 day'
+      FROM fulfillment.shipment LIMIT 1 $q$);
+SELECT pg_temp.expect_fail_by('F108 a correction to delivered without a proof of delivery naming it',
+                              'has no proof of delivery', $q$
+    INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, reason,
+                                                         corrected_by, corrected_at)
+    SELECT gen_random_uuid(), id, 'DELIVERY_FAILED', 'DELIVERED', 'x', md5('demo:user:approver')::uuid, NOW()
+      FROM fulfillment.shipment LIMIT 1 $q$);
+SELECT pg_temp.expect_fail('F109 the evidence of a correction rewritten (append-only)', $q$
+    UPDATE fulfillment.delivery_outcome_correction_file SET file_name = 'later.jpg'
+     WHERE id = md5('qa:doc:f103:file')::uuid $q$);
+SELECT pg_temp.expect_fail('F110 a Word file as the evidence of a correction', $q$
+    INSERT INTO fulfillment.delivery_outcome_correction_file (id, correction_id, storage_key, file_name, content_type,
+                                                              size_bytes, uploaded_by, uploaded_at)
+    VALUES (gen_random_uuid(), md5('qa:doc:f103')::uuid, 'documents/2026/12/04/qa-f111.docx', 'x.docx',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 10,
+            md5('demo:user:approver')::uuid, NOW()) $q$);
 ROLLBACK;
 \echo 'PASS 09_outbound'

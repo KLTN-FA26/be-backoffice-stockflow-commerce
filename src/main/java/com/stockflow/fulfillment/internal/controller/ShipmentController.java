@@ -16,6 +16,7 @@ import com.stockflow.fulfillment.internal.controller.dto.ShipmentCancellationReq
 import com.stockflow.fulfillment.internal.controller.dto.ShipmentResponse;
 import com.stockflow.fulfillment.internal.controller.dto.ShipmentRowResponse;
 import com.stockflow.fulfillment.internal.service.DeliveryNoteService;
+import com.stockflow.fulfillment.internal.service.DeliveryOutcomeEvidence;
 import com.stockflow.fulfillment.internal.service.ShipmentCancellations;
 import com.stockflow.fulfillment.internal.service.Shipments;
 import io.swagger.v3.oas.annotations.Operation;
@@ -59,9 +60,11 @@ class ShipmentController {
     private final DispatchWebMapper mapper;
     private final DeliveryNoteService deliveryNotes;
     private final ShipmentCancellations cancellations;
+    private final DeliveryOutcomeEvidence evidence;
 
     ShipmentController(Shipments shipments, DispatchWebMapper mapper, DeliveryNoteService deliveryNotes,
-                       ShipmentCancellations cancellations) {
+                       ShipmentCancellations cancellations, DeliveryOutcomeEvidence evidence) {
+        this.evidence = evidence;
         this.shipments = shipments;
         this.mapper = mapper;
         this.deliveryNotes = deliveryNotes;
@@ -111,7 +114,10 @@ class ShipmentController {
             + "and the shipment's money - its own batch's installments first, the surplus to refund - is settled when "
             + "the warehouse confirms that receipt (WF-05 Q-2, Q-7), not here. Nothing is billed here. "
             + "fulfillment-delivery-outcomes:UPDATE and :APPROVE for every outcome, RETURNED included (403 FORBIDDEN "
-            + "without APPROVE). DELIVERED takes an optional deliveredAt (ISO-8601, the time the carrier delivered; "
+            + "without APPROVE). DELIVERED requires evidenceUploadIds: 1-5 PDFs or images uploaded through "
+            + "POST .../delivery-outcome/uploads, kept as its proofs of delivery with the outcome (decision 2026-12-04; "
+            + "400 VALIDATION_FAILED without them, with more, or with them on another outcome). DELIVERED takes an "
+            + "optional deliveredAt (ISO-8601, the time the carrier delivered; "
             + "default now): it is the order's delivery time and dates the draft invoice; 422 "
             + "SHIPMENT_DELIVERY_TIME_IN_FUTURE / SHIPMENT_DELIVERY_TIME_BEFORE_HANDOVER / "
             + "SHIPMENT_DELIVERY_TIME_BEFORE_FAILURE, 400 VALIDATION_FAILED with another outcome. 409 "
@@ -121,8 +127,9 @@ class ShipmentController {
     public ApiResponse<ShipmentResponse> recordOutcome(@PathVariable UUID shipmentId,
             @Valid @RequestBody DeliveryOutcomeRequest request, @AuthenticatedUser CurrentUser actor) {
         // 09 BR-02, WF-05 Q-7: every outcome takes APPROVE as well - required by the service, for every caller.
-        return ApiResponse.ok(mapper.toResponse(shipments.recordOutcome(shipmentId, new Shipments.Outcome(
-                request.outcome(), request.failureReason(), request.note(), request.deliveredAt()), actor)));
+        return ApiResponse.ok(mapper.toResponse(evidence.recordOutcome(shipmentId, new Shipments.Outcome(
+                request.outcome(), request.failureReason(), request.note(), request.deliveredAt()),
+                request.evidenceUploadIds(), actor)));
     }
 
     @PostMapping("/{shipmentId}/cancellation")
@@ -149,13 +156,16 @@ class ShipmentController {
             + "while the order is not completed; the shipment takes no carrier report for its outcome afterwards (E17). "
             + "409 ORDER_DELIVERY_NOT_CORRECTABLE for a completed order or a delivery that billed the customer; "
             + "409 ORDER_DELIVERY_HAS_RETURN, to DELIVERY_FAILED, while a return request against the shipment is open "
-            + "or resolved. Correcting to DELIVERED takes the same optional deliveredAt as recording one")
+            + "or resolved. Correcting to DELIVERED takes the same optional deliveredAt as recording one. Both directions "
+            + "require evidenceUploadIds: 1-5 PDFs or images uploaded through POST .../delivery-outcome-correction/"
+            + "uploads (decision 2026-12-04; 400 VALIDATION_FAILED without them)")
     @RequiresPermission(resource = FulfillmentResources.DELIVERY_CORRECTIONS, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "shipment", resourceId = "#shipmentId")
     public ApiResponse<ShipmentResponse> correctOutcome(@PathVariable UUID shipmentId,
             @Valid @RequestBody DeliveryOutcomeCorrectionRequest request, @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(mapper.toResponse(shipments.correctOutcome(shipmentId, new Shipments.Correction(
-                request.outcome(), request.failureReason(), request.note(), request.reason(), request.deliveredAt()), actor)));
+        return ApiResponse.ok(mapper.toResponse(evidence.correctOutcome(shipmentId, new Shipments.Correction(
+                request.outcome(), request.failureReason(), request.note(), request.reason(), request.deliveredAt()),
+                request.evidenceUploadIds(), actor)));
     }
 
     @PostMapping("/{shipmentId}/failure-reason-correction")
