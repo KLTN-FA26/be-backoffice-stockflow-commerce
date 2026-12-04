@@ -112,14 +112,21 @@ public interface Shipments {
      * @param deliveredAt   only when correcting to DELIVERED: when it was delivered; null = now
      */
     /**
-     * @param deliveredAt only with DELIVERED: when it was delivered. Null = the delivery the failure being corrected
-     *                    undid, when that failure was itself a correction of a delivery (audit r3 EINV-1: the same
-     *                    delivery, so its invoice stands for it again); otherwise now
+     * @param deliveredAt  only with DELIVERED: when it was delivered. Null = the delivery the failure being corrected
+     *                     undid, when that failure was itself a correction of a delivery (audit r3 EINV-1: the same
+     *                     delivery, so its invoice stands for it again); otherwise now
+     * @param correctionId the id the correction row is written under, so the caller can keep its evidence with it in
+     *                     the same transaction (decision 2026-12-04, {@link DeliveryOutcomeEvidence}); null = a new one
      */
-    record Correction(String outcome, String failureReason, String note, String reason, Instant deliveredAt) {
+    record Correction(String outcome, String failureReason, String note, String reason, Instant deliveredAt,
+                      UUID correctionId) {
+
+        public Correction(String outcome, String failureReason, String note, String reason, Instant deliveredAt) {
+            this(outcome, failureReason, note, reason, deliveredAt, null);
+        }
 
         public Correction(String outcome, String failureReason, String note, String reason) {
-            this(outcome, failureReason, note, reason, null);
+            this(outcome, failureReason, note, reason, null, null);
         }
     }
 

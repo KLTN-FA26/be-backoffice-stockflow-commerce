@@ -252,7 +252,8 @@ class ShipmentService implements Shipments {
                 ? orders.correctShipmentToFailed(row.getOrderId(), row.getId(), orderReason(reason), note, now, by)
                 : tellOrder(row, ShipmentStatus.DELIVERED, null, null, by, at);
         corrections.save(new com.stockflow.fulfillment.internal.entity.DeliveryOutcomeCorrectionJpaEntity(
-                com.stockflow.common.id.Identifiers.newId(), row.getId(), before.name(), target.name(),
+                correction.correctionId() != null ? correction.correctionId()
+                        : com.stockflow.common.id.Identifiers.newId(), row.getId(), before.name(), target.name(),
                 reason == null ? null : reason.name(), note, why, by, now, undone));
         row.apply(shipment);
         shipments.saveAndFlush(row);

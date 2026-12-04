@@ -19,6 +19,9 @@ public interface ShipmentPodFileJpaRepository extends BaseJpaRepository<Shipment
 
     Optional<ShipmentPodFileJpaEntity> findByStorageKeyAndShipmentId(String storageKey, UUID shipmentId);
 
+    /** Whether the shipment keeps a proof of delivery at all (the rule a DELIVERED shipment is held to). */
+    boolean existsByShipmentId(UUID shipmentId);
+
     /** Those of {@code keys} a shipment keeps (the orphaned-file sweep). */
     @Query("select f.storageKey from ShipmentPodFileJpaEntity f where f.storageKey in :keys")
     List<String> storageKeysIn(@Param("keys") Collection<String> keys);
