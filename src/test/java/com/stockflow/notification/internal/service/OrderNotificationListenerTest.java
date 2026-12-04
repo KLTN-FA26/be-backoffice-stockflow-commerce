@@ -59,7 +59,7 @@ class OrderNotificationListenerTest {
         listener.on(shipment(customer, "HANDED_OVER", null));
         CustomerMessage message = delivered();
         assertThat(message.templateCode()).isEqualTo("shipment.handed-over");
-        assertThat(EmailTemplates.text(message.draft().write("A"))).contains("Giao Hàng Nhanh");
+        assertThat(EmailTemplates.text(message.draft().write("A"))).contains("bàn giao").doesNotContain("Giao Hàng Nhanh");
     }
 
     @Test

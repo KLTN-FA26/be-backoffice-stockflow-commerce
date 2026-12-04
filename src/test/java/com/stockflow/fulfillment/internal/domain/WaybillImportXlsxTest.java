@@ -197,8 +197,8 @@ class WaybillImportXlsxTest {
             heading(sheet);
             Row r = sheet.createRow(1);
             text(r, 0, "LD-1");
-            text(r, 1, "WB-1");
-            r.createCell(2).setCellFormula("1+1");
+            r.createCell(1).setCellFormula("1+1");
+            text(r, 2, "Tai");
         });
 
         assertThat(WaybillImportFile.parse(xlsx)).singleElement()
