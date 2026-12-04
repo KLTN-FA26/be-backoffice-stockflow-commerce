@@ -20,8 +20,8 @@ import java.util.UUID;
  *
  * <p>Product, attribute and role are fixed once the row exists: the role is immutable by trigger
  * ({@code check_product_attribute}), and moving a row to another product or attribute would orphan
- * the options variants point at. Options and descriptive values are two separate bags, which is why
- * they can never be fetch-joined in one query (MultipleBagFetchException).</p>
+ * the options variants point at. A descriptive attribute's values are each variant's own
+ * ({@code product.variant_descriptive_values}), written apart from this row.</p>
  */
 @Entity
 @Table(name = "product_attributes", schema = "product")
@@ -42,9 +42,6 @@ public class ProductAttributeJpaEntity extends BaseEntity {
 
     @OneToMany(mappedBy = "productAttribute", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     private List<ProductAttributeOptionJpaEntity> options = new ArrayList<>();
-
-    @OneToMany(mappedBy = "productAttribute", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
-    private List<ProductDescriptiveValueJpaEntity> descriptiveValues = new ArrayList<>();
 
     protected ProductAttributeJpaEntity() {
     }
@@ -67,16 +64,9 @@ public class ProductAttributeJpaEntity extends BaseEntity {
         options.add(option);
     }
 
-    /** Appends a descriptive value and points it back here; it is inserted on the next flush. */
-    public void addDescriptiveValue(ProductDescriptiveValueJpaEntity value) {
-        value.attachTo(this);
-        descriptiveValues.add(value);
-    }
-
     public UUID getProductId() { return productId; }
     public UUID getAttributeId() { return attributeId; }
     public AttributeRole getRole() { return role; }
     public int getSortOrder() { return sortOrder; }
     public List<ProductAttributeOptionJpaEntity> getOptions() { return options; }
-    public List<ProductDescriptiveValueJpaEntity> getDescriptiveValues() { return descriptiveValues; }
 }

@@ -66,7 +66,7 @@ class StorefrontVariantController {
                         page.brand().slug(), page.brand().logoUrl()),
                 page.category() == null ? null : new CatalogFacts.Category(page.category().id(),
                         page.category().name(), page.category().slug()),
-                page.attributes().stream().map(a -> new CatalogFacts.Attribute(a.code(), a.name(),
+                v.variant().attributes().stream().map(a -> new CatalogFacts.Attribute(a.code(), a.name(),
                         a.dataType(), a.unit(), a.values(), a.text(), a.number(), a.bool())).toList(),
                 v.siblings().stream().map(s -> new CatalogVariantResponse.Sibling(s.variant().variantId(),
                         s.entry().sku(), s.entry().slug(), s.variant().name(), options(s.variant()))).toList(),

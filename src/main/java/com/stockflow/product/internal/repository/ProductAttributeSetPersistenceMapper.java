@@ -4,12 +4,10 @@ import com.stockflow.product.api.ProductStatus;
 import com.stockflow.product.internal.domain.AttributeRole;
 import com.stockflow.product.internal.domain.AxisOption;
 import com.stockflow.product.internal.domain.DescriptiveAttribute;
-import com.stockflow.product.internal.domain.DescriptiveValue;
 import com.stockflow.product.internal.domain.ProductAttributeSet;
 import com.stockflow.product.internal.domain.ProductAxis;
 import com.stockflow.product.internal.entity.ProductAttributeJpaEntity;
 import com.stockflow.product.internal.entity.ProductAttributeOptionJpaEntity;
-import com.stockflow.product.internal.entity.ProductDescriptiveValueJpaEntity;
 
 import java.util.Comparator;
 import java.util.HashMap;
@@ -26,8 +24,7 @@ import java.util.stream.Collectors;
  * then deletes, whatever order the code touched them in. Rows that survive a replacement keep their
  * ids, so an ordinary swap such as {A,B} to {B,C} never collides. The cases that could are an
  * attribute leaving one role and entering the other in the same save (its new row would meet the old
- * one at {@code uk_product_attributes_pair}) and a single descriptive value written as a new row
- * (it would meet the old one at the scalar trigger or {@code uk_product_descriptive_values_scalar}).
+ * one at {@code uk_product_attributes_pair}).
  * {@link #removeDropped} runs first and is flushed on its own; {@link #applyKept} then updates rows
  * in place and appends new ones. Rows that did not change are not touched at all, so they keep
  * their version.</p>
@@ -58,11 +55,7 @@ final class ProductAttributeSetPersistenceMapper {
     }
 
     private static DescriptiveAttribute descriptive(ProductAttributeJpaEntity row) {
-        List<DescriptiveValue> values = row.getDescriptiveValues().stream()
-                .sorted(Comparator.comparing(ProductDescriptiveValueJpaEntity::getId))
-                .map(v -> new DescriptiveValue(v.getId(), v.getAttributeValueId(), v.getValueText(),
-                        v.getValueNumber(), v.getValueBoolean())).toList();
-        return new DescriptiveAttribute(row.getId(), row.getAttributeId(), row.getSortOrder(), values);
+        return new DescriptiveAttribute(row.getId(), row.getAttributeId(), row.getSortOrder());
     }
 
     /**
@@ -81,11 +74,6 @@ final class ProductAttributeSetPersistenceMapper {
             if (axis != null) {
                 Set<UUID> kept = axis.options().stream().map(AxisOption::id).collect(Collectors.toSet());
                 row.getOptions().removeIf(o -> !kept.contains(o.getId()));
-            }
-            DescriptiveAttribute descriptive = descriptives.get(row.getId());
-            if (descriptive != null) {
-                Set<UUID> kept = descriptive.values().stream().map(DescriptiveValue::id).collect(Collectors.toSet());
-                row.getDescriptiveValues().removeIf(v -> !kept.contains(v.getId()));
             }
         }
         return gone;
@@ -129,16 +117,6 @@ final class ProductAttributeSetPersistenceMapper {
                         AttributeRole.DESCRIPTIVE, descriptive.sortOrder());
             } else if (row.getSortOrder() != descriptive.sortOrder()) {
                 row.setSortOrder(descriptive.sortOrder());
-            }
-            Map<UUID, ProductDescriptiveValueJpaEntity> present = new HashMap<>();
-            row.getDescriptiveValues().forEach(v -> present.put(v.getId(), v));
-            for (DescriptiveValue value : descriptive.values()) {
-                ProductDescriptiveValueJpaEntity valueRow = present.get(value.id());
-                if (valueRow == null) {
-                    valueRow = new ProductDescriptiveValueJpaEntity(value.id());
-                    row.addDescriptiveValue(valueRow);
-                }
-                valueRow.apply(value.valueId(), value.text(), value.number(), value.bool());
             }
             if (created) {
                 jpa.save(row);

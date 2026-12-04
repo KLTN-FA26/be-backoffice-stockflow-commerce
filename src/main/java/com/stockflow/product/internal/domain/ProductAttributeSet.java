@@ -9,6 +9,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,7 +21,7 @@ import java.util.function.Supplier;
 
 /**
  * What a product is described by: the axes its variants differ along (with the options offered on
- * each) and the descriptive attributes that do not differ. One aggregate because every rule here
+ * each) and the descriptive attributes it declares, whose values each variant holds for itself. One aggregate because every rule here
  * spans both lists: an attribute may appear once per product and in one role only.
  *
  * <p>The rules are stated a second time here, mirroring the triggers in
@@ -142,7 +143,11 @@ public final class ProductAttributeSet extends AggregateRoot {
         axes.sort(Comparator.comparingInt(ProductAxis::sortOrder));
     }
 
-    /** Makes the descriptive attributes exactly {@code specs}. Nothing is changed if any rule fails. */
+    /**
+     * Makes the declared descriptive attributes exactly {@code specs}. Their values are each variant's own
+     * ({@link #variantValues}); an attribute dropped here takes its variants' values with it. Nothing is changed if any
+     * rule fails.
+     */
     public void replaceDescriptives(List<DescriptiveSpec> specs, Map<UUID, Attribute> dictionary,
                                     Supplier<UUID> newId) {
         requireAcceptsChanges();
@@ -164,18 +169,52 @@ public final class ProductAttributeSet extends AggregateRoot {
                 throw invalid("Attribute %s is inactive and cannot be newly added".formatted(attribute.code()));
             }
             result.add(new DescriptiveAttribute(before != null ? before.id() : newId.get(), attribute.id(),
-                    spec.sortOrder(), values(spec, attribute, before, newId)));
+                    spec.sortOrder()));
         }
         descriptives.clear();
         descriptives.addAll(result);
         descriptives.sort(Comparator.comparingInt(DescriptiveAttribute::sortOrder));
     }
 
-    private List<DescriptiveValue> values(DescriptiveSpec spec, Attribute attribute, DescriptiveAttribute before,
-                                          Supplier<UUID> newId) {
+    /**
+     * One variant's values of this product's declared descriptive attributes (kltn-docs 13 chốt lại 2026-12-04: what
+     * a variant says of itself is its own). {@code specs} is the variant's whole set: a declared attribute it leaves
+     * out has no value on that variant and is not shown. A value the variant already holds keeps its row id and is not
+     * asked to be active again, as an axis option is not.
+     *
+     * @param previous the variant's current values by attribute id
+     * @return the values by attribute id, in declaration order
+     */
+    public Map<UUID, List<DescriptiveValue>> variantValues(List<DescriptiveValueSpec> specs,
+                                                           Map<UUID, Attribute> dictionary,
+                                                           Map<UUID, List<DescriptiveValue>> previous,
+                                                           Supplier<UUID> newId) {
+        requireAcceptsChanges();
+        Map<UUID, DescriptiveValueSpec> bySpec = new HashMap<>();
+        for (DescriptiveValueSpec spec : specs) {
+            Attribute attribute = attribute(dictionary, spec.attributeId());
+            if (descriptives.stream().noneMatch(d -> d.attributeId().equals(attribute.id()))) {
+                throw invalid("Attribute %s is not a descriptive attribute of this product".formatted(attribute.code()));
+            }
+            if (bySpec.put(attribute.id(), spec) != null) {
+                throw invalid("Attribute %s appears twice among the values".formatted(attribute.code()));
+            }
+        }
+        Map<UUID, List<DescriptiveValue>> result = new LinkedHashMap<>();
+        for (DescriptiveAttribute declared : descriptives) {
+            DescriptiveValueSpec spec = bySpec.get(declared.attributeId());
+            if (spec != null) {
+                result.put(declared.attributeId(), values(spec, dictionary.get(declared.attributeId()),
+                        previous.getOrDefault(declared.attributeId(), List.of()), newId));
+            }
+        }
+        return result;
+    }
+
+    private static List<DescriptiveValue> values(DescriptiveValueSpec spec, Attribute attribute,
+                                                 List<DescriptiveValue> previous, Supplier<UUID> newId) {
         String code = attribute.code();
         boolean hasDictionaryValues = !spec.valueIds().isEmpty();
-        List<DescriptiveValue> previous = before == null ? List.of() : before.values();
         switch (attribute.dataType()) {
             case SELECT, COLOR, MULTISELECT -> {
                 if (spec.text() != null || spec.number() != null || spec.bool() != null) {
