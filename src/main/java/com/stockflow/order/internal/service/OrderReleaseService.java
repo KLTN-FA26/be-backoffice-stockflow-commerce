@@ -51,6 +51,7 @@ class OrderReleaseService implements OrderReleases {
     private final DeliveryBatchService batches;
     private final com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords;
     private final com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures;
+    private com.stockflow.order.internal.domain.ReleaseDestinations releaseDestinations;
 
     OrderReleaseService(OrderRepository repository, WarehouseDirectory warehouses,
                         OrderEventPublisher events, OrderService orders, Clock clock,
@@ -83,10 +84,38 @@ class OrderReleaseService implements OrderReleases {
     @Override
     @Auditable(action = AuditAction.TRANSITION, resourceType = "order", resourceId = "#orderId")
     public OrderSummary release(UUID orderId, UUID warehouseId, UUID deliveryBatchId, UUID releasedBy) {
+        return release(orderId, warehouseId, deliveryBatchId, null, releasedBy);
+    }
+
+    @Override
+    @Auditable(action = AuditAction.TRANSITION, resourceType = "order", resourceId = "#orderId")
+    public OrderSummary release(UUID orderId, UUID warehouseId, UUID deliveryBatchId, boolean toStaging,
+                                String stagingLocationCode, UUID releasedBy) {
+        return release(orderId, warehouseId, deliveryBatchId, new Destination(toStaging, stagingLocationCode),
+                releasedBy);
+    }
+
+    /** Where a person releasing chose to send the cartons; {@code toStaging} false: the dispatch area. */
+    private record Destination(boolean toStaging, String stagingLocationCode) {
+    }
+
+    /**
+     * @param chosen where the cartons go, as the release dialog chose it; null - a release the system makes on its own
+     *               (a batch held in full after picking began, a redelivery at Sales' decision) - keeps the last choice
+     */
+    private OrderSummary release(UUID orderId, UUID warehouseId, UUID deliveryBatchId, Destination chosen,
+                                 UUID releasedBy) {
         Order order = repository.findByIdForUpdate(new OrderId(orderId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order " + orderId));
         String warehouseCode = warehouses.codeOf(warehouseId).orElseThrow(() ->
                 new BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND, "No warehouse " + warehouseId));
+        // Decided 2026-12-04: where the cartons go, chosen here - the allocation below walks from it, and the task
+        // opened afterwards takes it as its default. Under the order's lock; rolled back with a refused release.
+        if (chosen != null && releaseDestinations != null) {
+            releaseDestinations.record(orderId, chosen.toStaging()
+                    ? warehouses.stagingArea(warehouseId, chosen.stagingLocationCode()) : null, releasedBy,
+                    clock.instant());
+        }
         List<DeliveryFailureCase> cases = deliveryFailures.ofOrder(orderId);
         // Review M2 / S5 / S6 / m3 (owner decision 3): every release - a redelivery alone, one with the next batch, or a
         // batch - passes the same two guards first.
@@ -539,5 +568,11 @@ class OrderReleaseService implements OrderReleases {
         }
         return new OrderReleases.ReleasePlan(OrderReleases.ReleasePlan.ORDER, null, null, List.of(), List.of(), blocked,
                 order.shippingWarehouseId());
+    }
+
+    /** Injected by setter: the constructor is the one the module's tests build. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void releaseDestinations(com.stockflow.order.internal.domain.ReleaseDestinations releaseDestinations) {
+        this.releaseDestinations = releaseDestinations;
     }
 }

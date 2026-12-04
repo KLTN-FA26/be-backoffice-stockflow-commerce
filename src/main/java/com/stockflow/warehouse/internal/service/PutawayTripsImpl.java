@@ -46,7 +46,7 @@ import java.util.UUID;
  *
  * <p>Each stop also carries the line to walk to it (WalkingPath, issue #410): round shelves, walls and closed
  * doors, from the very point the order was measured from, so the first leg drawn is the one the order assumed. Only
- * the drawn line follows the free space; the order is still {@link PutawayRoute#order}'s Manhattan distance.</p>
+ * the drawn line follows the free space; the order is {@link PutawayRoute#order}'s, by the same walk.</p>
  *
  * <p>Package-private class, public interface: other modules inject it by the interface.</p>
  */
@@ -139,7 +139,7 @@ class PutawayTripsImpl implements PutawayTrips {
     @Override
     public PutawayTripView start(UUID tripId, Map<UUID, UUID> assignedLocationByTask, UUID startLocationId) {
         PutawayTrip trip = locked(tripId);
-        trip.start(assignedLocationByTask, stopNumbers(assignedLocationByTask, Arrays.asList(startLocationId)),
+        trip.start(assignedLocationByTask, stopNumbers(trip.warehouseId(), assignedLocationByTask, Arrays.asList(startLocationId)),
                 startLocationId, clock.instant());
         return toView(trips.save(trip));
     }
@@ -198,7 +198,7 @@ class PutawayTripsImpl implements PutawayTrips {
         trip.items().stream()
                 .filter(item -> item.status() == PutawayTripItemStatus.ON_CART && item.assignedLocationId() != null)
                 .forEach(item -> assigned.put(item.taskId(), item.assignedLocationId()));
-        trip.renumberStops(stopNumbers(assigned, origins(trip)));
+        trip.renumberStops(stopNumbers(trip.warehouseId(), assigned, origins(trip)));
     }
 
     /**
@@ -219,8 +219,9 @@ class PutawayTripsImpl implements PutawayTrips {
     }
 
     /** The stop number of each task: nearest neighbour from the origin, cartons for one bin sharing a stop. */
-    private Map<UUID, Integer> stopNumbers(Map<UUID, UUID> assignedLocationByTask, List<UUID> origins) {
-        List<PutawayRoute.Stop> route = routes.route(new LinkedHashSet<>(assignedLocationByTask.values()), origins).stops();
+    private Map<UUID, Integer> stopNumbers(UUID warehouseId, Map<UUID, UUID> assignedLocationByTask, List<UUID> origins) {
+        List<PutawayRoute.Stop> route = routes.route(warehouseId, new LinkedHashSet<>(assignedLocationByTask.values()),
+                origins).stops();
         Map<UUID, Integer> numberOfLocation = new HashMap<>();
         for (int i = 0; i < route.size(); i++) {
             numberOfLocation.put(route.get(i).locationId(), i + 1);
@@ -247,9 +248,9 @@ class PutawayTripsImpl implements PutawayTrips {
             trip.items().stream()
                     .filter(item -> item.status() == PutawayTripItemStatus.ON_CART && item.assignedLocationId() != null)
                     .forEach(item -> remaining.add(item.assignedLocationId()));
-            RouteBuilder.Route route = routes.route(remaining, origins(trip));
+            RouteBuilder.Route route = routes.route(trip.warehouseId(), remaining, origins(trip));
             origin = route.origin();
-            List<List<PutawayTripView.MapPoint>> paths = routes.paths(trip.warehouseId(), route);
+            List<List<PutawayTripView.MapPoint>> paths = routes.paths(route);
             List<PutawayTripView.Stop> numbered = new ArrayList<>();
             for (int i = 0; i < route.stops().size(); i++) {
                 PutawayRoute.Stop stop = route.stops().get(i);

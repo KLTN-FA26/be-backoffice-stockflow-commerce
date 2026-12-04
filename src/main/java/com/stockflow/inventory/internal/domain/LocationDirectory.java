@@ -69,10 +69,19 @@ public interface LocationDirectory {
     }
 
     /**
-     * Where a person stands on the warehouse map to reach each location, for the choice between cartons of one receipt
-     * day (nearest first); a location the map cannot place is absent.
+     * Where a person stands on the warehouse map to reach each location; a location the map cannot place is absent.
+     * {@link #walkingDistances}' stand-in when the warehouse has no map to walk.
      */
     java.util.Map<String, StockAllocator.Point> standPoints(java.util.Collection<String> locations);
+
+    /**
+     * How far a picker walks between the {@code locations} of the warehouse of {@code warehouseCode} (its prefix), for
+     * the choice between cartons of one receipt day: round shelves and walls as the pick route walks them. Read once,
+     * asked many times. This default measures |dx| + |dy| between {@link #standPoints}.
+     */
+    default StockAllocator.Distances walkingDistances(String warehouseCode, java.util.Collection<String> locations) {
+        return StockAllocator.manhattan(standPoints(locations));
+    }
 
     /**
      * The usable dispatch area of the warehouse of {@code warehouseCode} (its prefix), the first by code when it has

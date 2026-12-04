@@ -43,6 +43,17 @@ class LocationDirectoryAdapter implements LocationDirectory {
     }
 
     @Override
+    public com.stockflow.inventory.internal.domain.StockAllocator.Distances walkingDistances(String warehouseCode,
+            java.util.Collection<String> locations) {
+        return warehouses.activeWarehouses().stream().filter(w -> w.prefix().equalsIgnoreCase(warehouseCode))
+                .findFirst()
+                .<com.stockflow.inventory.internal.domain.StockAllocator.Distances>map(
+                        w -> walkingRoutes.distances(w.id(), locations)::between)
+                .orElseGet(() -> com.stockflow.inventory.internal.domain.StockAllocator.manhattan(
+                        standPoints(locations)));
+    }
+
+    @Override
     public java.util.Map<String, com.stockflow.inventory.internal.domain.StockAllocator.Point> standPoints(
             java.util.Collection<String> locations) {
         java.util.Map<String, com.stockflow.inventory.internal.domain.StockAllocator.Point> points =

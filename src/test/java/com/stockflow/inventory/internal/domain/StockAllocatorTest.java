@@ -217,4 +217,26 @@ class StockAllocatorTest {
         assertThat(chosen(StockAllocator.plan("CUP", List.of(b, a), 1, 1000, points, null)))
                 .containsExactly(a.stockPackageId());
     }
+
+    @Test
+    @DisplayName("within a receipt day the nearest carton by the walk, not by |dx| + |dy|; never against FIFO")
+    void nearestByTheWalkWithinADay() {
+        var behindTheShelf = carton("HCM-A-01", DAY_2, 1000);
+        var downTheAisle = carton("HCM-B-01", DAY_2, 1000);
+        var older = carton("HCM-Z-09", DAY_1, 1000);
+        // From the dispatch area: A-01 is 3 m away through a shelf but 33 m round it; B-01 is 8 m away in the open.
+        java.util.Map<String, java.util.Map<String, Double>> walked = java.util.Map.of(
+                "HCM-DSP01", java.util.Map.of("HCM-DSP01", 0.0, "HCM-A-01", 33.0, "HCM-B-01", 8.0, "HCM-Z-09", 90.0),
+                "HCM-Z-09", java.util.Map.of("HCM-Z-09", 0.0, "HCM-A-01", 40.0, "HCM-B-01", 20.0),
+                "HCM-A-01", java.util.Map.of("HCM-A-01", 0.0), "HCM-B-01", java.util.Map.of("HCM-B-01", 0.0));
+        StockAllocator.Distances walk = (from, to) -> walked.getOrDefault(from, java.util.Map.of())
+                .getOrDefault(to, Double.POSITIVE_INFINITY);
+
+        StockAllocator.Plan plan = StockAllocator.plan("CUP-PET-500", List.of(behindTheShelf, downTheAisle, older), 2,
+                1000, walk, "HCM-DSP01");
+
+        assertThat(plan.lines()).extracting(StockAllocator.AllocationLine::stockPackageId)
+                .as("the older day first, however far; then the day's nearest by the walk")
+                .containsExactly(older.stockPackageId(), downTheAisle.stockPackageId());
+    }
 }

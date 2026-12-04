@@ -25,6 +25,7 @@ class OrderStockAllocation {
     private final InventoryService inventory;
     private final com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords;
     private final com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures;
+    private com.stockflow.order.internal.domain.ReleaseDestinations releaseDestinations;
 
     OrderStockAllocation(InventoryService inventory,
                          com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords,
@@ -44,8 +45,11 @@ class OrderStockAllocation {
      * allocations replacing a hold stand for its batch from then on.
      */
     int allocate(Order order, String warehouseCode, java.util.Set<java.util.UUID> reservationIds) {
+        // The cartons are chosen nearest where they go: the STAGING area the release chose, else dispatch.
+        String walkFrom = releaseDestinations == null ? null
+                : releaseDestinations.stagingAreasOf(java.util.List.of(order.id().value())).get(order.id().value());
         AllocateStockResult result = inventory.allocate(new AllocateStockCommand(order.id().value(), warehouseCode,
-                reservationIds));
+                reservationIds, walkFrom));
         for (AllocateStockResult.Allocation allocation : result.allocations()) {
             order.replaceReservation(allocation.reservationId(), allocation.holdIds());
             batchRecords.carry(allocation.reservationId(), allocation.holdIds());
@@ -58,5 +62,11 @@ class OrderStockAllocation {
                     result.warehouseCode());
         }
         return result.allocations().size();
+    }
+
+    /** Injected by setter: the constructor is the one the module's tests build. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void releaseDestinations(com.stockflow.order.internal.domain.ReleaseDestinations releaseDestinations) {
+        this.releaseDestinations = releaseDestinations;
     }
 }

@@ -41,6 +41,7 @@ class FulfillmentCandidateService implements FulfillmentCandidates {
     private final ShippingWarehouseService shippingWarehouses;
     private final SalesContractRepository contracts;
     private final com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures;
+    private com.stockflow.order.internal.domain.ReleaseDestinations releaseDestinations;
 
     FulfillmentCandidateService(OrderSearchRepository search, CustomerService customers,
                                 DeliveryBatchRecords batchRecords, OrderRepository orders,
@@ -73,7 +74,11 @@ class FulfillmentCandidateService implements FulfillmentCandidates {
         // One query for every customer on the page (review of #150), not one per row.
         Map<UUID, String> names = customers.fullNames(candidates.getContent().stream()
                 .map(FulfillmentCandidate::customerId).filter(java.util.Objects::nonNull).distinct().toList());
-        return Pages.toResponse(candidates.map(candidate -> candidate.withCustomerName(names.get(candidate.customerId()))));
+        // And where each one's release sent the cartons, for the task's default destination: one query too.
+        Map<UUID, String> staging = releaseDestinations == null ? Map.of() : releaseDestinations.stagingAreasOf(
+                candidates.getContent().stream().map(FulfillmentCandidate::orderId).toList());
+        return Pages.toResponse(candidates.map(candidate -> candidate.withCustomerName(names.get(candidate.customerId()))
+                .withReleaseStagingArea(staging.get(candidate.orderId()))));
     }
 
     /**
@@ -95,5 +100,11 @@ class FulfillmentCandidateService implements FulfillmentCandidates {
                     .ifPresent(batch -> found.add(orderId));
         }
         return found;
+    }
+
+    /** Injected by setter: the constructor is the one the module's tests build. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void releaseDestinations(com.stockflow.order.internal.domain.ReleaseDestinations releaseDestinations) {
+        this.releaseDestinations = releaseDestinations;
     }
 }

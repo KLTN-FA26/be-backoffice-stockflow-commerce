@@ -25,6 +25,18 @@ public interface PrePicking {
     PrePick prePick(UUID orderId, UUID by);
 
     /**
+     * {@link #prePick(UUID, UUID)}, saying where the task picks to (decided 2026-12-04): to a STAGING area of the order's
+     * shipping warehouse when {@code toStaging}, else to its dispatch area. The cartons are chosen nearest that place
+     * among those received the same day, and the choice is kept for the batch's top-ups.
+     *
+     * @param stagingLocationCode the STAGING area when {@code toStaging}; null: the warehouse's only active one
+     * @return the batch, and in {@link PrePick#stagingLocationCode} the STAGING area resolved
+     * @throws com.stockflow.common.error.BusinessException 422 {@code STAGING_AREA_INVALID}, and what
+     *         {@link #prePick(UUID, UUID)} throws
+     */
+    PrePick prePick(UUID orderId, UUID by, boolean toStaging, String stagingLocationCode);
+
+    /**
      * The top-up of a task opened before the order's release (07 §4.3 step 7, 17 §4.4 step 16): what was held for its
      * batch since becomes allocations, and - the batch now held in full and the order not on hold - the batch is
      * released (17 §4.2 step 5): AWAITING_STOCK → READY_TO_FULFILL, or PARTIALLY_FULFILLED kept when its part held left
@@ -47,8 +59,14 @@ public interface PrePicking {
 
     /**
      * @param deliveryBatchId the batch the task picks
-     * @param warehouseId     the order's shipping warehouse, where the cartons are
+     * @param warehouseId         the order's shipping warehouse, where the cartons are
+     * @param stagingLocationCode the STAGING area the task picks to; null: the dispatch area
      */
-    record PrePick(UUID deliveryBatchId, int seq, UUID warehouseId) {
+    record PrePick(UUID deliveryBatchId, int seq, UUID warehouseId, String stagingLocationCode) {
+
+        /** To the dispatch area. */
+        public PrePick(UUID deliveryBatchId, int seq, UUID warehouseId) {
+            this(deliveryBatchId, seq, warehouseId, null);
+        }
     }
 }

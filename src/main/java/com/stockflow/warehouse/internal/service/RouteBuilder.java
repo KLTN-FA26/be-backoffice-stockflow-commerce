@@ -32,15 +32,16 @@ class RouteBuilder {
      * The stops in visiting order, and the point they were ordered from.
      *
      * @param origin the origin the map could place, or null: then the stops are ordered by code from the first
+     * @param map    the warehouse's walking map the stops were ordered by, kept to draw the lines; empty when it has none
      */
-    record Route(PutawayRoute.Stop origin, List<PutawayRoute.Stop> stops) {
+    record Route(PutawayRoute.Stop origin, List<PutawayRoute.Stop> stops, Optional<WalkingPath> map) {
     }
 
     /**
      * @param origins where the route may start, best first (nulls allowed): the first one the map can place is used;
      *                with none, the route begins at the first stop by code
      */
-    Route route(Set<UUID> locationIds, List<UUID> origins) {
+    Route route(UUID warehouseId, Set<UUID> locationIds, List<UUID> origins) {
         locationIds.remove(null);
         Set<UUID> wanted = new LinkedHashSet<>(locationIds);
         origins.stream().filter(Objects::nonNull).forEach(wanted::add);
@@ -52,16 +53,27 @@ class RouteBuilder {
             // A location the map does not know still gets a stop: after every one it can place.
             stops.add(known.getOrDefault(location, new PutawayRoute.Stop(location, location.toString(), null, false)));
         }
-        return new Route(origin, PutawayRoute.order(origin == null ? null : origin.point(), stops));
+        Optional<WalkingPath> map = stopReader.walkingMapOf(warehouseId);
+        return new Route(origin, PutawayRoute.order(origin == null ? null : origin.point(), stops, metricOf(map)),
+                map);
+    }
+
+    /** The walk round the warehouse's map; Manhattan when it has none. */
+    PutawayRoute.Metric metricOf(UUID warehouseId) {
+        return metricOf(stopReader.walkingMapOf(warehouseId));
+    }
+
+    private static PutawayRoute.Metric metricOf(Optional<WalkingPath> map) {
+        return map.<PutawayRoute.Metric>map(walking -> walking::distancesFrom).orElse(PutawayRoute.Metric.MANHATTAN);
     }
 
     /** The line to walk to each stop, in the stops' order; null where none can be drawn. */
-    List<List<PutawayTripView.MapPoint>> paths(UUID warehouseId, Route route) {
+    List<List<PutawayTripView.MapPoint>> paths(Route route) {
         List<List<PutawayTripView.MapPoint>> paths = new ArrayList<>();
         if (route.stops().isEmpty()) {
             return paths;
         }
-        Optional<WalkingPath> map = stopReader.walkingMapOf(warehouseId);
+        Optional<WalkingPath> map = route.map();
         if (map.isEmpty()) {
             route.stops().forEach(stop -> paths.add(null));
             return paths;
