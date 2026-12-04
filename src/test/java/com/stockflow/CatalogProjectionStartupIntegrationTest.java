@@ -175,7 +175,14 @@ class CatalogProjectionStartupIntegrationTest {
         listener.rebuildPublished();
         mvc.perform(get("/api/v1/catalog/variants/" + slugOf(BOX_GREY)).header("Authorization", auth))
                 .andExpect(status().isNotFound());
+        // 13 BR-19 (chốt lại 2026-12-04): unpublishing unmarked the box's variants; published again, they go back
+        // up only once marked again, one by one.
+        assertThat(jdbc.queryForObject("select count(*) from product.variants where product_id=? and published_at is not null",
+                Long.class, box)).isZero();
         commerce.publish(box);
+        for (String sku : List.of(BOX_GREY, BOX_BLUE)) {
+            commerce.publishVariant(box, jdbc.queryForObject("select id from product.variants where sku=?", UUID.class, sku));
+        }
         listener.rebuildPublished();
         assertBox(auth);
     }

@@ -18,13 +18,12 @@ import java.util.UUID;
  * in front of the bin's centre. A shelf with several faces offers the nearest one; a shelf that declares none (it
  * holds no pickable bin, 06 BR-08) is reached from its nearest side. An area is reached at its centre.</p>
  *
- * <p><b>Order.</b> Nearest neighbour from the start: always the unvisited stop with the smallest Manhattan distance
- * (|dx| + |dy|) from where the clerk stands, the location code deciding a tie. OVERFLOW areas come last whatever
- * their distance (BR-17), and a location the map cannot place comes after every one it can.</p>
- *
- * <p>The distance crosses shelves and walls: aisles are not on the map (open question C46). That holds for the order
- * only: the line drawn to each stop goes round them ({@link WalkingPath}, issue #410). The route is advice - the clerk
- * may visit the stops in any order.</p>
+ * <p><b>Order.</b> Nearest neighbour from the start: always the unvisited stop the clerk reaches by the shortest walk
+ * from where they stand, the location code deciding a tie. The walk goes round shelves, walls and closed doors as the
+ * line drawn does ({@link WalkingPath#distancesFrom}, issue #410); with no map to walk, the Manhattan distance
+ * (|dx| + |dy|) stands in ({@link Metric#MANHATTAN}). A stop no way leads to comes after every one that can be reached.
+ * OVERFLOW areas come last whatever their distance (BR-17), and a location the map cannot place comes after every
+ * one it can. The route is advice - the clerk may visit the stops in any order.</p>
  */
 public final class PutawayRoute {
 
@@ -43,6 +42,17 @@ public final class PutawayRoute {
         public BigDecimal manhattanTo(Point other) {
             return x.subtract(other.x).abs().add(y.subtract(other.y).abs());
         }
+    }
+
+    /** How far apart two points of the map are for a person on foot: from one origin, to any point. */
+    @FunctionalInterface
+    public interface Metric {
+
+        /** As the crow flies along the axes: what stands in when the warehouse has no map to walk. */
+        Metric MANHATTAN = origin -> to -> to.manhattanTo(origin).doubleValue();
+
+        /** The distance from {@code origin} to any point; {@link Double#POSITIVE_INFINITY} where no way leads. */
+        java.util.function.ToDoubleFunction<Point> from(Point origin);
     }
 
     /**
@@ -122,6 +132,11 @@ public final class PutawayRoute {
      *              first by code
      */
     public static List<Stop> order(Point start, Collection<Stop> stops) {
+        return order(start, stops, Metric.MANHATTAN);
+    }
+
+    /** {@link #order(Point, Collection)}, nearest by {@code metric}. */
+    public static List<Stop> order(Point start, Collection<Stop> stops, Metric metric) {
         Comparator<Stop> byCode = Comparator.comparing(Stop::locationCode);
         List<Stop> placed = new ArrayList<>(stops.stream()
                 .filter(stop -> !stop.overflow() && stop.point() != null).sorted(byCode).toList());
@@ -130,9 +145,13 @@ public final class PutawayRoute {
         while (!placed.isEmpty()) {
             Stop next = placed.get(0);
             if (here != null) {
+                java.util.function.ToDoubleFunction<Point> distance = metric.from(here);
+                double best = distance.applyAsDouble(next.point());
                 for (Stop candidate : placed) {
                     // placed is in code order, so a strictly smaller distance is what moves the choice.
-                    if (candidate.point().manhattanTo(here).compareTo(next.point().manhattanTo(here)) < 0) {
+                    double d = distance.applyAsDouble(candidate.point());
+                    if (d < best) {
+                        best = d;
                         next = candidate;
                     }
                 }

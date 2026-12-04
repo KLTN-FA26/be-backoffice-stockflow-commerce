@@ -1915,6 +1915,16 @@ SET CONSTRAINTS ALL DEFERRED;
 -- Delivered at 15:00 (09 §4.3): what the order pays after delivery is due from that day, its days to pay counted.
 CREATE TEMP TABLE h_delivered ON COMMIT DROP AS SELECT * FROM h_order WHERE st >= 15;
 
+-- Decision 2026-12-04 (V20270311000100): a delivery is recorded with its proof - the signed delivery note photographed
+-- by the manager (placeholder keys: no object exists). tg_shipment_delivered_proof checks it at the next commit point.
+INSERT INTO fulfillment.shipment_pod_file (id, shipment_id, storage_key, file_name, content_type, size_bytes,
+                                           uploaded_by, uploaded_at, version, created_at, created_by)
+SELECT pg_temp.sid('dlf:pod:' || o.key || ':1'), s.id, 'documents/showcase/pod/' || s.code || '-1.jpg',
+       'bien-ban-giao-nhan-' || lower(s.code) || '.jpg', 'image/jpeg',
+       280000 + pg_temp.pick('dlf:pod-size:' || o.key, 0, 650000), pg_temp.staff(o.mgr), pg_temp.at(o.d, '15:00'), 0,
+       pg_temp.at(o.d, '15:00'), pg_temp.staff(o.mgr)::text
+  FROM h_delivered o JOIN fulfillment.shipment s ON s.id = pg_temp.sid('shipment:' || o.key);
+
 UPDATE fulfillment.shipment s
    SET status = 'DELIVERED', outcome_at = pg_temp.at(o.d, '15:00'), outcome_by = pg_temp.staff(o.mgr),
        version = 2, last_modified_at = pg_temp.at(o.d, '15:00'), last_modified_by = pg_temp.staff(o.mgr)::text
@@ -4833,6 +4843,14 @@ SELECT o.*,
                    WHEN 'RETURNED' THEN 'Khách không nhận hàng' END AS file_note
   FROM x_dlf_o o;
 
+INSERT INTO fulfillment.shipment_pod_file (id, shipment_id, storage_key, file_name, content_type, size_bytes,
+                                           uploaded_by, uploaded_at, version, created_at, created_by)
+SELECT pg_temp.sid('dlf:pod:' || a.key || ':1'), a.shipment_id, 'documents/showcase/pod/' || a.shipment_code || '-1.jpg',
+       'bien-ban-giao-nhan-' || lower(a.shipment_code) || '.jpg', 'image/jpeg',
+       280000 + pg_temp.pick('dlf:pod-size:' || a.key, 0, 650000), pg_temp.staff(a.mgr), a.applied_at, 0,
+       a.applied_at, pg_temp.staff(a.mgr)::text
+  FROM x_dlf_applied a WHERE a.role = 'DELIVERED';
+
 UPDATE fulfillment.shipment s
    SET status = CASE a.role WHEN 'DELIVERED' THEN 'DELIVERED' ELSE 'DELIVERY_FAILED' END, outcome_at = a.reported_at,
        outcome_by = pg_temp.staff(a.mgr), failure_reason = a.file_reason,
@@ -4923,6 +4941,15 @@ INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_statu
 SELECT pg_temp.sid('dlf:outcome-correction:' || a.key), a.shipment_id, 'DELIVERY_FAILED', 'DELIVERED', NULL, NULL,
        'Hãng báo nhầm: tài xế quay lại giao lúc 15:40, khách đã ký biên bản nhận đủ ' || a.cartons || ' thùng',
        pg_temp.staff(a.mgr), pg_temp.at(1, '19:00'), 0, pg_temp.at(1, '19:00'), pg_temp.staff(a.mgr)::text
+  FROM x_dlf_applied a WHERE a.role = 'CORRECTED';
+
+-- Decision 2026-12-04: the correction comes with its evidence - the delivery note the customer signed at 15:40.
+INSERT INTO fulfillment.shipment_pod_file (id, shipment_id, storage_key, file_name, content_type, size_bytes,
+                                           uploaded_by, uploaded_at, correction_id, version, created_at, created_by)
+SELECT pg_temp.sid('dlf:pod:' || a.key || ':1'), a.shipment_id, 'documents/showcase/pod/' || a.shipment_code || '-1.jpg',
+       'bien-ban-giao-nhan-' || lower(a.shipment_code) || '.jpg', 'image/jpeg',
+       280000 + pg_temp.pick('dlf:pod-size:' || a.key, 0, 650000), pg_temp.staff(a.mgr), pg_temp.at(1, '19:00'),
+       pg_temp.sid('dlf:outcome-correction:' || a.key), 0, pg_temp.at(1, '19:00'), pg_temp.staff(a.mgr)::text
   FROM x_dlf_applied a WHERE a.role = 'CORRECTED';
 
 UPDATE fulfillment.shipment s
@@ -5168,14 +5195,9 @@ SELECT a.key, a.i, a.shipment_id, a.shipment_code, a.mgr,
        CASE a.role WHEN 'DELIVERED' THEN pg_temp.at(1, '18:25') ELSE pg_temp.at(1, '19:05') END
   FROM x_dlf_applied a WHERE a.role IN ('DELIVERED', 'CORRECTED');
 
+-- The photos are kept with each delivery when it is recorded (decision 2026-12-04); here only the carrier's slips.
 INSERT INTO fulfillment.shipment_pod_file (id, shipment_id, storage_key, file_name, content_type, size_bytes,
                                            uploaded_by, uploaded_at, version, created_at, created_by)
-SELECT pg_temp.sid('dlf:pod:' || p.key || ':1'), p.shipment_id, 'documents/showcase/pod/' || p.code || '-1.jpg',
-       'bien-ban-giao-nhan-' || lower(p.code) || '.jpg', 'image/jpeg',
-       280000 + pg_temp.pick('dlf:pod-size:' || p.key, 0, 650000), pg_temp.staff(p.mgr), p.at, 0, p.at,
-       pg_temp.staff(p.mgr)::text
-  FROM x_dlf_pod p
-UNION ALL
 SELECT pg_temp.sid('dlf:pod:' || p.key || ':2'), p.shipment_id, 'documents/showcase/pod/' || p.code || '-2.pdf',
        'phieu-giao-hang-ky-nhan.pdf', 'application/pdf', 95000 + pg_temp.pick('dlf:pod-pdf:' || p.key, 0, 120000),
        pg_temp.staff(p.mgr), p.at + interval '2 minutes', 0, p.at + interval '2 minutes', pg_temp.staff(p.mgr)::text

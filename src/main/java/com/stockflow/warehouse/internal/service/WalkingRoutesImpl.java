@@ -42,6 +42,25 @@ class WalkingRoutesImpl implements WalkingRoutes {
     }
 
     @Override
+    public Distances distances(UUID warehouseId, Collection<String> locationCodes) {
+        Map<String, PutawayTripView.MapPoint> stand = standPoints(locationCodes);
+        Map<String, PutawayRoute.Point> points = new HashMap<>();
+        stand.forEach((code, p) -> points.put(code, new PutawayRoute.Point(
+                p.x(), p.y())));
+        PutawayRoute.Metric metric = routes.metricOf(warehouseId);
+        Map<String, java.util.function.ToDoubleFunction<PutawayRoute.Point>>
+                from = new HashMap<>();
+        return (fromCode, toCode) -> {
+            var a = points.get(fromCode);
+            var b = points.get(toCode);
+            if (a == null || b == null) {
+                return Double.POSITIVE_INFINITY;
+            }
+            return from.computeIfAbsent(fromCode, code -> metric.from(a)).applyAsDouble(b);
+        };
+    }
+
+    @Override
     public List<Stop> route(UUID warehouseId, String originLocationCode, Collection<String> locationCodes) {
         Set<String> wanted = new LinkedHashSet<>(locationCodes);
         wanted.remove(null);
@@ -54,9 +73,9 @@ class WalkingRoutesImpl implements WalkingRoutes {
         ids.forEach((code, id) -> codes.put(id, code));
         Set<UUID> known = new LinkedHashSet<>();
         wanted.stream().map(ids::get).filter(Objects::nonNull).forEach(known::add);
-        RouteBuilder.Route route = routes.route(known,
+        RouteBuilder.Route route = routes.route(warehouseId, known,
                 Collections.singletonList(ids.get(originLocationCode)));
-        List<List<PutawayTripView.MapPoint>> paths = routes.paths(warehouseId, route);
+        List<List<PutawayTripView.MapPoint>> paths = routes.paths(route);
         List<Stop> stops = new ArrayList<>();
         for (int i = 0; i < route.stops().size(); i++) {
             PutawayRoute.Stop stop = route.stops().get(i);

@@ -32,4 +32,9 @@ class WarehouseDirectoryAdapter implements WarehouseDirectory {
     public java.util.List<Warehouse> active() {
         return warehouses.activeWarehouses().stream().map(w -> new Warehouse(w.id(), w.prefix(), w.name())).toList();
     }
+
+    @Override
+    public String stagingArea(UUID warehouseId, String requested) {
+        return warehouses.stagingArea(warehouseId, requested);
+    }
 }

@@ -50,6 +50,7 @@ class PrePickingService implements PrePicking {
     private final DeliveryBatchRecords batchRecords;
     private final OrderEventPublisher events;
     private final Clock clock;
+    private com.stockflow.order.internal.domain.ReleaseDestinations releaseDestinations;
 
     PrePickingService(OrderRepository repository, ShippingWarehouseService shippingWarehouses,
                       OrderStockAllocation allocation, WarehouseDirectory warehouses, OrderReleases releases,
@@ -68,6 +69,11 @@ class PrePickingService implements PrePicking {
 
     @Override
     public PrePick prePick(UUID orderId, UUID by) {
+        return prePick(orderId, by, false, null);
+    }
+
+    @Override
+    public PrePick prePick(UUID orderId, UUID by, boolean toStaging, String requestedStagingArea) {
         Order order = lock(orderId);
         if (order.status() != OrderStatus.AWAITING_STOCK || order.releasedAt() != null) {
             throw new BusinessException(ErrorCode.PICK_TASK_STATE_CONFLICT, ("Order %s is %s: only an order awaiting "
@@ -87,12 +93,18 @@ class PrePickingService implements PrePicking {
             throw new BusinessException(ErrorCode.ORDER_STOCK_NOT_HELD, ("Nothing is held yet for delivery batch %d of "
                     + "order %s at its shipping warehouse").formatted(batch.seq(), order.orderNumber()));
         }
+        String stagingLocationCode = toStaging
+                ? warehouses.stagingArea(order.shippingWarehouseId(), requestedStagingArea) : null;
+        if (releaseDestinations != null) {
+            // Where the task's cartons go: the allocation below walks from it, and the top-ups keep it.
+            releaseDestinations.record(orderId, stagingLocationCode, by, clock.instant());
+        }
         int allocated = allocation.allocate(order, warehouseCode(order), held);
         order.startPrePicking(clock.instant());
         repository.save(order);
         log.info("Order {} (awaiting stock): {} hold(s) of delivery batch {} allocated to be picked before its release",
                 order.orderNumber(), allocated, batch.seq());
-        return new PrePick(batch.id(), batch.seq(), order.shippingWarehouseId());
+        return new PrePick(batch.id(), batch.seq(), order.shippingWarehouseId(), stagingLocationCode);
     }
 
     @Override
@@ -153,5 +165,11 @@ class PrePickingService implements PrePicking {
     private String warehouseCode(Order order) {
         return warehouses.codeOf(order.shippingWarehouseId()).orElseThrow(() -> new BusinessException(
                 ErrorCode.WAREHOUSE_NOT_FOUND, "No warehouse " + order.shippingWarehouseId()));
+    }
+
+    /** Injected by setter: the constructor is the one the module's tests build. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void releaseDestinations(com.stockflow.order.internal.domain.ReleaseDestinations releaseDestinations) {
+        this.releaseDestinations = releaseDestinations;
     }
 }

@@ -13,6 +13,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.function.IntConsumer;
+import java.util.function.ToDoubleFunction;
 
 /**
  * The line a putaway trip draws between two of its points on the warehouse map: round shelves, through open doors,
@@ -22,7 +23,7 @@ import java.util.function.IntConsumer;
  * <p><b>An estimate.</b> Aisles are not on the map (open question C46), so free space is whatever no obstacle covers:
  * a shelf or area flagged {@code is_obstacle} - whatever its status, an inactive shelf still stands there - a wall, and
  * a door that is closed or not passable. An open door drawn over a wall cuts its span out of the wall. The map's frame
- * is the outer limit. Only the line drawn changes: the stop order is still {@link PutawayRoute#order}'s.</p>
+ * is the outer limit. The same walk orders the stops ({@link #distancesFrom}), so the order matches the line.</p>
  *
  * <p><b>Clearance.</b> People and carts walk an aisle, not an obstacle's edge, so the line keeps {@value #CLEARANCE} m
  * from every obstacle: each one is grown by that much (its <i>reach</i>) and the line stays out of the reach. A gap
@@ -313,6 +314,91 @@ public final class WalkingPath {
         }
         add(path, to);
         return Optional.of(List.copyOf(path));
+    }
+
+    /**
+     * How far a person walks from {@code from} to any point of the map, in metres: the same way round shelves, walls and
+     * closed doors as {@link #between} draws it, so the order of a route matches the line drawn. One search over the
+     * grid answers every target (Dijkstra from {@code from}, run on the first target that needs it); the stretch on the
+     * grid is counted in grid moves, an estimate within a step of the drawn line, which is enough to tell near from far.
+     * {@link Double#POSITIVE_INFINITY} where either end lies outside the map or no way leads there.
+     */
+    public ToDoubleFunction<Point> distancesFrom(Point from) {
+        double fx = from.x().doubleValue();
+        double fy = from.y().doubleValue();
+        double[] exemptFrom = {fx, fy};
+        Optional<double[]> standOff = onMap(fx, fy) ? standOff(fx, fy) : Optional.empty();
+        if (standOff.isEmpty()) {
+            return to -> Double.POSITIVE_INFINITY;
+        }
+        double[] start = standOff.get();
+        double toStart = Math.hypot(start[0] - fx, start[1] - fy);
+        double[][] grid = new double[1][];
+        int[] startCell = new int[1];
+        return to -> {
+            double tx = to.x().doubleValue();
+            double ty = to.y().doubleValue();
+            if (tx == fx && ty == fy) {
+                return 0;
+            }
+            if (!onMap(tx, ty)) {
+                return Double.POSITIVE_INFINITY;
+            }
+            double[] exemptTo = {tx, ty};
+            Optional<double[]> b = standOff(tx, ty);
+            if (b.isEmpty()) {
+                return Double.POSITIVE_INFINITY;
+            }
+            double[] end = b.get();
+            double fromEnd = Math.hypot(tx - end[0], ty - end[1]);
+            if (clear(start[0], start[1], exemptFrom, end[0], end[1], exemptTo, true)) {
+                return toStart + Math.hypot(end[0] - start[0], end[1] - start[1]) + fromEnd;
+            }
+            if (grid[0] == null) {
+                startCell[0] = snap(start[0], start[1], exemptFrom, true);
+                grid[0] = startCell[0] < 0 ? new double[0] : costsFrom(startCell[0]);
+            }
+            int goal = snap(end[0], end[1], exemptTo, true);
+            if (startCell[0] < 0 || goal < 0 || Double.isInfinite(grid[0][goal])) {
+                return Double.POSITIVE_INFINITY;
+            }
+            int s = startCell[0];
+            return toStart + Math.hypot(centreX(s % cols) - start[0], centreY(s / cols) - start[1])
+                    + grid[0][goal] * step + Math.hypot(end[0] - centreX(goal % cols), end[1] - centreY(goal / cols))
+                    + fromEnd;
+        };
+    }
+
+    /** Dijkstra over the grid from {@code start}, by the moves {@link #search} makes: the cost of every cell, in steps. */
+    private double[] costsFrom(int start) {
+        double[] cost = new double[free.length];
+        Arrays.fill(cost, Double.POSITIVE_INFINITY);
+        boolean[] done = new boolean[free.length];
+        PriorityQueue<double[]> open = new PriorityQueue<>(
+                Comparator.<double[]>comparingDouble(n -> n[0]).thenComparingDouble(n -> n[1]));
+        cost[start] = 0;
+        open.add(new double[]{0, start});
+        while (!open.isEmpty()) {
+            int cell = (int) open.poll()[1];
+            if (done[cell]) {
+                continue;
+            }
+            done[cell] = true;
+            int cx = cell % cols;
+            int cy = cell / cols;
+            for (int d = 0; d < DX.length; d++) {
+                if (!movable(cell, cx, cy, d)) {
+                    continue;
+                }
+                int next = (cy + DY[d]) * cols + cx + DX[d];
+                double through = cost[cell] + (d < 4 ? 1 : SQRT2);
+                if (!done[next] && through < cost[next]) {
+                    cost[next] = through;
+                    open.add(new double[]{through, next});
+                }
+            }
+        }
+        return cost;
     }
 
     /** Appends the point, or puts it in place of the last one when the two are equal: no zero-length segment. */
