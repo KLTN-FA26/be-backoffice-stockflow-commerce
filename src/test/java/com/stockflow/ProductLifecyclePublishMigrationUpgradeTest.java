@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class ProductLifecyclePublishMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270313000100";
+    private static final String BEFORE = "20270315000300";
     private static final String MIGRATION = "20270316000100";
 
     @Test
