@@ -103,8 +103,8 @@ SELECT pg_temp.expect_true('CS7 the chat context names a customer''s SKU by cust
 
 \echo '--- a code names one thing (tg_customer_skus_code_free, tg_variants_code_free)'
 -- A product and a design of the demo customer for the rows below.
-INSERT INTO product.products (id, code, name, slug, status, kind, version, created_at)
-VALUES (md5('qa98:product')::uuid, 'QA98', 'QA 98', 'qa-98', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, version, created_at)
+VALUES (md5('qa98:product')::uuid, 'QA98', 'QA 98', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qa98:blank')::uuid, md5('qa98:product')::uuid, 'QA98-BLANK', 'QA 98', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,

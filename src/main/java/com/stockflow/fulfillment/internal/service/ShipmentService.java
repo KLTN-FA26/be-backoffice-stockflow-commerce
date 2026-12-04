@@ -9,6 +9,7 @@ import com.stockflow.common.persistence.Specs;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.fulfillment.internal.domain.DeliveryFailureReason;
+import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.domain.Shipment;
 import com.stockflow.fulfillment.internal.domain.ShipmentStatus;
 import com.stockflow.fulfillment.internal.entity.CarrierJpaEntity;
@@ -132,7 +133,8 @@ class ShipmentService implements Shipments {
             filters.add(Specs.contains("code", search.trim()));
         }
         var found = shipments.findAll(Specification.allOf(filters), Pages.of(page, size,
-                Sort.by(oldestFirst ? Sort.Direction.ASC : Sort.Direction.DESC, "readyAt", "id")));
+                oldestFirst ? Sort.by(Sort.Direction.ASC, "readyAt", "id")
+                        : com.stockflow.common.persistence.SortWhitelist.updatedFirst()));
         Map<UUID, ShipmentRow> rows = rows(found.getContent()).stream()
                 .collect(Collectors.toMap(ShipmentRow::shipmentId, Function.identity()));
         return Pages.toResponse(found, row -> rows.get(row.getId()));
@@ -414,29 +416,54 @@ class ShipmentService implements Shipments {
                 .collect(Collectors.toSet())).stream()
                 .collect(Collectors.toMap(PickJpaEntity::getOrderId, PickJpaEntity::getOrderNumber, (a, b) -> a,
                         java.util.HashMap::new));
-        Set<UUID> carrierIds = found.stream().map(ShipmentJpaEntity::getCarrierId).filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-        // HashMaps throughout: a shipment without a carrier or a load looks up null, which Map.of() refuses.
-        Map<UUID, String> carrierNames = new java.util.HashMap<>();
-        carriers.findAllById(carrierIds).forEach(c -> carrierNames.put(c.getId(), c.getName()));
         // The load each one is on now (open or dispatched), or the one it left on.
         Map<UUID, UUID> loadOf = new java.util.HashMap<>();
         members.findByShipmentIdInAndActiveTrue(ids).forEach(m -> loadOf.put(m.getShipmentId(), m.getLoadId()));
         found.stream().filter(s -> s.getLoadId() != null).forEach(s -> loadOf.put(s.getId(), s.getLoadId()));
-        Map<UUID, String> loadCodes = new java.util.HashMap<>();
+        Map<UUID, DispatchLoadJpaEntity> loadRows = new java.util.HashMap<>();
         if (!loadOf.isEmpty()) {
-            loads.findByIdIn(Set.copyOf(loadOf.values())).forEach(l -> loadCodes.put(l.getId(), l.getCode()));
+            loads.findByIdIn(Set.copyOf(loadOf.values())).forEach(l -> loadRows.put(l.getId(), l));
         }
+        // The carrier booked on its live load: a shipment waiting for dispatch has none of its own yet, but its load
+        // may already be booked (a cancelled booking clears the load's carrier; a cancelled load has none to show).
+        Map<UUID, UUID> bookedCarrierOf = new java.util.HashMap<>();
+        for (ShipmentJpaEntity s : found) {
+            DispatchLoadJpaEntity load = loadRows.get(loadOf.get(s.getId()));
+            if (s.getCarrierId() == null && load != null && load.getCarrierId() != null
+                    && load.getStatus() != LoadStatus.CANCELLED) {
+                bookedCarrierOf.put(s.getId(), load.getCarrierId());
+            }
+        }
+        Set<UUID> carrierIds = new java.util.HashSet<>(bookedCarrierOf.values());
+        found.stream().map(ShipmentJpaEntity::getCarrierId).filter(Objects::nonNull).forEach(carrierIds::add);
+        // HashMaps throughout: a shipment without a carrier or a load looks up null, which Map.of() refuses.
+        Map<UUID, CarrierJpaEntity> carrierRows = new java.util.HashMap<>();
+        carriers.findAllById(carrierIds).forEach(c -> carrierRows.put(c.getId(), c));
+        Map<UUID, String> loadCodes = new java.util.HashMap<>();
+        loadRows.values().forEach(l -> loadCodes.put(l.getId(), l.getCode()));
         Map<UUID, UUID> tasks = context.tasks(found);
         Map<UUID, ShipmentContext.PlanRef> planOf = context.loadPlans(found);
         return found.stream().map(s -> new ShipmentRow(s.getId(), s.getCode(), s.getOrderId(),
                 numbers.get(s.getOrderId()), tasks.get(s.getId()), s.getWarehouseId(), s.getStatus().name(),
-                s.getPackageCount(), s.getCarrierId(), carrierNames.get(s.getCarrierId()),
-                loadOf.get(s.getId()), loadCodes.get(loadOf.get(s.getId())), s.isPartial(), s.getReadyAt(),
+                s.getPackageCount(), s.getCarrierId(), carrierName(carrierRows, s, bookedCarrierOf),
+                carrierCode(carrierRows, s, bookedCarrierOf), loadOf.get(s.getId()), loadCodes.get(loadOf.get(s.getId())), s.isPartial(), s.getReadyAt(),
                 s.getHandedOverAt(), s.getOutcomeAt(), s.getFailureReason() == null ? null : s.getFailureReason().name(),
                 s.isWholeOrderHandover(), s.getVersion(),
                 planOf.containsKey(s.getId()) ? planOf.get(s.getId()).planId() : null,
                 planOf.containsKey(s.getId()) ? planOf.get(s.getId()).planCode() : null)).toList();
+    }
+
+    /** The carrier the shipment was handed to, else the one booked on its live load; null for neither. */
+    private static String carrierName(Map<UUID, CarrierJpaEntity> carriers, ShipmentJpaEntity s,
+                                      Map<UUID, UUID> booked) {
+        CarrierJpaEntity c = carriers.get(s.getCarrierId() != null ? s.getCarrierId() : booked.get(s.getId()));
+        return c == null ? null : c.getName();
+    }
+
+    private static String carrierCode(Map<UUID, CarrierJpaEntity> carriers, ShipmentJpaEntity s,
+                                      Map<UUID, UUID> booked) {
+        CarrierJpaEntity c = carriers.get(s.getCarrierId() != null ? s.getCarrierId() : booked.get(s.getId()));
+        return c == null ? null : c.getCode();
     }
 
     private static ShipmentStatus status(String raw) {

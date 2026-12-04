@@ -412,7 +412,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
             filters.add(Specs.contains("code", search.trim()));
         }
         var found = plans.findAll(Specification.allOf(filters),
-                Pages.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt", "id")));
+                Pages.of(page, size, com.stockflow.common.persistence.SortWhitelist.updatedFirst()));
         Map<UUID, com.stockflow.warehouse.api.WarehouseView> warehouseById = warehouses.findWarehouses(
                 found.getContent().stream().map(LoadPlanJpaEntity::getWarehouseId).collect(Collectors.toSet()));
         return Pages.toResponse(found, header -> {

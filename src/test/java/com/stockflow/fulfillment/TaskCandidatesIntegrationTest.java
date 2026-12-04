@@ -192,7 +192,7 @@ class TaskCandidatesIntegrationTest {
         String list = "/api/v1/fulfillment/task-candidates?warehouseId=" + north;
 
         mvc.perform(get(list).header("Authorization", oc))
-                .andExpect(jsonPath("$.data.items[*].orderId").value(contains(opened.toString(), other.toString())));
+                .andExpect(jsonPath("$.data.items[*].orderId").value(contains(other.toString(), opened.toString())));   // the one made last is first
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/v1/fulfillment/tasks")
                         .header("Authorization", oc).contentType(org.springframework.http.MediaType.APPLICATION_JSON)
                         .content("{\"orderId\":\"" + opened + "\",\"assignedUserId\":\"" + pickerNorth + "\"}"))
@@ -270,7 +270,8 @@ class TaskCandidatesIntegrationTest {
     }
 
     @Test
-    @DisplayName("a warehouse manager reads the READY_TO_FULFILL orders of their warehouse, oldest release first")
+    @DisplayName("a warehouse manager reads the READY_TO_FULFILL orders of their warehouse, the one changed last first "
+            + "(SORT-FIFO-0303: it was the oldest release first)")
     void managerSeesOwnWarehouse() throws Exception {
         UUID older = order("READY_TO_FULFILL", north, 5, 3, 4);
         UUID newer = order("READY_TO_FULFILL", north, 1, 2);
@@ -285,15 +286,15 @@ class TaskCandidatesIntegrationTest {
             mvc.perform(get("/api/v1/fulfillment/task-candidates" + query).header("Authorization", manager))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.totalElements").value(2))
-                    .andExpect(jsonPath("$.data.items[*].orderId").value(contains(older.toString(), newer.toString())))
-                    .andExpect(jsonPath("$.data.items[0].customerId").value(DemoData.CUSTOMER_ID.toString()))
-                    .andExpect(jsonPath("$.data.items[0].customerName").value(customerName))
-                    .andExpect(jsonPath("$.data.items[0].warehouseId").value(north.toString()))
-                    .andExpect(jsonPath("$.data.items[0].lineCount").value(2))
-                    .andExpect(jsonPath("$.data.items[0].totalQuantity").value(7))
-                    .andExpect(jsonPath("$.data.items[0].lines", hasSize(2)))
-                    .andExpect(jsonPath("$.data.items[0].lines[0].sku").value(DemoData.SKU_STOCKED))
-                    .andExpect(jsonPath("$.data.items[0].lines[0].printed").value(false));
+                    .andExpect(jsonPath("$.data.items[*].orderId").value(contains(newer.toString(), older.toString())))
+                    .andExpect(jsonPath("$.data.items[1].customerId").value(DemoData.CUSTOMER_ID.toString()))
+                    .andExpect(jsonPath("$.data.items[1].customerName").value(customerName))
+                    .andExpect(jsonPath("$.data.items[1].warehouseId").value(north.toString()))
+                    .andExpect(jsonPath("$.data.items[1].lineCount").value(2))
+                    .andExpect(jsonPath("$.data.items[1].totalQuantity").value(7))
+                    .andExpect(jsonPath("$.data.items[1].lines", hasSize(2)))
+                    .andExpect(jsonPath("$.data.items[1].lines[0].sku").value(DemoData.SKU_STOCKED))
+                    .andExpect(jsonPath("$.data.items[1].lines[0].printed").value(false));
         }
         // The sales order list is the manager's too, but limited to their warehouses' orders (OrderWarehouseVisibilityHttpTest).
         mvc.perform(get("/api/v1/orders").header("Authorization", manager)).andExpect(status().isOk());
@@ -330,11 +331,11 @@ class TaskCandidatesIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalElements").value(3))
                 .andExpect(jsonPath("$.data.totalPages").value(2))
-                .andExpect(jsonPath("$.data.items[*].orderId").value(contains(first.toString(), second.toString())));
+                .andExpect(jsonPath("$.data.items[*].orderId").value(contains(third.toString(), second.toString())));
         mvc.perform(get("/api/v1/fulfillment/task-candidates?warehouseId=" + south + "&page=1&size=2")
                         .header("Authorization", oc))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.items[*].orderId").value(contains(third.toString())));
+                .andExpect(jsonPath("$.data.items[*].orderId").value(contains(first.toString())));
         mvc.perform(get("/api/v1/fulfillment/task-candidates?warehouseId=" + south + "&size=500")
                         .header("Authorization", oc))
                 .andExpect(status().isBadRequest());

@@ -94,7 +94,7 @@ class LoadPlanController {
     }
 
     @GetMapping("/load-plans")
-    @Operation(summary = "Load plans of the caller's warehouses, newest first; status DRAFT, PLANNED, CONFIRMED, "
+    @Operation(summary = "Load plans of the caller's warehouses, changed last first; status DRAFT, PLANNED, CONFIRMED, "
             + "DISPATCHED, CANCELLED; search in the code")
     @RequiresPermission(resource = FulfillmentResources.LOAD_PLANS, action = Action.READ)
     public ApiResponse<PageResponse<LoadPlans.PlanRow>> list(@RequestParam(required = false) UUID warehouseId,
@@ -241,7 +241,7 @@ class LoadPlanController {
 
     @PostMapping("/load-plans/{loadPlanId}/cancellation")
     @Operation(summary = "Cancel while no vehicle loads (BR-14): packages back to the dispatch area, dispatch loads "
-            + "cancelled. 409 LOAD_PLAN_LOADING_STARTED (once loading started: the controlled-cancellation)")
+            + "cancelled. 409 LOAD_PLAN_LOADING_STARTED (once a vehicle was handed over, or one is LOADING from before 04/12/2026: the controlled-cancellation)")
     @RequiresPermission(resource = FulfillmentResources.LOAD_PLANS, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "load-plan", resourceId = "#loadPlanId")
     public ApiResponse<LoadPlans.PlanDetail> cancel(@PathVariable UUID loadPlanId,

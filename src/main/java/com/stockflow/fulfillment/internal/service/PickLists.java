@@ -63,18 +63,19 @@ public interface PickLists {
     }
 
     /**
-     * The assignee scanned a line: its location, then its carton's LPN - nothing else is accepted, and no quantity is
-     * entered (07 BR-04, BR-10). In the same transaction (in-process, {@code inventory :: consumption}), by the task's
-     * destination: a DISPATCH task deducts the line's hold, the whole carton (PICKED); a STAGING task moves the carton
-     * to its staging area, still held for the order (STAGED, team plan 4C-5). The same scan again is answered with the
-     * line as it is.
+     * The assignee scanned a line's carton: its LPN - nothing else is accepted, and no quantity is entered (07 BR-04,
+     * BR-10). The bin is not scanned (PICK-LPN-0303): it is guidance on the pick sheet and route, and the line records
+     * its own location as the place the carton came from. In the same transaction (in-process,
+     * {@code inventory :: consumption}), by the task's destination: a DISPATCH task deducts the line's hold, the whole
+     * carton (PICKED); a STAGING task moves the carton to its staging area, still held for the order (STAGED, team plan
+     * 4C-5). The same scan again is answered with the line as it is.
      *
      * @throws com.stockflow.common.error.BusinessException {@code NOT_FOUND} (task, line, or not the
      *         assignee); {@code OUT_OF_DATA_SCOPE}; {@code PICK_TASK_STATE_CONFLICT};
-     *         {@code PICK_LINE_NOT_OPEN}; {@code PICK_LOCATION_MISMATCH}; {@code PICK_ITEM_MISMATCH} for a SKU, a
-     *         barcode or another carton's LPN; {@code RESERVATION_NOT_ACTIVE}; {@code INVENTORY_POLICY_STOCK_CONFLICT}
+     *         {@code PICK_LINE_NOT_OPEN}; {@code PICK_ITEM_MISMATCH} for a SKU, a barcode or another carton's LPN;
+     *         {@code RESERVATION_NOT_ACTIVE}; {@code INVENTORY_POLICY_STOCK_CONFLICT}
      */
-    PickLineView confirm(UUID taskId, UUID lineId, String locationCode, String lpn, CurrentUser actor);
+    PickLineView confirm(UUID taskId, UUID lineId, String lpn, CurrentUser actor);
 
     /**
      * Picked and staged lines of cancelled tasks still waiting to go back onto a bin, oldest first; limited to the

@@ -164,8 +164,9 @@ final class OrderWebMapper {
     }
 
     /**
-     * LC-HUY / LC-SAUXEP: whether any carton of the order has ever been scanned onto a truck - the clients hide Cancel and the
-     * address change then. True from the first scan (the order's own fact), and for an order past it that has no such
+     * LC-HUY / LC-SAUXEP: whether the first vehicle carrying the order has been handed over (04/12/2026; before, a carton
+     * scanned onto a truck) - the clients hide Cancel and the
+     * address change then. True from that moment (the order's own fact), and for an order past it that has no such
      * fact: goods left on a vehicle, a shipment handed over, or an order partly or wholly shipped (PARTIALLY_FULFILLED,
      * SHIPPED and what follows), also when it is held from there. Never null.
      */

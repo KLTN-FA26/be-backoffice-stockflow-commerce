@@ -205,19 +205,20 @@ class FulfillmentController {
     }
 
     /**
-     * Confirms one line by scan (kltn-docs 07 §4.2 step 5): the bin, then the carton's LPN - only the line's own; a SKU,
-     * a barcode or another carton is 409 {@code PICK_ITEM_MISMATCH} (BR-10). No quantity: the carton is taken whole
-     * (BR-04). In the same transaction ({@code inventory :: consumption}, SCRUM-275): a DISPATCH task deducts the line's
-     * hold (PICKED); a STAGING task moves the carton to its staging area, still held, nothing deducted (STAGED). Only
-     * the assignee; the same scan again answers 200 with the line unchanged. Send an {@code Idempotency-Key} per scan.
+     * Confirms one line by scan (kltn-docs 07 §4.2 step 5, PICK-LPN-0303): the carton's LPN - only the line's own; a
+     * SKU, a barcode or another carton is 409 {@code PICK_ITEM_MISMATCH} (BR-10). The bin is not scanned: it is
+     * guidance on the pick sheet and route, the line records its own location, and a {@code locationCode} in the body
+     * is accepted for older clients but ignored. No quantity: the carton is taken whole (BR-04). In the same
+     * transaction ({@code inventory :: consumption}, SCRUM-275): a DISPATCH task deducts the line's hold (PICKED); a
+     * STAGING task moves the carton to its staging area, still held, nothing deducted (STAGED). Only the assignee; the
+     * same scan again answers 200 with the line unchanged. Send an {@code Idempotency-Key} per scan.
      */
     @PostMapping("/tasks/{taskId}/pick-lines/{lineId}/confirmation")
     @RequiresPermission(resource = FulfillmentResources.PICKING, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "fulfillment-task", resourceId = "#taskId")
     public ApiResponse<PickLineResponse> confirmPick(@PathVariable UUID taskId, @PathVariable UUID lineId,
             @Valid @RequestBody ConfirmPickRequest request, @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(mapper.toResponse(pickLists.confirm(taskId, lineId, request.locationCode(),
-                request.lpn(), actor)));
+        return ApiResponse.ok(mapper.toResponse(pickLists.confirm(taskId, lineId, request.lpn(), actor)));
     }
 
     /**
@@ -285,13 +286,18 @@ class FulfillmentController {
     }
 
     /**
-     * Completes the carton check (team plan 4C-6, kltn-docs 08 §4.4 steps 8-9), checked in the order of step 8: every
-     * carton of the session LABELED or REMOVED, at least one labelled, and a shortfall against what the task's delivery
-     * batch wants only with {@code partial} and a note on an order Sales allowed to ship in parts. The labelled cartons
-     * not shipped yet then become one shipment READY_TO_DISPATCH ({@code shipmentId} in the answer); an installment
+     * "Đã kiểm thùng" (team plan 4C-6, kltn-docs 08 §4.4 steps 8-9; XUAT3-KT, 04/12/2026: nobody scans a carton), checked
+     * in the order of step 8: the session IN_PROGRESS and the caller the worker who started it or a manager (08 BR-06), the
+     * order not on hold; the session's set of labels printed once ({@code print-set}, else 409
+     * PACK_PRINT_SET_NOT_PRINTED); every carton not removed and in no shipment has a label (409 LABEL_NOT_PRINTED) of which
+     * the current version was printed - none labelled the old way, none whose label a reprint or an address change
+     * replaced and nobody printed (409 LABEL_REPRINT_NEEDED); at least one such carton (409 PACK_NOTHING_TO_SHIP); and a
+     * shortfall against what the task's delivery batch wants only with {@code partial} and a note on an order Sales
+     * allowed to ship in parts (409 PACKING_INCOMPLETE otherwise). Those cartons are then LABELED - checked, the print
+     * being the check - and become one shipment READY_TO_DISPATCH ({@code shipmentId} in the answer); an installment
      * BEFORE_DELIVERY still unpaid comes back as a warning ({@code paymentDue}), not a refusal (08 BR-11). Without a
-     * body the whole of it must be labelled (409 PACKING_INCOMPLETE); {@code partial} ships what is labelled and leaves
-     * the rest for the cartons picked later. Completed again, or the same {@code requestId} again, it answers as it is.
+     * body the whole of it must be there; {@code partial} ships what is there and leaves the rest for the cartons picked
+     * later. Completed again, or the same {@code requestId} again, it answers as it is.
      */
     @PostMapping("/tasks/{taskId}/packing-completion")
     @RequiresPermission(resource = FulfillmentResources.PACKING, action = Action.UPDATE)

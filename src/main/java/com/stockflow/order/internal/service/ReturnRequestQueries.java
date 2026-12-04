@@ -14,7 +14,6 @@ import com.stockflow.order.internal.domain.ReturnResolution;
 import com.stockflow.order.internal.domain.ReturnStatus;
 import com.stockflow.order.internal.domain.ReturnTransition;
 import com.stockflow.order.internal.repository.ReturnRequestSearch;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,7 +32,7 @@ import java.util.UUID;
 public class ReturnRequestQueries {
 
     private static final SortWhitelist SORT = SortWhitelist.of("requestedAt", "status", "rmaNumber", "returnDeadline",
-            "closedAt").withDefault("requestedAt", Sort.Direction.DESC);
+            "closedAt").withDefaultUpdated();
 
     /** A photo link lives minutes, not days: anyone holding it can fetch the file until it expires. */
     private static final Duration LINK_LIFETIME = Duration.ofMinutes(5);

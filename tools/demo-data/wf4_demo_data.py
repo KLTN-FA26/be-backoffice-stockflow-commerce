@@ -65,7 +65,7 @@ CARRIERS = [
 
 # The vehicle types the demo uses. They are presets of the migrations; the values below are only used if one is missing.
 VEHICLE_TYPES = [
-    dict(code="PICKUP", name="Pickup truck (xe bán tải)", kind="PICKUP", length=1500, width=1140, height=500,
+    dict(code="PICKUP", name="Pickup truck (xe bán tải)", kind="PICKUP", length=1500, width=1140, height=1050,
          gusset=0, payload="800", count=10),
     dict(code="TRUCK-1T25", name="Box truck 1.25 t (xe tải 1,25 tấn)", kind="TRUCK", length=3100, width=1600,
          height=1600, gusset=0, payload="1250", count=10),

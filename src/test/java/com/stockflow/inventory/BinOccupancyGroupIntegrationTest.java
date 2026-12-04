@@ -73,8 +73,8 @@ class BinOccupancyGroupIntegrationTest {
 
     private void item(String sku) {
         UUID product = Identifiers.newId();
-        jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                "Group occupancy fixture", sku.toLowerCase(Locale.ROOT));
+        jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                "Group occupancy fixture");
         StockedSkus.customerSkuOn(jdbc, product, sku, "Group occupancy fixture");
     }
 

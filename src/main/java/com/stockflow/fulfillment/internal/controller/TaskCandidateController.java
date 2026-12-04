@@ -33,7 +33,7 @@ class TaskCandidateController {
     }
 
     @GetMapping
-    @Operation(summary = "Orders a fulfillment task may be opened for now (READY_TO_FULFILL), oldest release first")
+    @Operation(summary = "Orders a fulfillment task may be opened for now (READY_TO_FULFILL), changed last first")
     @RequiresPermission(resource = FulfillmentResources.TASK_ASSIGNMENT, action = Action.CREATE,
             scope = DataScope.WAREHOUSE)
     public ApiResponse<PageResponse<TaskCandidateResponse>> list(

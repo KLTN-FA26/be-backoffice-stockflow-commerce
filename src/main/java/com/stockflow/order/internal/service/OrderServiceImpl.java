@@ -31,7 +31,6 @@ import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.persistence.SortWhitelist;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
@@ -108,7 +107,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     static final String DELIVERY_FAILED_HOLD = com.stockflow.order.api.HoldReason.DELIVERY_FAILED.name();
 
     private static final SortWhitelist LIST_SORT = SortWhitelist.of("orderNumber", "placedAt", "totalAmount", "status")
-            .withDefault("placedAt", Sort.Direction.DESC);
+            .withDefaultUpdated();
 
     private final OrderRepository repository;
     private final OrderSearchRepository search;
@@ -596,7 +595,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     @Override
     @Transactional(readOnly = true)
     public PageResponse<OrderSummary> myOrders(UUID customerId, int page, int size) {
-        var pageable = Pages.of(page, size, Sort.by(Sort.Direction.DESC, "lastModifiedAt"));
+        var pageable = Pages.of(page, size, SortWhitelist.updatedFirst());
         return Pages.toResponse(search.findByCustomerId(customerId, pageable));
     }
 

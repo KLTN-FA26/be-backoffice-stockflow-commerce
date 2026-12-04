@@ -802,8 +802,8 @@ public final class LoadPlan {
     }
 
     /**
-     * <b>Takes shipments off a vehicle called off under control</b> (kltn-docs 09 §4.2 step 9, §5.2, §5.3, BR-14;
-     * decided 2026-11-05): the parcels of {@code shipmentIds} placed on vehicle {@code seq} leave the plan
+     * <b>Takes shipments off a vehicle</b> - called off under control (kltn-docs 09 §4.2 step 9, §5.2, §5.3, BR-14;
+     * decided 2026-11-05) or, with the vehicle kept and booked, "Gỡ lô khỏi xe" (BR-40, decision 04/12/2026): the parcels of {@code shipmentIds} placed on vehicle {@code seq} leave the plan
      * ({@link LoadPlanReleaseReason#REMOVED_FROM_VEHICLE}) and wait at the dispatch area for another plan; the vehicle
      * keeps the layout recalculated for the parcels it kept ({@code relayout}: one vehicle, every kept parcel placed),
      * or, keeping none, leaves the plan - no new load is made for it. The service checks first that each shipment is

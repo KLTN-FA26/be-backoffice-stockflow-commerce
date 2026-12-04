@@ -9,8 +9,8 @@ import java.util.UUID;
  * <p>Flat and immutable — handing out the {@code Product} aggregate would let a caller invoke
  * {@code updateDetails(...)} on it outside a transaction. {@code categoryId} is the product's primary
  * category; {@code brandName} is read alongside {@code brandId} so a list screen needs no second
- * call. {@code slug}, {@code publishedAt} and {@code discontinuedAt} are read-only here: the slug is
- * edited with the selling content, publication is decided by the catalog.</p>
+ * call. {@code publishedAt} and {@code discontinuedAt} are read-only here: publication is decided by the
+ * catalog.</p>
  *
  * <p>{@code submittedBy}/{@code submittedAt}/{@code approvedBy}/{@code approvedAt}/
  * {@code rejectionReason} (SCRUM-57) are null until the corresponding transition has happened.</p>
@@ -26,7 +26,6 @@ public record ProductSummary(
         UUID productId,
         String code,
         String name,
-        String slug,
         UUID brandId,
         String brandName,
         UUID categoryId,

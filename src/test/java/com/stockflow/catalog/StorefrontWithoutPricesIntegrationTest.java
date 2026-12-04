@@ -80,9 +80,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class StorefrontWithoutPricesIntegrationTest {
 
-    private static final String LIST = "/api/v1/catalog/products";
-    private static final String SUGGEST = "/api/v1/catalog/search/suggestions";
-    private static final String AVAILABILITY = LIST + "/availability";
+    /** The storefront shows variants (kltn-docs 13 chốt lại 2026-12-02); prices and availability stay by SKU. */
+    private static final String LIST = "/api/v1/catalog/variants";
+    private static final String SKUS = "/api/v1/catalog/products";
+    private static final String AVAILABILITY = SKUS + "/availability";
     private static final String PASSWORD = "Storefront53Pass";
 
     /** Pieces in a carton of every customer SKU this class issues. */
@@ -124,7 +125,7 @@ class StorefrontWithoutPricesIntegrationTest {
         Buyer owner = buyer("ACTIVE");
         Buyer other = buyer("ACTIVE");
         ReferenceRows.ProductRow product = approvedWithGallery(marker);
-        String slug = publish(product, marker);
+        String slug = publish(product);
         awaitListed(owner, marker);
 
         // Everything a price or a stock figure could be read from: the customer's internal price on its own SKU, a price
@@ -142,26 +143,23 @@ class StorefrontWithoutPricesIntegrationTest {
         JsonNode cards = storefront(owner, LIST, "q", marker).get("items");
         assertThat(cards).hasSize(1);
         assertThat(cards.get(0).get("productId").asText()).isEqualTo(product.productId().toString());
-        // A card lists the variants (quy cách), each a code and a name; a customer's own SKU is not a variant.
-        assertThat(cards.get(0).get("skus").findValuesAsText("sku")).containsExactly(product.sku());
+        // A card is a variant (quy cách); a customer's own SKU is not one.
+        assertThat(cards.get(0).get("sku").asText()).isEqualTo(product.sku());
+        assertThat(cards.get(0).get("slug").asText()).isEqualTo(slug);
 
         JsonNode page = storefront(owner, LIST + "/" + slug);
-        assertThat(page.get("variants").findValuesAsText("sku")).containsExactly(product.sku());
-        // The page names each variant as the card does.
-        assertThat(page.get("variants").findValuesAsText("name"))
-                .containsExactlyElementsOf(cards.get(0).get("skus").findValuesAsText("name"));
-        assertThat(page.get("variants").get(0).get("name").asText()).isNotBlank();
+        assertThat(page.get("sku").asText()).isEqualTo(product.sku());
+        assertThat(page.get("siblings").findValuesAsText("sku")).containsExactly(product.sku());
+        // The page is titled as the card is.
+        assertThat(page.get("title").asText()).isNotBlank().isEqualTo(cards.get(0).get("title").asText());
         assertThat(storefront(owner, LIST + "/" + slug + "/gallery").get("images")).isNotEmpty();
-        assertThat(storefront(owner, SUGGEST, "q", marker).findValuesAsText("slug")).contains(slug);
 
         // Nothing sorts by a price there is not (13 §1).
         mvc.perform(get(LIST).param("sort", "price").header("Authorization", bearer(owner.token())))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("UNSUPPORTED_PARAMETER"));
 
         // BR-02: another customer's SKU does not exist for this one, whatever is typed.
-        for (String path : List.of(LIST, SUGGEST)) {
-            assertThat(storefront(owner, path, "q", others).toString()).doesNotContain(others);
-        }
+        assertThat(storefront(owner, LIST, "q", others).toString()).doesNotContain(others);
         assertThat(page.toString()).doesNotContain(others);
     }
 
@@ -261,7 +259,7 @@ class StorefrontWithoutPricesIntegrationTest {
         String price = "{\"price\":" + INTERNAL + ",\"currency\":\"VND\",\"version\":0}";
         // Suppliers, not builders: a builder adds a header on every call, so one reused would carry two tokens.
         List<Supplier<MockHttpServletRequestBuilder>> removed = List.of(
-                () -> get(LIST + "/prices").param("sku", own),
+                () -> get(SKUS + "/prices").param("sku", own),
                 () -> get(variant), () -> put(variant).contentType("application/json").content(price),
                 () -> get(bySku), () -> put(bySku).contentType("application/json").content(price),
                 () -> get("/api/v1/catalog/segment-prices").param("segmentId", segment.toString()),
@@ -276,7 +274,7 @@ class StorefrontWithoutPricesIntegrationTest {
                 mvc.perform(request.get().header("Authorization", bearer(caller))).andExpect(status().isNotFound());
             }
         }
-        mvc.perform(get(LIST + "/prices").param("sku", own).header("Authorization", bearer(owner.token())))
+        mvc.perform(get(SKUS + "/prices").param("sku", own).header("Authorization", bearer(owner.token())))
                 .andExpect(status().isNotFound());
         assertThat(footprint(owner.customerId(), product, segment)).isEqualTo(before);
 
@@ -306,7 +304,7 @@ class StorefrontWithoutPricesIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM catalog.customer_price WHERE sku = ?", Long.class,
                 product.sku())).as("not a price of any kind for its SKU").isZero();
 
-        String slug = publish(product, marker);
+        String slug = publish(product);
 
         assertThat(jdbc.queryForObject("SELECT status FROM product.products WHERE id = ?", String.class,
                 product.productId())).isEqualTo("PUBLISHED");
@@ -435,20 +433,13 @@ class StorefrontWithoutPricesIntegrationTest {
     }
 
     /** Publishes as the Sales Manager does in the back office (13 §4.1): the listing's slug, then publication. */
-    private String publish(ReferenceRows.ProductRow product, String marker) throws Exception {
+    private String publish(ReferenceRows.ProductRow product) throws Exception {
         String path = "/api/v1/products/" + product.productId();
-        long revision = mapper.readTree(mvc.perform(get(path + "/ecommerce").header("Authorization", bearer(manager)))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).at("/data/revision").asLong();
-        String slug = "ly-giay-" + marker;
-        mvc.perform(put(path + "/ecommerce").header("Authorization", bearer(manager)).contentType("application/json")
-                        .content("{\"revision\":%d,\"slug\":\"%s\",\"seoTitle\":\"Ly giay %s\"}"
-                                .formatted(revision, slug, marker)))
-                .andExpect(status().isOk());
         // Its variants marked for the storefront first (kltn-docs 13 BR-19, Q13), then the product.
         tx.executeWithoutResult(s -> jdbc.update("update product.variants set published_at=now(), published_by='qa' "
                 + "where product_id=? and status='ACTIVE'", product.productId()));
         mvc.perform(post(path + "/publication").header("Authorization", bearer(manager))).andExpect(status().isOk());
-        return slug;
+        return jdbc.queryForObject("select slug from product.variants where sku=?", String.class, product.sku());
     }
 
     /** The storefront is a projection, refreshed after the publication commits (13 §4.1 step 3). */

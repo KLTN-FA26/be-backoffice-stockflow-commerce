@@ -23,6 +23,9 @@ import java.util.UUID;
  * @param labelsToPrint         cartons not removed that have no shipping label yet: the client offers "print labels"
  * @param labelMatch            always {@code EXACT}: the scanned label must be the label of the carton just scanned
  *                              (owner decision LC-Q1)
+ * @param printSet              the latest print of the session's set - when, by whom, how many labels - or null while
+ *                              it was never printed: "Đã kiểm thùng" is refused ({@code PACK_PRINT_SET_NOT_PRINTED}).
+ *                              Always present in the answer, null included
  */
 public record CartonCheckSessionResponse(UUID taskId, UUID orderId, String orderNumber, UUID warehouseId,
                                          String status, UUID startedBy, String startedByName, Instant startedAt,
@@ -31,7 +34,8 @@ public record CartonCheckSessionResponse(UUID taskId, UUID orderId, String order
                                          @JsonInclude(JsonInclude.Include.NON_NULL) PaymentDue paymentDue,
                                          List<String> skusWithoutCartonSpec,
                                          @JsonInclude(JsonInclude.Include.NON_NULL) String holdReason,
-                                         int labelsToPrint, String labelMatch) {
+                                         int labelsToPrint, String labelMatch,
+                                         @JsonInclude(JsonInclude.Include.ALWAYS) PrintSet printSet) {
 
     /**
      * @param wantedUnits  what the order still wants of the line
@@ -50,7 +54,10 @@ public record CartonCheckSessionResponse(UUID taskId, UUID orderId, String order
      * @param labelVersion 0 before its first label; a reprint goes up one and voids the old label (08 BR-08)
      * @param labelBarcode {@code <labelCode>-V<labelVersion>}, what the label's barcode and QR carry; null before a label
      * @param labelVerified the label it has now was scanned against it (the carton is "checked")
-     * @param needsReprint labelled the old way and not handed over: its label is printed again first
+     * @param needsReprint its label must be printed (again) before "Đã kiểm thùng": labelled the old way, or the current
+     *                     version - its first, one a reprint or an address change made - was not printed. With
+     *                     {@code labelPrintedAt} null it was never printed at all
+     * @param labelPrintedAt when the version its label has now was printed; null while it was not (always present)
      * @param dimWeightKg  volumetric weight, length x width x height / the configured divisor (08 BR-09)
      * @param removalReason {@code DAMAGED}, {@code ORDER_CANCELLED}, {@code REMAINDER_CLOSED} or
      *                      {@code SHIPMENT_CANCELLED} (good, out of a shipment cancelled before dispatch) for a removed
@@ -62,10 +69,14 @@ public record CartonCheckSessionResponse(UUID taskId, UUID orderId, String order
                          BigDecimal widthCm, BigDecimal heightCm, BigDecimal weightKg, BigDecimal dimWeightKg,
                          boolean rotatable, UUID shipmentId, String removalReason, String removalNote,
                          @JsonInclude(JsonInclude.Include.ALWAYS) String labelBarcode, boolean labelVerified,
-                         @JsonInclude(JsonInclude.Include.ALWAYS) Instant labelVerifiedAt, boolean needsReprint) { }
+                         @JsonInclude(JsonInclude.Include.ALWAYS) Instant labelVerifiedAt, boolean needsReprint,
+                         @JsonInclude(JsonInclude.Include.ALWAYS) Instant labelPrintedAt) { }
 
     public record Shipment(UUID shipmentId, String code, String status, int packageCount, boolean partial,
                            String partialNote, Instant readyAt) { }
 
     public record PaymentDue(BigDecimal amount, String currency) { }
+
+    /** A print of the session's set: when, by whom (display name; absent if unknown) and how many labels it carried. */
+    public record PrintSet(Instant printedAt, String printedByName, int count) { }
 }

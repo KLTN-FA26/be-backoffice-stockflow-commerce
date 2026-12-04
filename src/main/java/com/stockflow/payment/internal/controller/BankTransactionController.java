@@ -75,7 +75,7 @@ class BankTransactionController {
     }
 
     @GetMapping
-    @Operation(summary = "Bank transfers, newest first; status NEEDS_REVIEW is the Accountant's queue",
+    @Operation(summary = "Bank transfers, changed last first; status NEEDS_REVIEW is the Accountant's queue",
             description = "status: one or more of RECEIVED, APPLIED, NEEDS_REVIEW, IGNORED, comma-separated; every "
                     + "status when omitted. from / to bound when the bank booked the transfer (ISO instants, to "
                     + "exclusive). amount keeps the transfers of exactly that many dong.")

@@ -76,8 +76,8 @@ class CycleCountHttpSecurityIntegrationTest {
         counter = staff("WAREHOUSE_STAFF", WAREHOUSE_HCM);
         tx.executeWithoutResult(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                    "Cycle count HTTP fixture", sku.toLowerCase(Locale.ROOT));
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                    "Cycle count HTTP fixture");
             StockedSkus.customerSkuOn(jdbc, product, sku, "Cycle count HTTP fixture");
             carton = CartonRows.stock(jdbc, sku, BIN, 1, 10, "L1",
                     Instant.parse("2026-01-02T00:00:00Z"), "AVAILABLE").getFirst();

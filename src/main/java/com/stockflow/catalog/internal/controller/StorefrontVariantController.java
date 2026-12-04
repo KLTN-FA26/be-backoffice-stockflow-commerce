@@ -2,7 +2,7 @@ package com.stockflow.catalog.internal.controller;
 
 import com.stockflow.catalog.internal.controller.dto.CatalogCustomizationResponse;
 import com.stockflow.catalog.internal.controller.dto.CatalogGalleryResponse;
-import com.stockflow.catalog.internal.controller.dto.CatalogProductResponse;
+import com.stockflow.catalog.internal.controller.dto.CatalogFacts;
 import com.stockflow.catalog.internal.controller.dto.CatalogVariantCardResponse;
 import com.stockflow.catalog.internal.controller.dto.CatalogVariantResponse;
 import com.stockflow.catalog.internal.service.CatalogVariantService;
@@ -22,8 +22,7 @@ import java.util.List;
 
 /**
  * The storefront by variant (kltn-docs 13 chốt lại 2026-12-02, BR-19): each card and page is one variant marked for
- * the storefront. Signed-in customers and staff, as {@code /api/v1/catalog/products}, which stays until the
- * storefront has moved. No-store: what is on the storefront follows publication live.
+ * the storefront. Signed-in customers and staff. No-store: what is on the storefront follows publication live.
  */
 @RestController
 @RequestMapping("/api/v1/catalog/variants")
@@ -63,11 +62,11 @@ class StorefrontVariantController {
                 v.variant().variantId(), v.entry().productId(), v.entry().sku(), v.entry().slug(), v.entry().title(),
                 v.productName(), v.variant().descriptionHtml(), v.variant().ownDescription(), v.entry().seoTitle(),
                 v.entry().seoDescription(), options(v.variant()),
-                page.brand() == null ? null : new CatalogProductResponse.Brand(page.brand().id(), page.brand().name(),
+                page.brand() == null ? null : new CatalogFacts.Brand(page.brand().id(), page.brand().name(),
                         page.brand().slug(), page.brand().logoUrl()),
-                page.category() == null ? null : new CatalogProductResponse.Category(page.category().id(),
+                page.category() == null ? null : new CatalogFacts.Category(page.category().id(),
                         page.category().name(), page.category().slug()),
-                page.attributes().stream().map(a -> new CatalogProductResponse.Attribute(a.code(), a.name(),
+                v.variant().attributes().stream().map(a -> new CatalogFacts.Attribute(a.code(), a.name(),
                         a.dataType(), a.unit(), a.values(), a.text(), a.number(), a.bool())).toList(),
                 v.siblings().stream().map(s -> new CatalogVariantResponse.Sibling(s.variant().variantId(),
                         s.entry().sku(), s.entry().slug(), s.variant().name(), options(s.variant()))).toList(),
@@ -100,8 +99,8 @@ class StorefrontVariantController {
                 c.primaryImageUrl());
     }
 
-    private static List<CatalogProductResponse.Option> options(StorefrontProduct.Variant variant) {
-        return variant.options().stream().map(o -> new CatalogProductResponse.Option(o.axisCode(), o.axisName(),
+    private static List<CatalogFacts.Option> options(StorefrontProduct.Variant variant) {
+        return variant.options().stream().map(o -> new CatalogFacts.Option(o.axisCode(), o.axisName(),
                 o.valueCode(), o.label())).toList();
     }
 }

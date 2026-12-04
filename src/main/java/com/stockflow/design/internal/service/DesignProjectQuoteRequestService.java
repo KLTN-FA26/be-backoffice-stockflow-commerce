@@ -60,7 +60,6 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -806,7 +805,7 @@ public class DesignProjectQuoteRequestService {
         return views(requests.findByProjectIdOrderByCreatedAtDescIdDesc(projectId));
     }
 
-    /** The sales staff's list, the newest first, of every customer or one, in any status or {@code status}. */
+    /** The sales staff's list, the one changed last first (SORT-COL-0303), of every customer or one, in any status or {@code status}. */
     @Transactional(readOnly = true)
     public Page<ProjectQuoteRequestView> list(UUID customerId, QuoteRequestStatus status, Pageable page) {
         return list(customerId, status, null, null, page);
@@ -835,7 +834,7 @@ public class DesignProjectQuoteRequestService {
         Page<DesignProjectQuoteRequestJpaEntity> found = requests.findAll(
                 DesignProjectQuoteRequestJpaRepository.listed(customerId, status, customerIds, ready, projectId),
                 Pages.of(page.getPageNumber(), page.getPageSize(),
-                        Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"))));
+                        com.stockflow.common.persistence.SortWhitelist.updatedFirst()));
         return new PageImpl<>(views(found.getContent()), found.getPageable(), found.getTotalElements());
     }
 

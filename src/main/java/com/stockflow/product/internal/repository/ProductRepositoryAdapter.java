@@ -207,7 +207,7 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
     public Product save(Product product) {
         UUID id = product.id().value();
         ProductJpaEntity entity = jpa.findById(id)
-                .orElseGet(() -> new ProductJpaEntity(id, product.code(), slugFor(product.code(), id)));
+                .orElseGet(() -> new ProductJpaEntity(id, product.code()));
         ProductPersistenceMapper.applyToEntity(product, entity);
         entity = jpa.saveAndFlush(entity);
         writePrimaryCategory(id, product.categoryId());
@@ -262,11 +262,5 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
                     on conflict (product_id, category_id) do update set is_primary = true, last_modified_at = now()
                     """, com.stockflow.common.id.Identifiers.newId(), productId, categoryId);
         }
-    }
-
-    /** The storefront slug: the code in lower case, made unique with the id when another product has it. */
-    private String slugFor(String code, UUID id) {
-        String slug = Slugs.of(code);
-        return jpa.existsBySlug(slug) ? slug + "-" + id.toString().replace("-", "").substring(24) : slug;
     }
 }

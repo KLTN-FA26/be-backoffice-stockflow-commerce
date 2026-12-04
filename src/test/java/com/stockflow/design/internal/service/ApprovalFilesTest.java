@@ -132,6 +132,32 @@ class ApprovalFilesTest {
     }
 
     @Test
+    void aRoomyPageKeepsItsTrimOnTheAreaAndShowsWhole() throws Exception {
+        // The studio's page since 2026-12-03: margin and guides round the wall, trimmed to it (kltn-docs 12 §3).
+        PrintConfig cup = cup();
+        PrintSurface wall = PrintSurface.of(cup.model(), cup.printAreas().get(0));
+        byte[] original;
+        try (var document = new PDDocument()) {
+            var page = new PDPage(new PDRectangle(-5 * PT, -9 * PT, (float) (wall.flatWidth() + 10) * PT,
+                    (float) (wall.flatHeight() + 18) * PT));
+            page.setTrimBox(new PDRectangle((float) wall.flatWidth() * PT, (float) wall.flatHeight() * PT));
+            document.addPage(page);
+            var out = new ByteArrayOutputStream();
+            document.save(out);
+            original = out.toByteArray();
+        }
+
+        try (PDDocument document = Loader.loadPDF(stamped(original, cup, "x"))) {
+            PDPage page = document.getPage(0);
+            assertThat((double) page.getTrimBox().getLowerLeftX()).isCloseTo(0, within(0.01));
+            assertThat((double) page.getTrimBox().getWidth()).isCloseTo(wall.flatWidth() * PT, within(0.01));
+            assertThat((double) page.getBleedBox().getWidth()).isCloseTo(wall.flatWidth() * PT, within(0.01));
+            assertThat((double) page.getCropBox().getLowerLeftX()).isCloseTo(-5 * PT, within(0.01));
+            assertThat((double) page.getCropBox().getWidth()).isCloseTo((wall.flatWidth() + 10) * PT, within(0.01));
+        }
+    }
+
+    @Test
     void aCropBoxTighterThanThePageAndAnArtBoxDoNotSurviveTheStamp() throws Exception {
         byte[] original;
         try (var document = new PDDocument()) {

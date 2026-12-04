@@ -7,20 +7,20 @@ import java.text.Normalizer;
 import java.util.Locale;
 import java.util.UUID;
 
-/** Catalog read snapshot and projection progress; editable SEO is owned by product.products. */
+/**
+ * A product's projection progress on the storefront. The product has no slug or SEO of its own: the storefront shows
+ * its marked variants, each with its own (kltn-docs 13 chốt lại 2026-12-02, Q2).
+ */
 public record Listing(
         UUID productId,
-        String slug,
-        String seoTitle,
-        String seoDescription,
         long revision,
         long projectedRevision,
         boolean enabled,
         boolean everPublished,
         String publishedTitle,
-        String publishedDescription,
-        String publishedSeoTitle,
-        String publishedSeoDescription) {
+        String publishedDescription) {
+
+    /** A storefront slug as typed, folded to {@code a-z0-9} words joined by "-"; {@code VALIDATION_FAILED} if empty. */
     public static String normalizeSlug(String input) {
         if (input == null) throw new BusinessException(ErrorCode.VALIDATION_FAILED);
         String value =
@@ -35,30 +35,8 @@ public record Listing(
         return value;
     }
 
-    public Listing edit(String slug, String title, String description, long expectedRevision) {
-        String normalized = normalizeSlug(slug);
-        if (revision != expectedRevision) throw new BusinessException(ErrorCode.CONFLICT);
-        if (everPublished && !this.slug.equals(normalized))
-            throw new BusinessException(ErrorCode.CONFLICT);
-        if (title != null && title.length() > 255
-                || description != null && description.length() > 5000)
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED);
-        return new Listing(
-                productId,
-                normalized,
-                trim(title),
-                trim(description),
-                revision + 1,
-                projectedRevision,
-                enabled,
-                everPublished,
-                publishedTitle,
-                publishedDescription,
-                publishedSeoTitle,
-                publishedSeoDescription);
-    }
-
-    private static String trim(String value) {
-        return value == null || value.isBlank() ? null : value.trim();
+    /** A product never projected yet, read at {@code revision}. */
+    public static Listing fresh(UUID productId, long revision) {
+        return new Listing(productId, revision, -1, false, false, null, null);
     }
 }

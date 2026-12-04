@@ -165,7 +165,7 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     @Column(name = "first_labeled_at")
     private Instant firstLabeledAt;
 
-    /** V20270207000600 (LC-HUY): when the first carton of the order was scanned onto a truck - its lock. */
+    /** V20270207000600 (LC-HUY): when the order locked - its first vehicle handed over (04/12/2026; before, its first carton scanned onto a truck). */
     @Column(name = "loading_started_at")
     private Instant loadingStartedAt;
 
@@ -545,5 +545,10 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     @Override
     public String warehouseAttribute() {
         return null;
+    }
+
+    /** The order changed as a whole at {@code at}, though none of its own columns did; see {@link #touch}. */
+    public void touchedAt(java.time.Instant at) {
+        touch(at);
     }
 }

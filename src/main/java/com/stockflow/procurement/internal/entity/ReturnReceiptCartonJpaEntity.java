@@ -52,6 +52,13 @@ public class ReturnReceiptCartonJpaEntity extends BaseEntity {
     @Column(name = "counted_by", nullable = false)
     private UUID countedBy;
 
+    /**
+     * The QUARANTINE area the warehouse chose for it on a carrier's return for a reason Sales decide; null - back to
+     * the dispatch area it left from (WF-05, team decision 2026-12-03; V20270221000100).
+     */
+    @Column(name = "quarantine_location_id")
+    private UUID quarantineLocationId;
+
     /** Whether it goes back into stock on confirmation: a sealed carton only (WF-05 Q-18). */
     @Column(name = "stock_entered", nullable = false)
     private boolean stockEntered;
@@ -82,6 +89,12 @@ public class ReturnReceiptCartonJpaEntity extends BaseEntity {
     public void noteCondition(String condition) {
         this.conditionNote = condition;
     }
+
+    public void quarantineIn(UUID area) {
+        this.quarantineLocationId = area;
+    }
+
+    public UUID getQuarantineLocationId() { return quarantineLocationId; }
 
     public void recount(int units, UUID by) {
         this.countedQty = units;

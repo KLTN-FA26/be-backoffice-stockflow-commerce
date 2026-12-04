@@ -196,7 +196,8 @@ WITH reviewed(col, why) AS (
     ('ordering.sales_contract.verification_code', 'the contract''s own public lookup code (unique, printed on its certificate page)'),
     ('product.variants.published_by', 'who marked the variant for the storefront: a user id kept as text, like created_by (kltn-docs 13 BR-19)'),
     ('ordering.plate_fee_default_change.plate_fee_default_id', 'the log of a default plate fee outlives the row it names: a removal is logged, so no FK (pricing plan 2026-12-03 section 3)'),
-    ('ordering.plate_fee_default_change.product_id', 'the log keeps the product a removed default named, even once the product is gone (pricing plan 2026-12-03 section 3)')
+    ('ordering.plate_fee_default_change.product_id', 'the log keeps the product a removed default named, even once the product is gone (pricing plan 2026-12-03 section 3)'),
+    ('fulfillment.dispatch_load_document_print_item.ref_code', 'what the screen calls a printed document (a voucher number, a load, shipment or plan code), kept as printed; the document itself is the row''s doc_key')
 ), reviewed_pattern(pat, why) AS (
     VALUES
     ('%reason_code', 'enumeration code, checked by a CHECK'),    ('%province_code', 'address code'),    ('%ward_code', 'address code'),    ('%postal_code', 'address code'),    ('%country_code', 'address code'),    ('%tax_code', 'tax identifier of a party'),    ('lot_number', 'copy of the lot, which the row reaches by a keyed lot id or the lot table itself'),    ('%waybill_no', 'the carrier''s waybill number, free text'),    ('tracking_number', 'the carrier''s tracking number'),    ('scanned_code', 'what a scanner read, kept verbatim'),    ('scanned_location_code', 'what a scanner read, kept verbatim'),    ('label_code', 'the carton''s own label'),    ('vehicle_code', 'snapshot of the vehicle type''s code')

@@ -61,7 +61,7 @@ class SalesContractListAdapter implements SalesContractList {
                        k.revision, o.total_amount, k.sent_at, k.sign_by, k.customer_signed_at, k.signed_at,
                        k.terms_review, k.credit_review, k.sales_owner_id,
                        (k.status = 'SENT' AND k.sign_by IS NOT NULL AND k.sign_by < :today) AS overdue_to_sign"""
-                + FROM + where + " ORDER BY k.created_at DESC, k.id DESC LIMIT :limit OFFSET :offset", params,
+                + FROM + where + " ORDER BY coalesce(k.last_modified_at, k.created_at) DESC, k.id DESC LIMIT :limit OFFSET :offset", params,
                 (rs, n) -> new Row(rs.getObject("order_id", UUID.class), rs.getObject("id", UUID.class),
                         rs.getString("contract_number"), rs.getString("order_number"),
                         rs.getObject("customer_id", UUID.class), rs.getString("buyer_name"),

@@ -65,7 +65,8 @@ public interface DesignProjectQuoteRequestJpaRepository extends BaseJpaRepositor
      * The open requests whose lines name the design, in id order: one per delivery address of its project at most.
      * Read before they are locked, and checked again under the lock.
      */
-    @Query(value = "select r.* from design.design_project_quote_request r "
+    @Query(value = "select r.*, coalesce(r.last_modified_at, r.created_at) as \"modifiedOrCreatedAt\" "
+            + "from design.design_project_quote_request r "
             + "join design.design_project_quote_request_line l on l.request_id = r.id "
             + "where l.draft_id = :designId and r.status = 'OPEN' order by r.id", nativeQuery = true)
     List<DesignProjectQuoteRequestJpaEntity> findOpenContaining(@Param("designId") UUID designId);

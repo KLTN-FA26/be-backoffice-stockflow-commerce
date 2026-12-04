@@ -26,7 +26,7 @@ import org.springframework.boot.context.properties.bind.ConstructorBinding;
  * @param bankName          the bank's name as a contract writes it
  * @param bankBranch        the branch the account is held at
  * @param city              where the company's papers are dated from: "Thành phố Hồ Chí Minh, ngày ... tháng ..."
- * @param logo              a Spring resource location of a PNG ({@code classpath:branding/seller-logo.png},
+ * @param logo              a Spring resource location of a PNG ({@code classpath:branding/stockflow-logo.png},
  *                          {@code file:/etc/stockflow/logo.png}); blank for a letterhead without one
  */
 @ConfigurationProperties(prefix = "stockflow.seller")

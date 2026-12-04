@@ -66,7 +66,7 @@ public class InstallmentService {
     static final int SCAN_MAX_PAGES = 50;
 
     private static final SortWhitelist SORT = SortWhitelist.of("dueDate", "seq", "amount", "status", "createdAt")
-            .withDefault("dueDate", Sort.Direction.ASC);
+            .withDefaultUpdated();
 
     /** An installment and the receipts that paid it. */
     public record InstallmentDetail(Installment installment, List<InstallmentBook.ReceiptOfInstallment> receipts) {

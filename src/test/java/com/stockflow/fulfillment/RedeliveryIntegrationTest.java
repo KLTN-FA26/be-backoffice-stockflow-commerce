@@ -16,6 +16,7 @@ import com.stockflow.support.ChatRows;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
+import com.stockflow.support.HandoverFlow;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
@@ -806,6 +807,52 @@ class RedeliveryIntegrationTest {
     }
 
     @Test
+    @DisplayName("WF-05 2026-12-03: the goods wait in the dispatch area they came back to and Sales decide a trip of "
+            + "their own - released at that decision, every carton taken where it waits, the task PICKED and the "
+            + "order PARTIALLY_FULFILLED at the carton check (straightToCheck); checked, loaded and handed over, the "
+            + "case is REDELIVERED")
+    void aRedeliveryFromTheDispatchAreaSkipsPicking() throws Exception {
+        UUID customer = invoicedCustomer();
+        OrderSummary order = ftlOrder(2, customer);
+        UUID orderId = order.orderId();
+        UUID[] first = handedOver(order, ghn);
+        String dispatchArea = jdbc.queryForObject("SELECT dispatch_location_code FROM fulfillment.pick WHERE id = ?",
+                String.class, first[1]);
+        failedAndCameBack(first[0], "CUSTOMER_ABSENT");
+        UUID caseId = receivedBack(first[0]);
+        assertThat(jdbc.queryForList("SELECT DISTINCT location_code FROM inventory.stock_package WHERE lpn IN ("
+                + "SELECT lpn FROM fulfillment.package WHERE shipment_id = ?)", String.class, first[0]))
+                .as("not put away: the cartons wait where they came back to").containsExactly(dispatchArea);
+
+        sales(body(post(failures(orderId) + "/" + caseId + "/redelivery"),
+                redeliver("OWN_TRIP", null, "CUSTOMER_ABSENT", "0"))).andExpect(status().isOk());
+
+        Await.until("the redelivery's task, its cartons taken where they wait", ASYNC, () -> jdbc.queryForObject(
+                "SELECT count(*) FROM fulfillment.pick WHERE redelivery_case_id = ? AND status = 'PICKED'",
+                Long.class, caseId) == 1);
+        UUID task = jdbc.queryForObject("SELECT id FROM fulfillment.pick WHERE redelivery_case_id = ?", UUID.class,
+                caseId);
+        assertThat(jdbc.queryForList("SELECT DISTINCT status || '@' || location_code FROM fulfillment.pick_line "
+                + "WHERE pick_id = ?", String.class, task)).containsExactly("PICKED@" + dispatchArea);
+        assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.pack WHERE pick_id = ?", String.class, task))
+                .as("its check session waits at the carton check").isEqualTo("PENDING");
+        assertThat(caseRow(caseId).get("released_at")).as("released at Sales' decision").isNotNull();
+        assertThat(jdbc.queryForObject("SELECT straight_to_check FROM ordering.delivery_failure_case WHERE id = ?",
+                Boolean.class, caseId)).isTrue();
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        JsonNode decided = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
+        assertThat(decided.path("straightToCheck").asBoolean()).isTrue();
+
+        UUID shipment = CartonStationSupport.ship(this::packer, jdbc, json, task, null);
+        String loadId = loadOf(confirmed(List.of(shipment)), 1);
+        loadAll(loadId, ghn);
+        handOver(loadId).andExpect(status().isOk());
+        assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERED");
+        assertThat(data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0).path("straightToCheck")
+                .asBoolean()).as("handed over: no longer at the carton check").isFalse();
+    }
+
+    @Test
     @DisplayName("Owner decision 1: a decision to deliver again is withdrawn before its release - OPEN again, cleared, "
             + "the order back on its DELIVERY_FAILED hold; the rest is not closed around it; decided again; once "
             + "released it is no longer withdrawn")
@@ -1428,10 +1475,9 @@ class RedeliveryIntegrationTest {
         }
     }
 
+    /** Prints the load's document pack and confirms the handover, every document ticked (09 §4.2 step 8). */
     private ResultActions handOver(String loadId) throws Exception {
-        long version = load(loadId).path("version").asLong();
-        return dispatch(body(post(LOADS + "/" + loadId + "/handover"), "{\"version\":" + version
-                + ",\"carrierRepresentative\":\"Nguyen Van Tai\",\"signed\":true}"));
+        return HandoverFlow.confirm(this::dispatch, LOADS, loadId);
     }
 
     private UUID[] handedOver(OrderSummary order, UUID carrier) throws Exception {
@@ -1481,17 +1527,22 @@ class RedeliveryIntegrationTest {
     }
 
     /**
-     * The warehouse puts away every carton of {@code shipment} from the dispatch area it came back to (WF-05 redelivery,
-     * 2026-12-02: a carrier's return for a reason Sales decide waits there, AVAILABLE, with an optional CARRIER_RETURN
-     * task) - so the case holds them from the bins, as before.
+     * The cartons that came back end on a bin, along the one route left for them since nothing of a carrier's return is
+     * put away from the dispatch area (team decision 2026-12-03): into quarantine - a carton still at the dispatch area
+     * quarantined by the warehouse manager, one that came back LOST / DAMAGED is there already - then released from
+     * quarantine and put away (20 §4.8, 05 BR-14). The case then holds them from the bins, as before.
      */
     private void releasedFromQuarantine(UUID shipment) {
+        var quarantine = context.getBean(com.stockflow.inventory.internal.service.CartonQuarantineService.class);
         var putaway = context.getBean(com.stockflow.inventory.internal.service.PutawayService.class);
         WithCurrentUser.run(confirmedOrders.sales(), DataScope.ALL, () -> {
             for (String lpn : lpnsOf(shipment)) {
-                UUID task = jdbc.queryForObject("SELECT t.id FROM warehouse.putaway_task t JOIN inventory.stock_package "
-                        + "p ON p.id = t.stock_package_id WHERE p.lpn = ? AND t.status = 'PENDING' "
-                        + "AND t.source = 'CARRIER_RETURN'", UUID.class, lpn);
+                String status = jdbc.queryForObject("SELECT stock_status FROM inventory.stock_package WHERE lpn = ?",
+                        String.class, lpn);
+                if (!"QUARANTINE".equals(status)) {
+                    quarantine.quarantine(lpn, "HCM-QC01", "Damaged on the way back", coordinator);
+                }
+                UUID task = quarantine.release(lpn, coordinator);
                 String bin = putaway.get(task).suggestions().stream().map(s -> s.locationCode()).findFirst()
                         .orElse("HCM-A01-1-A");
                 putaway.confirm(task, bin, lpn, coordinator);

@@ -165,12 +165,9 @@ class VariantPublicationIntegrationTest {
     }
 
     @Test
-    @DisplayName("a product goes up only with a marked variant, and the storefront shows only the marked ones (BR-19)")
+    @DisplayName("the storefront shows only the marked variants (BR-19)")
     void storefrontShowsOnlyMarkedVariants() {
         approve();
-        catalog.edit(cup.productId(), catalog.get(cup.productId()).revision(), "ly-" + suffix.toLowerCase(), "Ly", null);
-        refused(() -> catalog.publish(cup.productId()), ErrorCode.PRODUCT_SKU_REQUIRED);
-
         publishedImageOf(extra);
         catalog.publishVariant(cup.productId(), extra);
         catalog.publish(cup.productId());
@@ -207,10 +204,31 @@ class VariantPublicationIntegrationTest {
     }
 
     @Test
+    @DisplayName("a product publishes without its own storefront content ever being saved (13 chốt lại 2026-12-02, Q2)")
+    void publishesWithoutTheProductsOwnListing() {
+        approve();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM catalog.product_listing WHERE product_id = ?",
+                Long.class, cup.productId())).as("nothing of the product was saved for the storefront").isZero();
+        publishedImageOf(extra);
+        catalog.publishVariant(cup.productId(), extra);
+
+        catalog.publish(cup.productId());
+        projection.project(cup.productId());
+
+        assertThat(jdbc.queryForObject("SELECT status FROM product.products WHERE id = ?", String.class,
+                cup.productId())).isEqualTo("PUBLISHED");
+        assertThat(storefront.detail(read().slug()).entry().variantId()).as("its marked variant is on the storefront")
+                .isEqualTo(extra);
+
+        // Off the storefront again: the database is shared, and the other tests search it.
+        catalog.unpublish(cup.productId());
+        projection.project(cup.productId());
+    }
+
+    @Test
     @DisplayName("the storefront by variant: a card and a page per marked variant, siblings to switch to, gone when unmarked")
     void storefrontByVariant() {
         approve();
-        catalog.edit(cup.productId(), catalog.get(cup.productId()).revision(), "ly-" + suffix.toLowerCase(), "Ly", null);
         UUID first = jdbc.queryForObject("SELECT id FROM product.variants WHERE product_id = ? AND is_default",
                 UUID.class, cup.productId());
         publishedImageOf(first);
@@ -254,6 +272,74 @@ class VariantPublicationIntegrationTest {
         catalog.unpublish(cup.productId());
         projection.project(cup.productId());
         assertThat(storefront.alternatives(slug)).as("the product off the storefront: nothing to suggest").isEmpty();
+    }
+
+    private List<String> listed() {
+        return storefront.search("ly giay " + suffix.toLowerCase(), null, null, 0, 20).items().stream()
+                .map(c -> c.sku()).toList();
+    }
+
+    @Test
+    @DisplayName("publishing and marking come in either order: a product published with nothing marked shows nothing,"
+            + " a variant marked afterwards goes up at once (13 Q13, chốt lại 2026-12-04)")
+    void publishBeforeMarking() {
+        approve();
+        catalog.publish(cup.productId());
+        projection.project(cup.productId());
+        assertThat(jdbc.queryForObject("SELECT status FROM product.products WHERE id = ?", String.class,
+                cup.productId())).isEqualTo("PUBLISHED");
+        assertThat(listed()).as("nothing marked: no card").isEmpty();
+        assertThat(projection.needsRepair(cup.productId())).as("an empty storefront is a settled projection").isFalse();
+
+        publishedImageOf(extra);
+        catalog.publishVariant(cup.productId(), extra);
+        projection.project(cup.productId());
+        assertThat(listed()).containsExactly("LG-" + suffix + ".16");
+
+        catalog.unpublish(cup.productId());
+        projection.project(cup.productId());
+    }
+
+    @Test
+    @DisplayName("unmarking the last variant of a published product takes its card off the list and search")
+    void unmarkingTheLastVariantHidesTheCard() {
+        approve();
+        publishedImageOf(extra);
+        catalog.publishVariant(cup.productId(), extra);
+        catalog.publish(cup.productId());
+        projection.project(cup.productId());
+        assertThat(listed()).containsExactly("LG-" + suffix + ".16");
+
+        catalog.unpublishVariant(cup.productId(), extra);
+        projection.project(cup.productId());
+        assertThat(listed()).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM catalog.catalog_entry WHERE product_id = ? AND published",
+                Long.class, cup.productId())).isZero();
+        assertThat(jdbc.queryForObject("SELECT status FROM product.products WHERE id = ?", String.class,
+                cup.productId())).as("the product stays published").isEqualTo("PUBLISHED");
+
+        catalog.unpublish(cup.productId());
+        projection.project(cup.productId());
+    }
+
+    @Test
+    @DisplayName("a published product whose last variant image went away is hidden, not refused: no card stays listed")
+    void lostImageHidesTheCard() {
+        approve();
+        publishedImageOf(extra);
+        catalog.publishVariant(cup.productId(), extra);
+        catalog.publish(cup.productId());
+        projection.project(cup.productId());
+        assertThat(listed()).containsExactly("LG-" + suffix + ".16");
+
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.media SET is_published = false WHERE variant_id = ?",
+                extra));
+        projection.project(cup.productId());
+        assertThat(listed()).isEmpty();
+        assertThat(projection.needsRepair(cup.productId())).as("hidden is settled, not retried").isFalse();
+
+        catalog.unpublish(cup.productId());
+        projection.project(cup.productId());
     }
 
     @Test

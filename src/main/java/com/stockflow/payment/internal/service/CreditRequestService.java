@@ -199,7 +199,7 @@ public class CreditRequestService {
         return requests.find(id).filter(r -> visible(r, ownCustomerId)).orElseThrow(() -> notFound(id));
     }
 
-    /** The back office's list, newest first; every filter optional. */
+    /** The back office's list, the one changed last first (SORT-COL-0303); every filter optional. */
     @Transactional(readOnly = true)
     public PageResponse<CreditRequest> list(UUID customerId, CreditRequestStatus status, int page, int size) {
         return requests.page(customerId, status, page, size);

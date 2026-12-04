@@ -17,7 +17,6 @@ import com.stockflow.product.internal.domain.AxisOption;
 import com.stockflow.product.internal.domain.AxisSpec;
 import com.stockflow.product.internal.domain.DescriptiveAttribute;
 import com.stockflow.product.internal.domain.DescriptiveSpec;
-import com.stockflow.product.internal.domain.DescriptiveValue;
 import com.stockflow.product.internal.domain.ProductAttributeSet;
 import com.stockflow.product.internal.domain.ProductAttributeSetRepository;
 import com.stockflow.product.internal.domain.ProductAxis;
@@ -38,7 +37,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -59,8 +57,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * A product's attribute set against Postgres: load, round trip, rows left alone when nothing
- * changed, in-place change of a single descriptive value, removals before inserts, and the load
- * statement count.
+ * changed, removals before inserts, and the load statement count. Descriptive values are each
+ * variant's own and are not part of the set (kltn-docs 13 chốt lại 2026-12-04).
  */
 @IntegrationTest
 @Import(PostgresContainer.class)
@@ -166,12 +164,9 @@ class ProductAttributeSetRepositoryAdapterIntegrationTest {
         var set = draftSet();
         set.replaceAxes(List.of(new AxisSpec(size.id(), 0, List.of(value(size, "S"), value(size, "M")))), dict,
                 Set.of(), Identifiers::newId);
-        set.replaceDescriptives(List.of(
-                new DescriptiveSpec(material.id(), 0, List.of(value(material, "PAPER")), null, null, null),
-                new DescriptiveSpec(tags.id(), 1, List.of(value(tags, "A"), value(tags, "B")), null, null, null),
-                new DescriptiveSpec(note.id(), 2, List.of(), "hand wash", null, null),
-                new DescriptiveSpec(weight.id(), 3, List.of(), null, new BigDecimal("12.5"), null),
-                new DescriptiveSpec(flag.id(), 4, List.of(), null, null, true)), dict, Identifiers::newId);
+        set.replaceDescriptives(List.of(new DescriptiveSpec(material.id(), 0), new DescriptiveSpec(tags.id(), 1),
+                new DescriptiveSpec(note.id(), 2), new DescriptiveSpec(weight.id(), 3), new DescriptiveSpec(flag.id(), 4)),
+                dict, Identifiers::newId);
         persisted(set);
 
         var loaded = draftSet();
@@ -183,13 +178,6 @@ class ProductAttributeSetRepositoryAdapterIntegrationTest {
         });
         assertThat(loaded.descriptives()).extracting(DescriptiveAttribute::attributeId)
                 .containsExactly(material.id(), tags.id(), note.id(), weight.id(), flag.id());
-        assertThat(loaded.descriptives().get(0).values()).extracting(DescriptiveValue::valueId)
-                .containsExactly(value(material, "PAPER"));
-        assertThat(loaded.descriptives().get(1).values()).extracting(DescriptiveValue::valueId)
-                .containsExactlyInAnyOrder(value(tags, "A"), value(tags, "B"));
-        assertThat(loaded.descriptives().get(2).values()).extracting(DescriptiveValue::text).containsExactly("hand wash");
-        assertThat(loaded.descriptives().get(3).values().getFirst().number()).isEqualByComparingTo("12.5");
-        assertThat(loaded.descriptives().get(4).values()).extracting(DescriptiveValue::bool).containsExactly(true);
     }
 
     @Test
@@ -200,16 +188,13 @@ class ProductAttributeSetRepositoryAdapterIntegrationTest {
         var weight = attribute("WEIGHT", NUMBER);
         var dict = dictionaryOf(size, material, tags, weight);
         List<AxisSpec> axes = List.of(new AxisSpec(size.id(), 0, List.of(value(size, "S"), value(size, "M"))));
-        List<DescriptiveSpec> descriptives = List.of(
-                new DescriptiveSpec(material.id(), 0, List.of(value(material, "PAPER")), null, null, null),
-                new DescriptiveSpec(tags.id(), 1, List.of(value(tags, "A"), value(tags, "B")), null, null, null),
-                new DescriptiveSpec(weight.id(), 2, List.of(), null, new BigDecimal("12.5"), null));
+        List<DescriptiveSpec> descriptives = List.of(new DescriptiveSpec(material.id(), 0),
+                new DescriptiveSpec(tags.id(), 1), new DescriptiveSpec(weight.id(), 2));
         var first = draftSet();
         first.replaceAxes(axes, dict, Set.of(), Identifiers::newId);
         first.replaceDescriptives(descriptives, dict, Identifiers::newId);
         persisted(first);
-        var before = List.of(versions("product_attributes"), versions("product_attribute_options"),
-                versions("product_descriptive_values"));
+        var before = List.of(versions("product_attributes"), versions("product_attribute_options"));
 
         var again = draftSet();
         again.replaceAxes(axes, dict, Set.of(), Identifiers::newId);
@@ -218,36 +203,10 @@ class ProductAttributeSetRepositoryAdapterIntegrationTest {
         entityManager.flush();
         entityManager.clear();
 
-        assertThat(List.of(versions("product_attributes"), versions("product_attribute_options"),
-                versions("product_descriptive_values"))).isEqualTo(before);
+        assertThat(List.of(versions("product_attributes"), versions("product_attribute_options")))
+                .isEqualTo(before);
         assertThat(before.get(0)).hasSize(4);
         assertThat(before.get(1)).hasSize(2);
-        assertThat(before.get(2)).hasSize(4);
-    }
-
-    @Test
-    void aSingleDescriptiveValueIsChangedInPlace() {
-        var material = attribute("MATERIAL", SELECT, "PAPER", "KRAFT");
-        var dict = dictionaryOf(material);
-        var first = draftSet();
-        first.replaceDescriptives(List.of(
-                new DescriptiveSpec(material.id(), 0, List.of(value(material, "PAPER")), null, null, null)),
-                dict, Identifiers::newId);
-        persisted(first);
-        UUID rowId = jdbc.queryForObject("select r.id from (" + ownRows("product_descriptive_values") + ") r",
-                UUID.class, productId);
-
-        var second = draftSet();
-        second.replaceDescriptives(List.of(
-                new DescriptiveSpec(material.id(), 0, List.of(value(material, "KRAFT")), null, null, null)),
-                dict, Identifiers::newId);
-        persisted(second);
-
-        assertThat(rows("product_descriptive_values")).isEqualTo(1);
-        assertThat(jdbc.queryForList("select r.id from (" + ownRows("product_descriptive_values") + ") r",
-                UUID.class, productId)).containsExactly(rowId);
-        assertThat(jdbc.queryForList("select r.attribute_value_id from (" + ownRows("product_descriptive_values")
-                + ") r", UUID.class, productId)).containsExactly(value(material, "KRAFT"));
     }
 
     @Test
@@ -280,30 +239,20 @@ class ProductAttributeSetRepositoryAdapterIntegrationTest {
     @Test
     void removalsAreFlushedBeforeInserts() {
         var capacity = attribute("CAPACITY", SELECT, "12OZ", "16OZ", "22OZ");
-        var tags = attribute("TAGS", MULTISELECT, "A", "B", "C");
-        var dict = dictionaryOf(capacity, tags);
+        var dict = dictionaryOf(capacity);
         var first = draftSet();
         first.replaceAxes(List.of(new AxisSpec(capacity.id(), 0, List.of(value(capacity, "12OZ"), value(capacity, "16OZ")))),
                 dict, Set.of(), Identifiers::newId);
-        first.replaceDescriptives(List.of(
-                new DescriptiveSpec(tags.id(), 0, List.of(value(tags, "A"), value(tags, "B")), null, null, null)),
-                dict, Identifiers::newId);
         persisted(first);
 
         var second = draftSet();
         second.replaceAxes(List.of(new AxisSpec(capacity.id(), 0, List.of(value(capacity, "16OZ"), value(capacity, "22OZ")))),
                 dict, Set.of(), Identifiers::newId);
-        second.replaceDescriptives(List.of(
-                new DescriptiveSpec(tags.id(), 0, List.of(value(tags, "B"), value(tags, "C")), null, null, null)),
-                dict, Identifiers::newId);
         persisted(second);
 
         assertThat(jdbc.queryForList("select r.attribute_value_id from (" + ownRows("product_attribute_options") + ") r",
                 UUID.class, productId))
                 .containsExactlyInAnyOrder(value(capacity, "16OZ"), value(capacity, "22OZ"));
-        assertThat(jdbc.queryForList("select r.attribute_value_id from (" + ownRows("product_descriptive_values") + ") r",
-                UUID.class, productId))
-                .containsExactlyInAnyOrder(value(tags, "B"), value(tags, "C"));
     }
 
     @Test
@@ -326,16 +275,14 @@ class ProductAttributeSetRepositoryAdapterIntegrationTest {
     }
 
     @Test
-    void loadingIsTwoQueries() {
+    void loadingIsOneQuery() {
         var size = attribute("SIZE", SELECT, "S", "M");
         var material = attribute("MATERIAL", SELECT, "PAPER");
         var dict = dictionaryOf(size, material);
         var set = draftSet();
         set.replaceAxes(List.of(new AxisSpec(size.id(), 0, List.of(value(size, "S"), value(size, "M")))), dict,
                 Set.of(), Identifiers::newId);
-        set.replaceDescriptives(List.of(
-                new DescriptiveSpec(material.id(), 0, List.of(value(material, "PAPER")), null, null, null)),
-                dict, Identifiers::newId);
+        set.replaceDescriptives(List.of(new DescriptiveSpec(material.id(), 0)), dict, Identifiers::newId);
         persisted(set);
 
         Statistics statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
@@ -344,8 +291,8 @@ class ProductAttributeSetRepositoryAdapterIntegrationTest {
         try {
             var loaded = draftSet();
             assertThat(loaded.axes().getFirst().options()).hasSize(2);
-            assertThat(loaded.descriptives().getFirst().values()).hasSize(1);
-            assertThat(statistics.getPrepareStatementCount()).isEqualTo(2);
+            assertThat(loaded.descriptives()).hasSize(1);
+            assertThat(statistics.getPrepareStatementCount()).isEqualTo(1);
         } finally {
             statistics.setStatisticsEnabled(false);
         }

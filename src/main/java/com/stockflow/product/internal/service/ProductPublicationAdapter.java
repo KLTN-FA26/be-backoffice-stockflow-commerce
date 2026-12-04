@@ -4,7 +4,6 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUserProvider;
 import com.stockflow.common.storage.StorageKeys;
-import com.stockflow.product.api.ProductEcommerce;
 import com.stockflow.product.api.ProductPublication;
 import com.stockflow.product.api.ProductStatus;
 import com.stockflow.product.api.PublicationProduct;
@@ -73,8 +72,8 @@ class ProductPublicationAdapter implements ProductPublication {
     }
 
     @Transactional(readOnly = true)
-    public ProductEcommerce ecommerce(UUID id) {
-        return products.ecommerce(id);
+    public long revision(UUID id) {
+        return products.revision(id);
     }
 
     @Transactional(readOnly = true)
@@ -161,29 +160,28 @@ class ProductPublicationAdapter implements ProductPublication {
         var described = attributes.get(id);
         Map<UUID, String> axisNames = new HashMap<>();
         described.axes().forEach(a -> axisNames.put(a.attributeId(), a.name()));
-        var shown = described.descriptives().stream()
-                .map(d -> new StorefrontProduct.Attribute(d.code(), d.name(), d.dataType().name(), d.unit(),
-                        d.values().stream().map(ProductAttributeService.ValueRef::label).toList(), d.text(),
-                        d.number(), d.bool()))
-                .toList();
-        var sold = variants.active(id).stream()
+        var active = variants.active(id);
+        // Each variant's own values, two statements for every variant (kltn-docs 13 chốt lại 2026-12-04).
+        var values = attributes.variantValues(id, ProductStatus.PUBLISHED,
+                active.stream().map(v -> v.id()).toList());
+        var sold = active.stream()
                 .map(v -> new StorefrontProduct.Variant(v.id(), v.sku(), v.name(),
                         v.description() != null ? v.description() : facts.descriptionHtml(), v.description() != null,
                         v.options().stream().map(o -> new StorefrontProduct.Option(o.attributeCode(),
                                 axisNames.getOrDefault(o.attributeId(), o.attributeCode()), o.valueCode(), o.label()))
+                                .toList(),
+                        values.getOrDefault(v.id(), List.of()).stream().filter(ProductPublicationAdapter::held)
+                                .map(d -> new StorefrontProduct.Attribute(d.code(), d.name(), d.dataType().name(),
+                                        d.unit(), d.values().stream().map(ProductAttributeService.ValueRef::label)
+                                        .toList(), d.text(), d.number(), d.bool()))
                                 .toList()))
                 .toList();
-        return new StorefrontProduct(id, facts.descriptionHtml(), facts.brand(), facts.category(), shown, sold);
+        return new StorefrontProduct(id, facts.descriptionHtml(), facts.brand(), facts.category(), sold);
     }
 
-    public void editEcommerce(UUID id, String slug, String title, String description) {
-        var product = lock(id);
-        if (product.status() == ProductStatus.DISCONTINUED)
-            throw new BusinessException(ErrorCode.CONFLICT);
-        var source = ecommerce(id);
-        if (source.everPublished() && !source.slug().equals(slug))
-            throw new BusinessException(ErrorCode.CONFLICT);
-        products.edit(id, slug, title, description, actor());
+    /** A declared attribute the variant has no value for is not shown. */
+    private static boolean held(ProductAttributeService.DescriptiveView d) {
+        return !d.values().isEmpty() || d.text() != null || d.number() != null || d.bool() != null;
     }
 
     public void publish(UUID id) {
@@ -192,9 +190,9 @@ class ProductPublicationAdapter implements ProductPublication {
             throw new BusinessException(ErrorCode.PRODUCT_NOT_APPROVED);
         if (p.categoryId() == null)
             throw new BusinessException(ErrorCode.PRODUCT_CATEGORY_REQUIRED);
-        // 13 BR-19, Q13: at least one variant marked for the storefront (skus are the marked ACTIVE ones).
-        if (p.skus().isEmpty()) throw new BusinessException(ErrorCode.PRODUCT_SKU_REQUIRED);
-        if (approvedMedia(List.of(id)).isEmpty())
+        // 13 Q13 (chốt lại 2026-12-04): a product may go up before any variant is marked. The gallery is the marked
+        // variants' images, each marked one has its own (publishVariant), so it is asked only once one is marked.
+        if (!p.skus().isEmpty() && approvedMedia(List.of(id)).isEmpty())
             throw new BusinessException(ErrorCode.PRODUCT_GALLERY_REQUIRED);
         // The product's own image has no approval of its own: it goes public with the product (ADR-0012).
         productImageFiles.publishFor(id);

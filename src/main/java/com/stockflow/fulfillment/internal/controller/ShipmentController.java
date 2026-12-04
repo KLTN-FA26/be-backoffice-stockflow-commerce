@@ -69,7 +69,7 @@ class ShipmentController {
     }
 
     @GetMapping
-    @Operation(summary = "Shipments of the caller's warehouses, newest first; filters warehouseId, status "
+    @Operation(summary = "Shipments of the caller's warehouses, changed last first; filters warehouseId, status "
             + "(READY_TO_DISPATCH, HANDED_OVER, DELIVERED, DELIVERY_FAILED, RETURNED, CANCELLED), orderId, carrierId, "
             + "search (code)")
     @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)

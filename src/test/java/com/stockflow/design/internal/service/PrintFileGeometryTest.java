@@ -21,8 +21,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The design file a design is submitted and approved with (plan D2; kltn-docs 12 §3, owner decision 2026-12-01): one page
- * per print area - a cup one, a bag four - each page exactly its area's flat size, measured by its MediaBox; no bleed,
- * no blank margin, no flat sheet. A damaged file is a finding, never a server error, however PDFBox fails on it.
+ * per print area - a cup one, a bag four - each page trimmed to its area's flat size, measured by its TrimBox (its
+ * MediaBox when it has none); no bleed, no flat sheet. A damaged file is a finding, never a server error, however PDFBox fails on it.
  */
 class PrintFileGeometryTest {
 
@@ -112,10 +112,19 @@ class PrintFileGeometryTest {
         Page before = new Page(new Mm(-5, -14, wall.flatWidth() + 16, wall.flatHeight() + 25),
                 new Mm(0, 0, wall.flatWidth() + 6, wall.flatHeight() + 6), null);
         assertThat(problemOf(pdf(before), cup())).isEqualTo("Page 1 is not the size of print area BODY");
-        // Declared boxes are not read: the MediaBox is the page.
+        // A declared TrimBox is what is measured: one smaller than the area is refused.
         Page boxed = new Page(new Mm(0, 0, wall.flatWidth(), wall.flatHeight()), new Mm(0, 0, 10, 10),
                 new Mm(1, 1, 5, 5));
-        assertThat(problemOf(pdf(boxed), cup())).isNull();
+        assertThat(problemOf(pdf(boxed), cup())).isEqualTo("Page 1 is not the size of print area BODY");
+    }
+
+    @Test
+    void aRoomyPageTrimmedToTheAreaIsTheAreasSize() throws Exception {
+        PrintSurface wall = wall();
+        // The studio's page since 2026-12-03: the product's outline and a 5 mm margin round the area, trimmed to it.
+        Mm area = new Mm(0, 0, wall.flatWidth(), wall.flatHeight());
+        Page roomy = new Page(new Mm(-7.5, -12.3, wall.flatWidth() + 15, wall.flatHeight() + 24.6), area, area);
+        assertThat(problemOf(pdf(roomy), cup())).isNull();
     }
 
     @Test

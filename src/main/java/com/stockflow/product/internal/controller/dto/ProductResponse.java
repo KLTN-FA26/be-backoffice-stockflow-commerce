@@ -19,9 +19,6 @@ public record ProductResponse(
 
         String name,
 
-        @Schema(description = "Storefront slug; edited with the selling content, fixed once ever published")
-        String slug,
-
         UUID brandId,
         String brandName,
 

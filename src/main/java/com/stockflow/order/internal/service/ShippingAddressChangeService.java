@@ -207,7 +207,7 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
      */
     private Checked check(Order order, AddressChange change, UUID by) {
         boolean signed = signed(order);
-        // The order's own rules first (cancelled, a carton on a truck - ORDER_ALREADY_LOADING -, a status where the
+        // The order's own rules first (cancelled, goods handed to a carrier - ORDER_ALREADY_LOADING -, a status where the
         // address does not move), before the shape of the request: checked by asking it to keep its address, which
         // changes nothing and refuses as a real change would.
         if (order.shippingAddress() != null) {

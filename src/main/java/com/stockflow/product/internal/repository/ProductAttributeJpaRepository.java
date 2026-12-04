@@ -12,12 +12,8 @@ import java.util.UUID;
 /** Spring Data repository for {@link ProductAttributeJpaEntity}. */
 public interface ProductAttributeJpaRepository extends BaseJpaRepository<ProductAttributeJpaEntity> {
 
-    /** Two queries rather than one: fetching two bags at once is a MultipleBagFetchException. */
     @Query("select distinct pa from ProductAttributeJpaEntity pa left join fetch pa.options where pa.productId = :productId")
     List<ProductAttributeJpaEntity> findWithOptionsByProductId(@Param("productId") UUID productId);
-
-    @Query("select distinct pa from ProductAttributeJpaEntity pa left join fetch pa.descriptiveValues where pa.productId = :productId")
-    List<ProductAttributeJpaEntity> findWithDescriptiveValuesByProductId(@Param("productId") UUID productId);
 
     @Query(value = """
             select o.attribute_value_id from product.product_attribute_options o

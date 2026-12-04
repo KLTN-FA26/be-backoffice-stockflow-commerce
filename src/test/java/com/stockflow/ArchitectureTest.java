@@ -514,4 +514,43 @@ class ArchitectureTest {
                 .because("placeOrder is a test fixture until 4B-10; the customer does not place orders (14 BR-01, BR-02)");
         rule.check(CLASSES);
     }
+
+    /**
+     * Every entity carries the read-only {@code modifiedOrCreatedAt} formula, the sort key behind the default order of
+     * every list (SORT-COL-0303). Hibernate writes it into JPQL and Criteria queries itself, but reads a <i>native</i>
+     * query's entity by column name: a {@code SELECT *} that leaves it out fails at run time with "column
+     * modifiedOrCreatedAt was not found" - and only on the path that runs the query, so nothing but this rule notices.
+     */
+    @Test
+    void aNativeQueryThatReturnsAnEntityMustSelectTheSortKey() {
+        java.util.List<String> offenders = new java.util.ArrayList<>();
+        for (JavaClass type : CLASSES) {
+            if (!type.isInterface() || !type.getPackageName().contains(".repository")) {
+                continue;
+            }
+            for (java.lang.reflect.Method method : type.reflect().getDeclaredMethods()) {
+                var query = method.getAnnotation(org.springframework.data.jpa.repository.Query.class);
+                if (query != null && query.nativeQuery() && returnsAnEntity(method.getGenericReturnType())
+                        && !query.value().contains(com.stockflow.common.persistence.AuditableEntity.UPDATED_SORT)) {
+                    offenders.add(type.getSimpleName() + "." + method.getName());
+                }
+            }
+        }
+        assertThat(offenders).as("native queries returning an entity without "
+                + "AuditableEntity.UPDATED_COLUMN in their select list").isEmpty();
+    }
+
+    private static boolean returnsAnEntity(java.lang.reflect.Type type) {
+        if (type instanceof Class<?> raw) {
+            return com.stockflow.common.persistence.AuditableEntity.class.isAssignableFrom(raw);
+        }
+        if (type instanceof java.lang.reflect.ParameterizedType parameterized) {
+            for (java.lang.reflect.Type argument : parameterized.getActualTypeArguments()) {
+                if (returnsAnEntity(argument)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 }

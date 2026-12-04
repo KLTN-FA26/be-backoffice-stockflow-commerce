@@ -235,9 +235,9 @@ class ProductLifecycleIntegrationTest {
         ProductSummary draft = draftProduct();
         UUID brandless = Identifiers.newId();
         assertThatThrownBy(() -> tx.executeWithoutResult(s -> jdbc.update("""
-                INSERT INTO product.products (id, code, name, slug, status, submitted_by, submitted_at, version, created_at)
-                VALUES (?, ?, 'x', ?, 'PENDING_APPROVAL', ?, NOW(), 0, NOW())""",
-                brandless, "NB-" + suffix, "nb-" + suffix.toLowerCase(Locale.ROOT), editorUser)))
+                INSERT INTO product.products (id, code, name, status, submitted_by, submitted_at, version, created_at)
+                VALUES (?, ?, 'x', 'PENDING_APPROVAL', ?, NOW(), 0, NOW())""",
+                brandless, "NB-" + suffix, editorUser)))
                 .hasMessageContaining("ck_products_brand_on_submit");
         assertThat(draft.brandId()).isNotNull();
     }
@@ -447,10 +447,10 @@ class ProductLifecycleIntegrationTest {
         String slug = tag.toLowerCase(Locale.ROOT) + "-" + suffix.toLowerCase(Locale.ROOT);
         tx.executeWithoutResult(s -> {
             jdbc.update("""
-                    INSERT INTO product.products (id, code, name, slug, status, brand_id, submitted_by, submitted_at,
-                        approved_by, approved_at, published_at, seo_title, seo_description, version, created_at)
-                    VALUES (?, ?, 'Published', ?, 'PUBLISHED', ?, ?, NOW(), ?, NOW(), NOW(), 'Seo', 'Seo text', 0, NOW())""",
-                    id, sku, slug, tax.brandId(), editorUser, approverUser);
+                    INSERT INTO product.products (id, code, name, status, brand_id, submitted_by, submitted_at,
+                        approved_by, approved_at, published_at, version, created_at)
+                    VALUES (?, ?, 'Published', 'PUBLISHED', ?, ?, NOW(), ?, NOW(), NOW(), 0, NOW())""",
+                    id, sku, tax.brandId(), editorUser, approverUser);
             jdbc.update("INSERT INTO product.product_categories (id, product_id, category_id, is_primary) VALUES (?, ?, ?, true)",
                     Identifiers.newId(), id, tax.categoryId());
             // Marked for the storefront (kltn-docs 13 BR-19), as a published product's variant is.
@@ -474,19 +474,26 @@ class ProductLifecycleIntegrationTest {
                         Boolean.class, product.id()));
     }
 
+    private void awaitCatalogShows(Published product) {
+        Await.until("the catalog shows " + product.sku(), Duration.ofSeconds(20), () ->
+                jdbc.queryForObject("SELECT published FROM catalog.catalog_entry WHERE sku = ?", Boolean.class, product.sku())
+                        && jdbc.queryForObject("SELECT enabled FROM catalog.product_listing WHERE product_id = ?",
+                        Boolean.class, product.id()));
+    }
+
     @Test
     @DisplayName("a discontinued PUBLISHED product leaves the storefront and new purchases, and its catalog rows are hidden")
     void discontinuedProductIsHiddenFromTheCatalog() throws Exception {
         Published product = publishedProduct("DISC");
         String shopper = token(UUID.randomUUID(), "SALES_STAFF");
-        send("GET", shopper, "/api/v1/catalog/products/" + product.slug(), null).andExpect(status().isOk());
+        send("GET", shopper, "/api/v1/catalog/variants/" + product.slug(), null).andExpect(status().isOk());
 
         send("POST", approver(), "/api/v1/products/" + product.id() + "/discontinuation",
                 reasonAndVersion("end of line", versionOf(product.id()))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("DISCONTINUED"));
 
-        assertRefused(send("GET", shopper, "/api/v1/catalog/products/" + product.slug(), null), 404, "NOT_FOUND");
-        send("GET", shopper, "/api/v1/catalog/products?size=100", null)
+        assertRefused(send("GET", shopper, "/api/v1/catalog/variants/" + product.slug(), null), 404, "NOT_FOUND");
+        send("GET", shopper, "/api/v1/catalog/variants?size=100", null)
                 .andExpect(jsonPath("$.data.items[?(@.slug == '" + product.slug() + "')]").isEmpty());
         assertThat(products.purchasability(Set.of(product.sku())).get(product.sku().toUpperCase()))
                 .isEqualTo(Purchasability.PRODUCT_DISCONTINUED);
@@ -503,8 +510,8 @@ class ProductLifecycleIntegrationTest {
         String sku = product.sku();
         String slug = product.slug();
         String shopper = token(UUID.randomUUID(), "SALES_STAFF");
-        send("GET", shopper, "/api/v1/catalog/products/" + slug, null).andExpect(status().isOk());
-        send("GET", shopper, "/api/v1/catalog/products?size=100", null)
+        send("GET", shopper, "/api/v1/catalog/variants/" + slug, null).andExpect(status().isOk());
+        send("GET", shopper, "/api/v1/catalog/variants?size=100", null)
                 .andExpect(jsonPath("$.data.items[?(@.slug == '" + slug + "')]").isNotEmpty());
         assertThat(products.purchasability(Set.of(sku)).get(sku.toUpperCase())).isEqualTo(Purchasability.PURCHASABLE);
 
@@ -514,8 +521,8 @@ class ProductLifecycleIntegrationTest {
                 .andExpect(jsonPath("$.data.publishedAt").isNotEmpty());
 
         // At once: the detail page, the list and the checkout look at the product's own status.
-        assertRefused(send("GET", shopper, "/api/v1/catalog/products/" + slug, null), 404, "NOT_FOUND");
-        send("GET", shopper, "/api/v1/catalog/products?size=100", null)
+        assertRefused(send("GET", shopper, "/api/v1/catalog/variants/" + slug, null), 404, "NOT_FOUND");
+        send("GET", shopper, "/api/v1/catalog/variants?size=100", null)
                 .andExpect(jsonPath("$.data.items[?(@.slug == '" + slug + "')]").isEmpty());
         assertThat(products.purchasability(Set.of(sku)).get(sku.toUpperCase())).isEqualTo(Purchasability.PRODUCT_INACTIVE);
         // And the catalog's own rows follow, once it has been told (CatalogListingChanged).
@@ -523,10 +530,11 @@ class ProductLifecycleIntegrationTest {
 
         send("POST", approver(), "/api/v1/products/" + id + "/resumption", "{\"version\":%d}".formatted(versionOf(id)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("APPROVED"));
-        assertRefused(send("GET", shopper, "/api/v1/catalog/products/" + slug, null), 404, "NOT_FOUND");
+        assertRefused(send("GET", shopper, "/api/v1/catalog/variants/" + slug, null), 404, "NOT_FOUND");
 
         send("POST", editor(), "/api/v1/products/" + id + "/publication", null).andExpect(status().isOk());
-        send("GET", shopper, "/api/v1/catalog/products/" + slug, null).andExpect(status().isOk());
+        awaitCatalogShows(product);
+        send("GET", shopper, "/api/v1/catalog/variants/" + slug, null).andExpect(status().isOk());
         assertThat(product(id).path("status").asText()).isEqualTo("PUBLISHED");
     }
 
@@ -535,12 +543,8 @@ class ProductLifecycleIntegrationTest {
     void aSuspendedProductCannotBePublished() throws Exception {
         ProductSummary approved = approvedProduct();
         UUID id = approved.productId();
-        JsonNode suspended = data(send("POST", approver(), "/api/v1/products/" + id + "/suspension",
-                reasonAndVersion("recall", approved.version())).andExpect(status().isOk()));
-        // A listing to publish: its revision is the product's version.
-        send("PUT", editor(), "/api/v1/products/" + id + "/ecommerce",
-                "{\"revision\":%d,\"slug\":\"susp-%s\"}".formatted(suspended.path("version").asLong(), suffix.toLowerCase(Locale.ROOT)))
-                .andExpect(status().isOk());
+        send("POST", approver(), "/api/v1/products/" + id + "/suspension",
+                reasonAndVersion("recall", approved.version())).andExpect(status().isOk());
 
         assertRefused(send("POST", editor(), "/api/v1/products/" + id + "/publication", null), 409, "PRODUCT_NOT_APPROVED");
         assertRefused(send("POST", editor(), "/api/v1/products/" + id + "/unpublication", null), 409, "CONFLICT");

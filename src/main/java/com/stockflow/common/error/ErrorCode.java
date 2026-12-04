@@ -26,7 +26,6 @@ public enum ErrorCode {
     /** Publishing, or a quote or order line (the field error carries this code): the product is not approved. */
     PRODUCT_NOT_APPROVED("The product is not approved", 409),
     PRODUCT_CATEGORY_REQUIRED("A valid product category is required", 409),
-    PRODUCT_SKU_REQUIRED("At least one variant must be marked for the storefront", 409),
     PRODUCT_GALLERY_REQUIRED("An approved non-empty product gallery is required", 409),
     /** Review of #109, item 6: a quote, its acceptance or its order, or a new sample, on a SKU no longer ACTIVE. */
     SKU_NOT_SELLABLE("The SKU is no longer active; change the line to an active SKU", 409),
@@ -1088,6 +1087,11 @@ public enum ErrorCode {
     PACK_PARTIAL_NOT_ALLOWED("Partial shipments are not allowed", 409),
     PACK_NOTHING_TO_SHIP("No sealed package is waiting to ship", 409),
     /**
+     * XUAT3-KT (04/12/2026; kltn-docs 08 §4.4 step 8): "Đã kiểm thùng" needs the session's set of labels printed once
+     * ({@code POST /tasks/{taskId}/print-set}); nobody scans a carton to check it any more.
+     */
+    PACK_PRINT_SET_NOT_PRINTED("The set of shipping labels has not been printed yet", 409),
+    /**
      * Kltn-docs 08 §4.2 step 3, BR-05 (team plan 4C-6): the scanned LPN is not a carton picked for this task - another
      * order's, one never picked, or an unreadable code. Refused; the warehouse manager checks the picking and the stock.
      */
@@ -1115,11 +1119,22 @@ public enum ErrorCode {
     LABEL_NOT_PRINTED("This carton has no shipping label yet; print it first", 409),
     /** The second field was scanned for a carton whose LPN the first field did not take in this session (LC-LPN-FIRST). */
     LPN_NOT_SCANNED_FIRST("Scan the carton's LPN first", 409),
-    /** LC-HUY / LC-SAUXEP: from the first carton of the order scanned onto a truck it is not cancelled and its address does not change. */
-    ORDER_ALREADY_LOADING("The order is on a truck; it can no longer be cancelled and its address cannot change", 409),
+    /**
+     * LC-HUY / LC-SAUXEP (decision 04/12/2026): from the first vehicle carrying the order handed over it is not cancelled
+     * and its address does not change. (Until then, from the first carton scanned onto a truck: no longer asked.)
+     */
+    ORDER_ALREADY_LOADING("The order was handed to a carrier; it can no longer be cancelled and its address cannot change", 409),
     LOAD_SCAN_NEEDS_SHIPPING_LABEL("This is a carton's LPN; scan the code on its shipping label to load it", 409),
-    LABEL_REPRINT_NEEDED("This carton needs its shipping label printed again", 409),
-    /** {@code details.labelCodes}: the label codes (with version) still to scan on the vehicle. */
+    /**
+     * A carton's label must be printed (again) first. The loading scan says it of a carton labelled the old way;
+     * "Đã kiểm thùng" (XUAT3-KT) also of one whose current label version was not printed - its first, or one a reprint
+     * or an address change made.
+     */
+    LABEL_REPRINT_NEEDED("A carton still needs its shipping label printed", 409),
+    /**
+     * No longer thrown (decision 04/12/2026: a vehicle is handed over by its printed documents, nothing is scanned; a
+     * label printed again is {@link #LABEL_REPRINT_NEEDED} until it is printed). Kept for the clients that know it.
+     */
     HANDOVER_LABEL_RESCAN_NEEDED("Cartons whose label was printed again are not scanned on the vehicle yet", 409),
     /** Docs 09 §5: the shipment's status does not allow the step. */
     SHIPMENT_STATE_CONFLICT("The shipment cannot do that in its current status", 409),
@@ -1133,7 +1148,10 @@ public enum ErrorCode {
     /** G4-2a: a load (manifest) of a warehouse outside the caller's scope is OUT_OF_DATA_SCOPE, not this. */
     LOAD_NOT_FOUND("Load not found", 404),
     CARRIER_NOT_FOUND("Carrier not found", 404),
-    /** Docs 09 §4.1 step 3: the manifest is signed by the warehouse and the carrier's driver. */
+    /**
+     * No longer thrown: the signatures are on the printed documents and the system records none (decision 04/12/2026,
+     * XUAT4-KY / XUAT4-TICK). Kept for the clients that know it.
+     */
     HANDOVER_NOT_SIGNED("Both sides must sign the manifest", 400),
     CARRIER_CODE_EXISTS("Carrier code already exists", 409),
     CARRIER_INACTIVE("This carrier is no longer in use", 409),
@@ -1241,17 +1259,32 @@ public enum ErrorCode {
     PACKAGE_NOT_READY("The package is not ready to hand over", 409),
     SHIPMENT_NOT_FOR_LOAD("This shipment does not leave on this load", 409),
     SHIPMENT_ON_ANOTHER_LOAD("This shipment is on another load", 409),
-    /** Docs 09 BR-03: a shipment leaves with all its parcels; take it off the manifest to let the rest go. */
+    /**
+     * No longer thrown: nobody scans a parcel onto a vehicle, it carries what its plan placed on it (decision
+     * 04/12/2026). Kept for the clients that know it. (Docs 09 BR-03: a shipment leaves with all its parcels.)
+     */
     LOAD_NOT_FULLY_LOADED("Some packages on the manifest are not scanned yet", 409),
     LOAD_EMPTY("Nothing is on this load's manifest", 409),
-    /** 3-2 (kltn-docs 09 BR-23): the driver signs only once the load carries the carrier's waybill number. */
+    /** 3-2 (kltn-docs 09 BR-23): documents are printed and the vehicle leaves only once the load carries the carrier's waybill number. */
     LOAD_WAYBILL_MISSING("Record the carrier's waybill number before the handover", 409),
     /** 09 §4.5 (decision 2026-12-02): a milestone of the journey is typed once the vehicle has left. */
     TRACKING_MILESTONE_LOAD_NOT_DISPATCHED("A milestone of the journey is recorded once the vehicle has left", 409),
     /** 09 §4.5: each milestone is recorded once per load, append-only. */
     TRACKING_MILESTONE_ALREADY_RECORDED("This milestone is already recorded for this vehicle", 409),
-    /** WF4-DRIVER (owner decision 12/11; 09 §4.2 step 8): the driver signs only once the load carries the driver's name. */
+    /** WF4-DRIVER (owner decision 12/11; 09 §4.2 step 8): documents are printed and the vehicle leaves only once the load carries the driver's name. */
     LOAD_DRIVER_MISSING("Record the driver's name before the handover", 409),
+    /** 09 §4.2 step 8 (decision 04/12/2026): the paper names the vehicle, so its plate is on the load before it is printed. */
+    LOAD_PLATE_MISSING("Record the vehicle plate before the handover", 409),
+    /** 09 BR-37 (XUAT3-BG): the handover confirms a printed document pack; none was printed for this vehicle. */
+    LOAD_DOCUMENTS_NOT_PRINTED("Print the handover documents before the handover", 409),
+    /**
+     * 09 BR-37 (XUAT4-INLAI): the vehicle changed after its documents were printed (a shipment, a carton, a delivery
+     * address, the driver, the plate or the waybill number), or a newer print exists: print them again. {@code
+     * details.printedAt}: when the latest print was made.
+     */
+    LOAD_DOCUMENTS_OUTDATED("The vehicle changed after its documents were printed: print them again", 409),
+    /** 09 §4.2 step 8 (XUAT4-TICK): every document of the printed pack is ticked at the handover. {@code details.missing}: their keys. */
+    LOAD_DOCUMENTS_NOT_CONFIRMED("Tick every document of the printed pack before the handover", 409),
     /** 3-2 (09 BR-23, E19): a waybill number is unique within its carrier among loads not cancelled. */
     WAYBILL_DUPLICATE("Another load of this carrier has this waybill number", 409),
     /**

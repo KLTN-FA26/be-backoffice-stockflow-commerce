@@ -30,6 +30,12 @@ public interface PackageJpaRepository extends BaseJpaRepository<PackageJpaEntity
              order by p.createdAt desc, p.id desc""")
     List<PackageJpaEntity> findUnlabeledByLpn(@org.springframework.data.repository.query.Param("lpn") String lpn);
 
+    /**
+     * XUAT3-KT (the test scan, which writes nothing): every row that carries {@code lpn}, newest first - a carton that
+     * went through the station twice (removed and replaced, or shipped, returned and picked again) has more than one.
+     */
+    List<PackageJpaEntity> findByLpnOrderByCreatedAtDescIdDesc(String lpn);
+
     /** 4C-6: the shipping cartons of these pick lines (one row per pick line, uk_package_pick_line). */
     List<PackageJpaEntity> findByPickLineIdIn(Collection<UUID> pickLineIds);
 

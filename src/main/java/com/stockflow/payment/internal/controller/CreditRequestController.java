@@ -96,7 +96,7 @@ class CreditRequestController {
     }
 
     @GetMapping("/mine")
-    @Operation(summary = "The signed-in customer's own credit requests, newest first")
+    @Operation(summary = "The signed-in customer's own credit requests, changed last first")
     @RequiresPermission(resource = PaymentResources.CREDIT_REQUESTS, action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<PageResponse<CreditRequestResponse>> mine(@RequestParam(defaultValue = "0") int page,
                                                                  @RequestParam(required = false) Integer size,
@@ -107,7 +107,7 @@ class CreditRequestController {
     // ---- reading -----------------------------------------------------------------------------------------------------
 
     @GetMapping
-    @Operation(summary = "Credit requests, newest first (back office); filter by status and customer")
+    @Operation(summary = "Credit requests, changed last first (back office); filter by status and customer")
     @RequiresPermission(resource = PaymentResources.CREDIT_REQUESTS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<CreditRequestResponse>> list(
             @RequestParam(required = false) CreditRequestStatus status,

@@ -92,7 +92,7 @@ class ContractCreditReviewsAdapter implements ContractCreditReviews {
 
     @Override
     public List<Waiting> waiting(long offset, int limit) {
-        return jdbc.query(WAITING + " ORDER BY r.submitted_at, r.id OFFSET ? LIMIT ?", (r, n) -> waiting(r),
+        return jdbc.query(WAITING + " ORDER BY coalesce(r.last_modified_at, r.created_at) DESC, r.id DESC OFFSET ? LIMIT ?", (r, n) -> waiting(r),
                 offset, limit);
     }
 

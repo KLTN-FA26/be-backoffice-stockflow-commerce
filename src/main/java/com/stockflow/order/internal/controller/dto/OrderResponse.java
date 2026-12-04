@@ -184,7 +184,7 @@ public record OrderResponse(
                 + "null elsewhere", nullable = true)
         Boolean feeBorneByCompany,
 
-        @Schema(description = "LC-HUY / LC-SAUXEP: true once the first carton of the order was scanned onto a truck. "
+        @Schema(description = "LC-HUY / LC-SAUXEP: true once the first vehicle carrying the order was handed over. "
                 + "From then the order cannot be cancelled and its delivery address cannot change (409 "
                 + "ORDER_ALREADY_LOADING), so a client hides Cancel and the address change; until then both are open, "
                 + "even once the order is packed")

@@ -389,9 +389,16 @@ implementation; nothing in the repo calls it — picking never goes over HTTP.
 The LPN carton is the shipping carton (08 BR-02): nothing is packed again, and the design is not checked (printed goods
 arrive carrying it). `CartonCheckService` works a task's `fulfillment.pack` row as the check session (`PENDING →
 IN_PROGRESS → COMPLETED`, `CANCELLED`) and one `fulfillment.package` row per PICKED pick line as its carton (`TO_CHECK →
-CHECKED → LABELED`, or `REMOVED`); the rules are on the pure `CartonCheck`. Labelling takes the SKU's carton spec
-(`InventoryControlService.cartonSpec`) and volumetric weight; the first label calls `OrderService.recordFirstLabel`,
-which locks cancellation and the delivery address. Completion makes the LABELED cartons one shipment. A carton removed
+LABELED`, or `REMOVED`; `CHECKED` only for a carton scanned by the mobile app of before); the rules are on the pure
+`CartonCheck`. Labelling takes the SKU's carton spec (`InventoryControlService.cartonSpec`) and volumetric weight; no
+label locks the order any more (LC-KHOA2-0212). **Nobody scans a carton to check it** (XUAT3-KT, 04/12/2026): starting
+issues the labels, `POST /tasks/{id}/print-set` prints them as ONE PDF (every label + the "In toàn bộ" sheet) and
+records it (`fulfillment.pack_print_set`, and `label_printed_version/at/by` on each carton), and "Đã kiểm thùng"
+(`packing-completion`) is refused until the set was printed once (`PACK_PRINT_SET_NOT_PRINTED`) and the current version of
+every unshipped carton's label was (`LABEL_REPRINT_NEEDED`; a reprint or an address change raises the version past what
+was printed). Completion then makes the cartons LABELED - `checked_at/by` set by it - and one shipment. "Thử quét"
+(`GET /tasks/{id}/scan-preview`, `ScanPreviews`) says what a code is and writes nothing. The scan endpoints
+(`carton-checks`, `carton-label-scans`) stay only until the mobile app stops calling them. A carton removed
 as damaged goes whole into a QUARANTINE area (`PickConsumption.putBackToQuarantine`). The repack station (parcels, kits,
 `package_line`) went with 4C-7. The warehouse manager may cancel a READY_TO_DISPATCH shipment out of any plan or load
 (`POST /fulfillment/shipments/{id}/cancellation`, RTM-RTDCANCEL): its cartons are REMOVED (DAMAGED to quarantine,
@@ -413,6 +420,23 @@ BR-23). After the vehicle left, the warehouse manager types the milestones the c
 hand. There is no carrier API, webhook, carrier event list, delivery outcome file, trip budget or overrun approval;
 old rows the integration wrote keep their historical values (`shipment_event.source` CARRIER_WEBHOOK,
 `waybill_change.source` WEBHOOK/API, POD files and milestones with no recorder).
+
+**A vehicle leaves by its documents, not by scanning** (decisions XUAT4-XEP / XUAT4-TICK / XUAT5-GOLO, 04/12/2026): there is
+no "start loading" step and nobody scans a parcel onto a vehicle - it carries what its plan placed on it. A booked vehicle
+(`VEHICLE_BOOKED`) with its driver, plate and waybill number gets its pack printed, ONE PDF
+(`POST /loads/{id}/document-pack`, `DocumentPackService`): a phiếu xuất kho 02-VT per order, the manifest, a delivery note
+per shipment, the loading sheet. The print is a row (`dispatch_load_document_print` + items) holding the SHA-256 of what the
+paper says (`HandoverDocuments.hash`: shipments, parcels placed here, delivery addresses, driver, plate, waybill number - not
+label versions); the pack is *current* while the load still hashes to it, else `LOAD_DOCUMENTS_OUTDATED` and it is printed
+again. `POST /loads/{id}/handover` takes `printId` and the key of every document ticked and does, in ONE transaction, what
+`startLoading` did (partial-shipment check, `loading_started_at`, `LeftBehindParcels.splitOff` BEFORE the shipments are read)
+and then hands the vehicle over as before; `package_count` is the parcels placed, `carrier_representative` / `signature_ref`
+stay null. The order locks (no cancel, no address change) at the first vehicle carrying it handed over
+(`Order.recordGoodsLeft`), not at a scan. "Gỡ lô khỏi xe" (`POST /loads/{id}/shipment-removals`) takes shipments off a booked
+vehicle with the controlled cancel's own pieces (`removal`, a layout calculated with no transaction open,
+`PlanVehicles.removeFromVehicle`, `requireRestOfOrdersCarried`) but without cancelling the vehicle. "Thử quét" at a load is
+`GET /loads/{id}/scan-preview` (writes nothing). `LOADING`, the scan / unload / controlled-cancel endpoints and
+`loading-start` stay for the vehicles that were scanned before the change, until they are removed.
 
 ### Cycle count — by carton, a thin document over the adjustment (SCRUM-146, 4C-3)
 
@@ -693,6 +717,17 @@ more than the list: in this stack, the dangerous failures are silent.
   SELECT before every INSERT, and a returned instance that is not the one passed in.
 - Hikari needs `auto-commit: false` alongside `provider_disables_autocommit: true`, or
   `@Transactional` rollback becomes a no-op.
+- **A list's default order is the row changed last first** (owner decision SORT-COL-0303):
+  `coalesce(last_modified_at, created_at) DESC, id DESC`, as `SortWhitelist.withDefaultUpdated()` for a list with a `sort`
+  parameter or `SortWhitelist.updatedFirst()` for one that builds its own `Pageable` - never a hand-written
+  `createdAt DESC`. `last_modified_at` is nullable, and PostgreSQL sorts NULL as the largest value, so a bare column puts a
+  never-modified row first. Only a route, a timeline, a ledger, a catalogue with its own order or a report keeps another
+  default. Auditing stamps `last_modified_at` only when a column of the row itself changed: news that lives in another table
+  (a payment, a shipment, a return) must touch the row - `OrderActivityListener` does it for orders.
+- Every entity carries the read-only `modifiedOrCreatedAt` formula (the sort key above). JPQL and Criteria queries need
+  nothing, but a **native** query that returns an entity must select `AuditableEntity.UPDATED_COLUMN` beside its own
+  columns, or Hibernate fails with "column modifiedOrCreatedAt was not found" on that path only.
+  `ArchitectureTest.aNativeQueryThatReturnsAnEntityMustSelectTheSortKey` fails a repository interface that forgets it.
 
 **HTTP**
 - The idempotency filter stores only settled outcomes. `isStorable` excludes 408, 409, 423, 425,

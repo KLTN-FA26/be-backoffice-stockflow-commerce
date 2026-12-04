@@ -920,6 +920,19 @@ Enum fulfillment.dispatch_load_status {
   CANCELLED
 }
 
+Enum fulfillment.dispatch_load_document_print_load_status {
+  VEHICLE_BOOKED
+  LOADING
+  DISPATCHED
+}
+
+Enum fulfillment.dispatch_load_document_print_item_kind {
+  ISSUE_VOUCHER
+  MANIFEST
+  DELIVERY_NOTE
+  LOADING_SHEET
+}
+
 Enum fulfillment.dispatch_load_unload_reason_code {
   XE_HONG
   SAI_XE
@@ -1585,15 +1598,12 @@ Table product.products [headercolor: #2E86AB] {
   brand_id            uuid
   code                varchar(50) [not null, unique]
   name                varchar(255) [not null]
-  slug                varchar(255) [not null, unique]
   short_description   text
   description         text
   tax_class           product.products_tax_class
   kind                varchar(16) [not null, default: 'CUSTOMIZABLE']
   status              product.products_status [not null, default: 'DRAFT']
   rejection_reason    text
-  seo_title           varchar(255)
-  seo_description     text
   submitted_by        uuid
   submitted_at        timestamptz
   approved_by         uuid
@@ -1605,7 +1615,6 @@ Table product.products [headercolor: #2E86AB] {
   created_by          varchar(100)
   last_modified_at    timestamptz
   last_modified_by    varchar(100)
-  ever_published      boolean [not null, default: false]
   discontinue_reason  varchar(500)
   suspended_at        timestamptz
   suspend_reason      varchar(500)
@@ -2127,23 +2136,24 @@ Table procurement.goods_receipt_photos [headercolor: #7D5BA6] {
 }
 
 Table procurement.goods_receipt_return_cartons [headercolor: #7D5BA6] {
-  id               uuid [pk]
-  receipt_id       uuid [not null]
-  stock_package_id uuid [not null]
-  lpn              varchar(30) [not null]
-  sku              varchar(64) [not null]
-  lot_number       varchar(64)
-  quantity         int [not null]
-  condition_note   varchar(500)
-  scanned_by       uuid [not null]
-  version          bigint [not null, default: 0]
-  created_at       timestamptz [not null, default: `now()`]
-  created_by       varchar(100)
-  last_modified_at timestamptz
-  last_modified_by varchar(100)
-  counted_qty      int [not null]
-  stock_entered    boolean [not null]
-  counted_by       uuid [not null]
+  id                     uuid [pk]
+  receipt_id             uuid [not null]
+  stock_package_id       uuid [not null]
+  lpn                    varchar(30) [not null]
+  sku                    varchar(64) [not null]
+  lot_number             varchar(64)
+  quantity               int [not null]
+  condition_note         varchar(500)
+  scanned_by             uuid [not null]
+  version                bigint [not null, default: 0]
+  created_at             timestamptz [not null, default: `now()`]
+  created_by             varchar(100)
+  last_modified_at       timestamptz
+  last_modified_by       varchar(100)
+  counted_qty            int [not null]
+  stock_entered          boolean [not null]
+  counted_by             uuid [not null]
+  quarantine_location_id uuid
   indexes {
     (receipt_id, stock_package_id) [unique]
   }
@@ -2351,6 +2361,8 @@ Table ordering.delay_alert [headercolor: #C0392B] {
   sales_order_id      uuid [not null]
   opened_at           timestamptz [not null]
   closed_at           timestamptz
+  last_modified_at    timestamptz
+  last_modified_by    varchar(100)
 }
 
 Table ordering.delivery_batch [headercolor: #C0392B] {
@@ -2452,6 +2464,9 @@ Table ordering.delivery_failure_case [headercolor: #C0392B] {
   redelivery_withdrawn_reason      varchar(16)
   redelivery_withdrawn_at          timestamptz
   last_missed_ride_at              timestamptz
+  last_modified_at                 timestamptz
+  last_modified_by                 varchar(100)
+  straight_to_check                boolean [not null, default: false]
 }
 
 Table ordering.delivery_failure_case_carton [headercolor: #C0392B] {
@@ -4552,6 +4567,54 @@ Table fulfillment.dispatch_load [headercolor: #2C7873] {
   booked_price_at        timestamptz
 }
 
+Table fulfillment.dispatch_load_document_confirmation [headercolor: #2C7873] {
+  id               uuid [pk]
+  print_id         uuid [not null]
+  doc_key          varchar(80) [not null]
+  confirmed_by     uuid [not null]
+  confirmed_at     timestamptz [not null]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+  indexes {
+    (print_id, doc_key) [unique]
+  }
+}
+
+Table fulfillment.dispatch_load_document_print [headercolor: #2C7873] {
+  id               uuid [pk]
+  load_id          uuid [not null]
+  printed_at       timestamptz [not null]
+  printed_by       uuid [not null]
+  load_status      fulfillment.dispatch_load_document_print_load_status [not null]
+  content_hash     varchar(64) [not null]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+}
+
+Table fulfillment.dispatch_load_document_print_item [headercolor: #2C7873] {
+  id               uuid [pk]
+  print_id         uuid [not null]
+  seq              int [not null]
+  doc_key          varchar(80) [not null]
+  kind             fulfillment.dispatch_load_document_print_item_kind [not null]
+  ref_code         varchar(80) [not null]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+  indexes {
+    (print_id, doc_key) [unique]
+    (print_id, seq) [unique]
+  }
+}
+
 Table fulfillment.dispatch_load_package [headercolor: #2C7873] {
   id                    uuid [pk]
   load_id               uuid [not null]
@@ -4834,6 +4897,19 @@ Table fulfillment.pack [headercolor: #2C7873] {
 }
 
 Table fulfillment.package [headercolor: #2C7873] {
+Table fulfillment.pack_print_set [headercolor: #2C7873] {
+  id               uuid [pk]
+  pack_id          uuid [not null]
+  printed_at       timestamptz [not null]
+  printed_by       uuid [not null]
+  carton_count     int [not null]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+}
+
   id                     uuid [pk]
   pack_id                uuid [not null]
   shipment_id            uuid
@@ -4873,6 +4949,9 @@ Table fulfillment.package [headercolor: #2C7873] {
   label_verified_by      uuid
   legacy_label           boolean [not null, default: false]
   indexes {
+  label_printed_version  int
+  label_printed_at       timestamptz
+  label_printed_by       uuid
     (pack_id, package_no) [unique]
   }
 }
@@ -4897,30 +4976,31 @@ Table fulfillment.package_label_print [headercolor: #2C7873] {
 }
 
 Table fulfillment.pick [headercolor: #2C7873] {
-  id                    uuid [pk]
-  order_id              uuid [not null]
-  status                fulfillment.pick_status [not null]
-  version               bigint [not null, default: 0]
-  created_at            timestamptz [not null]
-  created_by            varchar(100)
-  last_modified_at      timestamptz
-  last_modified_by      varchar(100)
-  assigned_user_id      uuid
-  assigned_at           timestamptz
-  started_at            timestamptz
-  picked_at             timestamptz
-  needs_put_back        boolean [not null, default: false]
-  order_number          varchar(32) [not null]
-  warehouse_id          uuid [not null]
-  destination           fulfillment.pick_destination [not null, default: 'DISPATCH']
-  staging_location_code varchar(64)
-  staged_at             timestamptz
-  moved_to_dispatch_at  timestamptz
-  moved_to_dispatch_by  uuid
-  delivery_batch_id     uuid
-  redelivery_case_id    uuid
-  cancelled_at          timestamptz
-  task_number           varchar(32) [not null, unique]
+  id                     uuid [pk]
+  order_id               uuid [not null]
+  status                 fulfillment.pick_status [not null]
+  version                bigint [not null, default: 0]
+  created_at             timestamptz [not null]
+  created_by             varchar(100)
+  last_modified_at       timestamptz
+  last_modified_by       varchar(100)
+  assigned_user_id       uuid
+  assigned_at            timestamptz
+  started_at             timestamptz
+  picked_at              timestamptz
+  needs_put_back         boolean [not null, default: false]
+  order_number           varchar(32) [not null]
+  warehouse_id           uuid [not null]
+  destination            fulfillment.pick_destination [not null, default: 'DISPATCH']
+  staging_location_code  varchar(64)
+  staged_at              timestamptz
+  moved_to_dispatch_at   timestamptz
+  moved_to_dispatch_by   uuid
+  delivery_batch_id      uuid
+  redelivery_case_id     uuid
+  cancelled_at           timestamptz
+  task_number            varchar(32) [not null, unique]
+  dispatch_location_code varchar(64)
   indexes {
     (order_id, delivery_batch_id, redelivery_case_id) [unique]
   }
@@ -5178,20 +5258,14 @@ Table catalog.customer_price_tier [headercolor: #1B998B] {
 }
 
 Table catalog.product_listing [headercolor: #1B998B] {
-  product_id                uuid [pk]
-  slug                      varchar(255) [not null, unique]
-  seo_title                 varchar(255)
-  seo_description           text
-  revision                  bigint [not null, default: 0]
-  projected_revision        bigint [not null, default: `'-1'::integer`]
-  enabled                   boolean [not null, default: false]
-  ever_published            boolean [not null, default: false]
-  published_title           varchar(300)
-  published_description     text
-  published_seo_title       varchar(255)
-  published_seo_description text
-  last_attempt_at           timestamptz
-  search_document           tsvector [note: 'generated: (setweight(to_tsvector(\'simple\'::regconfig, catalog.immutable_unaccent((COALESCE(published_title, \'\'::character varying))::text)), \'A\'::"char") || setweight(to_tsvector(\'simple\'::regconfig, catalog.immutable_unaccent(COALESCE(published_description, \'\'::text))), \'C\'::"char"))']
+  product_id            uuid [pk]
+  revision              bigint [not null, default: 0]
+  projected_revision    bigint [not null, default: `'-1'::integer`]
+  enabled               boolean [not null, default: false]
+  ever_published        boolean [not null, default: false]
+  published_title       varchar(300)
+  published_description text
+  last_attempt_at       timestamptz
 }
 
 Table catalog.standard_price [headercolor: #1B998B] {
@@ -5383,9 +5457,9 @@ Table chat.message [headercolor: #4C93A8] {
   deleted_at        timestamptz
   deleted_by        uuid
   indexes {
-    (conversation_id, seq) [unique]
-    (id, kind) [unique]
     (id, conversation_id) [unique]
+    (id, kind) [unique]
+    (conversation_id, seq) [unique]
   }
 }
 
@@ -5908,6 +5982,7 @@ Ref: procurement.goods_receipt_photos.receipt_id > procurement.goods_receipts.id
 Ref: procurement.goods_receipt_photos.receipt_line_id > procurement.goods_receipt_lines.id [delete: set null]
 Ref: procurement.goods_receipt_photos.taken_by > identity.app_user.id
 Ref: procurement.goods_receipt_return_cartons.counted_by > identity.app_user.id
+Ref: procurement.goods_receipt_return_cartons.quarantine_location_id > warehouse.storage_location.id
 Ref: procurement.goods_receipt_return_cartons.receipt_id > procurement.goods_receipts.id [delete: restrict]
 Ref: procurement.goods_receipt_return_cartons.scanned_by > identity.app_user.id
 Ref: procurement.goods_receipt_return_cartons.stock_package_id > inventory.stock_package.id [delete: restrict]
@@ -6270,6 +6345,11 @@ Ref: fulfillment.dispatch_load.dispatched_by > identity.app_user.id
 Ref: fulfillment.dispatch_load.load_plan_vehicle_id > fulfillment.load_plan_vehicle.id [delete: restrict]
 Ref: fulfillment.dispatch_load.loading_started_by > identity.app_user.id
 Ref: fulfillment.dispatch_load.warehouse_id > warehouse.warehouse.id
+Ref: fulfillment.dispatch_load_document_confirmation.confirmed_by > identity.app_user.id
+Ref: fulfillment.dispatch_load_document_confirmation.(print_id, doc_key) > fulfillment.dispatch_load_document_print_item.(print_id, doc_key)
+Ref: fulfillment.dispatch_load_document_print.load_id > fulfillment.dispatch_load.id
+Ref: fulfillment.dispatch_load_document_print.printed_by > identity.app_user.id
+Ref: fulfillment.dispatch_load_document_print_item.print_id > fulfillment.dispatch_load_document_print.id
 Ref: fulfillment.dispatch_load_package.load_id > fulfillment.dispatch_load.id [delete: restrict]
 Ref: fulfillment.dispatch_load_package.(load_id, shipment_id) > fulfillment.dispatch_load_shipment.(load_id, shipment_id) [delete: restrict]
 Ref: fulfillment.dispatch_load_package.loaded_by > identity.app_user.id
@@ -6316,7 +6396,10 @@ Ref: fulfillment.pack.pick_id > fulfillment.pick.id
 Ref: fulfillment.pack.started_by > identity.app_user.id
 Ref: fulfillment.package.checked_by > identity.app_user.id
 Ref: fulfillment.package.label_verified_by > identity.app_user.id
+Ref: fulfillment.pack_print_set.pack_id > fulfillment.pack.id [delete: restrict]
+Ref: fulfillment.pack_print_set.printed_by > identity.app_user.id
 Ref: fulfillment.package.labeled_by > identity.app_user.id
+Ref: fulfillment.package.label_printed_by > identity.app_user.id
 Ref: fulfillment.package.lpn > inventory.stock_package.lpn
 Ref: fulfillment.package.pack_id > fulfillment.pack.id [delete: restrict]
 Ref: fulfillment.package.pick_line_id > fulfillment.pick_line.id [delete: restrict]
@@ -6328,6 +6411,7 @@ Ref: fulfillment.package_label_print.package_id > fulfillment.package.id [delete
 Ref: fulfillment.package_label_print.printed_by > identity.app_user.id
 Ref: fulfillment.pick.assigned_user_id > identity.app_user.id
 Ref: fulfillment.pick.delivery_batch_id > ordering.delivery_batch.id [delete: restrict]
+Ref: fulfillment.pick.dispatch_location_code > warehouse.storage_location.location_code [delete: restrict]
 Ref: fulfillment.pick.moved_to_dispatch_by > identity.app_user.id
 Ref: fulfillment.pick.order_id > ordering.customer_order.id [delete: restrict]
 Ref: fulfillment.pick.redelivery_case_id > ordering.delivery_failure_case.id [delete: restrict]
@@ -6653,6 +6737,9 @@ TableGroup fulfillment_group [color: #2C7873] {
   fulfillment.consolidation_setting_change
   fulfillment.delivery_outcome_correction
   fulfillment.dispatch_load
+  fulfillment.dispatch_load_document_confirmation
+  fulfillment.dispatch_load_document_print
+  fulfillment.dispatch_load_document_print_item
   fulfillment.dispatch_load_package
   fulfillment.dispatch_load_shipment
   fulfillment.dispatch_load_unload
@@ -6668,6 +6755,7 @@ TableGroup fulfillment_group [color: #2C7873] {
   fulfillment.pack
   fulfillment.package
   fulfillment.package_label_print
+  fulfillment.pack_print_set
   fulfillment.pick
   fulfillment.pick_line
   fulfillment.shipment

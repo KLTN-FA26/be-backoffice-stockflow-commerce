@@ -35,7 +35,6 @@ import com.stockflow.product.api.CustomerSkus;
 import com.stockflow.common.id.Identifiers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -96,7 +95,7 @@ public class ProductionOrderService {
     private static final Logger log = LoggerFactory.getLogger(ProductionOrderService.class);
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final SortWhitelist SORT = SortWhitelist.of("createdAt", "needByDate", "code", "status")
-            .withDefault("createdAt", Sort.Direction.DESC);
+            .withDefaultUpdated();
 
     /**
      * The orders a production order may be drawn up for (17 §4.3 step 6, §4.2 step 5): confirmed, and - for an order of

@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class QuoteProjectMigrationUpgradeTest {
 
-    private static final String BEFORE = versionOf("chat_context_variant");
+    private static final String BEFORE = versionOf("ordering_draft_contracts_seller_stockflowcommerce");
     private static final String MIGRATION = versionOf("ordering_quote_project");
 
     private static String versionOf(String description) {

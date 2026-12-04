@@ -14,6 +14,7 @@ import com.stockflow.support.DemoData;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.TestUsers;
+import com.stockflow.support.UpdatedOrderProbe;
 import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.assertj.core.groups.Tuple;
@@ -74,6 +75,18 @@ class AdminOrderListIntegrationTest {
 
     private void cancel(UUID orderId, String reason) {
         WithCurrentUser.run(TestUsers.admin(), DataScope.ALL, () -> orders.cancel(orderId, reason));
+    }
+
+    /** Every order of the list, page by page, in the order {@code sort} gives. */
+    private List<OrderSummary> everyOrder(String sort) {
+        List<OrderSummary> found = new java.util.ArrayList<>();
+        for (int page = 0; ; page++) {
+            var items = orders.list(new ListOrdersQuery(page, 200, null, List.of(), null, null, null, sort)).items();
+            if (items.isEmpty()) {
+                return found;
+            }
+            found.addAll(items);
+        }
     }
 
     private static ListOrdersQuery query(String search, List<OrderStatus> statuses, String sort) {
@@ -142,5 +155,27 @@ class AdminOrderListIntegrationTest {
         assertThat(history.getFirst().from()).as("the first row is the order's creation").isNull();
         assertThat(history.getLast().reason()).isEqualTo("OTHER: CUSTOMER_CHANGED_MIND");
         assertThat(orders.history(UUID.randomUUID())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("no sort: the order touched last comes first (coalesce(last_modified_at, created_at) DESC, id DESC); "
+            + "a sort the client asks for wins")
+    void defaultOrderIsLastTouchedFirst() {
+        List<UUID> ids = new java.util.ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            ids.add(place().orderId());
+        }
+        var five = UpdatedOrderProbe.arrange(jdbc, tx, "ordering.customer_order", ids);
+
+        var byDefault = orders.list(query(null, List.of(), null)).items();
+        UpdatedOrderProbe.assertDefault(five, byDefault.stream().map(OrderSummary::orderId).toList());
+        assertThat(byDefault.get(1).lastModifiedAt()).as("b was never modified: the row says so").isNull();
+
+        UpdatedOrderProbe.assertAscending(five, everyOrder("lastModifiedAt,asc").stream().map(OrderSummary::orderId).toList());
+        assertThat(everyOrder("orderNumber,asc")).as("an explicit sort replaces the default")
+                .extracting(OrderSummary::orderNumber).isSorted();
+
+        ids.forEach(id -> cancel(id, "TEST_CLEANUP"));
+        five.restore();
     }
 }

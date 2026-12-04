@@ -176,9 +176,6 @@ class PermissionMatrixTest {
                             + "out (permitAll for GET, FE request 2026-11-18 BE-6)"),
             Map.entry("GET /api/v1/catalog/categories",
                     "any signed-in user: the storefront category navigation, visible categories only (SCRUM-171)"),
-            Map.entry("GET /api/v1/catalog/products", "any signed-in user: published storefront catalog, no private data"),
-            Map.entry("GET /api/v1/catalog/products/{slug}", "any signed-in user: one published product"),
-            Map.entry("GET /api/v1/catalog/products/{slug}/gallery", "any signed-in user: published images of one product"),
             Map.entry("GET /api/v1/catalog/variants", "any signed-in user: the storefront's variant pages (13 BR-19)"),
             Map.entry("GET /api/v1/catalog/designable-products",
                     "any signed-in user: products with the variants a design may start on (13 §4.5)"),
@@ -188,9 +185,6 @@ class PermissionMatrixTest {
                     "any signed-in user: the other variants on the storefront of a slug no longer there (13 Q8)"),
             Map.entry("GET /api/v1/catalog/variants/{slug}/customization",
                     "any signed-in user: the templates a customer may design on, of one variant"),
-            Map.entry("GET /api/v1/catalog/products/{slug}/customization",
-                    "any signed-in user: the print templates of one published product, no customer data"),
-            Map.entry("GET /api/v1/catalog/search/suggestions", "any signed-in user: titles of published products, no price or stock"),
             Map.entry("GET /api/v1/identity/me", "any signed-in user: reads the caller's own account from the token"),
             Map.entry("GET /api/v1/identity/me/permissions", "any signed-in user: the caller's own roles and permissions"),
             Map.entry("GET /api/v1/identity/auth/sessions", "any signed-in user: the caller's own sessions"),
@@ -236,6 +230,9 @@ class PermissionMatrixTest {
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/cartons/{lpn}/label-reprint", "fulfillment-packing:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/cartons/{lpn}/removal", "fulfillment-packing:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/shipping-labels", "fulfillment-packing:READ"),
+            // XUAT3-KT (V20270222000100): the whole set printed as one PDF, and the test scan that writes nothing
+            Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/print-set", "fulfillment-packing:UPDATE"),
+            Map.entry("GET /api/v1/fulfillment/tasks/{taskId}/scan-preview", "fulfillment-packages:READ"),
             Map.entry("POST /api/v1/fulfillment/carriers", "fulfillment-carriers:UPDATE"),
             Map.entry("PUT /api/v1/fulfillment/carriers/{carrierId}", "fulfillment-carriers:UPDATE"),
             // SCRUM-287 PR B (V20261022000700): born permission-guarded; listed so the guards cannot drift.
@@ -273,6 +270,14 @@ class PermissionMatrixTest {
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/scans", "fulfillment-dispatch:UPDATE"),
             Map.entry("DELETE /api/v1/fulfillment/loads/{loadId}/scans/{packageId}", "fulfillment-dispatch:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/handover", "fulfillment-dispatch:UPDATE"),
+            // 04/12/2026 (V20270222000200): a vehicle is handed over by its printed documents; no new permission code.
+            Map.entry("POST /api/v1/fulfillment/loads/{loadId}/document-pack", "fulfillment-dispatch:UPDATE"),
+            Map.entry("POST /api/v1/fulfillment/loads/{loadId}/shipment-removals", "fulfillment-dispatch:UPDATE"),
+            Map.entry("GET /api/v1/fulfillment/loads/{loadId}/manifest.pdf", "fulfillment-shipments:READ"),
+            Map.entry("GET /api/v1/fulfillment/loads/{loadId}/manifest.xlsx", "fulfillment-shipments:READ"),
+            Map.entry("GET /api/v1/fulfillment/loads/{loadId}/orders/{orderId}/issue-voucher",
+                    "fulfillment-shipments:READ"),
+            Map.entry("GET /api/v1/fulfillment/loads/{loadId}/scan-preview", "fulfillment-shipments:READ"),
             // 3-2 (V20261108001400): the waybill number and files are loading work; a correction after the vehicle
             // left also needs fulfillment-waybill-corrections, checked by the service.
             Map.entry("PUT /api/v1/fulfillment/loads/{loadId}/waybill", "fulfillment-dispatch:UPDATE"),

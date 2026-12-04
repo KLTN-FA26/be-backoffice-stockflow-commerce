@@ -31,7 +31,6 @@ import com.stockflow.customer.internal.domain.CustomerStatusChange;
 import com.stockflow.customer.internal.domain.CustomerStatusHistory;
 import com.stockflow.customer.internal.repository.CustomerSearchRepository;
 import com.stockflow.identity.api.PortalAccountService;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -47,7 +46,7 @@ class CustomerServiceImpl implements CustomerService {
 
     private static final SortWhitelist SORT = SortWhitelist
             .of("fullName", "email", "createdAt", "status")
-            .withDefault("createdAt", Sort.Direction.DESC);
+            .withDefaultUpdated();
 
     private final CustomerRepository customers;
     private final CustomerSearchRepository search;

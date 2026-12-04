@@ -33,8 +33,8 @@ END $$;
 
 \echo '--- standard prices (catalog.standard_price, catalog.standard_price_tier)'
 -- A catalogue variant of this script's own, so the demo's standard prices stay as they are.
-INSERT INTO product.products (id, code, name, slug, status, kind, version, created_at)
-VALUES (md5('qa:sp:product')::uuid, 'QASP', 'QA ly giay chuan', 'qa-sp', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, version, created_at)
+VALUES (md5('qa:sp:product')::uuid, 'QASP', 'QA ly giay chuan', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qa:sp:blank')::uuid, md5('qa:sp:product')::uuid, 'QA-SP-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,

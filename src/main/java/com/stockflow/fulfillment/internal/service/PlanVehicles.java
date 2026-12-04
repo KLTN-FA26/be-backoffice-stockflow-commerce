@@ -9,13 +9,11 @@ import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.domain.loadplanning.CargoPackage;
 import com.stockflow.fulfillment.internal.domain.loadplanning.LoadPlanResult;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
-import com.stockflow.fulfillment.internal.entity.DispatchLoadPackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadPlanJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadPlanPackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadPlanVehicleJpaEntity;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
-import com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadStore;
 import com.stockflow.fulfillment.internal.repository.LoadPlanJpaRepository;
@@ -61,13 +59,12 @@ class PlanVehicles {
     private final LoadPlanPackageJpaRepository planMembers;
     private final DispatchLoadJpaRepository loads;
     private final DispatchLoadShipmentJpaRepository loadMembers;
-    private final DispatchLoadPackageJpaRepository loaded;
     private final DispatchLoadStore loadStore;
 
     @SuppressWarnings("java:S107")
     PlanVehicles(LoadPlanJpaRepository plans, LoadPlanStore planStore, LoadPlanVehicleJpaRepository vehicles,
                  LoadPlanPackageJpaRepository planMembers, DispatchLoadJpaRepository loads,
-                 DispatchLoadShipmentJpaRepository loadMembers, DispatchLoadPackageJpaRepository loaded,
+                 DispatchLoadShipmentJpaRepository loadMembers,
                  DispatchLoadStore loadStore) {
         this.plans = plans;
         this.planStore = planStore;
@@ -75,7 +72,6 @@ class PlanVehicles {
         this.planMembers = planMembers;
         this.loads = loads;
         this.loadMembers = loadMembers;
-        this.loaded = loaded;
         this.loadStore = loadStore;
     }
 
@@ -257,12 +253,14 @@ class PlanVehicles {
     }
 
     /**
-     * Whether a parcel of the shipment already left on a signed vehicle (a full truckload spanning vehicles, LP-3):
-     * its order's cancellation can no longer void it.
+     * Whether a vehicle carrying the shipment already left (a full truckload spanning vehicles, LP-3): its parcels on it
+     * are with the carrier, so its order's cancellation can no longer void it. Read from the vehicles' manifests, not
+     * from what was scanned onto them - since 04/12/2026 nothing is scanned: a vehicle carries what its plan placed on
+     * it, and a shipment stays on the manifest of every vehicle it spans.
      */
     boolean partlyGone(UUID shipmentId) {
-        Set<UUID> loadIds = loaded.findByShipmentIdInAndActiveTrue(List.of(shipmentId)).stream()
-                .map(DispatchLoadPackageJpaEntity::getLoadId).collect(Collectors.toSet());
+        Set<UUID> loadIds = loadMembers.findByShipmentIdInAndActiveTrue(List.of(shipmentId)).stream()
+                .map(DispatchLoadShipmentJpaEntity::getLoadId).collect(Collectors.toSet());
         return !loadIds.isEmpty() && loads.findByIdIn(loadIds).stream()
                 .anyMatch(l -> l.getStatus() == LoadStatus.DISPATCHED);
     }

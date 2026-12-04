@@ -16,6 +16,7 @@ import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.service.DescriptionImageService;
 import com.stockflow.product.internal.service.ProductAttributeService;
 import com.stockflow.product.internal.domain.DescriptiveSpec;
+import com.stockflow.product.internal.domain.DescriptiveValueSpec;
 import com.stockflow.product.internal.service.ProductTaxonomyService;
 import com.stockflow.product.internal.service.ProductTaxonomyService.CategoryDetails;
 import com.stockflow.product.internal.service.ProductVariantService;
@@ -105,16 +106,17 @@ class RichDescriptionIntegrationTest {
     }
 
     @Test
-    @DisplayName("the storefront page shows the HTML, brand, category, attributes and each variant with its own text")
+    @DisplayName("the storefront page shows the HTML, brand, category and each variant with its own text and attributes")
     void storefrontPage() throws Exception {
         var category = taxonomy.createCategory("CAT-" + suffix, null,
                 new CategoryDetails("Ly giấy", 0, null, null, null, true));
         var brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null);
         UUID productId = products.create(new CreateProductCommand("RT-" + suffix, "Ly giấy 12oz", brand.id(),
                 category.id(), null, "<p>Ly giấy <em>12oz</em></p>", TaxClass.STANDARD, List.of())).productId();
-        attributes.replaceDescriptives(productId, List.of(new DescriptiveSpec(MATERIAL, 0, List.of(PAPER), null,
-                null, null)));
+        attributes.replaceDescriptives(productId, List.of(new DescriptiveSpec(MATERIAL, 0)));
         UUID variantId = variants.list(productId, 0, 1).items().getFirst().id();
+        attributes.replaceVariantValues(productId, variantId,
+                List.of(new DescriptiveValueSpec(MATERIAL, List.of(PAPER), null, null, null)));
 
         // An image for the description: public at once, and the only kind an <img> may show.
         var image = descriptionImages.upload(productId, png(), editor);
@@ -146,12 +148,13 @@ class RichDescriptionIntegrationTest {
         assertThat(page.brand().name()).isEqualTo("Brand " + suffix);
         assertThat(page.category().id()).isEqualTo(category.id());
         assertThat(page.category().name()).isEqualTo("Ly giấy");
-        assertThat(page.attributes()).singleElement().satisfies(a -> {
-            assertThat(a.code()).isEqualTo("MATERIAL");
-            assertThat(a.values()).hasSize(1);
-        });
         assertThat(page.variants()).singleElement().satisfies(v -> {
             assertThat(v.variantId()).isEqualTo(variantId);
+            // The variant's own values (kltn-docs 13 chốt lại 2026-12-04).
+            assertThat(v.attributes()).singleElement().satisfies(a -> {
+                assertThat(a.code()).isEqualTo("MATERIAL");
+                assertThat(a.values()).hasSize(1);
+            });
             assertThat(v.ownDescription()).isTrue();
             assertThat(v.descriptionHtml()).startsWith("<p>Màu trắng</p>");
         });

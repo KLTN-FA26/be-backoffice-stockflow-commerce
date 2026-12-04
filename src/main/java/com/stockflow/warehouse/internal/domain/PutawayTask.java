@@ -72,24 +72,6 @@ public final class PutawayTask extends AggregateRoot {
     }
 
     /**
-     * WF-05 redelivery (2026-12-02): the carton of a {@code CARRIER_RETURN} task left with its order's redelivery
-     * straight from the dispatch area - there is nothing left to put away. Only a pending task; one put away is kept.
-     *
-     * @return whether it changed
-     */
-    public boolean cancel() {
-        if (status == PutawayStatus.CANCELLED) {
-            return false;
-        }
-        if (status != PutawayStatus.PENDING) {
-            throw new BusinessException(ErrorCode.PUTAWAY_TASK_DONE,
-                    "Putaway task %s is %s; only a pending task is cancelled".formatted(id, status));
-        }
-        this.status = PutawayStatus.CANCELLED;
-        return true;
-    }
-
-    /**
      * @param units      put into {@code locationId} now
      * @param leftBefore what the task had left before these units
      */

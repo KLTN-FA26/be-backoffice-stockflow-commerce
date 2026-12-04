@@ -14,7 +14,7 @@ import java.util.UUID;
  *                             warehouse can no longer be read
  * @param expectedPackageCount the sealed parcels of the shipments on the manifest
  * @param loadedPackageCount   of those, scanned onto the vehicle
- * @param version              send it back with the handover
+ * @param version              send it back with the handover or the removal of a shipment
  * @param loadPlanId           the plan this load is a vehicle of (SCRUM-392), with its code, the vehicle's seq and type
  *                             code; the parcels listed are those the plan placed on it. Absent only on a load of the
  *                             parcel shipping that was removed
@@ -38,6 +38,13 @@ import java.util.UUID;
  *                             price was recorded
  * @param trackingMilestones   09 §4.5 (decision 2026-12-02): the milestones of the journey the warehouse manager
  *                             recorded, oldest first; empty when none
+ * @param orders               the orders of {@code shipments}, each once, by order number - the same list the load's row
+ *                             in {@code GET /loads} carries
+ * @param documentPack         the latest print of the vehicle's handover document pack; null while none was printed, and
+ *                             on a load that is planned or cancelled
+ * @param missingForPack       what a booked vehicle still lacks before its pack can be printed: {@code DRIVER},
+ *                             {@code PLATE}, {@code WAYBILL}, {@code REPRINT} (a carton whose label is to be printed
+ *                             again); empty when nothing, and on a vehicle that is not booked
  */
 public record LoadResponse(UUID loadId, String code, UUID warehouseId, String warehouseName, String status,
                            UUID carrierId,
@@ -56,7 +63,28 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
                            String waybillNo,
                            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<HandoverWarning> handoverWarnings,
                            String loadingStartedByName, String bookedByName, String warehouseCode,
-                           BigDecimal bookedPrice, Instant bookedPriceAt, List<TrackingMilestone> trackingMilestones) {
+                           BigDecimal bookedPrice, Instant bookedPriceAt, List<TrackingMilestone> trackingMilestones,
+                           List<LoadOrderResponse> orders, DocumentPack documentPack, List<String> missingForPack) {
+
+    /**
+     * The latest print of the vehicle's handover document pack (09 BR-37): who printed it and when, whether the load still
+     * says what the paper says, and the documents to tick at the handover.
+     *
+     * @param current false once a shipment, a carton, a delivery address, the driver, the plate or the waybill number
+     *                changed after the print: the handover is refused (409 LOAD_DOCUMENTS_OUTDATED) until it is printed
+     *                again
+     */
+    public record DocumentPack(UUID printId, Instant printedAt, UUID printedBy, String printedByName, boolean current,
+                               List<PackDocument> documents) {
+    }
+
+    /**
+     * One document of the pack: {@code key} is what the handover sends back ({@code ISSUE_VOUCHER:<orderId>},
+     * {@code MANIFEST}, {@code DELIVERY_NOTE:<shipmentId>}, {@code LOADING_SHEET}), {@code kind} the first part of it,
+     * {@code refCode} the code the screen names it by (the voucher's number, the shipment's code, ...).
+     */
+    public record PackDocument(String key, String kind, String refCode) {
+    }
 
     /**
      * 4B-8 (kltn-docs 08 BR-11, 09 BR-18): an order on the vehicle whose goods may not leave yet, answered when loading

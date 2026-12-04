@@ -389,7 +389,7 @@ class ReturnRequestController {
     }
 
     @GetMapping("/returns/me")
-    @Operation(summary = "The signed-in customer's own returns, newest first; status may be repeated")
+    @Operation(summary = "The signed-in customer's own returns, changed last first; status may be repeated")
     @RequiresPermission(resource = OrderResources.RMAS, action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<PageResponse<ReturnRequestRowResponse>> mine(
             @AuthenticatedUser CurrentUser user,

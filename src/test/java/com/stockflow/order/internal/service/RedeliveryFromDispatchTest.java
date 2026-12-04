@@ -139,4 +139,23 @@ class RedeliveryFromDispatchTest {
         assertThat(service.holdOwnReturnsForRelease(order, failure)).isFalse();
         verify(inventory, never()).holdAtWarehouse(any());
     }
+
+    @Test
+    @DisplayName("2026-12-03: every carton still waiting at the dispatch area - the redelivery skips picking")
+    void allAtDispatchSkipsPicking() {
+        DeliveryFailureCase failure = decided();
+        when(cartonReturns.atDispatchFor(eq(order.id().value()), anyCollection()))
+                .thenReturn(Set.of("LPN-A", "LPN-B"));
+
+        assertThat(service.allReturnedAtDispatch(order, failure)).isTrue();
+    }
+
+    @Test
+    @DisplayName("2026-12-03: one carton put away into a bin - picked as before, not straight to the carton check")
+    void oneCartonPutAwayIsPicked() {
+        DeliveryFailureCase failure = decided();
+        when(cartonReturns.atDispatchFor(eq(order.id().value()), anyCollection())).thenReturn(Set.of("LPN-B"));
+
+        assertThat(service.allReturnedAtDispatch(order, failure)).isFalse();
+    }
 }

@@ -84,7 +84,7 @@ class GoodsReceiptController {
     }
 
     @GetMapping
-    @Operation(summary = "Goods receipts, newest first",
+    @Operation(summary = "Goods receipts, changed last first",
             description = "`receiptType`: PRODUCTION (the only type of this list; return receipts have their own endpoints).")
     @RequiresPermission(resource = GoodsReceiptResources.GOODS_RECEIPTS, action = Action.READ)
     public ApiResponse<PageResponse<GoodsReceiptRowResponse>> list(

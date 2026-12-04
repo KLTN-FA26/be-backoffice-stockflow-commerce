@@ -22,6 +22,7 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
+import com.stockflow.support.HandoverFlow;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
@@ -333,10 +334,16 @@ class FtlDispatchIntegrationTest {
                 + "\",\"packageCode\":\"" + label + "\"}"));
     }
 
+    /** Prints the load's document pack and confirms the handover, every document ticked (09 §4.2 step 8). */
     private ResultActions handOver(String loadId) throws Exception {
-        long version = load(loadId).path("version").asLong();
-        return dispatch(body(post(LOADS + "/" + loadId + "/handover"), "{\"version\":" + version
-                + ",\"carrierRepresentative\":\"Nguyen Van Tai\",\"signed\":true}"));
+        return HandoverFlow.confirm(this::dispatch, LOADS, loadId);
+    }
+
+    /** The pack as the dispatcher prints it: the PDF's bytes. */
+    private byte[] printed(String loadId) throws Exception {
+        return HandoverFlow.print(this::dispatch, LOADS, loadId).andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.APPLICATION_PDF))
+                .andReturn().getResponse().getContentAsByteArray();
     }
 
     /** The labels of the parcels a load shows (those its plan placed on the vehicle). */
@@ -360,9 +367,9 @@ class FtlDispatchIntegrationTest {
     @Test
     @DisplayName("LP-3 / BR-15: one shipment of two kits on two 1.25 t trucks - both vehicles on its manifest; loading "
             + "before booking 409; booking cancelled and booked again; BR-14 once loading; a parcel of vehicle 2 "
-            + "scanned onto vehicle 1 is PACKAGE_NOT_IN_LOAD naming vehicle 2; a missing kit part blocks the handover; "
-            + "an order on hold blocks vehicle 1 though nothing is handed over there; vehicle 1 signed: the shipment "
-            + "still waits; vehicle 2 signed: HANDED_OVER, order SHIPPED, plan DISPATCHED")
+            + "scanned onto vehicle 1 (a legacy scan) is PACKAGE_NOT_IN_LOAD naming vehicle 2; an order on hold blocks "
+            + "vehicle 1 though nothing is handed over there; vehicle 1 confirmed: the shipment still waits; vehicle 2, "
+            + "only booked, confirmed: HANDED_OVER, order SHIPPED, plan DISPATCHED")
     void oneShipmentAcrossTwoVehicles() throws Exception {
         OrderSummary order = ftlOrder(2);
         UUID shipment = packed(order, true)[0];
@@ -430,11 +437,9 @@ class FtlDispatchIntegrationTest {
         wrong.path("fieldErrors").forEach(f -> fields.put(f.path("field").asText(), f.path("message").asText()));
         assertThat(fields).containsEntry("vehicleSeq", "2").containsEntry("loadCode", second.path("code").asText());
 
-        // Nothing scanned: the vehicle's carton is missing - LOAD_NOT_FULLY_LOADED names it.
+        // A vehicle that was LOADING before the change may still have its cartons scanned (the legacy scan stays until
+        // it is removed); nothing requires it any more: the handover takes the parcels the plan placed on the vehicle.
         List<String> mine = labels(first);
-        JsonNode notWhole = body(handOver(v1).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("LOAD_NOT_FULLY_LOADED")));
-        assertThat(notWhole.path("message").asText()).contains(mine.getFirst());
         scanOnto(v1, mine.getFirst()).andExpect(status().isOk());
         assertThat(load(v1).path("shipments").get(0).path("packages")).anySatisfy(p -> {
             assertThat(p.path("labelCode").asText()).isEqualTo(mine.getFirst());
@@ -467,11 +472,8 @@ class FtlDispatchIntegrationTest {
         assertThat(planStatus(plan)).isEqualTo("CONFIRMED");
         handOver(v1).andExpect(status().isOk());    // again: answered as it is
 
-        // Vehicle 2: loaded and signed - the shipment is handed over with it, the order shipped, the plan dispatched.
-        dispatch(post(LOADS + "/" + v2 + "/loading-start")).andExpect(status().isOk());
-        for (String label : labels(second)) {
-            scanOnto(v2, label).andExpect(status().isOk());
-        }
+        // Vehicle 2: booked only, nothing scanned - confirmed by its documents: the shipment is handed over with it, the
+        // order shipped, the plan dispatched.
         assertThat(data(handOver(v2).andExpect(status().isOk())).path("status").asText()).isEqualTo("DISPATCHED");
         Map<String, Object> handed = jdbc.queryForMap("SELECT status, load_id, carrier_id FROM "
                 + "fulfillment.shipment WHERE id = ?", shipment);
@@ -933,9 +935,7 @@ class FtlDispatchIntegrationTest {
     }
 
     private ResultActions sign(String loadId, String plate) throws Exception {
-        long version = load(loadId).path("version").asLong();
-        return dispatch(body(post(LOADS + "/" + loadId + "/handover"), "{\"version\":" + version
-                + ",\"carrierRepresentative\":\"Nguyen Van Tai\",\"vehiclePlate\":\"" + plate + "\",\"signed\":true}"));
+        return handOver(loadId);
     }
 
     // ---- following a delivery, correcting one (3-6; 09 §4.3, §4.5 step 9; 17 BR-27; E16, E17, E23) ----
@@ -1424,7 +1424,7 @@ class FtlDispatchIntegrationTest {
 
         sign(loadId, "51C-DR.01").andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DISPATCHED"))
                 .andExpect(jsonPath("$.data.driverName").value("Hoang Van Tai"))
-                .andExpect(jsonPath("$.data.carrierRepresentative").value("Nguyen Van Tai"));
+                .andExpect(jsonPath("$.data.carrierRepresentative").doesNotExist());
         // The driver is on the manifest both sides signed.
         dispatch(body(put(LOADS + "/" + loadId + "/driver"), "{\"driverName\":\"Someone else\"}"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
@@ -2543,6 +2543,8 @@ class FtlDispatchIntegrationTest {
         queue.forEach(row -> queued.add(row.path("lpn").asText()));
         assertThat(queued).as("back onto a bin").contains(lpns.get(1)).doesNotContain(lpns.get(0));
 
+        // XUAT3-KT: "Đã kiểm thùng" needs the set printed, which the labelled carton left has not been yet.
+        CartonStationSupport.printSet(this::packer, jdbc, task);
         UUID rest = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task, "{}")
                 .path("shipmentId").asText());
         assertThat(orders.findById(orderId).orElseThrow().status()).as("a part left already (WF4-PF-NEXT)")
@@ -2628,8 +2630,9 @@ class FtlDispatchIntegrationTest {
         loadAll(truck2, ghtk);
         List<String> bodies = new ArrayList<>();
         for (String loadId : List.of(truck1, truck2)) {
-            bodies.add("{\"version\":" + load(loadId).path("version").asLong()
-                    + ",\"carrierRepresentative\":\"Tai\",\"signed\":true}");
+            printed(loadId);
+            JsonNode printedLoad = load(loadId);
+            bodies.add(HandoverFlow.body(printedLoad, printedLoad.path("version").asLong(), true, null));
         }
         List<String> tokens = List.of(token(dispatcher, "WAREHOUSE_STAFF"), token(dispatcher, "WAREHOUSE_STAFF"));
         java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
@@ -2833,6 +2836,182 @@ class FtlDispatchIntegrationTest {
         assertThat(loadsPage("&search=%25").path("totalElements").asInt()).isZero();
     }
 
+    /**
+     * A second shipment of the order of {@code like}, READY_TO_DISPATCH and added to {@code loadId}'s manifest (the
+     * database refuses a member that is not ready), with a code of its own. Returns its id and code.
+     */
+    private Object[] extraShipmentOnto(UUID like, String loadId, String codeSuffix) {
+        UUID id = Identifiers.newId();
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO fulfillment.shipment (id, pack_id, order_id, status, version, created_at, code, request_id,
+                        warehouse_id, package_count, partial, ready_at, whole_order_handover)
+                    SELECT ?, NULL, order_id, 'READY_TO_DISPATCH', 0, NOW(), code || ?, NULL, warehouse_id, package_count,
+                        FALSE, ready_at, whole_order_handover
+                    FROM fulfillment.shipment WHERE id = ?""", id, codeSuffix, like);
+            jdbc.update("""
+                    INSERT INTO fulfillment.dispatch_load_shipment (id, load_id, shipment_id, active, added_at, added_by,
+                        version, created_at)
+                    VALUES (gen_random_uuid(), ?::uuid, ?, TRUE, NOW(), ?, 0, NOW())""", loadId, id, dispatcher);
+        });
+        return new Object[] {id, jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class,
+                id)};
+    }
+
+    private void cancelShipmentRow(UUID shipment) {
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.shipment SET status = 'CANCELLED', cancelled_at = "
+                + "NOW(), cancel_reason = 'test' WHERE id = ?", shipment));
+    }
+
+    private void takeOffTheLoad(UUID shipment, String loadId) {
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.dispatch_load_shipment SET active = FALSE, "
+                + "removed_at = NOW(), removed_by = ? WHERE shipment_id = ? AND load_id = ?::uuid", dispatcher, shipment,
+                loadId));
+    }
+
+    private static List<Map<String, String>> orderRefs(JsonNode orders) {
+        List<Map<String, String>> out = new ArrayList<>();
+        orders.forEach(o -> out.add(Map.of("orderId", o.path("orderId").asText(), "orderNumber",
+                o.path("orderNumber").asText())));
+        return out;
+    }
+
+    private static Map<String, String> ref(OrderSummary order) {
+        return Map.of("orderId", order.orderId().toString(), "orderNumber", order.orderNumber());
+    }
+
+    private JsonNode loadRow(String loadId, String code) throws Exception {
+        JsonNode rows = loadsPage("&search=" + code).path("items");
+        for (JsonNode row : rows) {
+            if (row.path("loadId").asText().equals(loadId)) {
+                return row;
+            }
+        }
+        throw new AssertionError("load " + loadId + " is not in the list for " + code);
+    }
+
+    @Test
+    @DisplayName("GET loads / GET loads/{id} carry orders[{orderId, orderNumber}]: one load of three orders lists each "
+            + "once by order number even when an order has two shipments on it; a shipment taken off the load and a "
+            + "cancelled one leave their order out; a load with no shipment has none; the detail gives the same list")
+    void listCarriesTheOrdersOnEachLoad() throws Exception {
+        OrderSummary a = ftlOrder(2);
+        OrderSummary b = ftlOrder(1);
+        OrderSummary c = ftlOrder(1);
+        UUID sa = packed(a, true)[0];
+        UUID sb = packed(b, true)[0];
+        UUID sc = packed(c, true)[0];
+        JsonNode plan = confirmed(List.of(sa, sb), truck5t);
+        assertThat(plan.path("vehicles")).hasSize(1);
+        String v1 = loadOf(plan, 1);
+        String code = load(v1).path("code").asText();
+        String empty = historyLoad("51D-910.10");
+        String emptyCode = jdbc.queryForObject("SELECT code FROM fulfillment.dispatch_load WHERE id = ?::uuid",
+                String.class, empty);
+        List<Map<String, String>> byNumber = new ArrayList<>(List.of(ref(a), ref(b)));
+        byNumber.sort(java.util.Comparator.comparing(m -> m.get("orderNumber")));
+
+        assertThat(orderRefs(loadRow(v1, code).path("orders"))).as("two orders, one shipment each")
+                .containsExactlyElementsOf(byNumber);
+
+        // The order of A rides on a second shipment too: still one entry. A third order's shipment on the manifest, but
+        // cancelled: its order is not on the load.
+        extraShipmentOnto(sa, v1, "-X");
+        Object[] doomed = extraShipmentOnto(sc, v1, "-X");
+        cancelShipmentRow((UUID) doomed[0]);
+        assertThat(orderRefs(loadRow(v1, code).path("orders"))).as("A once (two shipments), C not (cancelled)")
+                .containsExactlyElementsOf(byNumber);
+        assertThat(orderRefs(load(v1).path("orders"))).as("the detail lists the same orders")
+                .containsExactlyElementsOf(byNumber);
+
+        takeOffTheLoad(sb, v1);
+        assertThat(orderRefs(loadRow(v1, code).path("orders"))).as("B's only shipment was taken off")
+                .containsExactly(ref(a));
+        assertThat(orderRefs(load(v1).path("orders"))).containsExactly(ref(a));
+        assertThat(loadRow(empty, emptyCode).path("orders")).as("no shipment, no orders - an empty list").isEmpty();
+        assertThat(loadRow(empty, emptyCode).has("orders")).isTrue();
+    }
+
+    @Test
+    @DisplayName("GET loads?search also matches the number of an order on the load and the code of a shipment on it "
+            + "(case-insensitive, partial, like the load code): the load of that order only, with status and paging "
+            + "right; a shipment taken off the load, a cancelled one and an unknown number match nothing")
+    void listSearchesByOrderNumberAndShipmentCode() throws Exception {
+        OrderSummary a = ftlOrder(1);
+        OrderSummary b = ftlOrder(1);
+        OrderSummary c = ftlOrder(1);
+        UUID sa = packed(a, true)[0];
+        UUID sb = packed(b, true)[0];
+        UUID sc = packed(c, true)[0];
+        String la = loadOf(confirmed(List.of(sa), truck5t), 1);
+        String lb = loadOf(confirmed(List.of(sb), truck5t), 1);
+        String codeA = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class, sa);
+        String codeB = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class, sb);
+
+        assertThat(loadsPage("&search=" + a.orderNumber()).path("items").findValuesAsText("loadId"))
+                .containsExactly(la);
+        assertThat(loadsPage("&search=" + b.orderNumber().toLowerCase()).path("items").findValuesAsText("loadId"))
+                .containsExactly(lb);
+        assertThat(loadsPage("&search=" + b.orderNumber().substring(2, b.orderNumber().length() - 1))
+                .path("items").findValuesAsText("loadId")).as("a middle part of the number").contains(lb);
+        assertThat(loadsPage("&search=" + codeA).path("items").findValuesAsText("loadId")).containsExactly(la);
+        assertThat(loadsPage("&search=" + codeB.toLowerCase()).path("items").findValuesAsText("loadId"))
+                .containsExactly(lb);
+        JsonNode paged = loadsPage("&search=" + a.orderNumber() + "&size=1&page=0&status=PLANNED");
+        assertThat(paged.path("totalElements").asInt()).isEqualTo(1);
+        assertThat(paged.path("items").get(0).path("orders")).hasSize(1);
+        assertThat(loadsPage("&search=" + a.orderNumber() + "&status=DISPATCHED").path("totalElements").asInt())
+                .isZero();
+        assertThat(loadsPage("&search=NO-SUCH-ORDER-9").path("totalElements").asInt()).isZero();
+        assertThat(loadsPage("&search=%25").path("totalElements").asInt()).as("% is literal").isZero();
+        // The existing matches still hold next to the new ones.
+        assertThat(loadsPage("&search=" + load(la).path("code").asText()).path("items").findValuesAsText("loadId"))
+                .containsExactly(la);
+
+        // A shipment on the manifest but cancelled, and one taken off, are not on the load.
+        Object[] cancelled = extraShipmentOnto(sc, la, "-Y");
+        cancelShipmentRow((UUID) cancelled[0]);
+        assertThat(loadsPage("&search=" + c.orderNumber()).path("totalElements").asInt())
+                .as("the cancelled shipment's order").isZero();
+        assertThat(loadsPage("&search=" + cancelled[1]).path("totalElements").asInt()).as("its code").isZero();
+        takeOffTheLoad(sb, lb);
+        assertThat(loadsPage("&search=" + b.orderNumber()).path("totalElements").asInt()).isZero();
+        assertThat(loadsPage("&search=" + codeB).path("totalElements").asInt()).isZero();
+    }
+
+    @Test
+    @DisplayName("GET loads: the orders of a page come from one query, so the statements are the same for a page of one "
+            + "load and a page of two loads that each carry orders (no N+1)")
+    void ordersOfAPageAreOneQuery() throws Exception {
+        UUID sa = packed(ftlOrder(1), true)[0];
+        UUID sb = packed(ftlOrder(1), true)[0];
+        String la = loadOf(confirmed(List.of(sa), truck5t), 1);
+        String lb = loadOf(confirmed(List.of(sb), truck5t), 1);
+        extraShipmentOnto(sa, la, "-Z");
+        book(la, ghn, "51Q-100.01");
+        book(lb, ghn, "51Q-100.02");
+        // Both loads and no other match this plate prefix. The listeners the fixtures set off finish first: Hibernate's
+        // statistics count every thread.
+        Await.until("fixture listeners done", ASYNC, () -> jdbc.queryForObject(
+                "SELECT count(*) FROM event_publication WHERE completion_date IS NULL", Long.class) == 0);
+        assertThat(loadsPage("&search=51Q-100&size=2").path("items")).hasSize(2)
+                .allSatisfy(row -> assertThat(row.path("orders")).isNotEmpty());
+        org.hibernate.stat.Statistics statistics = entityManager.getEntityManagerFactory()
+                .unwrap(org.hibernate.SessionFactory.class).getStatistics();
+        statistics.setStatisticsEnabled(true);
+        try {
+            statistics.clear();
+            assertThat(loadsPage("&search=51Q-100&size=1").path("items")).hasSize(1);
+            long one = statistics.getPrepareStatementCount();
+            statistics.clear();
+            assertThat(loadsPage("&search=51Q-100&size=2").path("items")).hasSize(2);
+            long two = statistics.getPrepareStatementCount();
+            assertThat(two).as("statements for 2 loads as for 1").isEqualTo(one);
+        } finally {
+            statistics.setStatisticsEnabled(false);
+        }
+    }
+
     @Test
     @DisplayName("V20261022001400 / V20261108000400: a load still open is a plan's vehicle (one of no plan is refused); "
             + "a plan's vehicle is booked before it loads; a vehicle with a parcel left to unload does not turn "
@@ -2973,19 +3152,22 @@ class FtlDispatchIntegrationTest {
     }
 
     /**
-     * 20 §4.8, 05 BR-14: the cartons that came back are put away on a bin - released from quarantine when they came back
-     * LOST / DAMAGED, else from the dispatch area they came back to, through their CARRIER_RETURN task (WF-05
-     * redelivery, team decision 2026-12-02).
+     * The cartons that came back end on a bin, along the one route left for them since nothing of a carrier's return is
+     * put away from the dispatch area (team decision 2026-12-03): into quarantine - a carton still at the dispatch area
+     * quarantined by the warehouse manager, one that came back LOST / DAMAGED is there already - then released from
+     * quarantine and put away (20 §4.8, 05 BR-14). The case then holds them from the bins, as before.
      */
     private void releasedFromQuarantine(UUID shipment) {
         var quarantine = context.getBean(com.stockflow.inventory.internal.service.CartonQuarantineService.class);
         var putaway = context.getBean(com.stockflow.inventory.internal.service.PutawayService.class);
         WithCurrentUser.run(confirmedOrders().sales(), DataScope.ALL, () -> {
             for (String lpn : lpnsOf(shipment)) {
-                List<UUID> fromDispatch = jdbc.queryForList("SELECT t.id FROM warehouse.putaway_task t JOIN "
-                        + "inventory.stock_package p ON p.id = t.stock_package_id WHERE p.lpn = ? "
-                        + "AND t.status = 'PENDING' AND t.source = 'CARRIER_RETURN'", UUID.class, lpn);
-                UUID task = fromDispatch.isEmpty() ? quarantine.release(lpn, coordinator) : fromDispatch.getFirst();
+                String status = jdbc.queryForObject("SELECT stock_status FROM inventory.stock_package WHERE lpn = ?",
+                        String.class, lpn);
+                if (!"QUARANTINE".equals(status)) {
+                    quarantine.quarantine(lpn, "HCM-QC01", "Damaged on the way back", coordinator);
+                }
+                UUID task = quarantine.release(lpn, coordinator);
                 String bin = putaway.get(task).suggestions().stream().map(s -> s.locationCode()).findFirst()
                         .orElse("HCM-A01-1-A");
                 putaway.confirm(task, bin, lpn, coordinator);
@@ -3988,6 +4170,11 @@ class FtlDispatchIntegrationTest {
                 + "WHERE id = ?", caseId)).containsEntry("failure_reason", "OTHER")
                 .containsEntry("decided_cause", "REFUSED");
         assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.RETURNED);
+        // WF-05 2026-12-03: delivered to nobody now - what waited at the dispatch area went into quarantine.
+        for (String lpn : lpnsOf(shipment)) {
+            assertThat(jdbc.queryForMap("SELECT location_code, stock_status FROM inventory.stock_package WHERE lpn = ?",
+                    lpn)).containsEntry("location_code", "HCM-QC01").containsEntry("stock_status", "QUARANTINE");
+        }
     }
 
     @Test
@@ -4283,6 +4470,702 @@ class FtlDispatchIntegrationTest {
         assertThat(shipmentStatus(shipment)).isEqualTo("HANDED_OVER");
         reprintLpnLabel(picker, "WAREHOUSE_STAFF", lpn).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("INVALID_STOCK_PACKAGE_TRANSITION"));
+    }
+
+
+    // ---- the vehicle's documents, the handover without scanning, "Gỡ lô khỏi xe" (decisions of 04/12/2026) -------
+
+    /** The handover as the screen sends it for the load's latest print: every document ticked, or none. */
+    private ResultActions confirm(String loadId, boolean ticked) throws Exception {
+        JsonNode now = load(loadId);
+        return dispatch(body(post(LOADS + "/" + loadId + "/handover"),
+                HandoverFlow.body(now, now.path("version").asLong(), ticked, null)));
+    }
+
+    private static int pages(byte[] pdf) throws Exception {
+        try (var document = Loader.loadPDF(pdf)) {
+            return document.getNumberOfPages();
+        }
+    }
+
+    private int rows(String sql, Object... args) {
+        return jdbc.queryForObject(sql, Integer.class, args);
+    }
+
+    /** One order of one carton, packed: its shipment. */
+    private UUID shipmentOfNewOrder() throws Exception {
+        return packed(ftlOrder(1), false)[0];
+    }
+
+    @Test
+    @DisplayName("a booked vehicle leaves by its documents (09 §4.2 step 8, decisions XUAT-PACK-THUTU / XUAT4-TICK / "
+            + "XUAT4-XEP): nothing planned or cancelled prints; the pack is one PDF - a voucher per order by order "
+            + "number, the manifest, a delivery note per shipment, the loading sheet - recorded with its hash; every "
+            + "document ticked, the vehicle is DISPATCHED with loading_started_at set, package_count the parcels the plan "
+            + "placed and no scan row; shipments HANDED_OVER, orders SHIPPED, plan DISPATCHED; again: as it is; after it "
+            + "a copy still prints and is recorded")
+    void aBookedVehicleLeavesByItsDocuments() throws Exception {
+        OrderSummary orderA = ftlOrder(1);
+        OrderSummary orderB = ftlOrder(1);
+        UUID shipA = packed(orderA, false)[0];
+        UUID shipB = packed(orderB, false)[0];
+        JsonNode plan = confirmed(List.of(shipA, shipB), truck5t);
+        assertThat(plan.path("vehicles")).hasSize(1);
+        String loadId = loadOf(plan, 1);
+
+        // PLANNED: no pack, nothing to miss; the pack is not printed for it (BR-37).
+        JsonNode planned = load(loadId);
+        assertThat(planned.hasNonNull("documentPack")).isFalse();
+        assertThat(planned.path("missingForPack")).isEmpty();
+        HandoverFlow.print(this::dispatch, LOADS, loadId).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
+
+        book(loadId, ghn, "51C-111.11");
+        JsonNode booked = load(loadId);
+        String loadCode = booked.path("code").asText();
+        assertThat(booked.path("status").asText()).isEqualTo("VEHICLE_BOOKED");
+        assertThat(booked.hasNonNull("documentPack")).isFalse();
+        assertThat(booked.path("missingForPack")).as("driver, plate and waybill number are on the load").isEmpty();
+
+        // Only the warehouse prints it: not Sales, not another warehouse's staff.
+        sales(post(LOADS + "/" + loadId + "/document-pack")).andExpect(status().isForbidden());
+        as(dispatcherElsewhere, "WAREHOUSE_STAFF", post(LOADS + "/" + loadId + "/document-pack"))
+                .andExpect(status().isForbidden());
+
+        var response = HandoverFlow.print(this::dispatch, LOADS, loadId).andExpect(status().isOk()).andReturn()
+                .getResponse();
+        assertThat(response.getContentType()).isEqualTo("application/pdf");
+        assertThat(response.getHeader("Content-Disposition")).contains("attachment")
+                .contains("bo-chung-tu-ban-giao-" + loadCode + ".pdf");
+        assertThat(response.getHeader("Cache-Control")).contains("no-store");
+        byte[] pack = response.getContentAsByteArray();
+        List<String> numbers = java.util.stream.Stream.of(orderA.orderNumber(), orderB.orderNumber()).sorted().toList();
+        String text = pdfText(pack);
+        assertThat(text).containsSubsequence("PHIẾU XUẤT KHO", "Số: " + loadCode + "/" + numbers.get(0),
+                "PHIẾU XUẤT KHO", "Số: " + loadCode + "/" + numbers.get(1), "BIÊN BẢN BÀN GIAO HÀNG CHO HÃNG VẬN CHUYỂN",
+                "BIÊN BẢN GIAO NHẬN HÀNG HÓA", "BIÊN BẢN GIAO NHẬN HÀNG HÓA", "PHIẾU XẾP HÀNG");
+        assertThat(pages(pack)).as("2 vouchers, the manifest, 2 delivery notes, the loading sheet").isGreaterThanOrEqualTo(6);
+
+        // The print is recorded: who, when, the load's status, a hash; its documents in page order.
+        Map<String, Object> print = jdbc.queryForMap("SELECT id, printed_by, load_status, content_hash FROM "
+                + "fulfillment.dispatch_load_document_print WHERE load_id = ?::uuid", loadId);
+        assertThat(print).containsEntry("printed_by", dispatcher).containsEntry("load_status", "VEHICLE_BOOKED");
+        assertThat((String) print.get("content_hash")).matches("[0-9a-f]{64}");
+        assertThat(jdbc.queryForList("SELECT kind FROM fulfillment.dispatch_load_document_print_item WHERE print_id = ? "
+                + "ORDER BY seq", String.class, print.get("id"))).containsExactly("ISSUE_VOUCHER", "ISSUE_VOUCHER",
+                "MANIFEST", "DELIVERY_NOTE", "DELIVERY_NOTE", "LOADING_SHEET");
+        JsonNode afterPrint = load(loadId);
+        JsonNode documentPack = afterPrint.path("documentPack");
+        assertThat(documentPack.path("printId").asText()).isEqualTo(print.get("id").toString());
+        assertThat(documentPack.path("current").asBoolean()).isTrue();
+        assertThat(documentPack.path("printedByName").asText()).isEqualTo("test-" + dispatcher);
+        assertThat(documentPack.path("documents")).hasSize(6);
+        assertThat(documentPack.path("documents").get(2).path("key").asText()).isEqualTo("MANIFEST");
+        assertThat(documentPack.path("documents").get(2).path("refCode").asText()).isEqualTo(loadCode);
+        assertThat(documentPack.path("documents").get(5).path("key").asText()).isEqualTo("LOADING_SHEET");
+        assertThat(documentPack.path("documents").get(0).path("refCode").asText())
+                .isEqualTo(loadCode + "/" + numbers.get(0));
+
+        // The handover: not ticked, refused naming what is missing; a stale version; then every document ticked.
+        confirm(loadId, false).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_DOCUMENTS_NOT_CONFIRMED"))
+                .andExpect(jsonPath("$.details.missing.length()").value(6));
+        dispatch(body(post(LOADS + "/" + loadId + "/handover"), HandoverFlow.body(afterPrint,
+                afterPrint.path("version").asLong() - 1, true, null))).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("OPTIMISTIC_LOCK"));
+        assertThat(shipmentStatus(shipA)).isEqualTo("READY_TO_DISPATCH");
+        assertThat(rows("SELECT count(*) FROM fulfillment.dispatch_load_document_confirmation WHERE print_id = ?",
+                print.get("id"))).isZero();
+
+        JsonNode dispatched = data(dispatch(body(post(LOADS + "/" + loadId + "/handover"), HandoverFlow.body(afterPrint,
+                afterPrint.path("version").asLong(), true, "all papers ticked")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DISPATCHED")));
+        assertThat(dispatched.path("handoverNote").asText()).isEqualTo("all papers ticked");
+        Map<String, Object> row = jdbc.queryForMap("SELECT status, loading_started_by, dispatched_by, "
+                + "carrier_representative, signature_ref, package_count, shipment_count, loading_started_at IS NOT NULL "
+                + "AS loading_started FROM fulfillment.dispatch_load WHERE id = ?::uuid", loadId);
+        assertThat(row).containsEntry("status", "DISPATCHED").containsEntry("loading_started_by", dispatcher)
+                .containsEntry("dispatched_by", dispatcher).containsEntry("package_count", 2)
+                .containsEntry("shipment_count", 2).containsEntry("loading_started", true)
+                .containsEntry("carrier_representative", null).containsEntry("signature_ref", null);
+        assertThat(rows("SELECT count(*) FROM fulfillment.dispatch_load_package WHERE load_id = ?::uuid", loadId))
+                .as("nobody scanned anything").isZero();
+        assertThat(jdbc.queryForList("SELECT doc_key FROM fulfillment.dispatch_load_document_confirmation WHERE print_id = "
+                + "?", String.class, print.get("id"))).hasSize(6).contains("MANIFEST", "LOADING_SHEET");
+        assertThat(jdbc.queryForList("SELECT DISTINCT confirmed_by FROM fulfillment.dispatch_load_document_confirmation",
+                UUID.class)).contains(dispatcher);
+        assertThat(shipmentStatus(shipA)).isEqualTo("HANDED_OVER");
+        assertThat(shipmentStatus(shipB)).isEqualTo("HANDED_OVER");
+        assertThat(orders.findById(orderA.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.SHIPPED);
+        assertThat(orders.findById(orderB.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.SHIPPED);
+        assertThat(planStatus(plan)).isEqualTo("DISPATCHED");
+        JsonNode manifest = data(dispatch(get(LOADS + "/" + loadId + "/manifest")).andExpect(status().isOk()));
+        assertThat(manifest.path("packageCount").asInt()).isEqualTo(2);
+        assertThat(manifest.path("shipments").get(0).path("packages").get(0).path("loaded").asBoolean()).isFalse();
+        assertThat(manifest.path("shipments").get(0).path("packages").get(0).path("sku").asText()).isNotBlank();
+
+        // Again: answered as it is, nothing twice.
+        confirm(loadId, true).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DISPATCHED"));
+        assertThat(rows("SELECT count(*) FROM fulfillment.dispatch_load_document_confirmation WHERE print_id = ?",
+                print.get("id"))).isEqualTo(6);
+        // After the handover a copy still prints, and is recorded as a print of a vehicle that left.
+        printed(loadId);
+        assertThat(jdbc.queryForList("SELECT load_status FROM fulfillment.dispatch_load_document_print WHERE load_id = "
+                + "?::uuid ORDER BY printed_at, id", String.class, loadId)).containsExactly("VEHICLE_BOOKED", "DISPATCHED");
+        assertThat(load(loadId).path("documentPack").path("current").asBoolean()).isTrue();
+    }
+
+    @Test
+    @DisplayName("the pack's documents one by one (09 BR-38, BR-39): the phiếu xuất kho of an order in the 02 - VT form, "
+            + "the manifest as PDF and as a workbook grouped by order; 404 for an order not on the vehicle or a load "
+            + "that does not exist; another warehouse 403")
+    void theDocumentsOfAVehicle() throws Exception {
+        OrderSummary orderA = ftlOrder(1);
+        OrderSummary orderB = ftlOrder(1);
+        UUID shipA = packed(orderA, false)[0];
+        UUID shipB = packed(orderB, false)[0];
+        String loadId = loadOf(confirmed(List.of(shipA, shipB), truck5t), 1);
+        book(loadId, ghn, "51C-222.22");
+        String loadCode = load(loadId).path("code").asText();
+        String contract = jdbc.queryForObject("SELECT contract_number FROM ordering.sales_contract WHERE order_id = ? "
+                + "AND status <> 'CANCELLED'", String.class, orderA.orderId());
+        Map<String, Object> carton = jdbc.queryForMap("SELECT l.sku, c.name, l.picked_qty FROM fulfillment.package p "
+                + "JOIN fulfillment.pick_line l ON l.id = p.pick_line_id JOIN product.customer_skus c ON c.sku = l.sku "
+                + "WHERE p.shipment_id = ?", shipA);
+
+        String voucherPath = LOADS + "/" + loadId + "/orders/" + orderA.orderId() + "/issue-voucher";
+        var voucher = dispatch(get(voucherPath)).andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.APPLICATION_PDF)).andReturn().getResponse();
+        assertThat(voucher.getHeader("Content-Disposition")).contains("attachment").contains(".pdf");
+        String text = pdfText(voucher.getContentAsByteArray());
+        assertThat(text).containsSubsequence("Mẫu số: 02 - VT", "PHIẾU XUẤT KHO", "Số: " + loadCode + "/"
+                        + orderA.orderNumber(), "Họ và tên người nhận hàng: Tai", "Xe tải Nhanh - 51C-222.22",
+                "Lý do xuất kho: Xuất bán theo đơn hàng " + orderA.orderNumber() + ", hợp đồng số " + contract
+                        + ", đợt giao 1", "Xuất tại kho (ngăn lô):", (String) carton.get("name"), "Cái",
+                "Cộng", "Số chứng từ gốc kèm theo:", "Người lập phiếu", "test-" + dispatcher, "Người nhận hàng", "Tai",
+                "Thủ kho", "Kế toán trưởng", "Giám đốc");
+        assertThat(text.replace(" ", "")).contains((String) carton.get("sku"));
+        assertThat(text).as("only this order's goods").doesNotContain(orderB.orderNumber());
+        dispatch(get(LOADS + "/" + loadId + "/orders/" + UUID.randomUUID() + "/issue-voucher"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("NOT_FOUND"));
+        dispatch(get(LOADS + "/" + UUID.randomUUID() + "/orders/" + orderA.orderId() + "/issue-voucher"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("LOAD_NOT_FOUND"));
+        as(dispatcherElsewhere, "WAREHOUSE_STAFF", get(voucherPath)).andExpect(status().isForbidden());
+
+        // The manifest as a PDF: both orders in number order, the carton by the code its label carries.
+        String manifestText = pdfText(dispatch(get(LOADS + "/" + loadId + "/manifest.pdf")).andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.APPLICATION_PDF)).andReturn().getResponse()
+                .getContentAsByteArray());
+        List<String> numbers = java.util.stream.Stream.of(orderA.orderNumber(), orderB.orderNumber()).sorted().toList();
+        String label = jdbc.queryForObject("SELECT label_code FROM fulfillment.package WHERE shipment_id = ?",
+                String.class, shipA);
+        assertThat(manifestText).containsSubsequence("BIÊN BẢN BÀN GIAO HÀNG CHO HÃNG VẬN CHUYỂN", "Chuyến: " + loadCode,
+                "Biển số xe", "51C-222.22", "Đơn hàng " + numbers.get(0), "Đơn hàng " + numbers.get(1),
+                "ĐẠI DIỆN KHO", "ĐẠI DIỆN HÃNG VẬN CHUYỂN", "TÀI XẾ");
+        assertThat(manifestText).contains(label + "-V1", "Cộng: 1 kiện").doesNotContain("Đã lên xe");
+
+        // ... and as a workbook: the two sheets, one row per order and per carton.
+        var xlsx = dispatch(get(LOADS + "/" + loadId + "/manifest.xlsx")).andExpect(status().isOk()).andReturn()
+                .getResponse();
+        assertThat(xlsx.getContentType()).contains("spreadsheetml");
+        assertThat(xlsx.getHeader("Content-Disposition")).contains("bien-ban-ban-giao-" + loadCode + ".xlsx");
+        try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook(
+                new java.io.ByteArrayInputStream(xlsx.getContentAsByteArray()))) {
+            var byOrder = book.getSheet("Theo đơn");
+            var byCarton = book.getSheet("Chi tiết kiện");
+            assertThat(byOrder.getLastRowNum()).as("title, blank, header, two orders").isEqualTo(6);
+            assertThat(byCarton.getLastRowNum()).isEqualTo(6);
+            var cell = new org.apache.poi.ss.usermodel.DataFormatter();
+            assertThat(cell.formatCellValue(byOrder.getRow(5).getCell(0))).isEqualTo(numbers.get(0));
+            assertThat(cell.formatCellValue(byOrder.getRow(6).getCell(0))).isEqualTo(numbers.get(1));
+        }
+        dispatch(get(LOADS + "/" + UUID.randomUUID() + "/manifest.pdf")).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_NOT_FOUND"));
+        dispatch(get(LOADS + "/" + UUID.randomUUID() + "/manifest.xlsx")).andExpect(status().isNotFound());
+        as(dispatcherElsewhere, "WAREHOUSE_STAFF", get(LOADS + "/" + loadId + "/manifest.xlsx"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("the pack asks what the paper needs (09 BR-37): driver, plate and waybill number each refused with its own "
+            + "code and listed in missingForPack as they are typed; a carton waiting for its label to be printed again "
+            + "blocks it (LABEL_REPRINT_NEEDED naming the label) and is listed as REPRINT")
+    void thePackNeedsTheVehiclesFacts() throws Exception {
+        UUID shipment = shipmentOfNewOrder();
+        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn + "\"}"))
+                .andExpect(status().isOk());
+        assertThat(load(loadId).path("missingForPack")).extracting(JsonNode::asText)
+                .containsExactly("DRIVER", "PLATE", "WAYBILL");
+
+        HandoverFlow.print(this::dispatch, LOADS, loadId).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_WAYBILL_MISSING"));
+        dispatch(body(put(LOADS + "/" + loadId + "/waybill"), "{\"waybillNo\":\"WB-PACK-1\"}")).andExpect(status().isOk());
+        assertThat(load(loadId).path("missingForPack")).extracting(JsonNode::asText).containsExactly("DRIVER", "PLATE");
+        HandoverFlow.print(this::dispatch, LOADS, loadId).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_DRIVER_MISSING"));
+        dispatch(body(put(LOADS + "/" + loadId + "/driver"), "{\"driverName\":\"Tai\"}")).andExpect(status().isOk());
+        assertThat(load(loadId).path("missingForPack")).extracting(JsonNode::asText).containsExactly("PLATE");
+        HandoverFlow.print(this::dispatch, LOADS, loadId).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_PLATE_MISSING"));
+        assertThat(rows("SELECT count(*) FROM fulfillment.dispatch_load_document_print WHERE load_id = ?::uuid", loadId))
+                .as("a refused print records nothing").isZero();
+        dispatch(body(put(LOADS + "/" + loadId + "/waybill"), "{\"waybillNo\":\"WB-PACK-1\",\"vehiclePlate\":\"51C-333.33\"}"))
+                .andExpect(status().isOk());
+        assertThat(load(loadId).path("missingForPack")).isEmpty();
+
+        // A carton labelled the old way is printed again first (LC-REPRINT-XE).
+        UUID parcel = jdbc.queryForObject("SELECT id FROM fulfillment.package WHERE shipment_id = ?", UUID.class,
+                shipment);
+        String label = jdbc.queryForObject("SELECT label_code FROM fulfillment.package WHERE id = ?", String.class, parcel);
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.package SET legacy_label = TRUE WHERE id = ?", parcel));
+        assertThat(load(loadId).path("missingForPack")).extracting(JsonNode::asText).containsExactly("REPRINT");
+        HandoverFlow.print(this::dispatch, LOADS, loadId).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LABEL_REPRINT_NEEDED"))
+                .andExpect(jsonPath("$.details.labelCodes[0]").value(label + "-V1"));
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.package SET legacy_label = FALSE WHERE id = ?", parcel));
+        printed(loadId);
+    }
+
+    @Test
+    @DisplayName("the handover confirms the latest print while it is current (09 BR-18, BR-37, XUAT4-INLAI): none printed "
+            + "409 LOAD_DOCUMENTS_NOT_PRINTED; another print than the latest, or a changed driver / plate / waybill "
+            + "number, 409 LOAD_DOCUMENTS_OUTDATED (documentPack.current false, details.printedAt) until printed again; "
+            + "a carton to reprint 409 LABEL_REPRINT_NEEDED with the print still current; nothing changes on any refusal")
+    void theHandoverConfirmsACurrentPrint() throws Exception {
+        UUID shipment = shipmentOfNewOrder();
+        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
+        book(loadId, ghn, "51C-444.44");
+
+        // Nothing printed.
+        JsonNode booked = load(loadId);
+        dispatch(body(post(LOADS + "/" + loadId + "/handover"), "{\"version\":" + booked.path("version").asLong()
+                + ",\"printId\":\"" + UUID.randomUUID() + "\",\"confirmedDocuments\":[]}")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_DOCUMENTS_NOT_PRINTED"));
+
+        // A print that is not the latest.
+        printed(loadId);
+        String first = load(loadId).path("documentPack").path("printId").asText();
+        JsonNode firstPack = load(loadId);
+        printed(loadId);
+        assertThat(load(loadId).path("documentPack").path("printId").asText()).isNotEqualTo(first);
+        dispatch(body(post(LOADS + "/" + loadId + "/handover"), HandoverFlow.body(firstPack,
+                firstPack.path("version").asLong(), true, null))).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_DOCUMENTS_OUTDATED"))
+                .andExpect(jsonPath("$.details.printedAt").isNotEmpty());
+
+        // The driver, the waybill number and the plate each make the print outdated; printing again makes it current.
+        dispatch(body(put(LOADS + "/" + loadId + "/driver"), "{\"driverName\":\"Hung\"}")).andExpect(status().isOk());
+        assertThat(load(loadId).path("documentPack").path("current").asBoolean()).isFalse();
+        confirm(loadId, true).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_DOCUMENTS_OUTDATED"));
+        printed(loadId);
+        assertThat(load(loadId).path("documentPack").path("current").asBoolean()).isTrue();
+        dispatch(body(put(LOADS + "/" + loadId + "/waybill"), "{\"waybillNo\":\"WB-OTHER-1\"}")).andExpect(status().isOk());
+        assertThat(load(loadId).path("documentPack").path("current").asBoolean()).isFalse();
+        printed(loadId);
+        dispatch(body(put(LOADS + "/" + loadId + "/waybill"), "{\"waybillNo\":\"WB-OTHER-1\",\"vehiclePlate\":\"51C-555.55\"}"))
+                .andExpect(status().isOk());
+        assertThat(load(loadId).path("documentPack").path("current").asBoolean()).isFalse();
+        printed(loadId);
+        assertThat(load(loadId).path("documentPack").path("current").asBoolean()).isTrue();
+
+        // A label printed again later does not change the paper, but the carton blocks the handover until it is printed.
+        UUID parcel = jdbc.queryForObject("SELECT id FROM fulfillment.package WHERE shipment_id = ?", UUID.class,
+                shipment);
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.package SET legacy_label = TRUE WHERE id = ?", parcel));
+        assertThat(load(loadId).path("documentPack").path("current").asBoolean()).isTrue();
+        confirm(loadId, true).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LABEL_REPRINT_NEEDED"));
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.package SET legacy_label = FALSE WHERE id = ?", parcel));
+
+        assertThat(shipmentStatus(shipment)).as("every refusal changed nothing").isEqualTo("READY_TO_DISPATCH");
+        assertThat(jdbc.queryForObject("SELECT loading_started_at IS NULL FROM fulfillment.dispatch_load WHERE id = "
+                + "?::uuid", Boolean.class, loadId)).isTrue();
+        assertThat(rows("SELECT count(*) FROM fulfillment.dispatch_load_document_confirmation c JOIN "
+                + "fulfillment.dispatch_load_document_print p ON p.id = c.print_id WHERE p.load_id = ?::uuid", loadId))
+                .isZero();
+        confirm(loadId, true).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DISPATCHED"));
+        assertThat(shipmentStatus(shipment)).isEqualTo("HANDED_OVER");
+    }
+
+    @Test
+    @DisplayName("an address changed after the print makes the pack outdated (BR-37, XUAT4-INLAI): Sales change the "
+            + "delivery address of an order on a booked vehicle; the vehicle's pack must be printed again")
+    void anAddressChangeOutdatesThePack() throws Exception {
+        OrderSummary order = ftlOrder(1);
+        UUID shipment = packed(order, false)[0];
+        String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
+        book(loadId, ghn, "51C-666.66");
+        printed(loadId);
+        assertThat(load(loadId).path("documentPack").path("current").asBoolean()).isTrue();
+
+        UUID corrected = customers.addAddress(order.customerId(), sales, true, new SaveAddressCommand("SHIPPING",
+                "Kho Đa Kao", "0907654321", "9 Hai Bà Trưng", null, "26737", "Phường Đa Kao", "79", "TP. Hồ Chí Minh",
+                "VN", null, false, null)).addressId();
+        UUID consent = ChatRows.message(jdbc, tx, order.customerId(), order.orderId(), "CUSTOMER");
+        sales(body(put(ORDERS + "/" + order.orderId() + "/shipping-address"), "{\"shippingAddressId\":\"" + corrected
+                + "\",\"note\":\"Khach doi kho nhan\",\"evidenceMessageId\":\"" + consent + "\",\"surcharge\":0}"))
+                .andExpect(status().isOk());
+
+        assertThat(load(loadId).path("documentPack").path("current").asBoolean()).isFalse();
+        confirm(loadId, true).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_DOCUMENTS_OUTDATED"));
+    }
+
+    @Test
+    @DisplayName("a vehicle is handed over from BOOKED with the check 'start loading' made: left-behind parcels split into a "
+            + "new shipment at the first handover (09 §4.2 step 3 edge), after the pack was printed - and the pack's "
+            + "delivery note lists only the carton the plan placed; the order is PARTIALLY_FULFILLED")
+    void leftBehindSplitsAtTheHandover() throws Exception {
+        OrderSummary order = ftlOrder(2);
+        tx.executeWithoutResult(s -> jdbc.update(
+                "UPDATE ordering.customer_order SET allow_partial_shipment = TRUE WHERE id = ?", order.orderId()));
+        UUID shipment = packed(order, false)[0];
+        JsonNode plan = plan(List.of(shipment), truck5t);
+        plan = step(plan, "/calculation", version(plan));
+        List<String> parcels = plan.path("packages").findValuesAsText("packageId");
+        plan = leaveOnTray(plan, parcels.get(0), parcels.get(1));
+        plan = step(plan, "/confirmation", version(plan));
+        String loadId = loadOf(plan, 1);
+        book(loadId, ghn, "51C-777.00");
+        String stays = jdbc.queryForObject("SELECT lpn FROM fulfillment.package WHERE id = ?::uuid", String.class,
+                parcels.get(1));
+        String goes = jdbc.queryForObject("SELECT lpn FROM fulfillment.package WHERE id = ?::uuid", String.class,
+                parcels.get(0));
+
+        // Printed before the split: the shipment still holds both cartons, the pack lists the one on the vehicle.
+        String pack = pdfText(printed(loadId));
+        assertThat(pack).contains(goes).doesNotContain(stays);
+        assertThat(jdbc.queryForObject("SELECT shipment_id FROM fulfillment.package WHERE id = ?::uuid", UUID.class,
+                parcels.get(1))).isEqualTo(shipment);
+
+        confirm(loadId, true).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DISPATCHED"));
+        UUID rest = jdbc.queryForObject("SELECT shipment_id FROM fulfillment.package WHERE id = ?::uuid", UUID.class,
+                parcels.get(1));
+        assertThat(rest).as("split off at the handover").isNotEqualTo(shipment);
+        assertThat(shipmentStatus(shipment)).isEqualTo("HANDED_OVER");
+        assertThat(shipmentStatus(rest)).isEqualTo("READY_TO_DISPATCH");
+        assertThat(jdbc.queryForObject("SELECT package_count FROM fulfillment.dispatch_load WHERE id = ?::uuid",
+                Integer.class, loadId)).isEqualTo(1);
+        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(planStatus(plan)).isEqualTo("DISPATCHED");
+    }
+
+    @Test
+    @DisplayName("an order that may not ship in parts, with units outside the plan, is refused when its vehicle is "
+            + "confirmed (409 ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED) - all or nothing: nothing split, nothing recorded, "
+            + "the vehicle not started, the plan still reopened")
+    void partialRefusedAtTheHandover() throws Exception {
+        OrderSummary order = ftlOrder(2);
+        UUID[] shipments = packedInTwo(order, false);
+        JsonNode plan = confirmed(List.of(shipments[0]), truck5t);
+        allowPartial(order, false);
+        String loadId = loadOf(plan, 1);
+        book(loadId, ghn, "51C-888.88");
+        printed(loadId);
+
+        confirm(loadId, true).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED"));
+        assertThat(load(loadId).path("status").asText()).isEqualTo("VEHICLE_BOOKED");
+        assertThat(rows("SELECT count(*) FROM fulfillment.dispatch_load_document_confirmation c JOIN "
+                + "fulfillment.dispatch_load_document_print p ON p.id = c.print_id WHERE p.load_id = ?::uuid", loadId)).isZero();
+        assertThat(shipmentStatus(shipments[0])).isEqualTo("READY_TO_DISPATCH");
+        JsonNode now = data(dispatch(get(PLANS + "/" + plan.path("loadPlanId").asText())).andExpect(status().isOk()));
+        assertThat(step(now, "/reopening", "{\"expectedVersion\":" + now.path("version").asLong()
+                + ",\"reason\":\"take the whole order\"}").path("status").asText()).isEqualTo("PLANNED");
+    }
+
+    @Test
+    @DisplayName("LP-3 without scanning: one shipment on two booked vehicles waits at the first handover and leaves with the "
+            + "second; goods_left_at is set at the first (the order is then no longer cancelled), the plan is DISPATCHED "
+            + "with the last vehicle, and a plain reopening of the plan is refused from the first handover on")
+    void aShipmentOnTwoBookedVehicles() throws Exception {
+        OrderSummary order = ftlOrder(2);
+        UUID shipment = packed(order, true)[0];
+        JsonNode plan = confirmed(List.of(shipment), truck1t25);
+        assertThat(plan.path("vehicles")).hasSize(2);
+        String v1 = loadOf(plan, 1);
+        String v2 = loadOf(plan, 2);
+        book(v1, ghn, "51C-100.01");
+        book(v2, ghtk, "51C-100.02");
+        String planId = plan.path("loadPlanId").asText();
+
+        // Booked, printed, not handed over: the plan can still be reopened and the order cancelled.
+        printed(v1);
+        assertThat(jdbc.queryForObject("SELECT goods_left_at IS NULL AND loading_started_at IS NULL FROM "
+                + "ordering.customer_order WHERE id = ?", Boolean.class, order.orderId())).isTrue();
+
+        confirm(v1, true).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DISPATCHED"));
+        assertThat(shipmentStatus(shipment)).as("its other vehicle has not left").isEqualTo("READY_TO_DISPATCH");
+        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.PACKED);
+        assertThat(planStatus(plan)).isEqualTo("CONFIRMED");
+        assertThat(jdbc.queryForObject("SELECT goods_left_at IS NOT NULL AND loading_started_at IS NOT NULL FROM "
+                + "ordering.customer_order WHERE id = ?", Boolean.class, order.orderId())).isTrue();
+        sales(body(post(ORDERS + "/" + order.orderId() + "/admin-cancellation"),
+                "{\"reasonCode\":\"CUSTOMER_REQUEST\",\"note\":\"customer changed its mind\"}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("ORDER_ALREADY_LOADING"));
+        JsonNode now = data(dispatch(get(PLANS + "/" + planId)).andExpect(status().isOk()));
+        dispatch(body(post(PLANS + "/" + planId + "/reopening"), "{\"expectedVersion\":" + now.path("version").asLong()
+                + ",\"reason\":\"x\"}")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_LOADING_STARTED"));
+
+        printed(v2);
+        confirm(v2, true).andExpect(status().isOk());
+        assertThat(jdbc.queryForMap("SELECT status, load_id, carrier_id FROM fulfillment.shipment WHERE id = ?", shipment))
+                .containsEntry("status", "HANDED_OVER").containsEntry("load_id", UUID.fromString(v2))
+                .containsEntry("carrier_id", ghtk);
+        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.SHIPPED);
+        assertThat(planStatus(plan)).isEqualTo("DISPATCHED");
+    }
+
+    @Test
+    @DisplayName("an order cancelled on a confirmed plan whose vehicles have not left (LC-HUY, LC-SAUXEP-0212, XUAT4-HUY-XEP): "
+            + "the whole plan reopens and its booked vehicle is cancelled with the booking flagged to be cancelled with the "
+            + "carrier; nothing is loaded so nothing waits to be unloaded; the other order's shipment waits at dispatch and "
+            + "the cancelled vehicle prints no pack")
+    void anOrderCancelledBeforeAnyVehicleLeft() throws Exception {
+        OrderSummary doomedOrder = ftlOrder(1);
+        UUID doomed = packed(doomedOrder, false)[0];
+        UUID kept = shipmentOfNewOrder();
+        JsonNode plan = confirmed(List.of(doomed, kept), truck5t);
+        String loadId = loadOf(plan, 1);
+        book(loadId, ghn, "51C-999.02");
+        printed(loadId);
+
+        tx.executeWithoutResult(s -> publisher.publishEvent(new OrderCancelled(doomedOrder.orderId(),
+                doomedOrder.orderNumber(), DemoData.CUSTOMER_ID, "PACKED", "OTHER", "test", BigDecimal.ZERO,
+                BigDecimal.ZERO, "VND", coordinator, Instant.now())));
+        Await.until("the cancelled order's shipment is cancelled", ASYNC, () -> "CANCELLED".equals(shipmentStatus(doomed)));
+
+        JsonNode after = load(loadId);
+        assertThat(after.path("status").asText()).isEqualTo("CANCELLED");
+        assertThat(after.path("carrierBookingToCancel").asBoolean()).isTrue();
+        assertThat(after.path("pendingUnloads")).isEmpty();
+        assertThat(rows("SELECT count(*) FROM fulfillment.dispatch_load_unload WHERE load_id = ?::uuid", loadId)).isZero();
+        assertThat(planStatus(plan)).isEqualTo("PLANNED");
+        assertThat(shipmentStatus(kept)).isEqualTo("READY_TO_DISPATCH");
+        HandoverFlow.print(this::dispatch, LOADS, loadId).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
+        assertThat(rows("SELECT count(*) FROM fulfillment.load_plan_package WHERE shipment_id = ? AND active", kept))
+                .as("the reopened plan still holds the other order's parcel, to be planned again").isEqualTo(1);
+    }
+
+    // ---- "Gỡ lô khỏi xe" (09 BR-40, decision XUAT5-GOLO) -----------------------------------------------------
+
+    @Test
+    @DisplayName("Gỡ lô khỏi xe: shipments leave a BOOKED vehicle and its plan without cancelling the vehicle - it stays "
+            + "VEHICLE_BOOKED with its booking and a new layout, the cartons wait at the dispatch area for another plan "
+            + "(REMOVED_FROM_VEHICLE), the printed pack is outdated and printed again; refused: a stale version, a shipment "
+            + "not on the vehicle, every shipment of it, a vehicle not booked, an order that may not ship in parts "
+            + "(nothing changed) until every lot of it goes")
+    void takingShipmentsOffABookedVehicle() throws Exception {
+        UUID shipA = shipmentOfNewOrder();
+        UUID shipB = shipmentOfNewOrder();
+        OrderSummary partial = ftlOrder(2);
+        UUID[] parts = packedInTwo(partial, false);
+        JsonNode plan = confirmed(List.of(shipA, shipB, parts[0], parts[1]), truck5t);
+        assertThat(plan.path("vehicles")).hasSize(1);
+        allowPartial(partial, false);
+        String loadId = loadOf(plan, 1);
+        String removals = LOADS + "/" + loadId + "/shipment-removals";
+
+        // Not booked: nothing to take off yet.
+        dispatch(body(post(removals), "{\"expectedVersion\":0,\"shipmentIds\":[\"" + shipB + "\"]}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
+        book(loadId, ghn, "51C-120.01");
+        printed(loadId);
+        JsonNode booked = load(loadId);
+        long version = booked.path("version").asLong();
+        assertThat(booked.path("shipments")).hasSize(4);
+        assertThat(booked.path("documentPack").path("current").asBoolean()).isTrue();
+
+        // Refusals, each changing nothing.
+        dispatch(body(post(removals), "{\"expectedVersion\":" + (version - 1) + ",\"shipmentIds\":[\"" + shipB + "\"]}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("OPTIMISTIC_LOCK"));
+        dispatch(body(post(removals), "{\"expectedVersion\":" + version + ",\"shipmentIds\":[\"" + UUID.randomUUID()
+                + "\"]}")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("shipmentIds"));
+        dispatch(body(post(removals), "{\"expectedVersion\":" + version + ",\"shipmentIds\":[]}"))
+                .andExpect(status().isBadRequest());
+        dispatch(body(post(removals), "{\"expectedVersion\":" + version + ",\"shipmentIds\":[\"" + shipA + "\",\"" + shipB
+                + "\",\"" + parts[0] + "\",\"" + parts[1] + "\"]}")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        // The order that may not ship in parts has two lots in the plan: one alone cannot go.
+        dispatch(body(post(removals), "{\"expectedVersion\":" + version + ",\"shipmentIds\":[\"" + parts[0] + "\"]}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED"));
+        sales(body(post(removals), "{\"expectedVersion\":" + version + ",\"shipmentIds\":[\"" + shipB + "\"]}"))
+                .andExpect(status().isForbidden());
+        as(dispatcherElsewhere, "WAREHOUSE_STAFF", body(post(removals), "{\"expectedVersion\":" + version
+                + ",\"shipmentIds\":[\"" + shipB + "\"]}")).andExpect(status().isForbidden());
+        JsonNode unchanged = load(loadId);
+        assertThat(unchanged.path("version").asLong()).isEqualTo(version);
+        assertThat(unchanged.path("shipments")).hasSize(4);
+        assertThat(unchanged.path("documentPack").path("current").asBoolean()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.load_plan_package WHERE active AND shipment_id "
+                + "IN (?, ?, ?, ?)", Integer.class, shipA, shipB, parts[0], parts[1])).isEqualTo(4);
+
+        // Both lots of the order go together, with a note; the vehicle keeps the other two.
+        JsonNode after = data(dispatch(body(post(removals), "{\"expectedVersion\":" + version + ",\"shipmentIds\":[\""
+                + parts[0] + "\",\"" + parts[1] + "\"],\"note\":\"the customer asked for the whole order later\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("VEHICLE_BOOKED")));
+        assertThat(after.path("loadId").asText()).isEqualTo(loadId);
+        assertThat(after.path("carrierId").asText()).isEqualTo(ghn.toString());
+        assertThat(after.path("vehiclePlate").asText()).isEqualTo("51C-120.01");
+        assertThat(after.path("shipments")).extracting(s -> s.path("shipmentId").asText())
+                .containsExactlyInAnyOrder(shipA.toString(), shipB.toString());
+        assertThat(after.path("pendingUnloads")).isEmpty();
+        assertThat(after.path("documentPack").path("current").asBoolean()).as("its parcels changed").isFalse();
+        assertThat(rows("SELECT count(*) FROM fulfillment.dispatch_load_unload WHERE load_id = ?::uuid", loadId)).isZero();
+        for (UUID shipment : List.of(parts[0], parts[1])) {
+            assertThat(shipmentStatus(shipment)).isEqualTo("READY_TO_DISPATCH");
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.dispatch_load_shipment WHERE shipment_id = ? "
+                    + "AND active", Integer.class, shipment)).isZero();
+            assertThat(jdbc.queryForList("SELECT release_reason FROM fulfillment.load_plan_package WHERE shipment_id = ?",
+                    String.class, shipment)).containsOnly("REMOVED_FROM_VEHICLE");
+        }
+        assertThat(data(dispatch(get(BASE + "/load-plan-candidates?warehouseId=" + HCM)).andExpect(status().isOk()))
+                .findValuesAsText("shipmentId")).contains(parts[0].toString(), parts[1].toString());
+        assertThat(planStatus(plan)).isEqualTo("CONFIRMED");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.dispatch_load WHERE load_plan_vehicle_id = "
+                + "(SELECT load_plan_vehicle_id FROM fulfillment.dispatch_load WHERE id = ?::uuid)", Integer.class, loadId))
+                .as("no replacement load").isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM platform.audit_log WHERE resource_type = 'dispatch-load' AND "
+                + "resource_id = ? AND outcome = 'SUCCESS'", Integer.class, loadId)).isPositive();
+
+        // The paper no longer says what the vehicle carries: print again, then the vehicle leaves with what is left.
+        confirm(loadId, true).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_DOCUMENTS_OUTDATED"));
+        String repack = pdfText(printed(loadId));
+        assertThat(repack).doesNotContain(partial.orderNumber());
+        confirm(loadId, true).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DISPATCHED"));
+        assertThat(shipmentStatus(shipA)).isEqualTo("HANDED_OVER");
+        assertThat(shipmentStatus(parts[0])).isEqualTo("READY_TO_DISPATCH");
+        assertThat(planStatus(plan)).as("a vehicle left: the plan lock holds").isEqualTo("DISPATCHED");
+    }
+
+    // ---- "Thử quét" at a vehicle: what a code is, writing nothing ---------------------------------------------
+
+    @Test
+    @DisplayName("Thử quét at a vehicle (09 §4.2 step 5): an LPN, a label with its version - current or old - the label of a "
+            + "carton on another vehicle, a code nobody knows, a carton of a warehouse the caller is not assigned to "
+            + "(UNKNOWN), a removed carton; a blank or over-long code is 400; no row of any table changes, no audit line")
+    void scanPreviewAtAVehicle() throws Exception {
+        UUID shipA = shipmentOfNewOrder();
+        UUID shipB = shipmentOfNewOrder();
+        String v1 = loadOf(confirmed(List.of(shipA), truck5t), 1);
+        String v2 = loadOf(confirmed(List.of(shipB), truck5t), 1);
+        book(v1, ghn, "51C-130.01");
+        Map<String, Object> a = jdbc.queryForMap("SELECT label_code, lpn, package_no, status FROM fulfillment.package "
+                + "WHERE shipment_id = ?", shipA);
+        Map<String, Object> b = jdbc.queryForMap("SELECT id, label_code, pack_id FROM fulfillment.package WHERE shipment_id = ?",
+                shipB);
+        String codeA = (String) a.get("label_code");
+        String preview = LOADS + "/" + v1 + "/scan-preview?code=";
+        String loadCode1 = load(v1).path("code").asText();
+        String loadCode2 = load(v2).path("code").asText();
+        Map<String, Object> sku = jdbc.queryForMap("SELECT l.sku, l.picked_qty FROM fulfillment.package p JOIN "
+                + "fulfillment.pick_line l ON l.id = p.pick_line_id WHERE p.shipment_id = ?", shipA);
+        String shipmentCode = jdbc.queryForObject("SELECT code FROM fulfillment.shipment WHERE id = ?", String.class, shipA);
+        String orderNumber = jdbc.queryForObject("SELECT k.order_number FROM fulfillment.package p JOIN fulfillment.pack c "
+                + "ON c.id = p.pack_id JOIN fulfillment.pick k ON k.id = c.pick_id WHERE p.shipment_id = ?", String.class,
+                shipA);
+
+        List<String> tables = List.of("fulfillment.dispatch_load", "fulfillment.dispatch_load_shipment",
+                "fulfillment.dispatch_load_package", "fulfillment.package", "fulfillment.shipment", "platform.audit_log",
+                "fulfillment.dispatch_load_document_print");
+        Map<String, Integer> before = new HashMap<>();
+        tables.forEach(t -> before.put(t, rows("SELECT count(*) FROM " + t)));
+        long version = load(v1).path("version").asLong();
+
+        // The label of a carton on this vehicle, with its version: the newest.
+        dispatch(get(preview + codeA + "-V1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.kind").value("LABEL")).andExpect(jsonPath("$.data.labelCode").value(codeA))
+                .andExpect(jsonPath("$.data.lpn").value((String) a.get("lpn")))
+                .andExpect(jsonPath("$.data.scannedVersion").value(1)).andExpect(jsonPath("$.data.currentVersion").value(1))
+                .andExpect(jsonPath("$.data.current").value(true))
+                .andExpect(jsonPath("$.data.orderNumber").value(orderNumber))
+                .andExpect(jsonPath("$.data.packageNo").value(a.get("package_no")))
+                .andExpect(jsonPath("$.data.sku").value((String) sku.get("sku")))
+                .andExpect(jsonPath("$.data.quantity").value(sku.get("picked_qty")))
+                .andExpect(jsonPath("$.data.cartonStatus").value("LABELED"))
+                .andExpect(jsonPath("$.data.shipmentCode").value(shipmentCode))
+                .andExpect(jsonPath("$.data.loadCode").value(loadCode1)).andExpect(jsonPath("$.data.inThisContext").value(true));
+        // Without a version it means the newest; the LPN says which carton, with no version to compare.
+        dispatch(get(preview + codeA.toLowerCase())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.kind").value("LABEL")).andExpect(jsonPath("$.data.current").value(true))
+                .andExpect(jsonPath("$.data.scannedVersion").doesNotExist());
+        dispatch(get(preview + a.get("lpn"))).andExpect(status().isOk()).andExpect(jsonPath("$.data.kind").value("LPN"))
+                .andExpect(jsonPath("$.data.labelCode").value(codeA)).andExpect(jsonPath("$.data.current").doesNotExist())
+                .andExpect(jsonPath("$.data.inThisContext").value(true));
+
+        // The label of a carton on another vehicle.
+        dispatch(get(preview + b.get("label_code") + "-V1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.kind").value("LABEL")).andExpect(jsonPath("$.data.loadCode").value(loadCode2))
+                .andExpect(jsonPath("$.data.inThisContext").value(false));
+
+        // A label printed again: the old version is not the newest (nothing else changes for the preview).
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.package SET label_version = 2 WHERE shipment_id = ?",
+                shipA));
+        dispatch(get(preview + codeA + "-V1")).andExpect(status().isOk()).andExpect(jsonPath("$.data.current").value(false))
+                .andExpect(jsonPath("$.data.scannedVersion").value(1)).andExpect(jsonPath("$.data.currentVersion").value(2));
+        dispatch(get(preview + codeA + "-V2")).andExpect(status().isOk()).andExpect(jsonPath("$.data.current").value(true));
+        dispatch(get(preview + codeA + "-V3")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.kind").value("UNKNOWN")).andExpect(jsonPath("$.data.labelCode").doesNotExist());
+
+        // Unknown codes; the shape of the request.
+        dispatch(get(preview + "NOT-A-CARTON-9")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.kind").value("UNKNOWN")).andExpect(jsonPath("$.data.code").value("NOT-A-CARTON-9"))
+                .andExpect(jsonPath("$.data.inThisContext").value(false)).andExpect(jsonPath("$.data.orderNumber")
+                        .doesNotExist());
+        dispatch(get(LOADS + "/" + v1 + "/scan-preview").param("code", "  ")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        dispatch(get(preview + "X".repeat(65))).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        dispatch(get(LOADS + "/" + UUID.randomUUID() + "/scan-preview?code=x")).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_NOT_FOUND"));
+        as(dispatcherElsewhere, "WAREHOUSE_STAFF", get(preview + codeA)).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("OUT_OF_DATA_SCOPE"));
+
+        // A carton of another warehouse is unknown to a caller not assigned to it, not named (BR-SEC-002).
+        UUID pick = jdbc.queryForObject("SELECT pick_id FROM fulfillment.pack WHERE id = ?", UUID.class, b.get("pack_id"));
+        UUID home = jdbc.queryForObject("SELECT warehouse_id FROM fulfillment.pick WHERE id = ?", UUID.class, pick);
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.pick SET warehouse_id = ? WHERE id = ?",
+                elsewhereWarehouse, pick));
+        try {
+            dispatch(get(preview + b.get("label_code") + "-V1")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.kind").value("UNKNOWN")).andExpect(jsonPath("$.data.loadCode")
+                            .doesNotExist());
+        } finally {
+            tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.pick SET warehouse_id = ? WHERE id = ?", home, pick));
+        }
+
+        // It wrote nothing: not a row, not a version, not an audit line.
+        tables.forEach(t -> assertThat(rows("SELECT count(*) FROM " + t)).as(t).isEqualTo(before.get(t)));
+        assertThat(load(v1).path("version").asLong()).isEqualTo(version);
+        sales(get(preview + codeA)).andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("Thử quét of a carton removed at the check station: the label is still known, its status says REMOVED and "
+            + "it is on no vehicle")
+    void scanPreviewOfARemovedCarton() throws Exception {
+        UUID shipA = shipmentOfNewOrder();
+        String v1 = loadOf(confirmed(List.of(shipA), truck5t), 1);
+        book(v1, ghn, "51C-130.02");
+        OrderSummary other = ftlOrder(1);
+        UUID task = picked(other);
+        packer(post(BASE + "/tasks/" + task + "/packing-start")).andExpect(status().isOk());
+        Map<String, Object> carton = jdbc.queryForMap("SELECT p.lpn, p.label_code FROM fulfillment.package p JOIN "
+                + "fulfillment.pack k ON k.id = p.pack_id WHERE k.pick_id = ?", task);
+        packer(body(post(BASE + "/tasks/" + task + "/cartons/" + carton.get("lpn") + "/removal"),
+                "{\"note\":\"crushed\"}")).andExpect(status().isOk());
+
+        dispatch(get(LOADS + "/" + v1 + "/scan-preview?code=" + carton.get("label_code") + "-V1")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.kind").value("LABEL")).andExpect(jsonPath("$.data.cartonStatus").value("REMOVED"))
+                .andExpect(jsonPath("$.data.inThisContext").value(false)).andExpect(jsonPath("$.data.loadCode").doesNotExist());
     }
 
     private static String pdfText(byte[] pdf) throws Exception {

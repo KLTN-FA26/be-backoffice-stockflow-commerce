@@ -8,8 +8,6 @@ import com.stockflow.inventory.internal.domain.StockPackage;
 import com.stockflow.inventory.internal.domain.StockPackageId;
 import com.stockflow.inventory.internal.domain.StockPackageRepository;
 import com.stockflow.inventory.internal.repository.DispatchReturnQueries;
-import com.stockflow.warehouse.api.PutawayTasks;
-import com.stockflow.warehouse.api.PutawayTrips;
 import org.springframework.stereotype.Component;
 
 import java.util.Comparator;
@@ -22,11 +20,11 @@ import java.util.stream.Collectors;
  * WF-05 redelivery (team decision 2026-12-02): the cartons a carrier brought back for an order that wait, AVAILABLE, in
  * the dispatch area they left from. A dispatch area is not pickable, so these cartons are in no promise and in no other
  * order's pool ({@link PickableStock}); for their own order's redelivery they are the first stock to take - delivered
- * again straight from the dispatch area, putting them away first being optional.
+ * again straight from the dispatch area. They are never put away (team decision 2026-12-03): what nobody delivers again
+ * goes into quarantine.
  *
- * <p>A carton counts while it stands in a DISPATCH area of the warehouse, is held for nobody, no recount froze it, and no
- * open putaway trip carries it (the clerk is putting it away: it is taken from the bin afterwards instead). Read as
- * aggregates, before any carton is locked; the allocation locks and checks each again.</p>
+ * <p>A carton counts while it stands in a DISPATCH area of the warehouse, is held for nobody and no recount froze it.
+ * Read as aggregates, before any carton is locked; the allocation locks and checks each again.</p>
  */
 @Component
 class OwnReturnedCartons {
@@ -35,18 +33,13 @@ class OwnReturnedCartons {
     private final StockPackageRepository stockPackages;
     private final LocationDirectory locations;
     private final CycleCountRepository cycleCounts;
-    private final PutawayTasks putawayTasks;
-    private final PutawayTrips trips;
 
     OwnReturnedCartons(DispatchReturnQueries queries, StockPackageRepository stockPackages,
-                       LocationDirectory locations, CycleCountRepository cycleCounts, PutawayTasks putawayTasks,
-                       PutawayTrips trips) {
+                       LocationDirectory locations, CycleCountRepository cycleCounts) {
         this.queries = queries;
         this.stockPackages = stockPackages;
         this.locations = locations;
         this.cycleCounts = cycleCounts;
-        this.putawayTasks = putawayTasks;
-        this.trips = trips;
     }
 
     /** The order's returned cartons of {@code sku} waiting in a dispatch area of {@code warehouseCode}, by LPN. */
@@ -79,8 +72,6 @@ class OwnReturnedCartons {
                 .filter(carton -> carton.location() != null && locations.isDispatchArea(carton.location()))
                 .filter(carton -> warehouseCode == null || carton.location().warehouseCode().equals(warehouseCode))
                 .filter(carton -> !carton.isHeld())
-                .filter(carton -> putawayTasks.openTaskOf(carton.id().value())
-                        .flatMap(task -> trips.openTripCarrying(task.id())).isEmpty())
                 .sorted(Comparator.comparing(StockPackage::lpn))
                 .toList();
     }

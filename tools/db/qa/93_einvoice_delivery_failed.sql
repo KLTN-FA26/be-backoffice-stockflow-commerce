@@ -83,8 +83,8 @@ VALUES (md5('qa93:other-buyer')::uuid, 'QA cong ty khac', 'qa93-other@example.co
 CREATE TEMP TABLE qa93_customer ON COMMIT DROP AS
 SELECT id, 1 AS n FROM (SELECT id FROM customer.customer WHERE id <> md5('qa93:other-buyer')::uuid ORDER BY id LIMIT 1) c
 UNION ALL SELECT md5('qa93:other-buyer')::uuid, 2;
-INSERT INTO product.products (id, code, name, slug, status, kind, tax_class, version, created_at)
-VALUES (md5('qa93:product')::uuid, 'QADF', 'QA ly dieu chinh', 'qa-df', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
+VALUES (md5('qa93:product')::uuid, 'QADF', 'QA ly dieu chinh', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qa93:blank')::uuid, md5('qa93:product')::uuid, 'QA-DF-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,
