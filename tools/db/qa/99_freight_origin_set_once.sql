@@ -148,8 +148,8 @@ SELECT pg_temp.expect_ok('P11 a quote delivering to a dragged pin', $q$
     UPDATE ordering.quote
        SET delivery_recipient_name = 'Kho', delivery_phone = '0901234567', delivery_line1 = 'Lô CN3',
            delivery_ward_code = '10507', delivery_ward_name = 'Quang Minh', delivery_province_code = '01',
-           delivery_country_code = 'VN',
-           delivery_latitude = 10.776889, delivery_longitude = 106.700806, delivery_geo_source = 'PIN'
+           delivery_province_name = 'Hà Nội', delivery_country_code = 'VN',
+           delivery_latitude = 21.180561, delivery_longitude = 105.762390, delivery_geo_source = 'PIN'
      WHERE id = (SELECT id FROM ordering.quote ORDER BY id LIMIT 1) $q$);
 SELECT pg_temp.expect_fail_by('P12 a quote delivery point with no source', 'ck_quote_delivery_geo', $q$
     UPDATE ordering.quote SET delivery_geo_source = NULL WHERE id = (SELECT id FROM ordering.quote ORDER BY id LIMIT 1) $q$);
