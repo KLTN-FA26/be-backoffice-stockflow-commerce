@@ -471,7 +471,7 @@ class ProductionOrderIntegrationTest {
         assertThat(drawn.customerId()).isEqualTo(customerId);
         assertThat(drawn.producerId()).isEqualTo(producer.id());
         assertThat(drawn.receivingWarehouseId()).as("received at the order's shipping warehouse").isEqualTo(a.id());
-        assertThat(drawn.needByDate()).as("BR-26: the batch's window start").isEqualTo(today.plusDays(35));
+        assertThat(drawn.needByDate()).as("BR-26, plan 2 section B: 3 days before the batch's window").isEqualTo(today.plusDays(32));
         assertThat(drawn.drawnUpBy()).isEqualTo(coordinator);
         assertThat(drawn.sampleRequiredByDefault()).as("BR-24: the SKU was never mass printed").isTrue();
         assertThat(drawn.sampleApprovalRequired()).isTrue();

@@ -115,9 +115,24 @@ public interface QuoteCards {
      * @param projectId         the design project the quote is drawn up for (flow audit 2026-12-03 §2): required
      * @param deliveryAddressId the customer's SHIPPING address the request asked to deliver to, taken as the draft's
      *                          first delivery address (decision Q15); null for none
+     * @param suggestedDeliveryDates plan 2 of 2026-12-04, section C: the delivery dates the request suggested, one per
+     *                          delivery, ascending: the draft plans as many deliveries, and the contract of its order
+     *                          offers them; empty when the request asked one date or none
      */
     record Draft(UUID requestId, UUID customerId, UUID projectId, List<DraftLine> lines,
-                 LocalDate requestedDeliveryDate, Instant validUntil, UUID deliveryAddressId) {
+                 LocalDate requestedDeliveryDate, Instant validUntil, UUID deliveryAddressId,
+                 List<LocalDate> suggestedDeliveryDates) {
+
+        public Draft {
+            suggestedDeliveryDates = suggestedDeliveryDates == null ? List.of() : List.copyOf(suggestedDeliveryDates);
+        }
+
+        /** With no delivery dates suggested. */
+        public Draft(UUID requestId, UUID customerId, UUID projectId, List<DraftLine> lines,
+                     LocalDate requestedDeliveryDate, Instant validUntil, UUID deliveryAddressId) {
+            this(requestId, customerId, projectId, lines, requestedDeliveryDate, validUntil, deliveryAddressId,
+                    List.of());
+        }
     }
 
     record DraftLine(String sku, int cartons) {

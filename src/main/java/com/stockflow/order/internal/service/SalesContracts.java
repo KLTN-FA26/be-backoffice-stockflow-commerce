@@ -358,6 +358,10 @@ public interface SalesContracts {
      * @param supplementInPreparation audit C2: the order's supplementary quote is open and was not sent to the customer
      *                         yet - the portal says the company is adjusting the order and the customer signs later
      *                         instead of hiding the sign button silently; {@code canSign} is false. On both copies
+     * @param suggestedDeliveryDates plan 2 of 2026-12-04, section C: the delivery dates the customer suggested on the
+     *                         requests the order's quote answers, not past, ascending - what the form offers as each
+     *                         batch's "deliver by" day, a suggestion only. On a DRAFT, for the back office; null when
+     *                         none, once sent, and on the customer's copy
      */
     record ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status, Party seller,
                         Party buyer, int freeSampleRounds, Totals totals, List<BatchView> deliverySchedule,
@@ -375,7 +379,54 @@ public interface SalesContracts {
                         Integer plannedDeliveryBatches, ScheduleWarning scheduleWarning, boolean signingPending,
                         List<SignerWarning> signerWarnings, OpenSupplement openSupplement,
                         RevisingFor revisingFor, Instant contentStaleSince, List<String> contentMismatches,
-                        boolean mergeAskPending, boolean supplementInPreparation) {
+                        boolean mergeAskPending, boolean supplementInPreparation,
+                        List<LocalDate> suggestedDeliveryDates) {
+
+        /** Without the delivery dates the customer suggested (plan 2 of 2026-12-04, section C). */
+        public ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status,
+                            Party seller, Party buyer, int freeSampleRounds, Totals totals,
+                            List<BatchView> deliverySchedule, List<InstallmentView> paymentPlan, Instant sentAt,
+                            UUID sentBy, LocalDate signedOn, String signedFileName, Instant signedAt, UUID signedBy,
+                            Instant cancelledAt, UUID cancelledBy, String cancellationReason, Instant completedAt,
+                            long version, CreditWarning creditWarning, Integer returnWindowDays,
+                            boolean appendixAvailable, String creditReview, CreditReviewView latestCreditReview,
+                            int revision, LocalDate signBy, boolean overdueToSign, String specialTerms,
+                            Integer penaltyPercent, Integer quantityTolerancePercent, Integer warrantyMonths,
+                            SellerSigner sellerSigner, BuyerSigner buyerSigner, StandardTermsView standardTerms,
+                            boolean nonStandardTerms, String termsReview, TermsReviewView termsReviewDetail,
+                            Instant customerSignedAt, boolean canSign, boolean canRequestChanges,
+                            CustomerSignatureView customerSignature, CompanySignatureView companySignature,
+                            String verificationCode, Integer plannedDeliveryBatches,
+                            ScheduleWarning scheduleWarning, boolean signingPending,
+                            List<SignerWarning> signerWarnings, OpenSupplement openSupplement,
+                            RevisingFor revisingFor, Instant contentStaleSince, List<String> contentMismatches,
+                            boolean mergeAskPending, boolean supplementInPreparation) {
+            this(id, contractNumber, orderId, orderNumber, status, seller, buyer, freeSampleRounds, totals,
+                    deliverySchedule, paymentPlan, sentAt, sentBy, signedOn, signedFileName, signedAt, signedBy,
+                    cancelledAt, cancelledBy, cancellationReason, completedAt, version, creditWarning,
+                    returnWindowDays, appendixAvailable, creditReview, latestCreditReview, revision, signBy,
+                    overdueToSign, specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths,
+                    sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
+                    customerSignedAt, canSign, canRequestChanges, customerSignature, companySignature,
+                    verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending, signerWarnings,
+                    openSupplement, revisingFor, contentStaleSince, contentMismatches, mergeAskPending,
+                    supplementInPreparation, null);
+        }
+
+        /** The same view with the delivery dates the customer suggested (plan 2 of 2026-12-04, section C). */
+        public ContractView withSuggestedDeliveryDates(List<LocalDate> dates) {
+            return new ContractView(
+                    id, contractNumber, orderId, orderNumber, status, seller, buyer, freeSampleRounds, totals,
+                    deliverySchedule, paymentPlan, sentAt, sentBy, signedOn, signedFileName, signedAt, signedBy,
+                    cancelledAt, cancelledBy, cancellationReason, completedAt, version, creditWarning,
+                    returnWindowDays, appendixAvailable, creditReview, latestCreditReview, revision, signBy,
+                    overdueToSign, specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths,
+                    sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
+                    customerSignedAt, canSign, canRequestChanges, customerSignature, companySignature,
+                    verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending, signerWarnings,
+                    openSupplement, revisingFor, contentStaleSince, contentMismatches, mergeAskPending,
+                    supplementInPreparation, dates == null || dates.isEmpty() ? null : List.copyOf(dates));
+        }
 
         /** Without the supplements (§6): a view drawn for a paper, or a test. */
         public ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status,
@@ -420,7 +471,8 @@ public interface SalesContracts {
                     sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
                     customerSignedAt, canSign && open == null, canRequestChanges, customerSignature,
                     companySignature, verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending,
-                    signerWarnings, open, revising, staleSince, mismatches, mergeAskPending, supplementInPreparation);
+                    signerWarnings, open, revising, staleSince, mismatches, mergeAskPending, supplementInPreparation,
+                    suggestedDeliveryDates);
         }
 
         /**
@@ -440,7 +492,7 @@ public interface SalesContracts {
                     customerSignedAt, canSign && !mergeAsk && !supplementUnsent, canRequestChanges, customerSignature,
                     companySignature, verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending,
                     signerWarnings, openSupplement, revisingFor, contentStaleSince, contentMismatches, mergeAsk,
-                    supplementUnsent);
+                    supplementUnsent, suggestedDeliveryDates);
         }
 
         /**
@@ -517,7 +569,7 @@ public interface SalesContracts {
                     sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
                     customerSignedAt, canSign, canRequestChanges, customer, company, code, plannedDeliveryBatches,
                     scheduleWarning, signingPending, signerWarnings, openSupplement, revisingFor, contentStaleSince,
-                    contentMismatches, mergeAskPending, supplementInPreparation);
+                    contentMismatches, mergeAskPending, supplementInPreparation, suggestedDeliveryDates);
         }
 
         /** Before the contract's content and signing were looked at: a view drawn for a paper, or a test. */
@@ -587,6 +639,41 @@ public interface SalesContracts {
 
     /** The order's live contract. @throws com.stockflow.common.error.BusinessException {@code SALES_CONTRACT_NOT_FOUND} */
     ContractView get(UUID orderId);
+
+    /**
+     * Plan 2 of 2026-12-04, section A: whether the live contract could be sent now, and every reason it could not.
+     *
+     * @param ready   no reason: a send now is accepted - it may still wait for accounting, a failing credit check
+     *                being no refusal (15 BR-11)
+     * @param reasons in the order sending asks them: the first is what sending would refuse with
+     */
+    record SendReadiness(boolean ready, List<ReadinessReason> reasons) {
+    }
+
+    /**
+     * One reason a contract cannot be sent now.
+     *
+     * @param code    stable: {@code NOT_DRAFT}, {@code ORDER_NOT_DRAFT}, {@code CREDIT_REVIEW_PENDING},
+     *                {@code TERMS_REVIEW_PENDING}, {@code TERMS_REVIEW_REQUIRED}, {@code CONTENT_STALE},
+     *                {@code WINDOW_MISSING}, {@code WINDOW_PAST}, {@code SUPPLEMENT_OPEN}, {@code MERGE_ASK_PENDING},
+     *                {@code CUSTOMER_NOT_ACTIVE}, {@code CREDIT_NOT_APPROVED}, {@code NOT_YOUR_CUSTOMER}; more may come
+     * @param field   the draft's field at fault as an edit's {@code fieldErrors} name it
+     *                ({@code deliverySchedule[1].windowStart}, {@code paymentPlan}); null when none
+     * @param message in the caller's language
+     * @param params  what it is about ({@code batch}, {@code reason}, {@code quoteNumber}, {@code count}); null when
+     *                nothing
+     */
+    record ReadinessReason(String code, String field, String message, Map<String, Object> params) {
+    }
+
+    /**
+     * Plan 2 of 2026-12-04, section A: the checks {@link #send} makes before it draws the PDF, read without sending -
+     * no row or advisory lock, nothing written - for the back office to say what is missing and where. Read as
+     * {@link #get} is, with the caller's data scope.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code NOT_FOUND}; {@code SALES_CONTRACT_NOT_FOUND}
+     */
+    SendReadiness sendReadiness(CurrentUser user, UUID orderId);
 
     /** Every contract the order had, the cancelled ones too, newest first. */
     List<ContractView> history(UUID orderId);

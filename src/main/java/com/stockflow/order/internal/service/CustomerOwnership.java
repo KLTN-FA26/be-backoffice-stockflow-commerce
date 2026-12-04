@@ -43,6 +43,11 @@ class CustomerOwnership {
         ownership.requireMayActFor(user.userId(), customerId, today());
     }
 
+    /** {@link #requireMayActFor} as a question, for a read that lists what a step would refuse rather than refusing. */
+    boolean mayActFor(CurrentUser user, UUID customerId) {
+        return ownership.mayActFor(user.userId(), customerId, today());
+    }
+
     /**
      * 14 BR-26: the customer's owner to record on a document drawn up now; null when it has none, and null when its
      * owner left (NEEDS_ASSIGNMENT): the one who left does not look after it any more.

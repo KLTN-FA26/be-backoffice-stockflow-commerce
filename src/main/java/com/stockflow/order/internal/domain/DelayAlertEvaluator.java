@@ -28,7 +28,9 @@ import java.util.UUID;
  *   <li><b>PO_NEEDED</b> - an order whose shortage is followed ({@link Facts#shortageFollowed}) has a batch with a
  *       window that still lacks cartons no open production order brings (the production order's own count of what a
  *       batch lacks - held stock first, then what open production orders bring, the earliest batch first), and the
- *       window starts within the lead time: {@code windowStart - today <= leadDays} (B44). A batch with no window yet
+ *       day its goods are needed by falls within the lead time: {@code windowStart - needByLeadDays - today <=
+ *       leadDays} (B44; the need-by day is the production order's default, plan 2 of 2026-12-04, section B). A batch
+ *       with no window yet
  *       has no day to count to; a batch handed over needs nothing made, whatever its count says.</li>
  *   <li><b>DELIVERY_LATE</b> - an order whose delivery is followed ({@link Facts#deliveryFollowed}) has a batch whose
  *       window ended before today and which is not all handed over ({@link #handedOver}).</li>
@@ -97,16 +99,24 @@ public final class DelayAlertEvaluator {
      *                         consumed no longer counts as held
      * @param deliveryFollowed whether the order still has goods to hand over (confirmed up to partly fulfilled)
      * @param leadDays         the standard lead time PO_NEEDED counts with (B44)
+     * @param needByLeadDays   how many days before its window a batch's goods are needed by
+     *                         ({@code stockflow.order.production.need-by-lead-days})
      */
     public record Facts(List<Production> productions, List<Batch> batches, boolean shortageFollowed,
-                        boolean deliveryFollowed, int leadDays) {
+                        boolean deliveryFollowed, int leadDays, int needByLeadDays) {
 
         public Facts {
             productions = List.copyOf(productions);
             batches = List.copyOf(batches);
-            if (leadDays < 0) {
+            if (leadDays < 0 || needByLeadDays < 0) {
                 throw new IllegalArgumentException("A lead time is not negative");
             }
+        }
+
+        /** Goods needed on the first day of the window. */
+        public Facts(List<Production> productions, List<Batch> batches, boolean shortageFollowed,
+                     boolean deliveryFollowed, int leadDays) {
+            this(productions, batches, shortageFollowed, deliveryFollowed, leadDays, 0);
         }
     }
 
@@ -139,7 +149,8 @@ public final class DelayAlertEvaluator {
                 continue;
             }
             if (facts.shortageFollowed() && !batch.handedOver() && batch.uncoveredCartons() > 0
-                    && ChronoUnit.DAYS.between(today, batch.windowStart()) <= facts.leadDays()) {
+                    && ChronoUnit.DAYS.between(today, batch.windowStart()) - facts.needByLeadDays()
+                    <= facts.leadDays()) {
                 holding.add(new Condition(DelayAlertType.PO_NEEDED, batch.id()));
             }
             if (facts.deliveryFollowed() && !batch.handedOver() && today.isAfter(batch.windowEnd())) {

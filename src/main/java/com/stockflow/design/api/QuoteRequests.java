@@ -44,10 +44,26 @@ public interface QuoteRequests {
      * @param deliveryAddressLabel that address as the customer reads it; null with it
      * @param merge       the merge ask it is, when it is one (flow audit 2026-12-03 §4): the quote it asks to join and
      *                    what Sales decided; null for an ordinary request
+     * @param desiredDeliveryDates plan 2 of 2026-12-04, section C: every delivery date the customer suggested when they
+     *                    want several deliveries, ascending, the first being {@code desiredDeliveryDate}; empty otherwise
      */
     record ProjectRequest(UUID id, UUID projectId, String projectName, UUID customerId, LocalDate desiredDeliveryDate,
                           Instant requestedAt, String status, List<ProjectLine> lines, String closeReason,
-                          UUID deliveryAddressId, String mergeState, String deliveryAddressLabel, Merge merge) {
+                          UUID deliveryAddressId, String mergeState, String deliveryAddressLabel, Merge merge,
+                          List<LocalDate> desiredDeliveryDates) {
+
+        public ProjectRequest {
+            desiredDeliveryDates = desiredDeliveryDates == null ? List.of() : List.copyOf(desiredDeliveryDates);
+        }
+
+        /** With no delivery dates suggested (plan 2 of 2026-12-04, section C). */
+        public ProjectRequest(UUID id, UUID projectId, String projectName, UUID customerId,
+                              LocalDate desiredDeliveryDate, Instant requestedAt, String status,
+                              List<ProjectLine> lines, String closeReason, UUID deliveryAddressId,
+                              String mergeState, String deliveryAddressLabel, Merge merge) {
+            this(id, projectId, projectName, customerId, desiredDeliveryDate, requestedAt, status, lines, closeReason,
+                    deliveryAddressId, mergeState, deliveryAddressLabel, merge, List.of());
+        }
 
         /** As read before the address label and the merge's details were named. */
         public ProjectRequest(UUID id, UUID projectId, String projectName, UUID customerId,
@@ -148,10 +164,20 @@ public interface QuoteRequests {
      */
     record MergeAsk(UUID requestId, UUID projectId, UUID customerId, UUID quoteId, String state,
                     UUID mergedIntoQuoteId, UUID deliveryAddressId, UUID addressKey, String deliveryAddressLabel,
-                    LocalDate desiredDeliveryDate, Instant requestedAt, List<MergeAskLine> lines) {
+                    LocalDate desiredDeliveryDate, Instant requestedAt, List<MergeAskLine> lines,
+                    List<LocalDate> desiredDeliveryDates) {
 
         public MergeAsk {
             lines = List.copyOf(lines);
+            desiredDeliveryDates = desiredDeliveryDates == null ? List.of() : List.copyOf(desiredDeliveryDates);
+        }
+
+        /** With no delivery dates suggested (plan 2 of 2026-12-04, section C). */
+        public MergeAsk(UUID requestId, UUID projectId, UUID customerId, UUID quoteId, String state,
+                        UUID mergedIntoQuoteId, UUID deliveryAddressId, UUID addressKey, String deliveryAddressLabel,
+                        LocalDate desiredDeliveryDate, Instant requestedAt, List<MergeAskLine> lines) {
+            this(requestId, projectId, customerId, quoteId, state, mergedIntoQuoteId, deliveryAddressId, addressKey,
+                    deliveryAddressLabel, desiredDeliveryDate, requestedAt, lines, List.of());
         }
 
         public boolean pending() {

@@ -132,6 +132,7 @@ public class ProductionOrderService {
     /** A notice that must outlive the refusal it goes with (L6): its own transaction. */
     private final TransactionTemplate notices;
     private final SalesFollowUpService followUps;
+    private final ProductionNeedBy needBy;
 
     ProductionOrderService(ProductionOrderRepository productionOrders, ProductionOrderReceiptRepository receipts,
                            ProductionOrderSearch search, OrderRepository orders, SalesContractRepository contracts,
@@ -141,7 +142,8 @@ public class ProductionOrderService {
                            com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords,
                            WarehouseCapacityService capacity, DamagedWriteOffs damagedWriteOffs,
                            com.stockflow.order.internal.domain.ProductionScheduleQuery schedule,
-                           SalesFollowUpService followUps) {
+                           SalesFollowUpService followUps, ProductionNeedBy needBy) {
+        this.needBy = needBy;
         this.schedule = schedule;
         this.capacity = capacity;
         this.damagedWriteOffs = damagedWriteOffs;
@@ -206,8 +208,10 @@ public class ProductionOrderService {
         Instant now = clock.instant();
         ProductionOrder drawn = ProductionOrder.drawUp(productionOrders.nextCode(LocalDate.ofInstant(now,
                         BUSINESS_ZONE)), salesOrderId, batch.id(), order.customerId(), producer.id(),
-                // BR-26: needed by the first day of the batch's window in force - after a move, the new one (4B-8).
-                order.shippingWarehouseId(), batchRecords.windowInForce(salesOrderId, batch).start(), firstTime, made,
+                // BR-26: needed some days before the batch's window in force - after a move, the new one (4B-8) -
+                // for the warehouse to receive, pick and load the goods by then (plan 2 of 2026-12-04, section B).
+                order.shippingWarehouseId(), needBy.of(batchRecords.windowInForce(salesOrderId, batch).start()),
+                firstTime, made,
                 by, now);
         ProductionOrder saved = productionOrders.save(drawn);
         log.info("Production order {} drawn up for batch {} of order {}: {} line(s), producer {}", saved.code(),
@@ -308,7 +312,7 @@ public class ProductionOrderService {
         Instant now = clock.instant();
         ProductionOrder drawn = ProductionOrder.drawUpReplacement(productionOrders.nextCode(LocalDate.ofInstant(now,
                         BUSINESS_ZONE)), order.id().value(), batch.id(), order.customerId(), producer.id(),
-                order.shippingWarehouseId(), batchRecords.windowInForce(order.id().value(), batch).start(),
+                order.shippingWarehouseId(), needBy.of(batchRecords.windowInForce(order.id().value(), batch).start()),
                 linesFor(order, cartons), replacement, by, now);
         ProductionOrder saved = productionOrders.save(drawn);
         log.info("Replacement production order {} drawn up for batch {} of order {}: {} write-off(s) of {}",

@@ -431,6 +431,47 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     }
 
     @Override
+    public List<java.time.LocalDate> suggestedDeliveryDatesOf(UUID orderId) {
+        @SuppressWarnings("unchecked")
+        List<Object> dates = entityManager.createNativeQuery("""
+                        SELECT d FROM (SELECT suggested_delivery_dates FROM ordering.quote
+                                        WHERE converted_order_id = :order AND kind = 'STANDARD'
+                                        ORDER BY converted_at DESC NULLS LAST LIMIT 1) q,
+                                      unnest(q.suggested_delivery_dates) d
+                         ORDER BY d""")
+                .setParameter("order", orderId)
+                .getResultList();
+        return dates.stream().map(QuoteRepositoryAdapter::localDate).toList();
+    }
+
+    @Override
+    public void suggestDeliveryDates(UUID quoteId, java.util.Collection<java.time.LocalDate> dates) {
+        if (quoteId == null || dates == null || dates.isEmpty()) {
+            return;
+        }
+        // A date array as text ('{2026-12-10,2026-12-20}'): a JDBC array parameter is not portable through JPA.
+        String given = dates.stream().filter(java.util.Objects::nonNull).distinct().sorted()
+                .map(java.time.LocalDate::toString).collect(java.util.stream.Collectors.joining(",", "{", "}"));
+        entityManager.flush();
+        entityManager.createNativeQuery("""
+                        UPDATE ordering.quote
+                           SET suggested_delivery_dates = (
+                                 SELECT COALESCE(array_agg(d ORDER BY d), '{}'::date[])
+                                   FROM (SELECT DISTINCT d
+                                           FROM unnest(suggested_delivery_dates || CAST(:dates AS date[])) d
+                                          ORDER BY d LIMIT :most) earliest)
+                         WHERE id = :id""")
+                .setParameter("dates", given)
+                .setParameter("most", MAX_SUGGESTED_DELIVERY_DATES)
+                .setParameter("id", quoteId)
+                .executeUpdate();
+    }
+
+    private static java.time.LocalDate localDate(Object value) {
+        return value instanceof java.sql.Date date ? date.toLocalDate() : (java.time.LocalDate) value;
+    }
+
+    @Override
     public List<ByRequest> byRequestIds(java.util.Collection<UUID> requestIds) {
         if (requestIds == null || requestIds.isEmpty()) {
             return List.of();

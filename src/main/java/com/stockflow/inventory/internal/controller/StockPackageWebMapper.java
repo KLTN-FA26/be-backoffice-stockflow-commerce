@@ -1,5 +1,6 @@
 package com.stockflow.inventory.internal.controller;
 
+import com.stockflow.inventory.internal.controller.dto.BinPackingResponse;
 import com.stockflow.inventory.internal.controller.dto.MoveSuggestionResponse;
 import com.stockflow.inventory.internal.controller.dto.PutawaySuggestionResponse;
 import com.stockflow.inventory.internal.controller.dto.StockPackageDetailResponse;
@@ -7,6 +8,7 @@ import com.stockflow.inventory.internal.controller.dto.StockPackageLocationLineR
 import com.stockflow.inventory.internal.controller.dto.StockPackageResponse;
 import com.stockflow.inventory.internal.domain.PutawayRanker;
 import com.stockflow.inventory.internal.domain.StockPackageBalance;
+import com.stockflow.inventory.internal.service.BinPackingService;
 import com.stockflow.inventory.internal.service.MoveSuggestionService;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
@@ -35,4 +37,10 @@ interface StockPackageWebMapper {
     MoveSuggestionResponse toResponse(MoveSuggestionService.MoveSuggestions suggestions);
 
     PutawaySuggestionResponse toResponse(PutawayRanker.Suggestion suggestion);
+
+    BinPackingResponse toResponse(BinPackingService.BinPackingView packing);
+
+    BinPackingResponse.PlacedCarton toResponse(BinPackingService.PlacedCarton carton);
+
+    BinPackingResponse.LeftCarton toResponse(BinPackingService.LeftCarton carton);
 }

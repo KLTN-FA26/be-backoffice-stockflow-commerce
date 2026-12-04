@@ -1,5 +1,6 @@
 package com.stockflow.inventory.internal.repository;
 
+import com.stockflow.inventory.internal.domain.BinPacker;
 import com.stockflow.inventory.internal.domain.CartonFit;
 import com.stockflow.inventory.internal.domain.PutawayRanker;
 import com.stockflow.inventory.internal.domain.PutawayRanker.Need;
@@ -9,6 +10,7 @@ import org.springframework.stereotype.Repository;
 
 import java.math.BigDecimal;
 import java.sql.Array;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
@@ -68,6 +70,9 @@ public class BinOccupancyQuery {
      * {@code holdsSku} / {@code holdsLot} refer to the SKU (and lot number) being put away: the group of one carton,
      * read by {@link #contentsOf} and reduced by {@link BinContents#toOccupancy}.
      *
+     * <p>It lists no cartons ({@link Occupancy#cartons} is empty), so a room check on it would pack the new cartons
+     * into an empty bin: judge room with {@code BinSuggestionInputs.occupancy}, which lists them (2026-12-04).</p>
+     *
      * @param leaveOut a carton not to count, or null: the one being put away, when somebody already moved it into
      *                 the bin by hand. Counted, a carton that fills a bin exactly would not fit the bin it stands in
      */
@@ -89,10 +94,20 @@ public class BinOccupancyQuery {
      * (SKU, lot) pairs it already holds - only those of the group, so the set stays as small as the group.
      */
     public record BinContents(int units, BigDecimal volumeM3, BigDecimal weightKg, Set<String> skus,
-                              Set<SkuLot> lots) {
+                              Set<SkuLot> lots, List<BinPacker.Item> cartons) {
 
         public static final BinContents EMPTY =
                 new BinContents(0, BigDecimal.ZERO, BigDecimal.ZERO, Set.of(), Set.of());
+
+        /** Contents whose cartons are not listed (yet): the caller adds them for the trial packing. */
+        public BinContents(int units, BigDecimal volumeM3, BigDecimal weightKg, Set<String> skus, Set<SkuLot> lots) {
+            this(units, volumeM3, weightKg, skus, lots, List.of());
+        }
+
+        /** The same contents with these cartons listed, for the trial packing. */
+        public BinContents withCartons(List<BinPacker.Item> listed) {
+            return new BinContents(units, volumeM3, weightKg, skus, lots, List.copyOf(listed));
+        }
 
         /**
          * The bin as the ranker reads it for this group: it holds the SKU when it holds every SKU of the group, and the
@@ -105,7 +120,7 @@ public class BinOccupancyQuery {
                     && group.stream().allMatch(pair -> pair.sku() != null && skus.contains(pair.sku()));
             boolean holdsLot = !group.isEmpty()
                     && group.stream().allMatch(pair -> pair.lotNumber() != null && lots.contains(pair));
-            return new Occupancy(units, volumeM3, weightKg, holdsSku, holdsLot);
+            return new Occupancy(units, volumeM3, weightKg, holdsSku, holdsLot, cartons);
         }
     }
 
@@ -233,7 +248,8 @@ public class BinOccupancyQuery {
      * What a carton adds to the bin it goes into: its SKU and lot (for grouping), its units, volume and full weight.
      * The same figures {@link #occupancyOf} counts for a carton already standing there.
      */
-    public record CartonLoad(String sku, String lotNumber, int units, BigDecimal volumeM3, BigDecimal weightKg) {
+    public record CartonLoad(String sku, String lotNumber, int units, BigDecimal volumeM3, BigDecimal weightKg,
+                             String lpn, CartonFit.Carton carton) {
     }
 
     /** The load of each of these cartons, in one read; a carton that does not exist is absent. */
@@ -241,9 +257,10 @@ public class BinOccupancyQuery {
         if (cartonIds.isEmpty()) {
             return Map.of();
         }
-        Map<UUID, CartonLoad> out = new HashMap<>();
+        record Row(UUID id, CartonLoad load, UUID variantId) { }
+        List<Row> rows = new ArrayList<>();
         jdbc.query("""
-                select p.id, i.sku,
+                select p.id, p.lpn, i.sku, u.variant_id, u.length_cm, u.width_cm, u.height_cm,
                        (select l.lot_number from inventory.stock_lot l
                          where l.id = p.lot_id and p.status = 'IN_STOCK') as lot_number,
                        p.nominal_qty as units,
@@ -255,10 +272,21 @@ public class BinOccupancyQuery {
                 where p.id = any (?)""",
                 ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", cartonIds.toArray())),
                 rs -> {
-                    out.put(rs.getObject("id", UUID.class), new CartonLoad(rs.getString("sku"),
+                    rows.add(new Row(rs.getObject("id", UUID.class), new CartonLoad(rs.getString("sku"),
                             rs.getString("lot_number"), rs.getInt("units"), orZero(rs.getBigDecimal("volume_m3")),
-                            orZero(rs.getBigDecimal("weight_kg"))));
+                            orZero(rs.getBigDecimal("weight_kg")), rs.getString("lpn"),
+                            new CartonFit.Carton(rs.getBigDecimal("length_cm"), rs.getBigDecimal("width_cm"),
+                                    rs.getBigDecimal("height_cm"), true)), rs.getObject("variant_id", UUID.class)));
                 });
+        Map<UUID, Boolean> rotatable = rotations.of(rows.stream().map(Row::variantId).toList());
+        Map<UUID, CartonLoad> out = new HashMap<>();
+        for (Row row : rows) {
+            CartonLoad l = row.load();
+            CartonFit.Carton c = l.carton();
+            out.put(row.id(), new CartonLoad(l.sku(), l.lotNumber(), l.units(), l.volumeM3(), l.weightKg(), l.lpn(),
+                    new CartonFit.Carton(c.lengthCm(), c.widthCm(), c.heightCm(),
+                            VariantRotations.rotatable(rotatable, row.variantId()))));
+        }
         return out;
     }
 

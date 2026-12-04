@@ -43,6 +43,12 @@ class GeoPointTest {
     @DisplayName("outside Vietnam (a swapped pair) or an unknown source is refused")
     void outOfBoundsOrUnknownSourceIsRefused() {
         assertThatThrownBy(() -> GeoPoint.ofNullable(LNG, LAT, "GOONG")).hasMessageContaining("outside Vietnam");
-        assertThatThrownBy(() -> GeoPoint.ofNullable(LAT, LNG, "GOOGLE")).hasMessageContaining("GOONG");
+        assertThatThrownBy(() -> GeoPoint.ofNullable(LAT, LNG, "GOOGLE")).hasMessageContaining("GOONG, PIN");
+    }
+
+    @Test
+    @DisplayName("2026-12-04: a point the user dragged the map pin to is PIN")
+    void aDraggedPinIsPin() {
+        assertThat(GeoPoint.ofNullable(LAT, LNG, "pin").source()).isEqualTo(GeoPoint.Source.PIN);
     }
 }

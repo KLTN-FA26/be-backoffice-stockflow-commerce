@@ -12,9 +12,10 @@ import java.util.Locale;
  * address text (09 BR-29) - the pickup point carries its own. Holding a {@code GeoPoint} means holding a whole one:
  * "no coordinates" is a null {@code GeoPoint}, never a half-filled one, so no layer has to check the pair again.</p>
  *
- * <p>Coordinates come only from an address suggestion the user picked, never from geocoding the text they typed: a
- * blind lookup of an ambiguous address answers a wrong place without saying so. That is why the only source is
- * {@link Source#GOONG} and why nothing in the system turns text into a {@code GeoPoint}.</p>
+ * <p>Coordinates come only from a place the user chose on the map - an address suggestion picked
+ * ({@link Source#GOONG}) or the map pin dragged by hand ({@link Source#PIN}, owner decision 2026-12-04: a suggestion
+ * is not always where the gate is) - never from geocoding the text they typed: a blind lookup of an ambiguous address
+ * answers a wrong place without saying so. That is why nothing in the system turns text into a {@code GeoPoint}.</p>
  *
  * <p>The bounds are Vietnam's, islands included, with a margin: the system keeps Vietnamese addresses only, and a pair
  * outside them is a swapped or garbled value. The database states the same bounds and scale ({@code numeric(9,6)},
@@ -29,8 +30,8 @@ public record GeoPoint(BigDecimal latitude, BigDecimal longitude, Source source)
     public static final BigDecimal MIN_LONGITUDE = new BigDecimal("102");
     public static final BigDecimal MAX_LONGITUDE = new BigDecimal("118");
 
-    /** Where a pair came from. Only an address suggestion the user picked, for now. */
-    public enum Source { GOONG }
+    /** Where a pair came from: an address suggestion the user picked, or the map pin the user dragged. */
+    public enum Source { GOONG, PIN }
 
     public GeoPoint {
         if (latitude == null || longitude == null || source == null) {
@@ -64,7 +65,7 @@ public record GeoPoint(BigDecimal latitude, BigDecimal longitude, Source source)
         try {
             parsed = Source.valueOf(source.strip().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException unknown) {
-            throw new IllegalArgumentException("geoSource is not one of GOONG");
+            throw new IllegalArgumentException("geoSource is not one of GOONG, PIN");
         }
         return new GeoPoint(latitude, longitude, parsed);
     }

@@ -421,7 +421,7 @@ class ProductionScheduleIntegrationTest {
         ProductionScheduleService.Schedule after = scheduleOf(producer.id(), null, null, null, false);
         assertThat(productionIds(after)).as("by need-by day").containsExactly(forFirst.id(), forSecond.id());
         Entry entry = after.productionOrders().getFirst();
-        assertThat(entry.production().needByDate()).isEqualTo(today.plusDays(21));
+        assertThat(entry.production().needByDate()).as("3 days before the window").isEqualTo(today.plusDays(18));
         assertThat(entry.production().deliveryBatchId()).isEqualTo(first);
         assertThat(entry.production().batchSeq()).isEqualTo(1);
         assertThat(entry.production().windowEnd()).isEqualTo(today.plusDays(23));
@@ -514,9 +514,11 @@ class ProductionScheduleIntegrationTest {
         new com.stockflow.support.SalesOwners(context).own(customerId, salesUser);
         UUID managerOfA = staff("WAREHOUSE_MANAGER", a);
 
-        UUID later = confirmedOrder(oneBatchIn(15), a);
+        // Plan 2 of 2026-12-04, section B: counted to the need-by day, 3 days (need-by-lead-days) before the window.
+        UUID later = confirmedOrder(oneBatchIn(18), a);
         alerts.recompute(later);
-        assertThat(openAlert(DelayAlertType.PO_NEEDED, batchId(later, 1))).as("15 days out, lead time 14").isNull();
+        assertThat(openAlert(DelayAlertType.PO_NEEDED, batchId(later, 1)))
+                .as("18 days out, needed by in 15, lead time 14").isNull();
 
         UUID orderId = confirmedOrder(oneBatchIn(10), a);
         UUID batch = batchId(orderId, 1);
@@ -860,7 +862,7 @@ class ProductionScheduleIntegrationTest {
     @Test
     @DisplayName("a recompute joins its caller's transaction: nothing of it is seen outside, and it rolls back with it")
     void recomputeJoinsTheCallersTransaction() {
-        UUID orderId = confirmedOrder(oneBatchIn(15), a);
+        UUID orderId = confirmedOrder(oneBatchIn(18), a);
         UUID batch = batchId(orderId, 1);
         awaitListeners(orderId);
         moveWindow(batch, today.minusDays(5), today.minusDays(2));
@@ -965,11 +967,11 @@ class ProductionScheduleIntegrationTest {
                 .as("the window in force is").extracting(ShortBatch::seq).containsExactly(2);
 
         ProductionOrder forSecond = drawUp(orderId, 2);
-        assertThat(forSecond.needByDate()).isEqualTo(today.plusDays(45));
+        assertThat(forSecond.needByDate()).isEqualTo(today.plusDays(42));
         Entry entry = scheduleOf(producer.id(), a.id(), null, null, false).productionOrders().stream()
                 .filter(e -> e.production().productionOrderId().equals(forSecond.id())).findFirst().orElseThrow();
-        assertThat(entry.production().windowStart()).as("the same day as its need-by day")
-                .isEqualTo(entry.production().needByDate());
+        assertThat(entry.production().windowStart()).as("3 days after its need-by day (plan 2, section B)")
+                .isEqualTo(entry.production().needByDate().plusDays(3));
         assertThat(entry.production().windowEnd()).isEqualTo(today.plusDays(47));
         assertThat(labels.of(List.of(forSecond), null).batch(second))
                 .isEqualTo(new DeliveryBatchRecords.BatchWindow(2, today.plusDays(45), today.plusDays(47)));

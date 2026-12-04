@@ -120,12 +120,15 @@ public class DelayAlertService {
     private final ApplicationEventPublisher events;
     private final Clock clock;
     private final int defaultLeadDays;
+    private final ProductionNeedBy needBy;
 
     DelayAlertService(DelayAlertRepository alerts, ProductionScheduleQuery query, OrderRepository orders,
                       ProductionOrderRepository productionOrders, ProductionOrderService productionOrderService,
                       SalesContractRepository contracts, ProducerRepository producers,
                       ApplicationEventPublisher events, Clock clock,
-                      @Value("${stockflow.production-schedule.default-lead-days:14}") int defaultLeadDays) {
+                      @Value("${stockflow.production-schedule.default-lead-days:14}") int defaultLeadDays,
+                      ProductionNeedBy needBy) {
+        this.needBy = needBy;
         if (defaultLeadDays < 0) {
             throw new IllegalArgumentException("stockflow.production-schedule.default-lead-days must not be negative");
         }
@@ -186,7 +189,7 @@ public class DelayAlertService {
                         handedOver.contains(b.id())))
                 .toList();
         DelayAlertEvaluator.Facts facts = new DelayAlertEvaluator.Facts(productions, batches, shortageFollowed,
-                deliveryFollowed, leadDays(production));
+                deliveryFollowed, leadDays(production), needBy.leadDays());
         Set<DelayAlertEvaluator.Condition> holding = DelayAlertEvaluator.conditions(facts, today());
         Map<UUID, ProductionOrder> productionById = production.stream()
                 .collect(Collectors.toMap(ProductionOrder::id, p -> p));

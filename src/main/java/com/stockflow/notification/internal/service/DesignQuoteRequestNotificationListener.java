@@ -102,10 +102,7 @@ class DesignQuoteRequestNotificationListener {
         long approved = event.lines().stream().filter(line -> line.customerSku() != null).count();
         String body = texts.getString("inbox.design.projectQuote.body").formatted(event.lines().size(), lines,
                 approved);
-        if (event.desiredDeliveryDate() != null) {
-            body += " " + texts.getString("inbox.design.quote.delivery")
-                    .formatted(DATE.format(event.desiredDeliveryDate()));
-        }
+        body += delivery(texts, event);
         return new InboxMessage(CATEGORY, InboxSeverity.INFO, texts.getString("inbox.design.projectQuote.title")
                 .formatted(event.lines().size()), body, PROJECT_LINK, PROJECT_SOURCE_TYPE,
                 // Keyed by the ask, not the request: an open request asked again differently tells the staff what it
@@ -130,9 +127,25 @@ class DesignQuoteRequestNotificationListener {
                 .collect(java.util.stream.Collectors.joining(", "));
         return new InboxMessage(QuoteAmendmentNotificationListener.MERGE_CATEGORY, InboxSeverity.WARN,
                 texts.getString("inbox.design.mergeAsk.title").formatted(quote),
-                texts.getString("inbox.design.mergeAsk.body").formatted(quote, lines),
+                texts.getString("inbox.design.mergeAsk.body").formatted(quote, lines)
+                        + (event.desiredDeliveryDates() == null ? "" : delivery(texts, event)),
                 "/admin/quotes/" + event.mergeQuoteId(), "QUOTE", event.mergeQuoteId().toString(),
                 "design-project-quote:%s:%d".formatted(event.requestId(), event.requestedAt().toEpochMilli()));
+    }
+
+    /**
+     * When the customer would like the goods, as the notice says it: every date when they want several deliveries
+     * (plan 2 of 2026-12-04, section C) - a suggestion for Sales, the contract decides - else the one date; nothing when
+     * they gave none. Starts with a space.
+     */
+    static String delivery(ResourceBundle texts, DesignProjectQuoteRequested event) {
+        if (event.desiredDeliveryDates() != null && !event.desiredDeliveryDates().isEmpty()) {
+            return " " + texts.getString("inbox.design.quote.deliveries").formatted(event.desiredDeliveryDates().size(),
+                    event.desiredDeliveryDates().stream().map(DATE::format)
+                            .collect(java.util.stream.Collectors.joining(", ")));
+        }
+        return event.desiredDeliveryDate() == null ? "" : " " + texts.getString("inbox.design.quote.delivery")
+                .formatted(DATE.format(event.desiredDeliveryDate()));
     }
 
     static InboxMessage message(DesignProjectQuoteRequestReady event) {

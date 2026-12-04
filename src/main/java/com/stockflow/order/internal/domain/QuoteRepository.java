@@ -52,4 +52,15 @@ public interface QuoteRepository {
 
     /** §6.3: n of the next {@code -BSn} of the base quote. Read under the order's lock, which every opening takes. */
     int nextSupplementNumber(UUID baseQuoteId);
+
+    /**
+     * Plan 2 of 2026-12-04, section C: adds the delivery dates a request the quote answers suggested to the ones it
+     * keeps ({@code suggested_delivery_dates}) - each once, ascending, the earliest
+     * {@value #MAX_SUGGESTED_DELIVERY_DATES}. Not part of the quote's terms: Sales never edit them, and the quote's
+     * version does not move.
+     */
+    void suggestDeliveryDates(UUID quoteId, java.util.Collection<LocalDate> dates);
+
+    /** {@code ck_quote_suggested_delivery_dates}. */
+    int MAX_SUGGESTED_DELIVERY_DATES = 20;
 }

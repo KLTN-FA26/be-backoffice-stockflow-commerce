@@ -545,6 +545,9 @@ stockflow:
   inventory:
     # Most lines one planned cycle count may hold (SCRUM-146); a wider scope is refused so the count stays countable.
     cycle-count-max-lines: 500
+    # Trial packing of a bin (owner decision 2026-12-04): the gap kept between cartons and to the bin's walls, mm.
+    bin-packing:
+      clearance-mm: ${BIN_PACKING_CLEARANCE_MM:10}
 
   chat:
     # Sales chat (kltn-docs 16), the owner's decisions of 2026-11-13 - ChatProperties holds the same defaults.
@@ -887,6 +890,12 @@ stockflow:
       otp-lifetime: ${CONTRACT_OTP_LIFETIME:PT10M}
       otp-resend-after: ${CONTRACT_OTP_RESEND_AFTER:PT1M}
       otp-per-hour: ${CONTRACT_OTP_PER_HOUR:5}
+    production:
+      # Days before a delivery batch's window that the goods of a production order for it are needed by (0 to 60): the
+      # default need-by date of a production order drawn up for the batch or following its window, and what the
+      # PO_NEEDED alert counts to. A batch agreed as "deliver by X" starts on X, so the warehouse gets these days to
+      # receive, pick and load. Never before today. (Plan 2 of 2026-12-04, section B.)
+      need-by-lead-days: ${PRODUCTION_NEED_BY_LEAD_DAYS:3}
     production-order:
       # How long the links e-mailed to a producer - its production order slip and print files - work (4A-3). Every use
       # is checked again (the production order still open, the file still the approved one) and gets a presigned URL
