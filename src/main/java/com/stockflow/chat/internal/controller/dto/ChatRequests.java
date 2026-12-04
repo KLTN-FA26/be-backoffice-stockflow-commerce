@@ -51,6 +51,10 @@ public final class ChatRequests {
     }
 
     /** A message's new text (its author, within the edit window). */
+    /** Sales move a message into a design project's conversation (design §7.0). */
+    public record MoveMessage(UUID projectId) {
+    }
+
     public record EditMessage(String text) {
     }
 
@@ -60,7 +64,11 @@ public final class ChatRequests {
      * {@code CREATE_QUOTE} for Sales.
      */
     public record CardAction(String action, Long version, java.util.Map<UUID, Integer> cartons, String note,
-                             Integer score, String comment) {
+                             Integer score, String comment,
+                             @io.swagger.v3.oas.annotations.media.Schema(description = "D134: with APPROVE or "
+                                     + "REQUEST_REPRINT on a print sample card, the one SKU (production-order line) "
+                                     + "answered; null answers every SKU of the round still waiting")
+                             UUID productionOrderLineId) {
     }
 
     /** Sales send the transfer details of one installment of the customer's; {@code reminder} for an overdue one. */

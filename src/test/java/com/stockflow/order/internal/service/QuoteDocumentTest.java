@@ -281,4 +281,30 @@ class QuoteDocumentTest {
         String without = SalesDocumentSamples.text(document.render(facts(sent)));
         assertThat(without).doesNotContain("Dự kiến giao thành", "Địa bàn giao hàng dự kiến");
     }
+
+    @Test
+    @DisplayName("pricing round 2 item 12: the quote shows how its shipping fee was priced - road km and band, a row per "
+            + "batch with what the offer charges for it - and nothing when the fee was not priced by distance")
+    void theFreightDetail() {
+        ResourceBundle vi = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"));
+        Quotes.ShippingFeeDetail detail = new Quotes.ShippingFeeDetail(1, true, UUID.randomUUID(), 1, "ROAD",
+                new BigDecimal("25.0"), "C", false, List.of(
+                new Quotes.ShippingFeeBatch(1, new BigDecimal("0.8"), new BigDecimal("80000"),
+                        new BigDecimal("144000"), new BigDecimal("20000"), new BigDecimal("244000"), false,
+                        new BigDecimal("244000"), new BigDecimal("244000"))),
+                new BigDecimal("244000"), new BigDecimal("244000"), Instant.now(), List.of(), BigDecimal.ZERO);
+        List<BusinessDocument.Block> blocks = new java.util.ArrayList<>();
+
+        QuoteDocument.freight(blocks, vi, detail);
+
+        assertThat(blocks).first().isInstanceOf(BusinessDocument.Heading.class);
+        BusinessDocument.Table table = blocks.stream().filter(BusinessDocument.Table.class::isInstance)
+                .map(BusinessDocument.Table.class::cast).findFirst().orElseThrow();
+        assertThat(table.columns()).hasSize(7);
+        assertThat(table.rows()).singleElement().satisfies(row -> assertThat(row).hasSize(7));
+
+        List<BusinessDocument.Block> none = new java.util.ArrayList<>();
+        QuoteDocument.freight(none, vi, null);
+        assertThat(none).isEmpty();
+    }
 }

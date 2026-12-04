@@ -52,10 +52,25 @@ public interface AfterSalesCards {
      * @param feeGross              the redelivery fee with VAT; null until decided
      * @param shipmentId            the shipment that came back
      * @param redeliveredShipmentId the shipment that carried the goods again; null until then
+     * @param awaitingReceipt       audit D3: the goods are still on their way back - no return receipt yet - on a case
+     *                              not closed; Sales may only terminate meanwhile, a redelivery waits for the receipt
+     * @param dueAt                 audit D3: when the customer's answer period ends (Sales decide by then), on a case
+     *                              awaiting a decision once the goods are back; null otherwise - the period starts at
+     *                              the receipt
      */
     record DeliveryFailureCard(UUID caseId, UUID orderId, String orderNumber, UUID customerId, UUID shipmentId,
                                String status, String reasonCode, String redeliveryMode, Integer travelsWithBatchSeq,
-                               BigDecimal feeGross, String currency, UUID redeliveredShipmentId, Instant updatedAt) {
+                               BigDecimal feeGross, String currency, UUID redeliveredShipmentId, Instant updatedAt,
+                               boolean awaitingReceipt, Instant dueAt) {
+
+        /** Without the receipt and the answer period. */
+        public DeliveryFailureCard(UUID caseId, UUID orderId, String orderNumber, UUID customerId, UUID shipmentId,
+                                   String status, String reasonCode, String redeliveryMode,
+                                   Integer travelsWithBatchSeq, BigDecimal feeGross, String currency,
+                                   UUID redeliveredShipmentId, Instant updatedAt) {
+            this(caseId, orderId, orderNumber, customerId, shipmentId, status, reasonCode, redeliveryMode,
+                    travelsWithBatchSeq, feeGross, currency, redeliveredShipmentId, updatedAt, false, null);
+        }
     }
 
     Optional<CancellationCard> cancellation(UUID requestId);

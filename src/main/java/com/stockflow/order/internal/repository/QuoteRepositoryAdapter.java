@@ -6,6 +6,8 @@ import com.stockflow.common.persistence.Specs;
 import com.stockflow.order.internal.domain.PriceTier;
 import com.stockflow.order.internal.domain.Quote;
 import com.stockflow.order.internal.domain.QuoteLine;
+import com.stockflow.order.internal.domain.QuoteLineRemoval;
+import com.stockflow.order.internal.entity.QuoteLineRemovalJpaEntity;
 import com.stockflow.order.internal.domain.QuoteRepository;
 import com.stockflow.order.internal.domain.QuoteStatus;
 import com.stockflow.order.internal.entity.QuoteJpaEntity;
@@ -92,9 +94,15 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
 
     @Override
     public Quote save(Quote quote) {
-        QuoteJpaEntity entity = jpa.findByIdWithLines(quote.id()).orElseGet(() ->
-                new QuoteJpaEntity(quote.id(), quote.quoteNumber(), quote.requestId(), quote.customerId(),
-                        quote.salesOwnerId()));
+        QuoteJpaEntity entity = jpa.findByIdWithLines(quote.id()).orElseGet(() -> {
+            QuoteJpaEntity created = new QuoteJpaEntity(quote.id(), quote.quoteNumber(), quote.requestId(),
+                    quote.customerId(), quote.salesOwnerId());
+            if (quote.supplement() != null) {
+                created.supplement(quote.supplement().baseQuoteId(), quote.supplement().amendsOrderId(),
+                        quote.supplement().number());
+            }
+            return created;
+        });
         Quote.Offer offer = quote.offer();
         entity.apply(quote.status(), quote.revision(), offer.validUntil(), offer.terms(), quote.sentAt(), quote.sentBy(), quote.respondedAt(),
                 quote.respondedBy(), quote.customerFeedback(), quote.cancellationReason(), quote.convertedOrderId(),
@@ -108,6 +116,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 address == null ? null : address.countryCode(), address == null ? null : address.postalCode(),
                 address == null ? null : address.geo(), offer.originWarehouseId());
         entity.priceReview(quote.priceReviewPending());
+        entity.projectAndRevision(quote.projectId(), quote.revisionCause(), quote.revisionNote());
         Map<UUID, QuoteLineJpaEntity> existing = entity.getLines().stream()
                 .collect(Collectors.toMap(QuoteLineJpaEntity::getId, Function.identity()));
         // A revised draft may drop lines: they go (orphan removal), the others are written in place.
@@ -135,7 +144,15 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                         line.quantity(), tiers, line.acceptedQuantity(), price, line.taxClass(), line.taxRate());
                 row.applyShipping(line.batchCartons(), line.shippingSurchargePerCarton(),
                         line.freightBudgetPerCarton());
+                row.applyCartonSurcharge(
+                        com.stockflow.order.internal.domain.CartonSurcharge.perCartonOf(line.cartonSurcharge()),
+                        com.stockflow.order.internal.domain.CartonSurcharge.reasonOf(line.cartonSurcharge()));
             }
+            QuoteLine.Amendment amendment = line.amendment();
+            row.applyAmendment(amendment == null ? null : amendment.role().name(),
+                    amendment == null ? null : amendment.orderLineId(),
+                    amendment == null ? null : amendment.cartonsBefore(),
+                    amendment == null ? null : amendment.unitPriceBefore());
         }
         // 4B-3: the fee lines, written in place; a fee no longer on the draft goes (orphan removal).
         Map<UUID, QuoteFeeLineJpaEntity> existingFees = entity.getFees().stream()
@@ -155,6 +172,18 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
             row.apply(fee.kind(), fee.sku() == null ? null : fee.sku().code(),
                     fee.amount() == null ? null : fee.amount().amount(), fee.taxClass(), fee.taxRate());
         }
+        // §6: the order lines a supplement removes, written whole: a removal no longer on the draft goes.
+        java.util.Set<UUID> kept = quote.removals().stream().map(QuoteLineRemoval::id).collect(Collectors.toSet());
+        boolean removalsDropped = entity.getRemovals().removeIf(row -> !kept.contains(row.getId()));
+        if (removalsDropped && !entity.isNew()) {
+            entityManager.flush();   // a removal of the same SKU again would hit uk_quote_line_removal first
+        }
+        java.util.Set<UUID> held = entity.getRemovals().stream().map(QuoteLineRemovalJpaEntity::getId)
+                .collect(Collectors.toSet());
+        quote.removals().stream().filter(removal -> !held.contains(removal.id())).forEach(removal ->
+                entity.addRemoval(new QuoteLineRemovalJpaEntity(removal.id(), removal.orderLineId(),
+                        removal.sku().code(), removal.cartonsBefore(), removal.unitPriceBefore(),
+                        java.time.Instant.now())));
         return toDomain(jpa.saveAndFlush(entity));
     }
 
@@ -239,6 +268,9 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 .and(criteria.validUntilBefore() == null ? null : (root, query, cb) ->
                         cb.lessThan(root.<Instant>get("validUntil"), criteria.validUntilBefore()))
                 .and(Specs.contains("quoteNumber", criteria.number()))
+                // Specs.eq: null is any project - an optional filter, never a scope.
+                .and(Specs.eq("projectId", criteria.projectId()))
+                .and(criteria.legacyOnly() ? (root, query, cb) -> cb.isNull(root.get("projectId")) : null)
                 .and(criteria.statuses() == null || criteria.statuses().isEmpty()
                         ? null : statusAt(criteria.statuses(), criteria.now()))
                 .and(criteria.seenByCustomerOnly()
@@ -354,10 +386,32 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     }
 
     @Override
+    public Optional<UUID> liveSupplementOf(UUID orderId) {
+        @SuppressWarnings("unchecked")
+        List<UUID> ids = entityManager.createNativeQuery("""
+                        SELECT id FROM ordering.quote
+                         WHERE amends_order_id = :order AND kind = 'SUPPLEMENT'
+                           AND status IN ('DRAFT', 'SENT', 'CHANGES_REQUESTED', 'ACCEPTED')""")
+                .setParameter("order", orderId)
+                .getResultList();
+        return ids.stream().findFirst();
+    }
+
+    @Override
+    public int nextSupplementNumber(UUID baseQuoteId) {
+        Number last = (Number) entityManager.createNativeQuery("""
+                        SELECT COALESCE(max(supplement_no), 0) FROM ordering.quote
+                         WHERE base_quote_id = :base AND kind = 'SUPPLEMENT'""")
+                .setParameter("base", baseQuoteId)
+                .getSingleResult();
+        return last.intValue() + 1;
+    }
+
+    @Override
     public Optional<UUID> quoteConvertedInto(UUID orderId) {
         @SuppressWarnings("unchecked")
         List<UUID> ids = entityManager.createNativeQuery("""
-                        SELECT id FROM ordering.quote WHERE converted_order_id = :order
+                        SELECT id FROM ordering.quote WHERE converted_order_id = :order AND kind = 'STANDARD'
                          ORDER BY converted_at DESC NULLS LAST LIMIT 1""")
                 .setParameter("order", orderId)
                 .getResultList();
@@ -369,7 +423,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
         @SuppressWarnings("unchecked")
         List<Number> planned = entityManager.createNativeQuery("""
                         SELECT planned_delivery_batches FROM ordering.quote
-                         WHERE converted_order_id = :order AND planned_delivery_batches IS NOT NULL
+                         WHERE converted_order_id = :order AND kind = 'STANDARD' AND planned_delivery_batches IS NOT NULL
                          ORDER BY converted_at DESC NULLS LAST LIMIT 1""")
                 .setParameter("order", orderId)
                 .getResultList();
@@ -392,6 +446,78 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 r[3] == null ? null : toInstant(r[3]), (String) r[4])).toList();
     }
 
+    @Override
+    public List<ByRequest> byIds(java.util.Collection<UUID> quoteIds) {
+        if (quoteIds == null || quoteIds.isEmpty()) {
+            return List.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT request_id, id, quote_number, sent_at, status::text FROM ordering.quote
+                         WHERE id IN (:quotes)""")
+                .setParameter("quotes", List.copyOf(quoteIds))
+                .getResultList();
+        return rows.stream().map(r -> new ByRequest((UUID) r[0], (UUID) r[1], (String) r[2],
+                r[3] == null ? null : toInstant(r[3]), (String) r[4])).toList();
+    }
+
+    @Override
+    public List<DealLineRow> projectDealLines(java.util.Collection<UUID> projectIds) {
+        if (projectIds == null || projectIds.isEmpty()) {
+            return List.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT q.project_id, q.id, q.quote_number, q.version, q.status::text, q.sent_at, q.valid_until,
+                               q.delivery_address_id,
+                               NULLIF(concat_ws(', ', q.delivery_line1, q.delivery_ward_name,
+                                                q.delivery_province_name), ''),
+                               o.id, o.order_number, c.status::text, l.sku, COALESCE(l.accepted_cartons, l.cartons),
+                               o.status::text, s.id, CASE WHEN s.sent_at IS NOT NULL THEN s.quote_number END
+                          FROM ordering.quote q
+                          LEFT JOIN ordering.customer_order o ON o.id = q.converted_order_id
+                          LEFT JOIN ordering.sales_contract c ON c.order_id = o.id AND c.status <> 'CANCELLED'
+                          LEFT JOIN ordering.quote s ON s.amends_order_id = o.id AND s.kind = 'SUPPLEMENT'
+                                AND s.status IN ('DRAFT', 'SENT', 'CHANGES_REQUESTED', 'ACCEPTED')
+                          LEFT JOIN ordering.quote_line l ON l.quote_id = q.id AND l.sku IS NOT NULL
+                         WHERE q.project_id IN (:projects) AND q.kind = 'STANDARD'
+                           AND (q.status IN ('DRAFT', 'SENT', 'CHANGES_REQUESTED', 'ACCEPTED')
+                                OR (q.status = 'CONVERTED' AND o.status <> 'CANCELLED'
+                                    AND (c.status IS NULL
+                                         OR c.status IN ('DRAFT', 'SENT', 'CUSTOMER_SIGNED', 'SIGNED'))))
+                         ORDER BY q.quote_number, l.line_no""")
+                .setParameter("projects", List.copyOf(new java.util.HashSet<>(projectIds)))
+                .getResultList();
+        return rows.stream().map(r -> new DealLineRow((UUID) r[0], (UUID) r[1], (String) r[2],
+                ((Number) r[3]).longValue(), QuoteStatus.valueOf((String) r[4]), r[5] == null ? null : toInstant(r[5]),
+                toInstant(r[6]), (UUID) r[7], (String) r[8], (UUID) r[9], (String) r[10], (String) r[11],
+                (String) r[12], r[13] == null ? null : ((Number) r[13]).intValue(), (String) r[14], (UUID) r[15],
+                (String) r[16])).toList();
+    }
+
+    @Override
+    public Optional<UUID> baseOfSupplement(UUID quoteId) {
+        @SuppressWarnings("unchecked")
+        List<UUID> ids = entityManager.createNativeQuery("""
+                        SELECT base_quote_id FROM ordering.quote WHERE id = :quote AND kind = 'SUPPLEMENT'""")
+                .setParameter("quote", quoteId).getResultList();
+        return ids.stream().filter(java.util.Objects::nonNull).findFirst();
+    }
+
+    @Override
+    public java.util.Optional<OrderOfQuote> orderOfQuote(UUID quoteId) {
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT o.id, o.order_number, o.status::text, c.id, c.status::text
+                          FROM ordering.quote q
+                          JOIN ordering.customer_order o ON o.id = q.converted_order_id
+                          LEFT JOIN ordering.sales_contract c ON c.order_id = o.id AND c.status <> 'CANCELLED'
+                         WHERE q.id = :quote""")
+                .setParameter("quote", quoteId).getResultList();
+        return rows.stream().findFirst().map(r -> new OrderOfQuote((UUID) r[0], (String) r[1], (String) r[2],
+                (UUID) r[3], (String) r[4]));
+    }
+
     private static Instant toInstant(Object value) {
         return switch (value) {
             case Instant instant -> instant;
@@ -404,11 +530,12 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     private static Row toRow(QuoteJpaEntity e) {
         return new Row(e.getId(), e.getQuoteNumber(), e.getCustomerId(), e.getStatus(), e.getRevision(),
                 e.getValidUntil(), e.getSentAt(), e.getConvertedOrderId(), e.getCreatedAt(),
-                e.getCreatedBy(), e.getVersion(), e.isPriceReviewPending());
+                e.getCreatedBy(), e.getVersion(), e.isPriceReviewPending(), e.getProjectId(), e.getKind(),
+                e.getBaseQuoteId());
     }
 
     static Quote toDomain(QuoteJpaEntity e) {
-        List<QuoteLine> lines = e.getLines().stream().map(QuoteRepositoryAdapter::toDomain).toList();
+        List<QuoteLine> lines = e.getLines().stream().map(l -> withAmendment(toDomain(l), l)).toList();
         List<com.stockflow.order.internal.domain.QuoteFee> fees = e.getFees().stream()
                 .sorted(java.util.Comparator.comparing(QuoteFeeLineJpaEntity::getKind)
                         .thenComparing(f -> f.getSku() == null ? "" : f.getSku()))
@@ -416,13 +543,22 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                         f.getSku() == null ? null : new Sku(f.getSku()),
                         f.getAmount() == null ? null : vnd(f.getAmount()), f.getTaxClass(), f.getTaxRate()))
                 .toList();
-        return Quote.restore(e.getId(), e.getQuoteNumber(), e.getRequestId(), e.getCustomerId(), e.getStatus(),
+        Quote quote = Quote.restore(e.getId(), e.getQuoteNumber(), e.getRequestId(), e.getCustomerId(), e.getStatus(),
                 e.getRevision(), new Quote.Offer(e.getValidUntil(), e.getTerms(), e.getRequestedDeliveryDate(), lines, fees,
                         e.getPlannedDeliveryBatches(), e.getDeliveryProvinceCode(), e.getDeliveryProvinceName(),
                         deliveryAddress(e), e.getOriginWarehouseId()),
                 e.getSentAt(), e.getSentBy(), e.getRespondedAt(), e.getRespondedBy(), e.getCustomerFeedback(),
                 e.getCancellationReason(), e.getConvertedOrderId(), e.getConvertedAt(), e.isPriceReviewPending(),
-                e.getSalesOwnerId());
+                e.getSalesOwnerId(), e.getProjectId(), e.isLegacyNoProject(), e.getRevisionCause(),
+                e.getRevisionNote());
+        if (!"SUPPLEMENT".equals(e.getKind())) {
+            return quote;
+        }
+        return quote.restoreSupplement(new Quote.Supplement(e.getBaseQuoteId(), e.getAmendsOrderId(),
+                e.getSupplementNo()), e.getRemovals().stream()
+                .sorted(java.util.Comparator.comparing(QuoteLineRemovalJpaEntity::getSku))
+                .map(r -> new QuoteLineRemoval(r.getId(), r.getOrderLineId(), new Sku(r.getSku()),
+                        r.getCartonsBefore(), r.getUnitPriceBefore())).toList());
     }
 
     /** The snapshot of the delivery address (VC-7); null when the quote has none. */
@@ -443,7 +579,17 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 : QuoteLine.carton(l.getId(), l.getLineNo(), new Sku(l.getSku()), l.getUomConversionId(),
                         l.getUnitsPerCarton(), l.getCartons(), tiers, l.getAcceptedCartons(), price, l.getTaxClass(),
                         l.getTaxRate(), l.getBatchCartons(), l.getShippingSurchargePerCarton(),
-                        l.getFreightBudgetPerCarton());
+                        l.getFreightBudgetPerCarton())
+                        .withCartonSurcharge(l.getCartonSurchargePerCarton() == null ? null
+                                : new com.stockflow.order.internal.domain.CartonSurcharge(
+                                        l.getCartonSurchargePerCarton(), l.getCartonSurchargeReason()));
+    }
+
+    private static QuoteLine withAmendment(QuoteLine line, QuoteLineJpaEntity l) {
+        return l.getLineRole() == null ? line : line.amending(new QuoteLine.Amendment(
+                QuoteLine.Role.valueOf(l.getLineRole()), l.getAmendsOrderLineId(), l.getCartonsBefore(),
+                l.getUnitPriceBefore() == null ? null : l.getUnitPriceBefore().stripTrailingZeros()
+                        .setScale(0, java.math.RoundingMode.UNNECESSARY)));
     }
 
     /** Whole dong, as stored with four decimal places: compare and display without trailing zeros. */

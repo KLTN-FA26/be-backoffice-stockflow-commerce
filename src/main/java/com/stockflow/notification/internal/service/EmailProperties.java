@@ -57,15 +57,33 @@ public record EmailProperties(
      *                         courtesy like the order mail. Off is for a server that must never write to real
      *                         buyers; a message not sent for this reason is recorded as skipped
      *                         ({@code EINVOICE_EMAIL_DISABLED})
+     * @param sampleEnabled    switches the print sample messages to the customer (a round to look at, more photos, the
+     *                         reminder; D134) on or off, apart from the order mail. <b>On unless configured</b>: the
+     *                         owner decided on 2026-12-03 that the customer is told by e-mail as well as in the app,
+     *                         because printing waits on their answer. A message not sent for this reason is recorded
+     *                         as skipped ({@code SAMPLE_EMAIL_DISABLED})
+     * @param documentEnabled  switches the messages telling the customer Sales sent them a quote, a supplementary quote
+     *                         or the contract to sign (flow audit 2026-12-03, round 3, G1) on or off, apart from the
+     *                         order mail. <b>On unless configured</b>, like the sample mail: each asks for the
+     *                         customer's answer, and the deal waits on it. A message not sent for this reason is
+     *                         recorded as skipped ({@code DOCUMENT_EMAIL_DISABLED})
      */
     public record Customer(@DefaultValue("false") boolean enabled,
                            @DefaultValue("10") int maxAttempts,
                            @DefaultValue("PT1M") Duration firstRetryDelay,
                            @DefaultValue("PT6H") Duration maxRetryDelay,
-                           @DefaultValue("true") boolean einvoiceEnabled) {
+                           @DefaultValue("true") boolean einvoiceEnabled,
+                           @DefaultValue("true") boolean sampleEnabled,
+                           @DefaultValue("true") boolean documentEnabled) {
 
         /** The templates of e-invoice messages ({@code einvoice.*}): governed by {@code einvoiceEnabled}. */
         static final String EINVOICE_TEMPLATES = "einvoice.";
+
+        /** The templates of print sample messages ({@code sample.*}): governed by {@code sampleEnabled}. */
+        static final String SAMPLE_TEMPLATES = "sample.";
+
+        /** The templates of the sales documents sent to the customer ({@code document.*}): {@code documentEnabled}. */
+        static final String DOCUMENT_TEMPLATES = "document.";
 
         public Customer {
             if (maxAttempts < 1) {
@@ -81,6 +99,12 @@ public record EmailProperties(
         String disabledReason(String templateCode) {
             if (templateCode != null && templateCode.startsWith(EINVOICE_TEMPLATES)) {
                 return einvoiceEnabled ? null : "EINVOICE_EMAIL_DISABLED";
+            }
+            if (templateCode != null && templateCode.startsWith(SAMPLE_TEMPLATES)) {
+                return sampleEnabled ? null : "SAMPLE_EMAIL_DISABLED";
+            }
+            if (templateCode != null && templateCode.startsWith(DOCUMENT_TEMPLATES)) {
+                return documentEnabled ? null : "DOCUMENT_EMAIL_DISABLED";
             }
             return enabled ? null : "CUSTOMER_EMAIL_DISABLED";
         }

@@ -18,10 +18,13 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.http.HttpClient;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * Goong's place API, as two calls (kltn-docs 18 BR-13):
+ * Goong's REST API: the place API as two calls (kltn-docs 18 BR-13), and the distance matrix as one
+ * ({@link #roadMetres}, pricing plan 2026-12-03 section 2.2):
  * <ul>
  *   <li>{@code GET /Place/AutoComplete?api_key=&input=&limit=} - answers {@code {status, predictions: [{description,
  *       place_id}]}}; checked against Goong with a real key on 01/12/2026.</li>
@@ -150,16 +153,60 @@ class GoongClient {
         }
     }
 
+    /**
+     * The road distance in metres from {@code from} to {@code to} by Goong's distance matrix (pricing plan 2026-12-03
+     * section 2.2): {@code GET /DistanceMatrix?api_key=&origins=lat,lng&destinations=lat,lng&vehicle=}, read as
+     * {@code rows[0].elements[0].distance.value} where that element's {@code status} is OK. Path, parameters and shape as
+     * Goong's REST documentation gives them (https://docs.goong.io/rest/distance_matrix/); <b>not yet checked against
+     * Goong with a real key</b>. Any other shape - no element, an element not OK, no number - answers -1, "no route",
+     * which the caller treats as no distance, so a different shape fails safe (Sales choose the band by hand).
+     *
+     * <p>Not cached here: the order module keeps each pair it was answered ({@code ordering.freight_road_distance}).</p>
+     *
+     * @throws GoongUnavailable for every way Goong did not answer
+     */
+    public int roadMetres(BigDecimal fromLatitude, BigDecimal fromLongitude, BigDecimal toLatitude,
+                          BigDecimal toLongitude) {
+        JsonNode body = call("/DistanceMatrix", Map.of(
+                "origins", fromLatitude.toPlainString() + "," + fromLongitude.toPlainString(),
+                "destinations", toLatitude.toPlainString() + "," + toLongitude.toPlainString(),
+                "vehicle", properties.distanceVehicle()));
+        String status = text(body, "status");
+        if (status != null && !"OK".equals(status)) {
+            throw new GoongUnavailable("status " + status);
+        }
+        JsonNode element = body.path("rows").path(0).path("elements").path(0);
+        JsonNode metres = element.path("distance").path("value");
+        if (!"OK".equals(text(element, "status")) || !metres.isNumber() || metres.asLong() < 0
+                || metres.asLong() > Integer.MAX_VALUE) {
+            return -1;
+        }
+        return (int) metres.asLong();
+    }
+
     /** One call; the answer's {@code status} must be OK or ZERO_RESULTS (an empty answer). */
     private JsonNode get(String path, String parameter, String value) {
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        parameters.put(parameter, value);
+        if ("input".equals(parameter)) {
+            parameters.put("limit", LIMIT);
+        }
+        JsonNode body = call(path, parameters);
+        String status = text(body, "status");
+        if ("OK".equals(status) || "ZERO_RESULTS".equals(status)) {
+            return body;
+        }
+        throw new GoongUnavailable("status " + status);
+    }
+
+    /** One call with the key; any answer that is JSON, whatever its status. */
+    private JsonNode call(String path, Map<String, Object> parameters) {
         String text;
         try {
             text = http.get()
                     .uri(uri -> {
-                        uri.path(path).queryParam("api_key", properties.apiKey()).queryParam(parameter, value);
-                        if ("input".equals(parameter)) {
-                            uri.queryParam("limit", LIMIT);
-                        }
+                        uri.path(path).queryParam("api_key", properties.apiKey());
+                        parameters.forEach(uri::queryParam);
                         return uri.build();
                     })
                     .accept(MediaType.APPLICATION_JSON)
@@ -169,17 +216,15 @@ class GoongClient {
             // The class only: the message of a RestClientException quotes the URL, key included.
             throw new GoongUnavailable(noAnswer.getClass().getSimpleName());
         }
-        JsonNode body;
         try {
-            body = text == null ? null : json.readTree(text);
+            JsonNode body = text == null ? null : json.readTree(text);
+            if (body == null || !body.isObject()) {
+                throw new GoongUnavailable("answer is not a JSON object");
+            }
+            return body;
         } catch (IOException notJson) {
             throw new GoongUnavailable("answer is not JSON");
         }
-        String status = body == null ? null : text(body, "status");
-        if ("OK".equals(status) || "ZERO_RESULTS".equals(status)) {
-            return body;
-        }
-        throw new GoongUnavailable("status " + status);
     }
 
     private static String text(JsonNode node, String field) {

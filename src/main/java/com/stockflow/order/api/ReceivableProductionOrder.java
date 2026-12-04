@@ -17,7 +17,15 @@ import java.util.UUID;
  */
 public record ReceivableProductionOrder(UUID id, String code, String status, boolean receivable,
                                         String notReceivableReason, UUID receivingWarehouseId, UUID producerId,
-                                        String producerName, List<Line> lines) {
+                                        String producerName, List<Line> lines, String notReceivableKey) {
+
+    /** Without the reason's message key: the refusal reads the generic text. */
+    public ReceivableProductionOrder(UUID id, String code, String status, boolean receivable,
+                                     String notReceivableReason, UUID receivingWarehouseId, UUID producerId,
+                                     String producerName, List<Line> lines) {
+        this(id, code, status, receivable, notReceivableReason, receivingWarehouseId, producerId, producerName, lines,
+                null);
+    }
 
     /**
      * One line: {@code cartons} ordered of {@code unitsPerCarton} each, {@code receivedCartons} of them counted in by

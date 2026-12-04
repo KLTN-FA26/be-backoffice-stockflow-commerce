@@ -142,7 +142,7 @@ class QuoteListReadsIntegrationTest {
     }
 
     private Quotes.QuoteView drafted(BigDecimal unitPrice) {
-        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 draft(unitPrice, null)));
         return quotes.edit(sales, drafted.id(), drafted.version(), draft(unitPrice, new BigDecimal("500000")));
     }

@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -53,7 +54,14 @@ class ProductionOrderDispatchController {
                            @Schema(description = "Why it failed or was not sent, a code") String failure,
                            int attemptNumber, String recipient,
                            @Schema(description = "0 for the message as the production order's events sent it; each "
-                                   + "re-send by staff is the next") int generation) {
+                                   + "re-send by staff is the next") int generation,
+                           @Schema(description = "The kind of message, a stable code: SENT, SAMPLE_APPROVED or STOPPED")
+                           String mailType,
+                           @Schema(description = "When the system tries this failed message again; null when no retry "
+                                   + "is scheduled") Instant nextAttemptAt,
+                           @Schema(description = "True when this attempt failed and the system will not try again (the "
+                                   + "last allowed attempt, or a refusal that cannot succeed): resend by hand")
+                           boolean gaveUp) {
     }
 
     /** Which message goes to the producer again. */
@@ -64,7 +72,10 @@ class ProductionOrderDispatchController {
     /** How the production order went to its producer. */
     @Schema(name = "ProductionOrderDispatch")
     record DispatchResponse(@Schema(description = "EMAIL: the system e-mails the producer; PDF: the coordinator hands "
-            + "the slip over") String channel, SlipResponse slip, PageResponse<MessageResponse> messages) {
+            + "the slip over") String channel, SlipResponse slip, PageResponse<MessageResponse> messages,
+                            @Schema(description = "The latest attempt of each kind of message (mailType) that was "
+                                    + "attempted, whatever page messages is on - what says whether the producer got it, or "
+                                    + "whether the system is still trying") List<MessageResponse> latest) {
     }
 
     private final ProductionOrderDispatch dispatch;
@@ -95,7 +106,8 @@ class ProductionOrderDispatchController {
                 size == null ? Pages.DEFAULT_PAGE_SIZE : size);
         return ApiResponse.ok(new DispatchResponse(view.channel(), view.slip() == null ? null
                 : new SlipResponse(view.slip().sha256(), view.slip().sizeBytes(), view.slip().createdAt()),
-                view.messages().map(ProductionOrderDispatchController::message)));
+                view.messages().map(ProductionOrderDispatchController::message),
+                view.latest().stream().map(ProductionOrderDispatchController::message).toList()));
     }
 
     @PostMapping("/dispatch/resend")
@@ -112,6 +124,7 @@ class ProductionOrderDispatchController {
 
     private static MessageResponse message(DeliveryAttemptSummary attempt) {
         return new MessageResponse(attempt.templateCode(), attempt.status(), attempt.attemptedAt(), attempt.sentAt(),
-                attempt.failure(), attempt.attemptNumber(), attempt.recipient(), attempt.generation());
+                attempt.failure(), attempt.attemptNumber(), attempt.recipient(), attempt.generation(),
+                attempt.mailType(), attempt.nextAttemptAt(), attempt.gaveUp());
     }
 }

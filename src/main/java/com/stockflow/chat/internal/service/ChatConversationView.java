@@ -66,7 +66,11 @@ public record ChatConversationView(UUID id, UUID customerId, String customerName
      * reads the rest unchanged; the staff-only ones are null in a customer's view, and the caller's own {@code can*}
      * are null in the staff queue's realtime row, which is no one's in particular.
      *
-     * @param general              opened about no document (D3)
+     * @param general              the customer's general conversation, of no project (design §7.0)
+     * @param project              the design project it is the conversation of, {@code {id, name}}; null for the
+     *                             general one (design §7.0)
+     * @param latestStatus         the newest card in it still waiting on someone - a quote to accept, a contract to
+     *                             sign, a transfer to make; null when none waits (design §7.0)
      * @param waitingOn            whom it waits on now (D12.1)
      * @param waitingSince         since when
      * @param waitingFor           the person waited for, when one is known; staff only
@@ -80,29 +84,73 @@ public record ChatConversationView(UUID id, UUID customerId, String customerName
      * @param mergedFrom           the conversations merged into it; detail only
      * @param reused               on the customer's open only: an open conversation was reused (D2)
      * @param canSnooze            the staff caller may snooze it (D8)
-     * @param canMerge             the staff caller may merge it into another (D7)
+     * @param canMerge             the staff caller may merge it into another (D7): false since a merge stays inside
+     *                             one project (audit round 2 C1) and a project has one open conversation
      * @param canReopen            the staff caller may reopen it, or continue it in a new one past its window (D9)
      * @param canTakeOver          the staff caller, a supervisor who may not answer it, may take it over (D6.3)
      * @param canAskInternal       the staff caller may ask a colleague about it (D4)
+     * @param messageNotSent       on the staff's open only: why the first message given was not posted into the open
+     *                             conversation it reused - {@code NOT_ASSIGNEE} when someone else answers it (audit
+     *                             round 2 C5: the open itself is not refused for that); null when it was posted or
+     *                             none was given
      */
     public record Handling(boolean general, Conversation.WaitingOn waitingOn, Instant waitingSince,
                            Person waitingFor, Instant awaitingReplySince, String customerCode, UUID escalatedToId,
                            String escalatedToName, Instant escalatedAt, Instant snoozedUntil, Boolean snoozedByMe,
                            Integer openInternalRequests, UUID mergedIntoId, List<MergedFrom> mergedFrom, Boolean reused,
                            Boolean canSnooze, Boolean canMerge, Boolean canReopen, Boolean canTakeOver,
-                           Boolean canAskInternal) {
+                           Boolean canAskInternal, Project project, LatestStatus latestStatus,
+                           String messageNotSent) {
+
+        public Handling(boolean general, Conversation.WaitingOn waitingOn, Instant waitingSince, Person waitingFor,
+                        Instant awaitingReplySince, String customerCode, UUID escalatedToId, String escalatedToName,
+                        Instant escalatedAt, Instant snoozedUntil, Boolean snoozedByMe, Integer openInternalRequests,
+                        UUID mergedIntoId, List<MergedFrom> mergedFrom, Boolean reused, Boolean canSnooze,
+                        Boolean canMerge, Boolean canReopen, Boolean canTakeOver, Boolean canAskInternal,
+                        Project project, LatestStatus latestStatus) {
+            this(general, waitingOn, waitingSince, waitingFor, awaitingReplySince, customerCode, escalatedToId,
+                    escalatedToName, escalatedAt, snoozedUntil, snoozedByMe, openInternalRequests, mergedIntoId,
+                    mergedFrom, reused, canSnooze, canMerge, canReopen, canTakeOver, canAskInternal, project,
+                    latestStatus, null);
+        }
 
         Handling withMergedFrom(List<MergedFrom> sources) {
             return new Handling(general, waitingOn, waitingSince, waitingFor, awaitingReplySince, customerCode,
                     escalatedToId, escalatedToName, escalatedAt, snoozedUntil, snoozedByMe, openInternalRequests,
-                    mergedIntoId, sources, reused, canSnooze, canMerge, canReopen, canTakeOver, canAskInternal);
+                    mergedIntoId, sources, reused, canSnooze, canMerge, canReopen, canTakeOver, canAskInternal,
+                    project, latestStatus, messageNotSent);
         }
 
         Handling withReused(boolean wasReused) {
             return new Handling(general, waitingOn, waitingSince, waitingFor, awaitingReplySince, customerCode,
                     escalatedToId, escalatedToName, escalatedAt, snoozedUntil, snoozedByMe, openInternalRequests,
-                    mergedIntoId, mergedFrom, wasReused, canSnooze, canMerge, canReopen, canTakeOver, canAskInternal);
+                    mergedIntoId, mergedFrom, wasReused, canSnooze, canMerge, canReopen, canTakeOver, canAskInternal,
+                    project, latestStatus, messageNotSent);
         }
+
+        Handling withMessageNotSent(String why) {
+            return new Handling(general, waitingOn, waitingSince, waitingFor, awaitingReplySince, customerCode,
+                    escalatedToId, escalatedToName, escalatedAt, snoozedUntil, snoozedByMe, openInternalRequests,
+                    mergedIntoId, mergedFrom, reused, canSnooze, canMerge, canReopen, canTakeOver, canAskInternal,
+                    project, latestStatus, why);
+        }
+    }
+
+    /** The design project a conversation is about (design §7.0). */
+    public record Project(UUID id, String name) {
+    }
+
+    /**
+     * The newest card of a conversation still waiting on someone (design §7.0: a quote to accept, a contract to sign),
+     * for the list to show under the conversation's name.
+     *
+     * @param cardKind the card's kind, e.g. {@code QUOTE}, {@code CONTRACT}, {@code PAYMENT_INFO}
+     * @param status   its document's status as the card shows it ({@code payload.status}); null when it shows none
+     * @param number   its document's number as the card shows it (quote, contract, order number, RMA ...); null when
+     *                 it shows none
+     */
+    public record LatestStatus(String cardKind, String status, String number, UUID messageId, long seq,
+                               Instant sentAt) {
     }
 
     /** A staff member, by display name. */
@@ -116,6 +164,11 @@ public record ChatConversationView(UUID id, UUID customerId, String customerName
     /** The same view, saying whether the customer's open reused an open conversation (D2). */
     public ChatConversationView withReused(boolean wasReused) {
         return withHandling(handling.withReused(wasReused));
+    }
+
+    /** The same view, saying why the staff's first message was not posted into the conversation reused (C5). */
+    public ChatConversationView withMessageNotSent(String why) {
+        return withHandling(handling.withMessageNotSent(why));
     }
 
     ChatConversationView withHandling(Handling next) {

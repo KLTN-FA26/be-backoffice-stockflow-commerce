@@ -360,6 +360,41 @@ public class SalesFollowUpService {
                 "/admin/orders/" + orderId, "ORDER", orderId, "production-awaits-warehouse:" + orderId);
     }
 
+    /**
+     * Audit round 2 Q3: the customer tried to sign the order's contract while a supplementary quote of it is still a
+     * draft Sales have not sent - the customer cannot see it, and their signing waits for it. Whoever looks after the
+     * customer is told, once per supplement, to send it or cancel it. Posted by the caller in a transaction of its own:
+     * the refusal rolls its own back.
+     *
+     * @return how many recipients were newly told
+     */
+    public int supplementBlocksSigning(UUID orderId, String orderNumber, UUID customerId, UUID supplementId,
+                                       String supplementNumber) {
+        ResourceBundle texts = texts();
+        return post(recipients.chooser().of(customerId), texts, InboxSeverity.WARN,
+                texts.getString("inbox.sales.follow-up.supplement-blocks-signing.title").formatted(orderNumber),
+                texts.getString("inbox.sales.follow-up.supplement-blocks-signing.body").formatted(orderNumber,
+                        supplementNumber),
+                "/admin/quotes/" + supplementId, "QUOTE", supplementId, "supplement-blocks-signing:" + supplementId);
+    }
+
+    /**
+     * Audit P4: the customer was reminded {@code reminders} times (the third or later) of print sample round
+     * {@code roundNo} of production order {@code code} and has still not answered it - perhaps the e-mails go unread.
+     * Whoever looks after the customer is told, once per round, to call them. Posted in the reminder's transaction.
+     *
+     * @return how many recipients were newly told
+     */
+    public int sampleRoundUnanswered(UUID salesOrderId, String orderNumber, UUID customerId, UUID roundId,
+                                     String code, int roundNo, int reminders) {
+        ResourceBundle texts = texts();
+        return post(recipients.chooser().of(customerId), texts, InboxSeverity.WARN,
+                texts.getString("inbox.sales.follow-up.sample-unanswered.title").formatted(roundNo, code),
+                texts.getString("inbox.sales.follow-up.sample-unanswered.body").formatted(roundNo, code,
+                        orderNumber == null ? "-" : orderNumber, reminders),
+                "/admin/orders/" + salesOrderId, "ORDER", salesOrderId, "sample-round-unanswered:" + roundId);
+    }
+
     /** FLOW-1a: whoever may decide credit hears of each order held for it, once per hold. */
     private int creditHolds(List<SalesFollowUps.WaitingOrder> held, ResourceBundle texts) {
         if (held.isEmpty()) {

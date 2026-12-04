@@ -61,6 +61,9 @@ class ProductionSampleRoundController {
     record OpenRequest(@NotEmpty(message = "uploadIds is required")
                        @Size(max = SampleRounds.MEDIA_PER_UPLOAD_MAX, message = "at most 10 files at once")
                        List<@NotNull UUID> uploadIds,
+                       @Schema(description = "D134: the production-order line (SKU) each upload shows, in the order of "
+                               + "uploadIds - one per upload. May be left out only on a production order of one line")
+                       List<UUID> productionOrderLineIds,
                        @Schema(description = "The day a physical sample went to the customer, if one did")
                        LocalDate physicalSampleSentOn,
                        @Schema(description = "Null for round 1; PRINT_DEFECT (not counted against the free rounds) or "
@@ -72,7 +75,10 @@ class ProductionSampleRoundController {
     @Schema(name = "SampleRoundMediaRequest")
     record MediaRequest(@NotEmpty(message = "uploadIds is required")
                         @Size(max = SampleRounds.MEDIA_PER_UPLOAD_MAX, message = "at most 10 files at once")
-                        List<@NotNull UUID> uploadIds) {
+                        List<@NotNull UUID> uploadIds,
+                        @Schema(description = "D134: the line (SKU) each upload shows, in the order of uploadIds; each "
+                                + "a SKU of the round still waiting. May be left out only on a one-line order")
+                        List<UUID> productionOrderLineIds) {
     }
 
     /** The day a physical sample of the round went to the customer. */
@@ -83,11 +89,66 @@ class ProductionSampleRoundController {
     /** A photo or video of a round; its bytes through {@code .../view-url}. */
     @Schema(name = "SampleMedia")
     record MediaResponse(UUID id, String fileName, String contentType, long sizeBytes, boolean video,
-                         Instant uploadedAt) {
+                         Instant uploadedAt,
+                         @Schema(description = "D134: the line (SKU) it shows; null on a photo uploaded before the "
+                                 + "answers per SKU, which shows the whole round") UUID productionOrderLineId) {
 
         static List<MediaResponse> of(SampleRound round) {
-            return round.media().stream().map(m -> new MediaResponse(m.id(), m.fileName(), m.contentType(),
-                    m.sizeBytes(), m.video(), m.uploadedAt())).toList();
+            return of(round.media());
+        }
+
+        static List<MediaResponse> of(List<SampleRound.Media> media) {
+            return media.stream().map(m -> new MediaResponse(m.id(), m.fileName(), m.contentType(), m.sizeBytes(),
+                    m.video(), m.uploadedAt(), m.productionOrderLineId())).toList();
+        }
+    }
+
+    /** One SKU of a round: its photos and videos, and the customer's answer to it (D134). */
+    @Schema(name = "SampleRoundSku")
+    record SkuResponse(UUID productionOrderLineId, String sku,
+                       @Schema(description = "The product name of a customer's own SKU; null otherwise") String name,
+                       @Schema(description = "Null while it waits for the customer") SampleRound.Result answer,
+                       @Schema(description = "What to change, with a reprint request") String note,
+                       Instant answeredAt,
+                       @Schema(description = "Its photos and videos, those of the whole round (legacy) included")
+                       List<MediaResponse> media) {
+
+        static List<SkuResponse> of(SampleRound round, ProductionSampleService.RoundsView view) {
+            return round.lines().stream().map(line -> new SkuResponse(line.productionOrderLineId(), line.sku(),
+                    view.skuName(line.sku()), line.result(), line.customerNote(), line.answeredAt(),
+                    MediaResponse.of(round.mediaOf(line.productionOrderLineId())))).toList();
+        }
+    }
+
+    /**
+     * Where a line of the production order stands with its print sample (D134): APPROVED in some round, PENDING in the
+     * round waiting, REPRINT_REQUESTED in the latest round (the next round shows it), NOT_SHOWN before round 1.
+     */
+    @Schema(name = "SampleLineState")
+    record LineStateResponse(UUID productionOrderLineId, String sku, String name, int cartons,
+                             @Schema(description = "APPROVED, PENDING, REPRINT_REQUESTED or NOT_SHOWN") String state,
+                             @Schema(description = "The round that approved it; null otherwise") Integer approvedInRound) {
+
+        static List<LineStateResponse> of(ProductionSampleService.RoundsView view) {
+            List<SampleRound> rounds = view.rounds().rounds();
+            return view.order().lines().stream().map(line -> {
+                Integer approvedIn = null;
+                String state = "NOT_SHOWN";
+                for (SampleRound round : rounds) {
+                    var answered = round.line(line.id());
+                    if (answered.isEmpty()) {
+                        continue;
+                    }
+                    if (answered.get().result() == SampleRound.Result.APPROVED) {
+                        approvedIn = round.roundNo();
+                        state = "APPROVED";
+                    } else {
+                        state = answered.get().result() == null ? "PENDING" : "REPRINT_REQUESTED";
+                    }
+                }
+                return new LineStateResponse(line.id(), line.sku(), view.skuName(line.sku()), line.cartons(), state,
+                        approvedIn);
+            }).toList();
         }
     }
 
@@ -99,12 +160,16 @@ class ProductionSampleRoundController {
                          boolean counted,
                          LocalDate physicalSampleSentOn, UUID openedBy, Instant openedAt,
                          @Schema(description = "Null while it waits for the customer") SampleRound.Result result,
-                         String customerNote, UUID answeredBy, Instant answeredAt, List<MediaResponse> media,
+                         @Schema(description = "Set when the round closed: every SKU answered - their notes, each after "
+                                 + "its SKU, for a reprint") String customerNote,
+                         UUID answeredBy, Instant answeredAt, List<MediaResponse> media,
                          @Schema(description = "Who opened the round: full name, else username; null when unknown")
                          String openedByName,
                          @Schema(description = "Who recorded the customer's answer (the customer's portal account, "
                                  + "or staff for them); null while it waits and when unknown")
-                         String answeredByName) {
+                         String answeredByName,
+                         @Schema(description = "D134: the SKUs the round shows, each with its photos and answer")
+                         List<SkuResponse> skus) {
     }
 
     /** A production order's rounds, and its contract's free sample rounds against those counted. */
@@ -117,7 +182,10 @@ class ProductionSampleRoundController {
                           @Schema(description = "Past the free rounds: warn the coordinator and Sales - never blocks")
                           boolean freeRoundsExceeded,
                           @Schema(description = "The round waiting for the customer, if one does") UUID waitingRoundId,
-                          List<RoundResponse> rounds) {
+                          List<RoundResponse> rounds,
+                          @Schema(description = "D134: every line (SKU) of the production order and where its sample "
+                                  + "stands - what the coordinator tags uploads with")
+                          List<LineStateResponse> lines) {
 
         /** {@code names}: display names by user id, for who opened and who answered each round. */
         static RoundsResponse of(ProductionSampleService.RoundsView view, java.util.Map<UUID, String> names) {
@@ -129,7 +197,8 @@ class ProductionSampleRoundController {
                             r.counted(), r.physicalSampleSentOn(), r.openedBy(), r.openedAt(), r.result(),
                             r.customerNote(), r.answeredBy(), r.answeredAt(), MediaResponse.of(r),
                             r.openedBy() == null ? null : names.get(r.openedBy()),
-                            r.answeredBy() == null ? null : names.get(r.answeredBy()))).toList());
+                            r.answeredBy() == null ? null : names.get(r.answeredBy()), SkuResponse.of(r, view)))
+                            .toList(), LineStateResponse.of(view));
         }
     }
 
@@ -176,9 +245,10 @@ class ProductionSampleRoundController {
 
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Open the next print sample round with uploaded photos / videos: round 1 of an ACCEPTED "
-            + "production order (it becomes SAMPLE_PENDING), or a round printed again after the customer asked, with "
-            + "its reprint reason. The same uploadIds again answer the rounds as they are")
+    @Operation(summary = "Open the next print sample round with uploaded photos / videos, each naming the SKU it shows "
+            + "(productionOrderLineIds): round 1 of an ACCEPTED production order (it becomes SAMPLE_PENDING; it shows "
+            + "every SKU), or a round of the SKUs the customer sent back, with its reprint reason. The same uploadIds "
+            + "again answer the rounds as they are. 404 SAMPLE_ROUND_LINE_NOT_FOUND for a SKU the round does not show")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<RoundsResponse> open(@PathVariable UUID productionOrderId,
                                             @Valid @RequestBody OpenRequest request,
@@ -186,18 +256,20 @@ class ProductionSampleRoundController {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(respond(samples.open(productionOrderId, request.reprintReason(),
                 request.physicalSampleSentOn(), IncomingFiles.uploaded(user.userId(), request.uploadIds()),
-                user.userId())));
+                request.productionOrderLineIds(), user.userId())));
     }
 
     @PostMapping(path = "/{roundId}/media", consumes = MediaType.APPLICATION_JSON_VALUE)
-    @Operation(summary = "Add uploaded photos / videos to the round waiting for the customer")
+    @Operation(summary = "Add uploaded photos / videos to the round waiting for the customer, each naming a SKU of it "
+            + "still waiting (productionOrderLineIds). Tells the customer: the chat card, the bell and an e-mail")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<RoundsResponse> addMedia(@PathVariable UUID productionOrderId, @PathVariable UUID roundId,
                                                 @Valid @RequestBody MediaRequest request,
                                                 @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(respond(samples.addMedia(productionOrderId, roundId,
-                IncomingFiles.uploaded(user.userId(), request.uploadIds()), user.userId())));
+                IncomingFiles.uploaded(user.userId(), request.uploadIds()), request.productionOrderLineIds(),
+                user.userId())));
     }
 
     @PutMapping("/{roundId}/physical-sample")

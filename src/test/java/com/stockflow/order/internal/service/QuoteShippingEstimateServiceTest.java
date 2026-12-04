@@ -360,7 +360,7 @@ class QuoteShippingEstimateServiceTest {
     private QuoteShippingEstimateJpaEntity budgetRow(String fingerprint) {
         var lines = List.of(new QuoteShippingEstimateService.LineBudget("CUP-A", 10, List.of(5, 5),
                 new BigDecimal("0.06"), new BigDecimal("0.6"), true, null, new BigDecimal("1100000.0000"),
-                new BigDecimal("110000.0000"), new BigDecimal("110000")));
+                new BigDecimal("110000.0000"), null, new BigDecimal("110000")));
         return new QuoteShippingEstimateJpaEntity(UUID.randomUUID(), quoteId, 3, "ON_DEMAND", fingerprint, 2, 10,
                 new BigDecimal("0.600"), new BigDecimal("65.0"), json.valueToTree(List.of()), null, null, salesId, NOW)
                 .budget(WAREHOUSE, "79", "INTRA_PROVINCE", new BigDecimal("10.00"), "PRICED", null,
@@ -487,7 +487,8 @@ class QuoteShippingEstimateServiceTest {
         // Q4: the newest budget estimate, its lines and its suggestion read back from the row.
         assertThat(found.latestBudget().estimateId()).isEqualTo(budget.getId());
         assertThat(found.latestBudget().budget()).isEqualByComparingTo("1100000");
-        assertThat(found.latestBudget().suggestedFee()).isEqualByComparingTo("1100000");
+        // Pricing round 2 item 4: the suggested fee is the distance fee shared out; a row priced by vehicles only has none.
+        assertThat(found.latestBudget().suggestedFee()).isNull();
         assertThat(found.latestBudget().lines()).singleElement()
                 .satisfies(l -> assertThat(l.budgetPerCarton()).isEqualByComparingTo("110000"));
 

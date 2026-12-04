@@ -24,11 +24,23 @@ public interface OrderSearchRepository {
     /**
      * @param placedFrom inclusive; null for no lower bound
      * @param placedBefore exclusive; null for no upper bound
+     * @param reopenedDrafts audit C1: DRAFT orders whose contract the customer was sent and that is a draft again (its
+     *                     revision 2 or later: the customer asked for changes, or a supplement was applied) match too,
+     *                     beside {@code statuses} - the customer's list, which never shows a first draft (17 §5.2)
      */
     record Criteria(String search, List<OrderStatus> statuses, UUID customerId,
                     Instant placedFrom, Instant placedBefore, java.util.Set<UUID> warehouseIds,
                     com.stockflow.order.api.CancellationFeeBearer feeBearer, java.util.Set<UUID> customerIds,
-                    boolean awaitingShippingWarehouse) {
+                    boolean awaitingShippingWarehouse, boolean reopenedDrafts) {
+
+        /** Without the customer's reopened drafts (audit C1). */
+        public Criteria(String search, List<OrderStatus> statuses, UUID customerId, Instant placedFrom,
+                        Instant placedBefore, java.util.Set<UUID> warehouseIds,
+                        com.stockflow.order.api.CancellationFeeBearer feeBearer, java.util.Set<UUID> customerIds,
+                        boolean awaitingShippingWarehouse) {
+            this(search, statuses, customerId, placedFrom, placedBefore, warehouseIds, feeBearer, customerIds,
+                    awaitingShippingWarehouse, false);
+        }
 
         /** Without the Sales filters (flow audit L4): every customer, any warehouse choice. */
         public Criteria(String search, List<OrderStatus> statuses, UUID customerId, Instant placedFrom,

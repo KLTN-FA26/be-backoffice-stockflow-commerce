@@ -29,6 +29,9 @@ public interface CustomerSearchRepository {
     /** The province name of each customer's default shipping address, in one query; customers with none are absent. */
     java.util.Map<java.util.UUID, String> defaultShippingProvinceNames(java.util.Collection<java.util.UUID> customerIds);
 
+    /** "line, ward, province" by address id, in one query; unknown ids are absent. */
+    java.util.Map<java.util.UUID, String> addressLabels(java.util.Collection<java.util.UUID> addressIds);
+
     /** Name and code by customer id, in one query; unknown ids are absent. */
     java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels(
             java.util.Collection<java.util.UUID> customerIds);

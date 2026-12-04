@@ -32,13 +32,16 @@ import java.util.UUID;
 public record InboxFilter(Set<ConversationStatus> statuses, UUID assignedTo, boolean unassigned, boolean overdue,
                           UUID customerId, ContextRef about, ReadScope scope, UUID unreadBy, AwaitingReply awaiting,
                           Sort sort, Snoozed snoozed, UUID viewer, UUID mentionedTo,
-                          Set<Conversation.WaitingOn> waitingOn, UUID escalatedTo) {
+                          Set<Conversation.WaitingOn> waitingOn, UUID escalatedTo, UUID projectId) {
 
     /** The queue's orders (D12.1). */
     public enum Sort {
         /** Requeued first, then overdue, then the most recently active: the queue as it always was. */
         PRIORITY,
-        /** The customer who has waited longest for an answer first, then {@link #PRIORITY}. */
+        /**
+         * The conversation that has waited longest first - by the badge's own time, {@link Conversation#waitingOn}
+         * (G6), an unclaimed one included - those waiting on the customer or on nobody last, then {@link #PRIORITY}.
+         */
         WAITING_LONGEST,
         /** The most recently active first. */
         RECENT
@@ -82,7 +85,7 @@ public record InboxFilter(Set<ConversationStatus> statuses, UUID assignedTo, boo
     public InboxFilter(Set<ConversationStatus> statuses, UUID assignedTo, boolean unassigned, boolean overdue,
                        UUID customerId, ContextRef about, ReadScope scope, UUID unreadBy, AwaitingReply awaiting) {
         this(statuses, assignedTo, unassigned, overdue, customerId, about, scope, unreadBy, awaiting, Sort.PRIORITY,
-                Snoozed.INCLUDE, null, null, Set.of(), null);
+                Snoozed.INCLUDE, null, null, Set.of(), null, null);
     }
 
     public InboxFilter {

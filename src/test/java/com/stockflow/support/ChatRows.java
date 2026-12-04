@@ -23,7 +23,9 @@ public final class ChatRows {
 
     /**
      * A message {@code senderType} ({@code CUSTOMER}, {@code AGENT}, {@code SYSTEM}) sent in a new conversation of
-     * {@code customerId}, about {@code orderId} or about no order when it is null. Returns the message.
+     * {@code customerId}, about {@code orderId} or about no order when it is null - or, when the customer has an open
+     * general conversation already (one per customer since V20270301000800), the next message of that one. Returns the
+     * message.
      */
     public static UUID message(JdbcTemplate jdbc, TransactionTemplate tx, UUID customerId, UUID orderId,
                                String senderType) {
@@ -43,18 +45,27 @@ public final class ChatRows {
                         VALUES (?, ?, ?, '!test-no-login', 'ACTIVE', 0, NOW())""", sender, "chat-" + sender,
                         "chat-" + sender + "@example.com");
             }
-            jdbc.update("""
-                    INSERT INTO chat.conversation (id, customer_id, order_id, subject, status, opened_by_type,
-                                                   status_changed_at, version, created_at)
-                    VALUES (?, ?, ?, 'Lich giao', 'QUEUED', 'CUSTOMER', NOW(), 0, NOW())""",
-                    conversation, customerId, orderId);
+            // V20270301000800: a customer has one open general conversation - a second message joins it.
+            java.util.List<java.util.Map<String, Object>> open = jdbc.queryForList("""
+                    SELECT id, COALESCE(last_message_seq, 0) AS seq FROM chat.conversation
+                     WHERE customer_id = ? AND project_id IS NULL
+                       AND status NOT IN ('RESOLVED', 'AUTO_CLOSED', 'CLOSED') FOR UPDATE""", customerId);
+            UUID into = open.isEmpty() ? conversation : (UUID) open.getFirst().get("id");
+            long seq = open.isEmpty() ? 1 : ((Number) open.getFirst().get("seq")).longValue() + 1;
+            if (open.isEmpty()) {
+                jdbc.update("""
+                        INSERT INTO chat.conversation (id, customer_id, order_id, subject, status, opened_by_type,
+                                                       status_changed_at, version, created_at)
+                        VALUES (?, ?, ?, 'Lich giao', 'QUEUED', 'CUSTOMER', NOW(), 0, NOW())""",
+                        conversation, customerId, orderId);
+            }
             jdbc.update("""
                     INSERT INTO chat.message (id, conversation_id, seq, sender_type, sender_id, body, sent_at, version,
                                               created_at)
-                    VALUES (?, ?, 1, ?, ?, ?, ?, 0, NOW())""", message, conversation,
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 0, NOW())""", message, into, seq,
                     senderType, sender, body, java.sql.Timestamp.from(sentAt));
-            jdbc.update("UPDATE chat.conversation SET last_message_seq = 1, last_message_at = NOW() WHERE id = ?",
-                    conversation);
+            jdbc.update("UPDATE chat.conversation SET last_message_seq = ?, last_message_at = NOW() WHERE id = ?",
+                    seq, into);
         });
         return message;
     }

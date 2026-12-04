@@ -61,6 +61,7 @@ class ChatViewsTest {
                 mock(ReadMarkers.class), mock(ContextResolver.class), mock(AgentDirectory.class),
                 mock(ChatPresence.class), mock(CustomerService.class), new ObjectMapper(), properties,
                 mock(com.stockflow.chat.internal.domain.InternalRequestRepository.class),
+                mock(com.stockflow.design.api.CustomerDesigns.class),
                 Clock.fixed(T0, ZoneOffset.UTC));
     }
 

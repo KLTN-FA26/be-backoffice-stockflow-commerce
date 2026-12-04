@@ -190,6 +190,14 @@ final class ReturnWebMapper {
     static CustomerReturnResponse toCustomerResponse(ReturnRequest r, List<ReturnTransition> history,
                                                      java.util.function.Function<String, String> thumbnails,
                                                      Map<String, com.stockflow.order.internal.service.LineNames.Names> names) {
+        return toCustomerResponse(r, history, thumbnails, names, null);
+    }
+
+    /** With the warehouse the goods are sent back to (audit D2); null names none. */
+    static CustomerReturnResponse toCustomerResponse(ReturnRequest r, List<ReturnTransition> history,
+                                                     java.util.function.Function<String, String> thumbnails,
+                                                     Map<String, com.stockflow.order.internal.service.LineNames.Names> names,
+                                                     com.stockflow.warehouse.api.WarehouseView returnWarehouse) {
         return new CustomerReturnResponse(r.id(), r.rmaNumber(), r.orderId(), r.orderNumber(), r.shipmentId(),
                 r.status().name(),
                 r.reason().name(), r.description(), r.requestedResolution().name(), r.requestedAt(),
@@ -213,7 +221,9 @@ final class ReturnWebMapper {
                 decided(r) && r.refusalReason() != null ? r.refusalReason().name() : null,
                 decided(r) && r.refusalReason() != null ? refusalLabel(r.refusalReason()) : null,
                 decided(r) ? r.refusalNote() : null, r.openDraftReceiptId() != null,
-                r.custodyChoice() == null ? null : r.custodyChoice().name());
+                r.custodyChoice() == null ? null : r.custodyChoice().name(),
+                returnWarehouse == null ? null : returnWarehouse.name(),
+                returnWarehouse == null ? null : returnWarehouse.address());
     }
 
     /**

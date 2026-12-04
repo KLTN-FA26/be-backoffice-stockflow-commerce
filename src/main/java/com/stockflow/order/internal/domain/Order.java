@@ -315,6 +315,7 @@ public final class Order extends AggregateRoot {
      * The fee lines of the order, from its accepted quote (4B-3). Set once, when the order is drafted.
      */
     public void attachFees(List<OrderFee> placed) {
+        requireCartonSurcharges(lines, placed == null ? List.of() : placed);
         if (placed == null || placed.isEmpty()) {
             return;
         }
@@ -332,6 +333,99 @@ public final class Order extends AggregateRoot {
     /** The fee lines, unmodifiable. */
     public List<OrderFee> fees() {
         return java.util.Collections.unmodifiableList(fees);
+    }
+
+    /**
+     * Whether {@link #amend} replaced the fee lines since the order was loaded: the repository then writes them whole
+     * (a plate fee removed with its SKU goes), where otherwise it only adds the fee lines a placed order is missing.
+     */
+    private boolean feesReplaced;
+
+    public boolean feesReplaced() { return feesReplaced; }
+
+    /**
+     * A supplementary quote accepted (flow audit 2026-12-03 §6.4): the order's lines and fee lines become what the
+     * customer accepted on it - lines added, changed (a new line under the same id) or removed, the shipping fee worked
+     * out again over every line, a plate fee added or gone with its SKU. Only a DRAFT order that holds nothing and whose
+     * fulfilment has not started: what was agreed is changed while nobody signed it, and nothing in the warehouse
+     * answers for it yet. {@code tg_order_line_frozen} says the same of the rows.
+     *
+     * @param amendedLines the order's lines after the change, in order
+     * @param amendedFees  its fee lines after the change; a fee of the same kind and SKU keeps its id
+     */
+    public void amend(List<OrderLine> amendedLines, List<OrderFee> amendedFees) {
+        java.util.Objects.requireNonNull(amendedLines, "amendedLines");
+        java.util.Objects.requireNonNull(amendedFees, "amendedFees");
+        if (status != OrderStatus.DRAFT || fulfilmentStartedAt != null
+                || lines.stream().anyMatch(OrderLine::isReserved)) {
+            throw new InvalidOrderTransitionException(orderNumber, status, "be amended by a supplementary quote");
+        }
+        if (amendedLines.isEmpty()) {
+            throw new IllegalArgumentException("An amended order keeps a line; one with none is cancelled");
+        }
+        java.util.Currency currency = currency();
+        java.util.Set<UUID> ids = new java.util.HashSet<>();
+        java.util.Set<String> skus = new java.util.HashSet<>();
+        for (OrderLine line : amendedLines) {
+            if (!line.unitPrice().currency().equals(currency) || !ids.add(line.id())
+                    || !skus.add(line.sku().code().toUpperCase(java.util.Locale.ROOT)) || line.isReserved()) {
+                throw new IllegalArgumentException("Amended lines are of the order's currency, each id and SKU once, "
+                        + "holding nothing");
+            }
+        }
+        java.util.Map<String, UUID> feeIds = new java.util.HashMap<>();
+        fees.forEach(fee -> feeIds.put(feeKey(fee.kind(), fee.sku()), fee.id()));
+        List<OrderFee> replaced = new ArrayList<>();
+        for (OrderFee fee : amendedFees) {
+            if (!fee.amount().currency().equals(currency)) {
+                throw new IllegalArgumentException("A fee is in the order's currency");
+            }
+            UUID id = feeIds.getOrDefault(feeKey(fee.kind(), fee.sku()), fee.id());
+            replaced.add(new OrderFee(id, fee.kind(), fee.sku(), fee.amount(), fee.taxRate(), fee.taxAmount()));
+        }
+        requireCartonSurcharges(amendedLines, replaced);
+        lines.clear();
+        lines.addAll(amendedLines);
+        fees.clear();
+        fees.addAll(replaced);
+        feesReplaced = true;
+    }
+
+    /**
+     * Pricing plan 2026-12-03 section 4: the CARTON_SURCHARGE fee lines are the lines' surcharges - one per surcharged
+     * SKU, surcharge x cartons over its lines, at the line's VAT rate. {@code check_order_carton_surcharges} says it again
+     * at the commit.
+     */
+    static void requireCartonSurcharges(List<OrderLine> lines, List<OrderFee> fees) {
+        java.util.Map<String, java.math.BigDecimal> owed = new java.util.HashMap<>();
+        java.util.Map<String, java.math.BigDecimal> rates = new java.util.HashMap<>();
+        for (OrderLine line : lines) {
+            if (line.cartonSurcharge() != null) {
+                String sku = line.sku().code();
+                owed.merge(sku, line.cartonSurcharge().of(line.cartons()), java.math.BigDecimal::add);
+                rates.put(sku, line.taxRate() == null ? java.math.BigDecimal.ZERO : line.taxRate());
+            }
+        }
+        java.util.Set<String> charged = new java.util.HashSet<>();
+        for (OrderFee fee : fees) {
+            if (fee.kind() != com.stockflow.order.api.FeeKind.CARTON_SURCHARGE) {
+                continue;
+            }
+            String sku = fee.sku().code();
+            java.math.BigDecimal amount = owed.get(sku);
+            if (!charged.add(sku) || amount == null || amount.compareTo(fee.amount().amount()) != 0
+                    || rates.get(sku).compareTo(fee.taxRate()) != 0) {
+                throw new IllegalArgumentException("The carton surcharge of " + sku + " is not its lines' surcharge x "
+                        + "cartons at the line's VAT");
+            }
+        }
+        if (!charged.equals(owed.keySet())) {
+            throw new IllegalArgumentException("Every surcharged SKU has its CARTON_SURCHARGE fee line");
+        }
+    }
+
+    private static String feeKey(com.stockflow.order.api.FeeKind kind, com.stockflow.common.domain.Sku sku) {
+        return kind.name() + ":" + (sku == null ? "" : sku.code().toUpperCase(java.util.Locale.ROOT));
     }
 
     public void attachReservations(UUID lineId, List<UUID> reservationIds) {
@@ -409,6 +503,17 @@ public final class Order extends AggregateRoot {
     public void reopenContract(UUID by, Instant at) {
         if (status == OrderStatus.PENDING_CONTRACT) {
             transitionTo(OrderStatus.DRAFT, by, "CONTRACT_CHANGES_REQUESTED", at);
+        }
+    }
+
+    /**
+     * A supplementary quote accepted while its contract waited for the customer (flow audit 2026-12-03 §6.4):
+     * PENDING_CONTRACT → DRAFT, so the order is amended and Sales draw the contract's next revision; the history says
+     * {@code CONTRACT_AMENDED}. Anywhere else the order is left as it is.
+     */
+    public void reopenContractForAmendment(UUID by, Instant at) {
+        if (status == OrderStatus.PENDING_CONTRACT) {
+            transitionTo(OrderStatus.DRAFT, by, "CONTRACT_AMENDED", at);
         }
     }
 
@@ -2049,6 +2154,8 @@ public final class Order extends AggregateRoot {
      */
     private BigDecimal closeUnitsOf(OrderShipment shipment, Instant at) {
         Money closed = Money.zero(total().currency());
+        // D133 (proposed rule): the carton surcharge of the cartons closed goes with them, with its VAT.
+        Money surchargeBefore = cartonSurchargeLive();
         for (OrderLine line : lines) {
             int carried = shipment.quantityOf(line.id());
             if (carried == 0) {
@@ -2063,7 +2170,7 @@ public final class Order extends AggregateRoot {
             }
         }
         shipment.closeUnits(at);
-        return closed.amount();
+        return closed.plus(surchargeBefore.minus(cartonSurchargeLive())).amount();
     }
 
     /**
@@ -2277,6 +2384,8 @@ public final class Order extends AggregateRoot {
         // D50: the closure's fee has its bearer too, chosen by Sales, required with the fee (a fee's bearer is its own).
         requireFeeBearer(agreedFee != null, agreedFee == null ? null : agreedFee.bearer(), agreedFee);
         Money closed = Money.zero(total().currency());
+        // D133 (proposed rule): the carton surcharge of the cartons closed goes with them, with its VAT.
+        Money surchargeBefore = cartonSurchargeLive();
         List<com.stockflow.contracts.OrderRemainderClosed.Line> closedLines = new ArrayList<>();
         for (OrderLine line : lines) {
             int closes = closing.getOrDefault(line.id(), 0);
@@ -2288,6 +2397,7 @@ public final class Order extends AggregateRoot {
                         closes));
             }
         }
+        closed = closed.plus(surchargeBefore.minus(cartonSurchargeLive()));
         String reason = withNote("REMAINDER_CLOSED_" + code.name(), trimmed);
         if (fee.signum() > 0) {
             // The fee and why, in the order's history (the event carries amounts only); the column holds 500.
@@ -2550,9 +2660,54 @@ public final class Order extends AggregateRoot {
      * a closure takes off the installments is the difference (4B-9).
      */
     public BigDecimal billable() {
-        // Each line's units not closed with their VAT (4B-3), and the fee lines: closing units never closes a fee.
+        // Each line's units not closed with their VAT (4B-3), and the fee lines: closing units closes no plate or
+        // shipping fee, but a carton surcharge goes with its cartons (D133, proposed rule: collected = liquidation =
+        // invoices, and the invoices carry the surcharge of the cartons delivered only).
+        Money feeLines = feesGross();
+        Money surcharges = fees.stream().filter(f -> f.kind() == com.stockflow.order.api.FeeKind.CARTON_SURCHARGE)
+                .map(OrderFee::gross).reduce(Money.zero(currency()), Money::plus);
         return lines.stream().map(l -> l.grossOf(l.quantity() - l.cancelledQuantity()).amount())
-                .reduce(feesGross().amount(), BigDecimal::add);
+                .reduce(feeLines.minus(surcharges).plus(cartonSurchargeLive()).amount(), BigDecimal::add);
+    }
+
+    /**
+     * D133 (proposed rule, pricing round 2 item 1): the carton surcharges, with their VAT, of the cartons not closed -
+     * per SKU fee line, its gross in proportion to the surcharge of the cartons still live ({@code perCarton x} live
+     * cartons of each surcharged line of the SKU, a carton partly closed still counted), rounded half up to the dong.
+     * Untouched it is every fee line's gross, so an order nothing was closed of is worth its total exactly.
+     */
+    public Money cartonSurchargeLive() {
+        Money live = Money.zero(currency());
+        for (OrderFee fee : fees) {
+            if (fee.kind() != com.stockflow.order.api.FeeKind.CARTON_SURCHARGE || fee.sku() == null) {
+                continue;
+            }
+            BigDecimal liveNet = BigDecimal.ZERO;
+            for (OrderLine line : lines) {
+                if (line.cartonSurcharge() != null && line.unitsPerCarton() != null
+                        && line.sku().code().equals(fee.sku().code())) {
+                    liveNet = liveNet.add(line.cartonSurcharge().of(liveCartons(line)));
+                }
+            }
+            BigDecimal net = fee.amount().amount();
+            if (net.signum() <= 0 || liveNet.compareTo(net) >= 0) {
+                live = live.plus(fee.gross());
+            } else if (liveNet.signum() > 0) {
+                live = live.plus(new Money(fee.gross().amount().multiply(liveNet)
+                        .divide(net, currency().getDefaultFractionDigits(), java.math.RoundingMode.HALF_UP),
+                        currency()));
+            }
+        }
+        return live;
+    }
+
+    /** The cartons of a line in cartons not closed: its open units in whole cartons, a carton partly open counted. */
+    public static int liveCartons(OrderLine line) {
+        if (line.unitsPerCarton() == null) {
+            return 0;
+        }
+        int open = line.quantity() - line.cancelledQuantity();
+        return Math.ceilDiv(Math.max(0, open), line.unitsPerCarton());
     }
 
     /**

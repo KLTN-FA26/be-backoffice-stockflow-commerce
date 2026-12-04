@@ -139,8 +139,9 @@ public class ChatAttachmentService {
         try (PreparedFiles prepared = files.prepare(FileCategory.CHAT_ATTACHMENT, upload)) {
             return tx.execute(status -> {
                 Conversation c = customerId == null ? writer.lock(conversationId)
-                        : writer.lockOwn(conversationId, customerId);
+                        : writer.lockOwnToWrite(conversationId, customerId);
                 mayWrite.accept(c);
+                boolean resolved = c.status() == ConversationStatus.RESOLVED;
                 PreparedFiles.PreparedFile file = prepared.single();
                 ChatMessage.Attachment attachment = new ChatMessage.Attachment(Identifiers.newId(),
                         file.file().key(), file.file().originalName(), file.file().contentType(),
@@ -152,9 +153,21 @@ public class ChatAttachmentService {
                 if (!posted.replayed()) {
                     prepared.adopt();
                 }
+                ChatCards surveys = resolved && cards != null ? cards.getIfAvailable() : null;
+                if (surveys != null) {
+                    surveys.closeSurveysUnlessResolved(c);   // audit B1: the file reopened it
+                }
                 return views.message(posted.message());
             });
         }
+    }
+
+    /** The cards, for the survey a reopened conversation no longer asks (audit B1); set after construction. */
+    private org.springframework.beans.factory.ObjectProvider<ChatCards> cards;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void cards(org.springframework.beans.factory.ObjectProvider<ChatCards> cards) {
+        this.cards = cards;
     }
 
     private DownloadLink link(UUID conversationId, UUID attachmentId, Audience audience) {

@@ -8,6 +8,11 @@ import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.i18n.Messages;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.customer.api.CustomerService;
+import com.stockflow.design.internal.repository.DesignSnapshotJpaRepository;
+import com.stockflow.design.spi.ProjectDeals;
+import com.stockflow.product.api.CustomerSku;
+import com.stockflow.product.api.CustomerSkus;
+import org.springframework.beans.factory.ObjectProvider;
 import com.stockflow.customer.api.CustomerSummary;
 import com.stockflow.design.internal.domain.CustomerDesignRules;
 import com.stockflow.design.internal.domain.DesignDecisionType;
@@ -75,13 +80,21 @@ public class DesignProjectService {
     private final EntityManager entityManager;
     private final Clock clock;
     private final Messages messages;
+    private final DesignSnapshotJpaRepository snapshots;
+    private final CustomerSkus customerSkus;
+    private final ObjectProvider<ProjectDeals> deals;
 
     public DesignProjectService(DesignProjectJpaRepository projects, DesignDraftJpaRepository drafts,
                                 DesignProjectAssetJpaRepository assets, DesignProjectEventJpaRepository history,
                                 DesignDecisionJpaRepository decisions,
                                 DesignProjectQuoteRequestLineJpaRepository quoteRequestLines,
                                 DesignProjectQuoteRequestJpaRepository quoteRequests, CustomerService customers,
-                                DraftViews views, EntityManager entityManager, Clock clock, Messages messages) {
+                                DraftViews views, EntityManager entityManager, Clock clock, Messages messages,
+                                DesignSnapshotJpaRepository snapshots, CustomerSkus customerSkus,
+                                ObjectProvider<ProjectDeals> deals) {
+        this.snapshots = snapshots;
+        this.customerSkus = customerSkus;
+        this.deals = deals;
         this.projects = projects;
         this.drafts = drafts;
         this.assets = assets;
@@ -96,9 +109,13 @@ public class DesignProjectService {
         this.messages = messages;
     }
 
-    /** A project in a list: what it is and how many designs it holds. */
+    /**
+     * A project in a list: what it is, how many designs it holds and how many of them are approved - what a quote may
+     * be asked for now (flow audit 2026-12-03 §3.4).
+     */
     public record ProjectSummary(UUID id, String name, String description, ProjectStatus status, long version,
-                                 long designCount, Instant createdAt, Instant archivedAt, boolean isDefault) {
+                                 long designCount, Instant createdAt, Instant archivedAt, boolean isDefault,
+                                 long approvedCount) {
     }
 
     /** A project opened: its designs side by side (§4.9 step 30), archived ones aside, and its library's size. */
@@ -128,13 +145,16 @@ public class DesignProjectService {
         Set<ProjectStatus> statuses = status == null || status.isBlank() ? LISTED : Set.of(parseStatus(status));
         Page<DesignProjectJpaEntity> found = projects.findOwnedBy(actor, statuses, Pages.of(page.getPageNumber(),
                 page.getPageSize()));
-        java.util.Map<UUID, Long> counts = found.isEmpty() ? java.util.Map.of()
+        java.util.Map<UUID, DesignDraftJpaRepository.ProjectCount> counts = found.isEmpty() ? java.util.Map.of()
                 : drafts.countInProjects(found.getContent().stream().map(DesignProjectJpaEntity::getId).toList())
                 .stream().collect(java.util.stream.Collectors.toMap(DesignDraftJpaRepository.ProjectCount::getProjectId,
-                        DesignDraftJpaRepository.ProjectCount::getDesigns));
-        return found.map(p -> new ProjectSummary(p.getId(), p.getName(), p.getDescription(), p.getStatus(),
-                p.getVersion(), counts.getOrDefault(p.getId(), 0L), p.getCreatedAt(), p.getArchivedAt(),
-                p.isDefaultProject()));
+                        java.util.function.Function.identity()));
+        return found.map(p -> {
+            DesignDraftJpaRepository.ProjectCount count = counts.get(p.getId());
+            return new ProjectSummary(p.getId(), p.getName(), p.getDescription(), p.getStatus(), p.getVersion(),
+                    count == null ? 0L : count.getDesigns(), p.getCreatedAt(), p.getArchivedAt(), p.isDefaultProject(),
+                    count == null ? 0L : count.getApproved());
+        });
     }
 
     @Transactional(readOnly = true)
@@ -181,9 +201,12 @@ public class DesignProjectService {
         return view(project);
     }
 
-    /** The project's open quote request, locked: every design on it approved, or the project does not close. */
+    /**
+     * The project's open quote requests - one per delivery address (flow audit 2026-12-03 §3) - locked in id order:
+     * every design on each approved, or the project does not close.
+     */
     private void requireOpenRequestApproved(UUID projectId) {
-        quoteRequests.findOpen(projectId).ifPresent(request -> {
+        quoteRequests.findOpenOf(projectId).forEach(request -> {
             // Locked by reading it again: its version moves when a deleted design leaves it, and Hibernate refuses to
             // lock a copy read before that.
             entityManager.refresh(request, LockModeType.PESSIMISTIC_WRITE);
@@ -253,8 +276,11 @@ public class DesignProjectService {
     }
 
     /**
-     * The project a design moves out of (BR-23.4): open, and asking no quote over the design (FE request 2026-11-25,
-     * point A). Each refusal names the source in {@code details.projectId}.
+     * The project a design moves out of (BR-23.4): open, asking no quote over the design (FE request 2026-11-25,
+     * point A), and with no quote in progress naming it (flow audit 2026-12-03 §2.4, decision Q10: a quote's lines stay
+     * in the quote's project, tg_quote_line_in_project, so a design moved away would break every later save of that
+     * quote). Each refusal names the source in {@code details.projectId}. The design's row is locked by the caller,
+     * which a quote line being written waits for, so the quotes read here cannot gain the design meanwhile.
      */
     private void requireMovableOutOf(DesignProjectJpaEntity source, UUID designId) {
         Map<String, Object> details = Map.of("projectId", source.getId());
@@ -267,6 +293,34 @@ public class DesignProjectService {
                     "An open quote request of the design's project names it; it stays there until that is answered",
                     List.of(), details);
         }
+        requireOnNoLiveQuote(source.getId(), designId);
+    }
+
+    /** DESIGN_ON_LIVE_QUOTE: {@code details.quoteNumbers} names the quotes the customer was sent. */
+    private void requireOnNoLiveQuote(UUID sourceId, UUID designId) {
+        ProjectDeals source = deals.getIfAvailable();
+        if (source == null) {
+            return;
+        }
+        Set<String> skus = customerSkus.ofSnapshots(snapshots.allSnapshotsOf(List.of(designId)).stream()
+                        .map(DesignSnapshotJpaRepository.SnapshotOf::getId).toList()).values().stream()
+                .map(CustomerSku::sku).collect(Collectors.toSet());
+        if (skus.isEmpty()) {
+            return;
+        }
+        List<ProjectDeals.Deal> naming = source.liveDeals(List.of(sourceId), clock.instant())
+                .getOrDefault(sourceId, List.of()).stream().filter(ProjectDeals.Deal::open)
+                .filter(deal -> deal.lines().stream().anyMatch(line -> skus.contains(line.sku()))).toList();
+        if (naming.isEmpty()) {
+            return;
+        }
+        List<String> numbers = naming.stream().filter(ProjectDeals.Deal::sentEver).map(ProjectDeals.Deal::quoteNumber)
+                .toList();
+        throw new BusinessException(ErrorCode.DESIGN_ON_LIVE_QUOTE, naming.size()
+                + " quote(s) in progress name the design; it stays in its project until they are settled", List.of(),
+                Map.of("projectId", sourceId, "quoteNumbers", numbers),
+                numbers.isEmpty() ? "refusal.design.onDraftQuote" : "refusal.design.onLiveQuote",
+                String.join(", ", numbers));
     }
 
     /** The project's history, the newest first, to its owner. */

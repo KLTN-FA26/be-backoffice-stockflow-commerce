@@ -425,7 +425,10 @@ class ChatSalesOwnerIntegrationTest {
         UUID first = open(alice, "Cu");
         reply(owner, first, "Xong").andExpect(status().isCreated());
         move(owner, first, "RESOLVED");
-        UUID second = open(alice, "Cu nua");
+        // Q8: the second is a project's - the general one, reopened, would take the customer's words.
+        UUID second = id(http.asCustomer(alice.account(), post(MINE).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"contextKind\":\"DESIGN_PROJECT\",\"contextId\":\"" + project(alice)
+                        + "\",\"text\":\"Cu nua\"}")).andExpect(status().isCreated()));
         reply(owner, second, "Xong").andExpect(status().isCreated());
         move(owner, second, "RESOLVED");
         change(alice, otherSales, SalesOwnerChangeReason.WORKLOAD, false);
@@ -590,18 +593,39 @@ class ChatSalesOwnerIntegrationTest {
     /** A conversation of the customer waiting in the queue, as one routed while nobody acted for them. */
     private UUID queuedRow(Portal portal) {
         UUID id = Identifiers.newId();
+        UUID project = generalOpen(portal) ? project(portal) : null;   // Q8: a second one is a project's
         tx.executeWithoutResult(s -> jdbc.update("""
                 INSERT INTO chat.conversation (id, customer_id, subject, status, opened_by_type, opened_by,
-                                               status_changed_at, first_response_due_at, version, created_at)
-                VALUES (?, ?, 'Hang cho', 'QUEUED', 'CUSTOMER', ?, NOW(), NOW() + INTERVAL '15 minutes', 0, NOW())""",
-                id, portal.customer(), portal.account()));
+                                               status_changed_at, first_response_due_at, version, created_at,
+                                               project_id, general)
+                VALUES (?, ?, 'Hang cho', 'QUEUED', 'CUSTOMER', ?, NOW(), NOW() + INTERVAL '15 minutes', 0, NOW(),
+                        ?, ?)""", id, portal.customer(), portal.account(), project, project == null));
         return id;
     }
 
-    /** A new conversation of the customer routed by the router, as the portal or a card opens one. */
+    /**
+     * A new conversation of the customer routed by the router, as the portal or a card opens one - the general one,
+     * or, while that is open, the conversation of a new project (owner decision Q8: one open general conversation per
+     * customer, one per project).
+     */
     private UUID openThroughTheRouter(Portal portal) {
+        UUID project = generalOpen(portal) ? project(portal) : null;
         return tx.execute(s -> writer.open(portal.customer(), "Qua bo dinh tuyen", Actor.customer(portal.account()),
-                List.of(), null, null).id());
+                List.of(), null, null, true, project).id());
+    }
+
+    private UUID project(Portal portal) {
+        UUID project = Identifiers.newId();
+        tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+                VALUES (?, ?, ?, ?, 'ACTIVE', NOW())""", project, portal.customer(), portal.account(),
+                "Du an " + project.toString().substring(24)));
+        return project;
+    }
+
+    private boolean generalOpen(Portal portal) {
+        return jdbc.queryForObject("SELECT count(*) FROM chat.conversation WHERE customer_id = ? AND project_id IS NULL"
+                + " AND status NOT IN ('RESOLVED', 'AUTO_CLOSED', 'CLOSED')", Long.class, portal.customer()) > 0;
     }
 
     private UUID open(Portal portal, String text) throws Exception {
@@ -614,9 +638,14 @@ class ChatSalesOwnerIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON).content("{\"text\":\"" + text + "\"}"));
     }
 
+    /**
+     * Sales open a new conversation with the customer: about a new project of theirs, since the general one is found,
+     * not opened twice (owner decision Q8: one open conversation per customer and project).
+     */
     private ResultActions openAsStaff(Role role, UUID user, Portal portal) throws Exception {
         return staff(role, user, post(STAFF).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"customerId\":\"" + portal.customer() + "\"}"));
+                .content("{\"customerId\":\"" + portal.customer() + "\",\"contextKind\":\"DESIGN_PROJECT\","
+                        + "\"contextId\":\"" + project(portal) + "\"}"));
     }
 
     private ResultActions reply(UUID agent, UUID conversation, String text) throws Exception {

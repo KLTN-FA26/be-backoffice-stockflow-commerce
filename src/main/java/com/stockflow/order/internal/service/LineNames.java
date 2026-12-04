@@ -33,6 +33,27 @@ public class LineNames {
     public record Names(String productName, String variantName) {
 
         public static final Names NONE = new Names(null, null);
+
+        /**
+         * What a reader calls the SKU when no design names it (flow audit 2026-12-03 round 3, G2, G3): its product and,
+         * in brackets, its variant - "Cốc giấy 12oz (Logo đỏ)"; either alone when the other is unknown or the same;
+         * null when neither is known, so the caller falls back to the SKU code.
+         */
+        public String label() {
+            String product = blankToNull(productName);
+            String variant = blankToNull(variantName);
+            if (product == null) {
+                return variant;
+            }
+            if (variant == null || variant.equalsIgnoreCase(product)) {
+                return product;
+            }
+            return product + " (" + variant + ")";
+        }
+
+        private static String blankToNull(String value) {
+            return value == null || value.isBlank() ? null : value.strip();
+        }
     }
 
     private final ProductService products;

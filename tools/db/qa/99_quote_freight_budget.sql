@@ -17,6 +17,9 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+-- These fixtures draw quotes up with no project and lines of any SKU: they stand for legacy quotes (V20270301000100),
+-- which is what the new column's default says inside this rolled-back transaction.
+ALTER TABLE ordering.quote ALTER COLUMN legacy_no_project SET DEFAULT true;
 CREATE FUNCTION pg_temp.expect_fail_by(label TEXT, rule TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     BEGIN

@@ -20,21 +20,55 @@ import org.springframework.data.repository.query.Param;
 public interface DesignProjectQuoteRequestJpaRepository extends BaseJpaRepository<DesignProjectQuoteRequestJpaEntity> {
 
     /**
-     * The project's open request, if any (at most one: {@code uk_design_project_quote_request_open}). Read under the
-     * project's lock, which every writer of its requests takes first.
+     * The project's open request for one delivery address key, if any (at most one:
+     * {@code uk_design_project_quote_request_open_address}). Read under the project's lock, which every writer of its
+     * requests takes first.
      */
     @Query("select r from DesignProjectQuoteRequestJpaEntity r where r.projectId = :projectId "
-            + "and r.status = com.stockflow.design.internal.domain.QuoteRequestStatus.OPEN")
-    Optional<DesignProjectQuoteRequestJpaEntity> findOpen(@Param("projectId") UUID projectId);
+            + "and r.addressKey = :addressKey "
+            + "and r.status = com.stockflow.design.internal.domain.QuoteRequestStatus.OPEN " + ORDINARY)
+    Optional<DesignProjectQuoteRequestJpaEntity> findOpen(@Param("projectId") UUID projectId,
+                                                          @Param("addressKey") UUID addressKey);
 
     /**
-     * The open request whose lines name the design, if any: at most one, since a design is in one project and a project
-     * has one open request. Read before the request is locked, and checked again under the lock.
+     * An open request that is not a merge ask waiting (flow audit 2026-12-03 §4.1): the ordinary request of its address,
+     * as {@code uk_design_project_quote_request_open_address} counts them.
+     */
+    String ORDINARY = "and (r.mergeQuoteId is null or r.mergeOutcome is not null)";
+
+    /**
+     * The merge ask waiting on {@code quoteId}, if any (at most one: {@code uk_design_project_quote_request_merge_pending}).
+     */
+    @Query("select r from DesignProjectQuoteRequestJpaEntity r where r.mergeQuoteId = :quoteId and r.mergeOutcome is null "
+            + "and r.status = com.stockflow.design.internal.domain.QuoteRequestStatus.OPEN")
+    Optional<DesignProjectQuoteRequestJpaEntity> findPendingMerge(@Param("quoteId") UUID quoteId);
+
+    /** The merge asks waiting on any of {@code quoteIds}, in id order. */
+    @Query("select r from DesignProjectQuoteRequestJpaEntity r where r.mergeQuoteId in :quoteIds "
+            + "and r.mergeOutcome is null "
+            + "and r.status = com.stockflow.design.internal.domain.QuoteRequestStatus.OPEN order by r.id")
+    List<DesignProjectQuoteRequestJpaEntity> findPendingMerges(@Param("quoteIds") java.util.Collection<UUID> quoteIds);
+
+    /** The merge asks of the project still waiting for Sales (audit 2026-12-04, item 12), in id order. */
+    @Query("select r from DesignProjectQuoteRequestJpaEntity r where r.projectId = :projectId "
+            + "and r.mergeQuoteId is not null and r.mergeOutcome is null "
+            + "and r.status = com.stockflow.design.internal.domain.QuoteRequestStatus.OPEN order by r.id")
+    List<DesignProjectQuoteRequestJpaEntity> findPendingMergesOf(@Param("projectId") UUID projectId);
+
+    /** Every ordinary open request of the project - one per delivery address (flow audit 2026-12-03 §3) - in id order. */
+    @Query("select r from DesignProjectQuoteRequestJpaEntity r where r.projectId = :projectId "
+            + "and r.status = com.stockflow.design.internal.domain.QuoteRequestStatus.OPEN " + ORDINARY
+            + " order by r.id")
+    List<DesignProjectQuoteRequestJpaEntity> findOpenOf(@Param("projectId") UUID projectId);
+
+    /**
+     * The open requests whose lines name the design, in id order: one per delivery address of its project at most.
+     * Read before they are locked, and checked again under the lock.
      */
     @Query(value = "select r.* from design.design_project_quote_request r "
             + "join design.design_project_quote_request_line l on l.request_id = r.id "
-            + "where l.draft_id = :designId and r.status = 'OPEN'", nativeQuery = true)
-    Optional<DesignProjectQuoteRequestJpaEntity> findOpenContaining(@Param("designId") UUID designId);
+            + "where l.draft_id = :designId and r.status = 'OPEN' order by r.id", nativeQuery = true)
+    List<DesignProjectQuoteRequestJpaEntity> findOpenContaining(@Param("designId") UUID designId);
 
     /**
      * The designs of the request not approved yet, read from the database as committed now - not from the entities this
@@ -55,7 +89,14 @@ public interface DesignProjectQuoteRequestJpaRepository extends BaseJpaRepositor
      * binds no parameter, whose type PostgreSQL could not infer, and the page's count is taken after the filter.
      */
     static Specification<DesignProjectQuoteRequestJpaEntity> listed(UUID customerId, QuoteRequestStatus status) {
-        return listed(customerId, status, null, null);
+        return listed(customerId, status, null, null, null);
+    }
+
+    /** {@link #listed(UUID, QuoteRequestStatus, java.util.Collection, Boolean, UUID)} of every project. */
+    static Specification<DesignProjectQuoteRequestJpaEntity> listed(UUID customerId, QuoteRequestStatus status,
+                                                                    java.util.Collection<UUID> customerIds,
+                                                                    Boolean ready) {
+        return listed(customerId, status, customerIds, ready, null);
     }
 
     /**
@@ -68,11 +109,14 @@ public interface DesignProjectQuoteRequestJpaRepository extends BaseJpaRepositor
      */
     static Specification<DesignProjectQuoteRequestJpaEntity> listed(UUID customerId, QuoteRequestStatus status,
                                                                     java.util.Collection<UUID> customerIds,
-                                                                    Boolean ready) {
+                                                                    Boolean ready, UUID projectId) {
         return (root, query, cb) -> {
             List<Predicate> where = new ArrayList<>();
             if (status != null) {
                 where.add(cb.equal(root.get("status"), status));
+            }
+            if (projectId != null) {
+                where.add(cb.equal(root.get("projectId"), projectId));
             }
             if (customerId != null) {
                 var projects = query.subquery(UUID.class);

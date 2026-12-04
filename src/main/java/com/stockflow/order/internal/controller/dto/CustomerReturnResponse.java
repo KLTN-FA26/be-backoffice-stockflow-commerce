@@ -59,7 +59,12 @@ public record CustomerReturnResponse(
         @Schema(description = "What the customer chose for their goods after a return that refunded nothing (WF-05 Q-4), "
                 + "as Sales recorded it: SEND_BACK or DESTROY_ON_BEHALF; null until recorded",
                 allowableValues = {"SEND_BACK", "DESTROY_ON_BEHALF"})
-        String custodyChoice) implements ReturnView {
+        String custodyChoice,
+        @Schema(description = "The warehouse the approved goods are sent back to (audit D2): the order's warehouse, "
+                + "where the return receipt is opened. Null when the order has none yet", example = "Kho Bình Dương")
+        String returnWarehouseName,
+        @Schema(description = "That warehouse's address, to write on the parcel; null when unknown")
+        String returnWarehouseAddress) implements ReturnView {
 
     /**
      * @param productName the name of the product the SKU belongs to - the customer does not know their SKUs by code;

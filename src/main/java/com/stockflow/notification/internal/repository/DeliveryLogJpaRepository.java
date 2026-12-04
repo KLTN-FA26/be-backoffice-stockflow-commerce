@@ -34,6 +34,9 @@ public interface DeliveryLogJpaRepository extends BaseJpaRepository<DeliveryLogJ
     Page<DeliveryLogJpaEntity> findByOperationReferenceIn(
             Collection<String> references, Pageable pageable);
 
+    java.util.List<DeliveryLogJpaEntity> findByOperationReferenceIn(
+            Collection<String> references, org.springframework.data.domain.Sort sort);
+
     /** Transaction-scoped serialization also covers the first attempt, before a log row exists. */
     @Query(
             value = "select pg_try_advisory_xact_lock(hashtextextended(:reference, 0))",

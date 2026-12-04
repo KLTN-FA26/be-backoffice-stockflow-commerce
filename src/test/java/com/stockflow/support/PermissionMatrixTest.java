@@ -119,6 +119,8 @@ class PermissionMatrixTest {
                     + "customer profile of the token (WF-05 E5)"),
             Map.entry("GET /api/v1/customer/production-samples", "the caller's own print samples waiting for them, "
                     + "selected by the customer profile of the token (4A-4)"),
+            Map.entry("GET /api/v1/customer/production-samples/rounds", "every print sample round of the caller's own "
+                    + "production orders, selected by the customer profile of the token (D134)"),
             Map.entry("GET /api/v1/notifications/me", "the caller's own inbox: every query is recipient_id = the token's subject"),
             Map.entry("GET /api/v1/notifications/me/unread-count", "the caller's own unread count (recipient_id = the token's subject)"),
             Map.entry("POST /api/v1/notifications/me/read-all", "marks only the caller's own inbox read (recipient_id = the token's subject)"),
@@ -659,6 +661,10 @@ class PermissionMatrixTest {
                                 + "\"consent\":true}"),
                 Map.entry("PUT /api/v1/customers/{customerId}/addresses/{addressId}", address),
                 Map.entry("PUT /api/v1/customers/{customerId}", "{\"fullName\":\"Mallory\",\"version\":0}"),
+                // Pricing plan 2026-12-03 section 1: a well-formed price check about the victim, so the staff-only guard
+                // refuses it, not the body.
+                Map.entry("POST /api/v1/quotes/price-check", "{\"customerId\":\"" + victimCustomer
+                        + "\",\"lines\":[{\"sku\":\"LY-GIAY-DEMO-12OZ\",\"cartons\":1}]}"),
                 Map.entry("PUT /api/v1/customers/me", "{\"fullName\":\"Attacker renamed\",\"version\":0}"),
                 // Customer designs (2F-3): well-formed writes, so only the owner check can refuse the victim's design;
                 // a design is started in the victim's project (BR-23.2), which only the project's owner check refuses.
@@ -678,6 +684,9 @@ class PermissionMatrixTest {
                         + victimDesign + "\",\"cartons\":1}]}"),
                 Map.entry("POST /api/v1/design-projects/{id}/quote-request-lines", "{\"lines\":[{\"designId\":\""
                         + victimDesign + "\",\"cartons\":1}]}"),
+                // Flow audit 2026-12-03 §4.5: a well-formed withdrawal, so only the owner check refuses another's ask.
+                Map.entry("POST /api/v1/design-project-quote-requests/{requestId}/merge-withdrawal",
+                        "{\"mode\":\"CLOSE\"}"),
                 Map.entry("POST /api/v1/design-projects/{id}/review-rounds", "{\"designs\":[{\"id\":\"" + victimDesign
                         + "\",\"version\":0},{\"id\":\"" + UUID.randomUUID() + "\",\"version\":0}]}"),
                 Map.entry("POST /api/v1/designs/{designId}/assets/library", "{\"assetId\":\"" + UUID.randomUUID()
@@ -720,6 +729,9 @@ class PermissionMatrixTest {
                 // 4A-4: a well-formed reprint request, so only the owner check can refuse another customer's round.
                 Map.entry("POST /api/v1/customer/production-samples/{roundId}/reprint-request",
                         "{\"note\":\"stolen\"}"),
+                // D134: a well-formed per-SKU answer, so only the owner check can refuse another customer's round.
+                Map.entry("POST /api/v1/customer/production-samples/{roundId}/answers", "{\"answers\":[{"
+                        + "\"productionOrderLineId\":\"" + UUID.randomUUID() + "\",\"answer\":\"APPROVED\"}]}"),
                 // F-13 (kltn-docs 16 BR-02): a conversation of the attacker's own, about the victim's order - only the
                 // owner check of the context can refuse it.
                 Map.entry("POST /api/v1/chat/me/conversations", "{\"contextKind\":\"ORDER\",\"contextId\":\""
@@ -785,8 +797,8 @@ class PermissionMatrixTest {
             int n = ThreadLocalRandom.current().nextInt(1_000_000);
             jdbc.update("""
                     INSERT INTO ordering.quote (id, quote_number, request_id, customer_id, status, valid_until,
-                        sent_at, sent_by, version, created_at)
-                    VALUES (?, ?, ?, ?, 'SENT', NOW() + INTERVAL '7 days', NOW(), ?, 0, NOW())""",
+                        sent_at, sent_by, version, created_at, legacy_no_project)
+                    VALUES (?, ?, ?, ?, 'SENT', NOW() + INTERVAL '7 days', NOW(), ?, 0, NOW(), true)""",
                     victimQuote, "QT-20991231-%06d".formatted(n), UUID.randomUUID(), victimCustomer, victimUser);
             jdbc.update("""
                     INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest)
@@ -1229,6 +1241,34 @@ class PermissionMatrixTest {
                         PermissionCode.parse("reporting-stock-summary:EXPORT"))
                 .doesNotContain(PermissionCode.parse("reporting-receivables:READ"),
                         PermissionCode.parse("payment-receipts:EXPORT"));
+    }
+
+    /**
+     * Owner decision 2026-12-04: the freight P&L - the period report and one order's freight margin - is read with
+     * {@code reporting-freight-pnl:READ} (scope ALL), which the Sales Manager, the accountant and the administrator
+     * hold and Sales do not; Sales keep the vehicle budget's READ, which no longer reads the margin.
+     */
+    @Test
+    void theFreightPnlEndpointsNeedTheirPermission() {
+        Map<String, Handler> byKey = new HashMap<>();
+        handlers().forEach(h -> byKey.put(h.key(), h));
+        for (String key : List.of("GET /api/v1/reports/freight-pnl", "GET /api/v1/orders/{orderId}/freight-margin")) {
+            assertThat(byKey).as(key).containsKey(key);
+            RequiresPermission rp = byKey.get(key).rp();
+            assertThat(rp).as(key + " is guarded").isNotNull();
+            assertThat(PermissionCode.of(rp.resource(), rp.action())).as(key)
+                    .isEqualTo(PermissionCode.parse("reporting-freight-pnl:READ"));
+            assertThat(rp.scope()).as(key).isEqualTo(DataScope.ALL);
+        }
+        PermissionCode read = PermissionCode.parse("reporting-freight-pnl:READ");
+        for (Role role : List.of(Role.SALES_MANAGER, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)) {
+            assertThat(roles.resolve(List.of(role.authority())).permissions()).as(role.name()).contains(read);
+        }
+        for (Role role : List.of(Role.SALES_STAFF, Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER, Role.CUSTOMER)) {
+            assertThat(roles.resolve(List.of(role.authority())).permissions()).as(role.name()).doesNotContain(read);
+        }
+        assertThat(roles.resolve(List.of(Role.SALES_STAFF.authority())).permissions())
+                .contains(PermissionCode.parse("sales-freight-budget-settings:READ"));
     }
 
     /**

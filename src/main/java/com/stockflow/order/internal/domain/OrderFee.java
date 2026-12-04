@@ -23,10 +23,10 @@ public record OrderFee(UUID id, FeeKind kind, Sku sku, Money amount, BigDecimal 
         Objects.requireNonNull(amount, "amount");
         Objects.requireNonNull(taxAmount, "taxAmount");
         taxRate = Vat.rate(taxRate);
-        if ((kind == FeeKind.PLATE_FEE) != (sku != null)) {
-            throw new IllegalArgumentException("A plate fee names its SKU; the shipping fee names none");
+        if (kind.namesSku() != (sku != null)) {
+            throw new IllegalArgumentException("A plate fee and a carton surcharge name their SKU; the shipping fee none");
         }
-        if (amount.isNegative() || (kind == FeeKind.SHIPPING_FEE && amount.isZero())) {
+        if (amount.isNegative() || (kind != FeeKind.PLATE_FEE && amount.isZero())) {
             throw new IllegalArgumentException("A fee is not negative, and a shipping fee is more than zero");
         }
     }

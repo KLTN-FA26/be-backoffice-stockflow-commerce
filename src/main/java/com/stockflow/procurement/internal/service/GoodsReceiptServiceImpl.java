@@ -481,7 +481,10 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
     /** BR-01, BR-15: goods are received against it now. */
     private static void requireReceivable(ReceivableProductionOrder production) {
         if (!production.receivable()) {
-            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_NOT_RECEIVABLE, production.notReceivableReason());
+            BusinessException refused = new BusinessException(ErrorCode.PRODUCTION_ORDER_NOT_RECEIVABLE,
+                    production.notReceivableReason());
+            throw production.notReceivableKey() == null ? refused
+                    : refused.localized(production.notReceivableKey(), production.code(), production.status());
         }
     }
 

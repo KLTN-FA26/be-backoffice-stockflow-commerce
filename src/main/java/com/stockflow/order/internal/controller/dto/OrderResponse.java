@@ -203,8 +203,113 @@ public record OrderResponse(
 
         @Schema(description = "Flow audit L2 / L7: whether the warehouse may release the order now (Xuat kho), and "
                 + "why not. Set on GET /orders/{orderId} for staff; null elsewhere", nullable = true)
-        ReleaseReadiness releaseReadiness
+        ReleaseReadiness releaseReadiness,
+
+        @Schema(description = "Flow audit 2026-12-03 §6.4: the supplementary quotes applied to the order, oldest first; "
+                + "set on GET /orders/{orderId}, empty elsewhere")
+        List<com.stockflow.order.internal.service.OrderSupplementViews.Amendment> amendments,
+
+        @Schema(description = "§6.5: the order's supplementary quote still open - nothing is sent or signed while it "
+                + "is. Set on GET /orders/{orderId}; for a customer only once it was sent to them; null when none",
+                nullable = true)
+        com.stockflow.order.internal.service.OrderSupplementViews.OpenSupplement openSupplement,
+
+        @Schema(description = "Audit C6: on an order ON_HOLD for PAYMENT (a voided receipt left its installment on "
+                + "signing short), whether the installments due on signing are paid again now - resolving the hold "
+                + "is refused until they are (409 ORDER_BALANCE_NOT_PAID). Set on GET /orders/{orderId} for staff "
+                + "while holdReason is PAYMENT; null elsewhere", nullable = true)
+        Boolean signingInstallmentsPaid
 ) {
+
+    public OrderResponse {
+        amendments = amendments == null ? List.of() : List.copyOf(amendments);
+    }
+
+    /** Without the PAYMENT hold's installment state (audit C6). */
+    public OrderResponse(UUID orderId, String orderNumber, UUID customerId, String customerName, String customerCode,
+                         String status, BigDecimal totalAmount, String currency, List<Line> lines, Instant placedAt,
+                         String createdBy, Instant lastModifiedAt, String lastModifiedBy, String contactName,
+                         String contactEmail, String contactPhone, Address shippingAddress, Address billingAddress,
+                         UUID warehouseId, Instant releasedAt, Cancellation cancellation, String holdReason,
+                         String statusBeforeHold, String holdReasonPublic, String holdNote, Instant packedAt,
+                         Instant firstLabeledAt, Instant shippedAt, Instant deliveredAt, String deliveryFailureReason,
+                         Instant completedAt, Instant closedAt, BigDecimal effectiveTotal,
+                         BigDecimal amountDueBeforeHandover, List<Shipment> shipments, Boolean allowPartialShipment,
+                         Boolean printLinesReady, BigDecimal netAmount, BigDecimal taxAmount, List<Fee> fees,
+                         UUID sourceQuoteId, String sourceQuoteNumber, Instant refundedAt,
+                         SettlementReadiness settlementReadiness, Long version, String warehouseCode,
+                         String warehouseName, BigDecimal paidAmount, BigDecimal outstandingAmount,
+                         BigDecimal overdueAmount, Boolean feeBorneByCompany, boolean loadingStarted,
+                         UUID shippingWarehouseId, String shippingWarehouseCode, String shippingWarehouseName,
+                         ReleaseReadiness releaseReadiness,
+                         List<com.stockflow.order.internal.service.OrderSupplementViews.Amendment> amendments,
+                         com.stockflow.order.internal.service.OrderSupplementViews.OpenSupplement openSupplement) {
+        this(orderId, orderNumber, customerId, customerName, customerCode, status, totalAmount, currency, lines,
+                placedAt, createdBy, lastModifiedAt, lastModifiedBy, contactName, contactEmail, contactPhone,
+                shippingAddress, billingAddress, warehouseId, releasedAt, cancellation, holdReason, statusBeforeHold,
+                holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt, deliveryFailureReason,
+                completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments, allowPartialShipment,
+                printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber, refundedAt,
+                settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
+                overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode,
+                shippingWarehouseName, releaseReadiness, amendments, openSupplement, null);
+    }
+
+    /** This response with whether the installments due on signing are paid now, for a PAYMENT hold (audit C6). */
+    public OrderResponse withSigningInstallmentsPaid(Boolean paid) {
+        return new OrderResponse(orderId, orderNumber, customerId, customerName, customerCode, status, totalAmount,
+                currency, lines, placedAt, createdBy, lastModifiedAt, lastModifiedBy, contactName, contactEmail,
+                contactPhone, shippingAddress, billingAddress, warehouseId, releasedAt, cancellation, holdReason,
+                statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
+                deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
+                allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
+                refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
+                overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode,
+                shippingWarehouseName, releaseReadiness, amendments, openSupplement, paid);
+    }
+
+    /** Without the supplements (callers written before flow audit §6). */
+    public OrderResponse(UUID orderId, String orderNumber, UUID customerId, String customerName, String customerCode,
+                         String status, BigDecimal totalAmount, String currency, List<Line> lines, Instant placedAt,
+                         String createdBy, Instant lastModifiedAt, String lastModifiedBy, String contactName,
+                         String contactEmail, String contactPhone, Address shippingAddress, Address billingAddress,
+                         UUID warehouseId, Instant releasedAt, Cancellation cancellation, String holdReason,
+                         String statusBeforeHold, String holdReasonPublic, String holdNote, Instant packedAt,
+                         Instant firstLabeledAt, Instant shippedAt, Instant deliveredAt, String deliveryFailureReason,
+                         Instant completedAt, Instant closedAt, BigDecimal effectiveTotal,
+                         BigDecimal amountDueBeforeHandover, List<Shipment> shipments, Boolean allowPartialShipment,
+                         Boolean printLinesReady, BigDecimal netAmount, BigDecimal taxAmount, List<Fee> fees,
+                         UUID sourceQuoteId, String sourceQuoteNumber, Instant refundedAt,
+                         SettlementReadiness settlementReadiness, Long version, String warehouseCode,
+                         String warehouseName, BigDecimal paidAmount, BigDecimal outstandingAmount,
+                         BigDecimal overdueAmount, Boolean feeBorneByCompany, boolean loadingStarted,
+                         UUID shippingWarehouseId, String shippingWarehouseCode, String shippingWarehouseName,
+                         ReleaseReadiness releaseReadiness) {
+        this(orderId, orderNumber, customerId, customerName, customerCode, status, totalAmount, currency, lines,
+                placedAt, createdBy, lastModifiedAt, lastModifiedBy, contactName, contactEmail, contactPhone,
+                shippingAddress, billingAddress, warehouseId, releasedAt, cancellation, holdReason, statusBeforeHold,
+                holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt, deliveryFailureReason,
+                completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments, allowPartialShipment,
+                printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber, refundedAt,
+                settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
+                overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode,
+                shippingWarehouseName, releaseReadiness, List.of(), null);
+    }
+
+    /** This response with the order's supplements (§6.4-§6.5), as its detail shows them. */
+    public OrderResponse withSupplements(
+            List<com.stockflow.order.internal.service.OrderSupplementViews.Amendment> applied,
+            com.stockflow.order.internal.service.OrderSupplementViews.OpenSupplement open) {
+        return new OrderResponse(orderId, orderNumber, customerId, customerName, customerCode, status, totalAmount,
+                currency, lines, placedAt, createdBy, lastModifiedAt, lastModifiedBy, contactName, contactEmail,
+                contactPhone, shippingAddress, billingAddress, warehouseId, releasedAt, cancellation, holdReason,
+                statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
+                deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
+                allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
+                refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
+                overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode,
+                shippingWarehouseName, releaseReadiness, applied, open, signingInstallmentsPaid);
+    }
 
     /**
      * Whether {@code POST /orders/{orderId}/release} would pass its checks now - the same routing and checks, answered
@@ -260,7 +365,8 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount, feeBorneByCompany, loadingStarted, id, code, name, releaseReadiness);
+                overdueAmount, feeBorneByCompany, loadingStarted, id, code, name, releaseReadiness, amendments,
+                openSupplement, signingInstallmentsPaid);
     }
 
     /** This response with whether the warehouse may release the order now (L2 / L7). */
@@ -273,7 +379,7 @@ public record OrderResponse(
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
                 overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode,
-                shippingWarehouseName, readiness);
+                shippingWarehouseName, readiness, amendments, openSupplement, signingInstallmentsPaid);
     }
     /** Without loadingStarted (callers written before LC-HUY): no carton of the order is on a truck. */
     public OrderResponse(UUID orderId,
@@ -372,7 +478,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paid, outstanding, overdue,
-                feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness);
+                feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness, amendments, openSupplement, signingInstallmentsPaid);
     }
 
     /**
@@ -398,7 +504,11 @@ public record OrderResponse(
                 statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
                 deliveryFailureReason, completedAt, closedAt, null, null, unvalued,
                 allowPartialShipment, printLinesReady, null, null, null, sourceQuoteId, sourceQuoteNumber,
-                refundedAt, null, version, warehouseCode, warehouseName, null, null, null, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness);
+                refundedAt, null, version, warehouseCode, warehouseName, null, null, null, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness,
+                // An amendment's totals are money too.
+                amendments.stream().map(a -> new com.stockflow.order.internal.service.OrderSupplementViews.Amendment(
+                        a.supplementQuoteId(), a.supplementNumber(), a.appliedAt(), null, null, a.contractRevision()))
+                        .toList(), openSupplement, signingInstallmentsPaid);
     }
 
     /** This response with the fee-bearer badge of the back-office list (D50). */
@@ -410,7 +520,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount, borneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness);
+                overdueAmount, borneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness, amendments, openSupplement, signingInstallmentsPaid);
     }
 
     /** Without the version: what was answered before WF-05 Q-12. */
@@ -444,7 +554,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount, feeBorneByCompany, started, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness);
+                overdueAmount, feeBorneByCompany, started, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness, amendments, openSupplement, signingInstallmentsPaid);
     }
 
     /** This response with the order's version. */
@@ -456,7 +566,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refundedAt, settlementReadiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness);
+                overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness, amendments, openSupplement, signingInstallmentsPaid);
     }
 
     /** This response naming its warehouse: {@code code} and {@code name} of {@code warehouseId}, or nulls. */
@@ -467,7 +577,7 @@ public record OrderResponse(
                 statusBeforeHold, holdReasonPublic, holdNote, packedAt, firstLabeledAt, shippedAt, deliveredAt,
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
-                refundedAt, settlementReadiness, version, code, name, paidAmount, outstandingAmount, overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness);
+                refundedAt, settlementReadiness, version, code, name, paidAmount, outstandingAmount, overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness, amendments, openSupplement, signingInstallmentsPaid);
     }
 
     /**
@@ -506,7 +616,7 @@ public record OrderResponse(
                 deliveryFailureReason, completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, shipments,
                 allowPartialShipment, printLinesReady, netAmount, taxAmount, fees, sourceQuoteId, sourceQuoteNumber,
                 refunded, readiness, version, warehouseCode, warehouseName, paidAmount, outstandingAmount,
-                overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness);
+                overdueAmount, feeBorneByCompany, loadingStarted, shippingWarehouseId, shippingWarehouseCode, shippingWarehouseName, releaseReadiness, amendments, openSupplement, signingInstallmentsPaid);
     }
 
     /** With the quote it came from, without F-1's facts. */
@@ -548,8 +658,17 @@ public record OrderResponse(
                 printLinesReady, netAmount, taxAmount, fees, null, null);
     }
 
-    /** A fee line with its VAT (14 BR-17, BR-20, BR-21). */
-    public record Fee(String kind, String sku, BigDecimal amount, BigDecimal taxRate, BigDecimal taxAmount) {
+    /**
+     * A fee line with its VAT (14 BR-17, BR-20, BR-21); a CARTON_SURCHARGE with its surcharge per carton, reason and
+     * cartons (pricing round 2 item 7), null on every other kind.
+     */
+    public record Fee(String kind, String sku, BigDecimal amount, BigDecimal taxRate, BigDecimal taxAmount,
+                      @Schema(nullable = true) BigDecimal cartonSurchargePerCarton,
+                      @Schema(nullable = true) String cartonSurchargeReason, @Schema(nullable = true) Integer cartons) {
+
+        public Fee(String kind, String sku, BigDecimal amount, BigDecimal taxRate, BigDecimal taxAmount) {
+            this(kind, sku, amount, taxRate, taxAmount, null, null, null);
+        }
     }
 
     @Schema(name = "OrderShipment")

@@ -119,8 +119,21 @@ class DeliveredShipmentsService implements DeliveredShipments {
         List<DeliveredShipment.Fee> fees = new ArrayList<>();
         for (OrderFee fee : order.fees()) {
             TaxClass taxClass = fee.sku() == null ? TaxClass.valueOf(TaxRates.STANDARD) : classes.get(fee.sku().code());
+            BigDecimal amount = fee.amount().amount();
+            if (fee.kind() == FeeKind.CARTON_SURCHARGE) {
+                // Pricing plan section 4: a carton surcharge goes with the cartons - this delivery's share only.
+                amount = cartonSurchargeCarried(order, shipment, fee.sku().code());
+                if (amount.signum() <= 0) {
+                    continue;
+                }
+            }
+            if (fee.kind() == FeeKind.PLATE_FEE) {
+                fees.add(plateFee(fee, amount));
+                continue;
+            }
             fees.add(new DeliveredShipment.Fee(fee.kind(), fee.sku() == null ? null : fee.sku().code(),
-                    fee.amount().amount(), rateOf(taxClass, rates, fee.taxRate()), fee.taxRate(), taxClass == null));
+                    amount, rateOf(taxClass, rates, fee.taxRate()), fee.taxRate(), taxClass == null,
+                    fee.kind() == FeeKind.CARTON_SURCHARGE ? cartonSurchargeReason(order, fee.sku().code()) : null));
         }
 
         String contractNumber = contracts.findLiveByOrderId(orderId).map(SalesContract::contractNumber).orElse(null);
@@ -128,7 +141,55 @@ class DeliveredShipmentsService implements DeliveredShipments {
                 contractNumber, shipmentId, shipment.carriage() == null ? null : shipment.carriage().shipmentCode(),
                 shipment.deliveryBatchId(), deliveredAt, currency(order), lines, fees, orderUnits(order),
                 units(shipment), orderGoodsValue(order), shippingFeeWaiver(order),
-                addressChangeFees(order, rates), redeliveryFees(order, shipment, rates)));
+                addressChangeFees(order, rates), redeliveryFees(order, shipment, rates), shippingBasis(order)));
+    }
+
+    /**
+     * Pricing round 2 item 11: when every line the order still means to deliver carries its shipping surcharge per
+     * carton - the quote derived the SHIPPING_FEE from them - the fee is shared by them, so each delivery's invoice
+     * carries what its cartons were charged; null otherwise (a fee typed by hand is shared by goods value, Q-19).
+     */
+    static DeliveredShipment.ShippingBasis shippingBasis(Order order) {
+        Map<UUID, BigDecimal> perUnit = new java.util.HashMap<>();
+        BigDecimal basis = BigDecimal.ZERO;
+        for (OrderLine line : order.lines()) {
+            int open = line.quantity() - line.cancelledQuantity();
+            if (open <= 0) {
+                continue;
+            }
+            if (line.shippingSurchargePerCarton() == null || line.unitsPerCarton() == null) {
+                return null;
+            }
+            perUnit.put(line.id(), line.shippingSurchargePerCarton()
+                    .divide(BigDecimal.valueOf(line.unitsPerCarton()), 6, RoundingMode.HALF_UP));
+            basis = basis.add(line.shippingSurchargePerCarton()
+                    .multiply(BigDecimal.valueOf(Order.liveCartons(line))));
+        }
+        return basis.signum() > 0 ? new DeliveredShipment.ShippingBasis(basis, perUnit) : null;
+    }
+
+    /**
+     * Pricing plan 2026-12-03 section 4: the surcharge per carton of {@code sku}'s lines times the whole cartons
+     * {@code shipment} carried of them. Cartons never delivered (cancelled, closed with the rest) are never invoiced
+     * here; D133 (the surcharge on the e-invoice) is open.
+     */
+    /** The reason of {@code sku}'s carton surcharge, the first surcharged line's (item 7); null when none. */
+    static String cartonSurchargeReason(Order order, String sku) {
+        return order.lines().stream().filter(line -> line.cartonSurcharge() != null
+                && line.sku().code().equals(sku)).map(line -> line.cartonSurcharge().reason()).findFirst()
+                .orElse(null);
+    }
+
+    static BigDecimal cartonSurchargeCarried(Order order, OrderShipment shipment, String sku) {
+        BigDecimal carried = BigDecimal.ZERO;
+        for (OrderLine line : order.lines()) {
+            if (line.cartonSurcharge() == null || !line.sku().code().equals(sku) || line.unitsPerCarton() == null) {
+                continue;
+            }
+            int cartons = shipment.quantities().getOrDefault(line.id(), 0) / line.unitsPerCarton();
+            carried = carried.add(line.cartonSurcharge().perCarton().multiply(BigDecimal.valueOf(cartons)));
+        }
+        return carried;
     }
 
     /**
@@ -246,8 +307,8 @@ class DeliveredShipmentsService implements DeliveredShipments {
     }
 
     /**
-     * The shipping fee as {@link #shippingFee} gives it, every plate fee above zero at the day's rate of its SKU's
-     * class (the highest rate, flagged, for a product without one), and every address-change surcharge at the day's
+     * The shipping fee as {@link #shippingFee} gives it, every plate fee above zero at its own rate (item 2, {@link
+     * #plateFee}), and every address-change surcharge at the day's
      * STANDARD rate (§C3.2) - the fees the invoice of the rest of an order carries when no delivery did (WF-05 BE-62).
      * An order whose only fees are surcharges answers too.
      */
@@ -260,19 +321,13 @@ class DeliveredShipmentsService implements DeliveredShipments {
         }
         Order order = found.get();
         Optional<OrderShippingFee> shipping = shippingFee(orderId, on);
-        Set<String> skus = new LinkedHashSet<>();
-        order.fees().stream().filter(fee -> fee.kind() == FeeKind.PLATE_FEE && fee.sku() != null)
-                .forEach(fee -> skus.add(fee.sku().code()));
-        Map<String, TaxClass> classes = skus.isEmpty() ? Map.of() : products.taxClassesOf(skus);
         Map<String, BigDecimal> rates = taxRates.onDay(BusinessCalendar.date(on));
         List<DeliveredShipment.Fee> plates = new ArrayList<>();
         for (OrderFee fee : order.fees()) {
             if (fee.kind() != FeeKind.PLATE_FEE || fee.sku() == null || fee.amount().amount().signum() <= 0) {
                 continue;
             }
-            TaxClass taxClass = classes.get(fee.sku().code());
-            plates.add(new DeliveredShipment.Fee(fee.kind(), fee.sku().code(), fee.amount().amount(),
-                    rateOf(taxClass, rates, fee.taxRate()), fee.taxRate(), taxClass == null));
+            plates.add(plateFee(fee, fee.amount().amount()));
         }
         List<DeliveredShipment.AddressChangeFee> surcharges = addressChangeFees(order, rates);
         List<DeliveredShipment.RedeliveryFee> redeliveries = undeliveredRedeliveryFees(order, rates);
@@ -319,6 +374,15 @@ class DeliveredShipmentsService implements DeliveredShipments {
                         rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, c.redelivery().feeTaxRate()),
                         c.redelivery().feeTaxRate(), codeOf(shipments.get(c.redeliveryShipmentId()))))
                 .toList();
+    }
+
+    /**
+     * Pricing round 2 item 2: a plate fee is a service with a tax rate of its own, fixed on the quote (Sales typed ->
+     * the plate-fee default table -> STANDARD, {@code PlateFeeDefaultService}), not the goods' class - the invoice takes
+     * that rate (an order fee line always has one, {@code Vat.rate}); the SKU's tax class plays no part.
+     */
+    static DeliveredShipment.Fee plateFee(OrderFee fee, BigDecimal amount) {
+        return new DeliveredShipment.Fee(fee.kind(), fee.sku().code(), amount, fee.taxRate(), fee.taxRate(), false);
     }
 
     private static long orderUnits(Order order) {

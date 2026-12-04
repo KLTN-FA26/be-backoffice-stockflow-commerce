@@ -55,7 +55,38 @@ public final class QuoteRequests {
                     + "is refused (400 QUOTE_CARTON_PRICE_NOT_DIVISIBLE, the two nearest that do in details.lines)")
             @DecimalMin(value = "1", message = "cartonPrice must be positive")
             @Digits(integer = 15, fraction = 0, message = "cartonPrice is whole VND")
-            BigDecimal cartonPrice) {
+            BigDecimal cartonPrice,
+            @Schema(description = "Flow audit 2026-12-03 §6: on a supplementary quote only, the order line this line "
+                    + "changes; omitted on a line the supplement adds. A line of a supplement not sent stays as the "
+                    + "order has it (KEEP)")
+            UUID amendsOrderLineId,
+            @Schema(description = "Pricing plan 2026-12-03 section 4: a surcharge per carton (whole VND, 1..10 000 000) "
+                    + "the customer pays on this line, e.g. for a small run; with cartonSurchargeReason, which the "
+                    + "customer reads. No approval. The system adds a CARTON_SURCHARGE fee line per SKU = surcharge x "
+                    + "cartons, at the line's VAT rate; omit both for none. On a supplementary quote's line that "
+                    + "changes an order line, omitted keeps the surcharge agreed and 0 removes it; 0 is refused "
+                    + "anywhere else")
+            @DecimalMin(value = "0", message = "cartonSurchargePerCarton is not negative")
+            @DecimalMax(value = "10000000", message = "cartonSurchargePerCarton is at most 10 000 000")
+            @Digits(integer = 8, fraction = 0, message = "cartonSurchargePerCarton is whole VND")
+            BigDecimal cartonSurchargePerCarton,
+            @Schema(description = "Pricing plan section 4: why the surcharge, shown to the customer; required with "
+                    + "cartonSurchargePerCarton", example = "Small run: under 20 cartons")
+            @Size(max = 200, message = "cartonSurchargeReason is at most 200 characters")
+            String cartonSurchargeReason) {
+
+        /** A line without a carton surcharge. */
+        public Line(String sku, int cartons, List<Tier> tiers, List<Integer> batchCartons,
+                    BigDecimal shippingSurchargePerCarton, BigDecimal cartonPrice, UUID amendsOrderLineId) {
+            this(sku, cartons, tiers, batchCartons, shippingSurchargePerCarton, cartonPrice, amendsOrderLineId, null,
+                    null);
+        }
+
+        /** A line of a quote that is not a supplement. */
+        public Line(String sku, int cartons, List<Tier> tiers, List<Integer> batchCartons,
+                    BigDecimal shippingSurchargePerCarton, BigDecimal cartonPrice) {
+            this(sku, cartons, tiers, batchCartons, shippingSurchargePerCarton, cartonPrice, null);
+        }
 
         /** A line without its shipping (an even split, no surcharge). */
         public Line(String sku, int cartons, List<Tier> tiers) {
@@ -76,7 +107,18 @@ public final class QuoteRequests {
             @NotNull(message = "kind is required") com.stockflow.order.api.FeeKind kind,
             @Schema(description = "PLATE_FEE: the SKU it is for; empty for SHIPPING_FEE") @ValidSku String sku,
             @DecimalMin(value = "0", message = "amount is not negative")
-            @Digits(integer = 15, fraction = 0, message = "amount is whole VND") BigDecimal amount) {
+            @Digits(integer = 15, fraction = 0, message = "amount is whole VND") BigDecimal amount,
+            @Schema(description = "Pricing plan 2026-12-03 section 3: PLATE_FEE only - the plate fee's own VAT percent "
+                    + "(0 up to 100, two decimals). Omitted: the default plate fee's own rate, else the SKU's product "
+                    + "class rate. An omitted amount starts from the default plate fee of the SKU's product",
+                    example = "10")
+            @DecimalMin(value = "0", message = "taxRate is not negative")
+            @DecimalMax(value = "100", inclusive = false, message = "taxRate is under 100")
+            @Digits(integer = 3, fraction = 2, message = "taxRate has at most two decimals") BigDecimal taxRate) {
+
+        public Fee(com.stockflow.order.api.FeeKind kind, String sku, BigDecimal amount) {
+            this(kind, sku, amount, null);
+        }
     }
 
     public record Create(
@@ -110,7 +152,12 @@ public final class QuoteRequests {
             UUID deliveryAddressId,
             @Schema(description = "VC-9: the ACTIVE warehouse the goods are expected to leave from, for the route the "
                     + "shipping is priced on. Required to send")
-            UUID originWarehouseId) {
+            UUID originWarehouseId,
+            @Schema(description = "Flow audit 2026-12-03 §2: the customer's design project the quote is drawn up for; "
+                    + "every line's SKU must be of a design in it (409 QUOTE_LINE_OUTSIDE_PROJECT). Required on "
+                    + "POST (400 QUOTE_PROJECT_REQUIRED); on PUT only to bind a project to a legacy draft that has "
+                    + "none (another than the quote's: 409 QUOTE_PROJECT_FIXED), omitted keeps the quote's")
+            UUID projectId) {
     }
 
     public record Edit(
@@ -143,7 +190,22 @@ public final class QuoteRequests {
             UUID deliveryAddressId,
             @Schema(description = "VC-9: the ACTIVE warehouse the goods are expected to leave from, for the route the "
                     + "shipping is priced on. Required to send")
-            UUID originWarehouseId) {
+            UUID originWarehouseId,
+            @Schema(description = "Flow audit 2026-12-03 §2: the customer's design project the quote is drawn up for; "
+                    + "every line's SKU must be of a design in it (409 QUOTE_LINE_OUTSIDE_PROJECT). Required on "
+                    + "POST (400 QUOTE_PROJECT_REQUIRED); on PUT only to bind a project to a legacy draft that has "
+                    + "none (another than the quote's: 409 QUOTE_PROJECT_FIXED), omitted keeps the quote's")
+            UUID projectId,
+            @Schema(description = "Flow audit 2026-12-03 §6: on a supplementary quote only, the order lines it "
+                    + "removes (QUOTE_SUPPLEMENT_LINE_INVALID when one is also a line, or is not the order's)")
+            @Size(max = 50, message = "at most 50 removed lines")
+            List<@NotNull(message = "a removed order line is required") UUID> removedOrderLineIds) {
+    }
+
+    @Schema(description = "Flow audit 2026-12-03 §6.2: open the supplementary quote of the order a quote became; "
+            + "idempotent on requestId")
+    public record SupplementOpening(@NotNull(message = "requestId is required") UUID requestId,
+                                    @Schema(description = "Omit for 14 days from now") Instant validUntil) {
     }
 
     public record Version(@NotNull(message = "version is required") Long version) {
@@ -173,6 +235,20 @@ public final class QuoteRequests {
     public record PriceRejection(@NotNull(message = "version is required") Long version,
                                  @NotBlank(message = "reason is required")
                                  @Size(max = 500, message = "reason is at most 500 characters") String reason) {
+    }
+
+    /** Flow audit 2026-12-03 §4.4: why Sales decline a customer's merge ask; the customer reads it. */
+    @Schema(description = "Flow audit 2026-12-03 §4.4: why Sales decline the customer's merge ask; the customer reads "
+            + "it")
+    public record MergeDecline(@NotBlank(message = "reason is required")
+                               @Size(max = 500, message = "reason is at most 500 characters") String reason) {
+    }
+
+    @Schema(description = "Flow audit 2026-12-03 §5: Sales take a SENT quote back to revise it; the reason is shown to "
+            + "the customer")
+    public record Withdrawal(@NotNull(message = "version is required") Long version,
+                             @NotBlank(message = "reason is required")
+                             @Size(max = 500, message = "reason is at most 500 characters") String reason) {
     }
 
     public record Cancellation(@NotNull(message = "version is required") Long version,

@@ -36,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -145,11 +146,21 @@ public class StaffChatService {
      * @param mentioned  only those with a note mentioning the caller after their read marker (D12.5)
      * @param waitingOn  only those waiting on one of these (D12.1); empty for any
      * @param escalatedToMe only the escalated ones naming the caller (D6)
+     * @param projectId  only the conversation of this design project (design §7.0); null for any
      */
     public record InboxQuery(Set<ConversationStatus> statuses, boolean mine, boolean unassigned, boolean overdue,
                              UUID customerId, ContextRef about, boolean unread, boolean awaitingReply, int page,
                              Integer size, InboxFilter.Sort sort, InboxFilter.Snoozed snoozed, boolean mentioned,
-                             Set<Conversation.WaitingOn> waitingOn, boolean escalatedToMe) {
+                             Set<Conversation.WaitingOn> waitingOn, boolean escalatedToMe, UUID projectId) {
+
+        /** Without the project filter. */
+        public InboxQuery(Set<ConversationStatus> statuses, boolean mine, boolean unassigned, boolean overdue,
+                          UUID customerId, ContextRef about, boolean unread, boolean awaitingReply, int page,
+                          Integer size, InboxFilter.Sort sort, InboxFilter.Snoozed snoozed, boolean mentioned,
+                          Set<Conversation.WaitingOn> waitingOn, boolean escalatedToMe) {
+            this(statuses, mine, unassigned, overdue, customerId, about, unread, awaitingReply, page, size, sort,
+                    snoozed, mentioned, waitingOn, escalatedToMe, null);
+        }
 
         /** Without the conditions of D8 and D12. */
         public InboxQuery(Set<ConversationStatus> statuses, boolean mine, boolean unassigned, boolean overdue,
@@ -181,7 +192,7 @@ public class StaffChatService {
                 query.awaitingReply() ? new InboxFilter.AwaitingReply(user.userId(), access.answersFor(user)) : null,
                 query.sort(), query.snoozed() == null ? InboxFilter.Snoozed.EXCLUDE : query.snoozed(),
                 user.userId(), query.mentioned() ? user.userId() : null, query.waitingOn(),
-                query.escalatedToMe() ? user.userId() : null), clock.instant(), page, size);
+                query.escalatedToMe() ? user.userId() : null, query.projectId()), clock.instant(), page, size);
         return PageResponse.of(views.rows(slice.items(), user.userId(), staff), page, size, slice.total());
     }
 
@@ -209,6 +220,15 @@ public class StaffChatService {
      * chat supervisor - anyone when the customer has no active owner; another salesperson is refused
      * {@code CUSTOMER_OWNED_BY_OTHER_SALES}. The owner or cover who opens it has it; opened by a manager it goes to
      * whoever acts for the customer, one customer one contact ({@link ChatOwnership#agentForOpening}).
+     *
+     * <p>One conversation per project plus one general (owner decision Q8, design §7.0): about a document of a project
+     * it is that project's conversation, else the general one; one already open is reused - the document attached, the
+     * view saying {@code reused} - and the message, when given, posted into it by the rules of a reply.</p>
+     *
+     * <p>A reused conversation nobody has yet (queued) is taken by the opener when the opening rule gives it to them
+     * ({@link ChatOwnership#agentForOpening}), as a new one would be given. One someone else answers is not taken
+     * from them: it is returned with the message not posted, {@code messageNotSent = NOT_ASSIGNEE} - the open is
+     * not refused for it (audit round 2 C5: a 409 here lost the open and the text both).</p>
      */
     public ChatConversationView open(CurrentUser user, UUID customerId, String subject, ContextRef about,
                                      String text, String clientMessageId) {
@@ -219,11 +239,24 @@ public class StaffChatService {
         UUID assignTo = ownership.agentForOpening(staff, customerId);
         List<ContextResolver.Resolved> resolved = about == null ? List.of()
                 : List.of(contexts.requireOwnedBy(about, customerId, false));
-        Conversation c = writer.open(customerId, subject, staff, resolved, assignTo, null);
-        if (text != null && !text.isBlank()) {
+        UUID projectId = resolved.isEmpty() ? null : contexts.projectOf(resolved.get(0)).orElse(null);
+        ConversationWriter.Scoped scoped = writer.openOfProject(customerId, projectId, subject, staff, resolved,
+                assignTo, null, true);
+        Conversation c = scoped.conversation();
+        if (scoped.reused() && staff.userId().equals(assignTo) && c.claimableBy(staff)) {
+            UUID before = c.assignedAgentId();
+            if (c.claim(staff, clock.instant())) {
+                ownership.claimed(staff, c);
+                writer.save(c, before, staff.userId());
+            }
+        }
+        boolean given = text != null && !text.isBlank();
+        boolean notSent = given && scoped.reused() && !c.answerableBy(staff);
+        if (given && !notSent) {
             reply(c, staff, text, clientMessageId, null);
         }
-        return views.detail(c, user.userId(), staff);
+        ChatConversationView view = views.detail(c, user.userId(), staff).withReused(scoped.reused());
+        return notSent ? view.withMessageNotSent("NOT_ASSIGNEE") : view;
     }
 
     @Transactional(readOnly = true)
@@ -385,6 +418,9 @@ public class StaffChatService {
             internalRequests.withdrawOnEnd(c, staff);
         }
         writer.save(c, c.assignedAgentId(), staff.userId());
+        if (from == ConversationStatus.RESOLVED) {
+            cards.closeSurveysUnlessResolved(c);   // audit B1
+        }
         if (target == ConversationStatus.ESCALATED) {
             notices.escalated(c, staff.userId());
         } else if (from == ConversationStatus.ESCALATED) {
@@ -480,10 +516,16 @@ public class StaffChatService {
      * closed; past the window or closed for good, a new conversation continuing it, about its documents, opened as Sales
      * open one ({@link ChatOwnership#agentForOpening}). A merged conversation is never reopened: its target is returned.
      *
+     * An ended one whose project has another conversation open now returns that one (design §7.0: one open per
+     * project), as the customer's reopen does.
+     *
      * @throws BusinessException {@code CHAT_NOT_ASSIGNEE}; {@code CHAT_TRANSITION_NOT_ALLOWED} for an open one
      */
     public Reopened reopen(CurrentUser user, UUID conversationId) {
         Actor staff = callers.staff(user);
+        Conversation peek = access.requireReadable(user, conversationId);
+        // Lock order: chat-open:<customer> before the row (chat/package-info.java).
+        conversations.lockOpening(peek.customerId());
         Conversation c = writer.lock(conversationId);
         access.requireReadable(user, c);
         if (c.mergedIntoId() != null) {
@@ -498,15 +540,18 @@ public class StaffChatService {
         if (!c.steers(staff)) {
             throw new BusinessException(ErrorCode.CHAT_NOT_ASSIGNEE);
         }
+        Optional<Conversation> elsewhere = writer.openElsewhere(c);
+        if (elsewhere.isPresent()) {
+            return new Reopened(views.detail(access.requireReadable(user, elsewhere.get().id()), user.userId(), staff)
+                    .withReused(true), false);
+        }
         if (c.reopensAt(now)) {
             UUID before = c.assignedAgentId();
             c.reopenByStaff(staff, now);
             writer.persist(c);
             c.resumeAfterReopen(staff, now);
             writer.save(c, before, staff.userId());
-            for (ChatMessage survey : messages.openCardsIn(c.id(), CardKind.CSAT_SURVEY)) {
-                cards.update(survey.id(), CardState.CLOSED, null, Actor.system(), null, null);
-            }
+            cards.closeSurveysUnlessResolved(c);
             return new Reopened(views.detail(c, user.userId(), staff), false);
         }
         UUID assignTo = ownership.agentForOpening(staff, c.customerId());
@@ -517,7 +562,8 @@ public class StaffChatService {
             contexts.find(context.ref()).filter(found -> found.customerId() == null
                     || found.customerId().equals(c.customerId())).ifPresent(about::add);
         }
-        Conversation next = writer.open(c.customerId(), c.subject(), staff, about, assignTo, c.id());
+        Conversation next = writer.open(c.customerId(), c.subject(), staff, about, assignTo, c.id(), true,
+                c.projectId());
         return new Reopened(views.detail(next, user.userId(), staff), true);
     }
 

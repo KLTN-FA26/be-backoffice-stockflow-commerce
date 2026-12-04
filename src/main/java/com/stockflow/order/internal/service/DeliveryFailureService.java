@@ -542,10 +542,30 @@ public class DeliveryFailureService {
             orderService.resumeAfterDeliveryFailure(orderId, command.note(), by, now);
         }
         shippingWarehouses.holdReturnedGoods(orderId);
+        tellWarehouse(order, failure, travelsWith == null ? null
+                : batches.batch(order, travelsWith).map(com.stockflow.order.internal.domain.DeliveryBatch::seq)
+                .orElse(null), now);
         log.info("Order {}: the goods of receipt {} are delivered again ({}{}), cause {}, fee {} before VAT",
                 order.orderNumber(), failure.receiptNumber(), command.mode(),
                 travelsWith == null ? "" : " with batch " + travelsWith, command.cause(), net.toPlainString());
         return view(cases.find(caseId).orElseThrow());
+    }
+
+    /** Audit D1: the warehouse managers hear of the decision to deliver again (in the decision's transaction). */
+    private void tellWarehouse(Order order, DeliveryFailureCase failure, Integer batchSeq, Instant at) {
+        BatchStockNotices notices = batchNotices == null ? null : batchNotices.getIfAvailable();
+        if (notices != null) {
+            notices.redeliveryDecided(order, failure.id(), failure.receiptNumber(), failure.warehouseId(), batchSeq,
+                    at);
+        }
+    }
+
+    private org.springframework.beans.factory.ObjectProvider<BatchStockNotices> batchNotices;
+
+    /** The warehouse managers' notices (D1), read lazily: they read the releases, which read the cases. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void batchNotices(org.springframework.beans.factory.ObjectProvider<BatchStockNotices> notices) {
+        this.batchNotices = notices;
     }
 
     /**
@@ -856,7 +876,7 @@ public class DeliveryFailureService {
      * read the same, {@code DeliveryFailureCasesAdapter.AWAITING_DECISION}): OPEN, and its goods either on their way back
      * or owed again on the order.
      */
-    private static boolean awaitingDecision(Order order, DeliveryFailureCase failure) {
+    static boolean awaitingDecision(Order order, DeliveryFailureCase failure) {
         if (failure.status() != DeliveryFailureCase.Status.OPEN) {
             return false;
         }

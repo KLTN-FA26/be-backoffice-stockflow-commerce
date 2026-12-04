@@ -15,15 +15,21 @@ import java.time.Duration;
  * @param baseUrl     Goong's REST host
  * @param readTimeout short on purpose: the person is typing, and a slow suggestion is worth less than none (they keep
  *                    typing by hand)
+ * @param distanceVehicle the vehicle Goong's distance matrix routes for (pricing plan 2026-12-03 section 2.2): goods go
+ *                    by truck, whose roads differ from a motorbike's in a city
  */
 @ConfigurationProperties(prefix = "stockflow.geo.goong")
 public record GoongProperties(@DefaultValue("") String apiKey,
                               @DefaultValue("https://rsapi.goong.io") String baseUrl,
-                              @DefaultValue("PT3S") Duration readTimeout) {
+                              @DefaultValue("PT3S") Duration readTimeout,
+                              @DefaultValue("truck") String distanceVehicle) {
 
     public GoongProperties {
         if (readTimeout.isZero() || readTimeout.isNegative()) {
             throw new IllegalArgumentException("stockflow.geo.goong.read-timeout must be positive");
+        }
+        if (distanceVehicle == null || distanceVehicle.isBlank()) {
+            throw new IllegalArgumentException("stockflow.geo.goong.distance-vehicle must be named");
         }
     }
 

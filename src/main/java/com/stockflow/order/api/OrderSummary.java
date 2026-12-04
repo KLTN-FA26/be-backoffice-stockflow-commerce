@@ -77,8 +77,19 @@ public record OrderSummary(
         }
     }
 
-    /** A fee line: the plate fee of a SKU produced for the first time, or the shipping fee; its VAT. */
-    public record FeeSummary(FeeKind kind, String sku, Money amount, java.math.BigDecimal taxRate, Money taxAmount) {
+    /**
+     * A fee line: the plate fee of a SKU produced for the first time, the shipping fee, or a SKU's carton surcharge;
+     * its VAT. A {@code CARTON_SURCHARGE} also says what it is made of (pricing round 2 item 7): the surcharge per
+     * carton, the reason the customer reads, and the cartons it is charged on - null on every other kind.
+     */
+    public record FeeSummary(FeeKind kind, String sku, Money amount, java.math.BigDecimal taxRate, Money taxAmount,
+                             java.math.BigDecimal cartonSurchargePerCarton, String cartonSurchargeReason,
+                             Integer cartons) {
+
+        /** A fee line that is no carton surcharge. */
+        public FeeSummary(FeeKind kind, String sku, Money amount, java.math.BigDecimal taxRate, Money taxAmount) {
+            this(kind, sku, amount, taxRate, taxAmount, null, null, null);
+        }
     }
 
     /** The total before tax: {@link Charges#netTotal()}, or the total of an order without charges. */

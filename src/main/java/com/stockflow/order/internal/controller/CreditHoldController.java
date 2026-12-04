@@ -178,7 +178,7 @@ class CreditHoldController {
         return ApiResponse.ok(waiting.map(w -> new ContractCreditReviewResponse(w.reviewId(), w.orderId(),
                 w.orderNumber(), w.contractId(), w.contractNumber(), w.contractVersion(), w.customerId(),
                 OrderWebMapper.labelOf(labels, w.customerId()), w.checkOutcome(), w.creditLimit(), w.exposure(),
-                w.afterDelivery(), w.overdueAmount(), w.submittedBy(), w.submittedAt())));
+                w.afterDelivery(), w.overdueAmount(), w.submittedBy(), w.submittedAt(), w.openSupplement())));
     }
 
     @PostMapping("/{orderId}/contract/credit-review/approval")

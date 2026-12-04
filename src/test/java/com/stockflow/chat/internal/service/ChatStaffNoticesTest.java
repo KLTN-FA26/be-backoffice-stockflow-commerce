@@ -75,7 +75,7 @@ class ChatStaffNoticesTest {
 
     private static Conversation active() {
         Conversation c = Conversation.open(UUID.randomUUID(), CUSTOMER, "Hoi gia", null,
-                Actor.customer(UUID.randomUUID()), null, T, Conversation.Due.NONE, true);
+                Actor.customer(UUID.randomUUID()), null, T, Conversation.Due.NONE, null);
         c.route(AGENT, T);
         c.acceptAgentMessage(Actor.agent(AGENT, false), T);
         return c;
@@ -187,7 +187,7 @@ class ChatStaffNoticesTest {
         notices.merged(c, AGENT, target, SUPERVISOR);
         assertThat(posts).as("the target is theirs too").isEmpty();
         Conversation othersTarget = Conversation.open(UUID.randomUUID(), CUSTOMER, null, null,
-                Actor.customer(UUID.randomUUID()), null, T, Conversation.Due.NONE, true);
+                Actor.customer(UUID.randomUUID()), null, T, Conversation.Due.NONE, null);
         othersTarget.route(COLLEAGUE, T);
         notices.merged(c, AGENT, othersTarget, AGENT);
         assertThat(posts).as("they merged it").isEmpty();
@@ -213,7 +213,7 @@ class ChatStaffNoticesTest {
         when(sla.businessZone()).thenReturn("Asia/Ho_Chi_Minh");
         ChatNotifier notifier = new ChatNotifier(inbox, identity, presence, event -> { }, sla);
         Conversation c = Conversation.open(UUID.randomUUID(), CUSTOMER, null, null, Actor.customer(UUID.randomUUID()),
-                null, T, new Conversation.Due(T.plusSeconds(60), T.plusSeconds(3600)), true);
+                null, T, new Conversation.Due(T.plusSeconds(60), T.plusSeconds(3600)), null);
         c.route(AGENT, T);
         notifier.firstResponseOverdue(c);
         notifier.resolutionOverdue(c);

@@ -5,6 +5,9 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+-- These fixtures draw quotes up with no project and lines of any SKU: they stand for legacy quotes (V20270301000100),
+-- which is what the new column's default says inside this rolled-back transaction.
+ALTER TABLE ordering.quote ALTER COLUMN legacy_no_project SET DEFAULT true;
 
 -- Every design is in a design project (kltn-docs 12 BR-23.1, V20270203000100): a design row below is written into
 -- its customer's QA project, made here once per customer.

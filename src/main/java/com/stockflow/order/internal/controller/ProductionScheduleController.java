@@ -144,14 +144,18 @@ class ProductionScheduleController {
                               @Schema(description = "Flow audit L6: the order has no shipping warehouse yet - no "
                                       + "production order is drawn up for it until Sales choose one (409 "
                                       + "PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE)")
-                              boolean awaitingShippingWarehouse) {
+                              boolean awaitingShippingWarehouse,
+                              @Schema(description = "The order's hold reason while it is on hold, else null: the batch "
+                                      + "stays listed for its delays, but no production order is drawn up for it until "
+                                      + "the hold is resolved")
+                              String holdReason) {
 
         static ShortBatchResponse of(ProductionScheduleService.ShortBatch b) {
             return new ShortBatchResponse(b.salesOrderId(), b.orderNumber(), b.customerId(), b.customerName(),
                     b.customerCode(), b.contactName(), b.shippingProvince(), b.shippingWarehouseId(),
                     b.warehouseCode(), b.deliveryBatchId(), b.seq(), b.windowStart(), b.windowEnd(), b.shortCartons(),
                     b.lines().stream().map(ShortLineResponse::of).toList(), FlagResponse.of(b.alerts()),
-                    b.shippingWarehouseId() == null);
+                    b.shippingWarehouseId() == null, b.holdReason());
         }
     }
 
@@ -162,6 +166,9 @@ class ProductionScheduleController {
             int total,
             @Schema(description = "Of total, those whose order has no shipping warehouse yet (waiting for Sales)")
             int awaitingShippingWarehouse,
+            @Schema(description = "Of total, those with a shipping warehouse whose order is on hold: not drawn up "
+                    + "until the hold is resolved. total - awaitingShippingWarehouse - onHold can be drawn up now")
+            int onHold,
             boolean truncated,
             @Schema(description = "The first limit of them, most urgent window first - the rows of GET "
                     + "/production-schedule's shortBatches")
@@ -191,7 +198,7 @@ class ProductionScheduleController {
         ScopeGuards.requireBackOffice(user);
         ProductionScheduleService.ShortBatchSummary found = schedule.shortBatchSummary(limit == null ? 20 : limit);
         return ApiResponse.ok(new ShortBatchSummaryResponse(found.total(), found.awaitingShippingWarehouse(),
-                found.truncated(), found.items().stream().map(ShortBatchResponse::of).toList()));
+                found.onHold(), found.truncated(), found.items().stream().map(ShortBatchResponse::of).toList()));
     }
 
     @GetMapping

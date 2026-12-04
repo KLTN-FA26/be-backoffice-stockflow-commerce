@@ -73,8 +73,9 @@ class QuoteServiceTransitionsTest {
             catalog, events, products, customerSkus,
             mock(com.stockflow.order.internal.domain.TaxRates.class), production,
             mock(com.stockflow.design.api.SkuDesigns.class), mock(com.stockflow.identity.api.IdentityService.class),
-            new LineNames(products, customerSkus), priceReviews, BigDecimal.TEN, mock(CustomerOwnership.class),
-            mock(QuoteShippingSnapshots.class), QuoteFreightFixtures.activeWarehouses());
+            new LineNames(products, customerSkus), priceReviews, () -> BigDecimal.TEN, mock(CustomerOwnership.class),
+            mock(QuoteShippingSnapshots.class), QuoteFreightFixtures.activeWarehouses(),
+            mock(com.stockflow.design.api.CustomerDesigns.class));
 
     private final UUID customer = UUID.randomUUID();
     private final UUID portalUser = UUID.randomUUID();

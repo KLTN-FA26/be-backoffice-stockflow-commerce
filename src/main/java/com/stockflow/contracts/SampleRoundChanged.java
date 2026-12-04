@@ -12,8 +12,18 @@ import java.util.UUID;
  * <p>Facts only: the customer's note and the photos stay on the round. Consumers receive it in-process; see
  * {@code package-info.java} for the rules on changing this contract.</p>
  *
- * @param status {@code WAITING} (opened, waiting for the customer), {@code APPROVED} or {@code REPRINT_REQUESTED}
+ * <p>Since the answers per SKU (D134) the round also changes while it waits - photos added, some SKUs answered - and
+ * the notification module tells the customer when a round is opened or shows more (the bell and an e-mail).</p>
+ *
+ * @param status {@code WAITING} (opened, or some SKU still waiting for the customer), {@code APPROVED} or
+ *               {@code REPRINT_REQUESTED} (closed: every SKU answered)
+ * @param change what happened: {@code OPENED}, {@code MEDIA_ADDED} or {@code ANSWERED} (one or more SKUs); null on a
+ *               publication made before the field was added
  */
 public record SampleRoundChanged(UUID roundId, UUID productionOrderId, String productionOrderCode, UUID customerId,
-                                 int roundNo, String status, Instant occurredAt) {
+                                 int roundNo, String status, Instant occurredAt, String change) {
+
+    public static final String OPENED = "OPENED";
+    public static final String MEDIA_ADDED = "MEDIA_ADDED";
+    public static final String ANSWERED = "ANSWERED";
 }

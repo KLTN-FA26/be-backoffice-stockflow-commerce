@@ -34,7 +34,7 @@ class CustomerDocumentsAdapter implements CustomerDocuments {
 
     private static final String QUOTES = """
             SELECT q.id, q.customer_id, q.quote_number AS number, q.status,
-                   NULL::numeric AS amount, NULL AS currency, q.created_at
+                   NULL::numeric AS amount, NULL AS currency, q.created_at, q.project_id
               FROM ordering.quote q""";
     /**
      * {@link #QUOTES} as the customer's portal names the status: a revision being written after the customer asked for
@@ -44,26 +44,37 @@ class CustomerDocumentsAdapter implements CustomerDocuments {
             SELECT q.id, q.customer_id, q.quote_number AS number,
                    CASE WHEN q.status = 'DRAFT' AND q.sent_at IS NOT NULL THEN 'CHANGES_REQUESTED' ELSE q.status END
                        AS status,
-                   NULL::numeric AS amount, NULL AS currency, q.created_at
+                   NULL::numeric AS amount, NULL AS currency, q.created_at, q.project_id
               FROM ordering.quote q""";
+    /**
+     * The project of an order is the project of the standard quote it was placed from ({@code uk_quote_converted_order}
+     * makes it one); a supplementary quote amends an order and never names another project.
+     */
     private static final String ORDERS = """
             SELECT o.id, o.customer_id, o.order_number AS number, o.status,
-                   o.total_amount AS amount, o.currency, o.created_at
+                   o.total_amount AS amount, o.currency, o.created_at,
+                   (SELECT s.project_id FROM ordering.quote s
+                     WHERE s.converted_order_id = o.id AND s.kind = 'STANDARD') AS project_id
               FROM ordering.customer_order o""";
     private static final String CONTRACTS = """
             SELECT k.id, o.customer_id, k.contract_number AS number, k.status,
-                   NULL::numeric AS amount, NULL AS currency, k.created_at
+                   NULL::numeric AS amount, NULL AS currency, k.created_at,
+                   (SELECT s.project_id FROM ordering.quote s
+                     WHERE s.converted_order_id = o.id AND s.kind = 'STANDARD') AS project_id
               FROM ordering.sales_contract k JOIN ordering.customer_order o ON o.id = k.order_id""";
     private static final String PRODUCTION_ORDERS = """
             SELECT p.id, p.customer_id, p.code AS number, p.status,
-                   NULL::numeric AS amount, NULL AS currency, p.created_at
+                   NULL::numeric AS amount, NULL AS currency, p.created_at,
+                   (SELECT s.project_id FROM ordering.quote s
+                     WHERE s.converted_order_id = p.sales_order_id AND s.kind = 'STANDARD') AS project_id
               FROM ordering.production_order p""";
 
     private static final RowMapper<CustomerDocument> ROW = (rs, n) -> {
         Timestamp created = rs.getTimestamp("created_at");
         return new CustomerDocument(rs.getObject("id", UUID.class), rs.getObject("customer_id", UUID.class),
                 rs.getString("number"), rs.getString("status"), null,
-                rs.getBigDecimal("amount"), rs.getString("currency"), created == null ? null : created.toInstant());
+                rs.getBigDecimal("amount"), rs.getString("currency"), created == null ? null : created.toInstant(),
+                rs.getObject("project_id", UUID.class));
     };
 
     private final NamedParameterJdbcTemplate jdbc;
@@ -183,7 +194,7 @@ class CustomerDocumentsAdapter implements CustomerDocuments {
         Map<UUID, UUID> acting = actingUsers(documents.stream().map(CustomerDocument::customerId)
                 .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet()));
         return documents.stream().map(d -> new CustomerDocument(d.id(), d.customerId(), d.number(), d.status(),
-                acting.get(d.customerId()), d.amount(), d.currency(), d.createdAt())).toList();
+                acting.get(d.customerId()), d.amount(), d.currency(), d.createdAt(), d.projectId())).toList();
     }
 
     private Optional<CustomerDocument> one(String sql, UUID id) {

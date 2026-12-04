@@ -428,7 +428,8 @@ public class ReturnRequestService implements ReturnReceiptTracking {
     @Auditable(action = AuditAction.APPROVE, resourceType = "return-request", resourceId = "#returnId")
     public ReturnRequest approve(UUID returnId, ApproveReturnCommand command, UUID by) {
         Locked locked = lock(returnId, null, command.version());
-        locked.request().approve(by, now(), command.approved(), command.returnRequired(), command.note(), policy);
+        locked.request().approve(by, now(), command.approved(), command.returnRequired(), command.note(), policy,
+                locked.order().warehouseId());
         return finish(locked, by);
     }
 

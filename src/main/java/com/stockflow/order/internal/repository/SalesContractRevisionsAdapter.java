@@ -24,7 +24,7 @@ import java.util.UUID;
 class SalesContractRevisionsAdapter implements SalesContractRevisions {
 
     private static final String COLUMNS = "contract_id, revision, sent_document_key, sent_at, sent_by, "
-            + "change_request_reason, change_requested_at, change_requested_by";
+            + "change_request_reason, change_requested_at, change_requested_by, change_cause";
 
     private final NamedParameterJdbcTemplate jdbc;
     private final AuditorAware<String> auditor;
@@ -47,14 +47,16 @@ class SalesContractRevisionsAdapter implements SalesContractRevisions {
     }
 
     @Override
-    public void recordChangeRequest(UUID contractId, int revision, String reason, Instant at, UUID by) {
+    public void recordChangeRequest(UUID contractId, int revision, String reason, ChangeCause cause, Instant at,
+                                    UUID by) {
         int changed = jdbc.update("""
                 UPDATE ordering.sales_contract_revision
                    SET change_request_reason = :reason, change_requested_at = :at, change_requested_by = :by,
-                       last_modified_at = :at, last_modified_by = :auditor
+                       change_cause = :cause, last_modified_at = :at, last_modified_by = :auditor
                  WHERE contract_id = :contract AND revision = :revision AND change_request_reason IS NULL""",
                 new MapSqlParameterSource().addValue("contract", contractId).addValue("revision", revision)
                         .addValue("reason", reason).addValue("at", Timestamp.from(at)).addValue("by", by)
+                        .addValue("cause", cause.name())
                         .addValue("auditor", auditor.getCurrentAuditor().orElse(null)));
         if (changed != 1) {
             throw new IllegalStateException("Contract " + contractId + " revision " + revision
@@ -70,7 +72,9 @@ class SalesContractRevisionsAdapter implements SalesContractRevisions {
                         rs.getString("sent_document_key"), rs.getTimestamp("sent_at").toInstant(),
                         rs.getObject("sent_by", UUID.class), rs.getString("change_request_reason"),
                         instant(rs.getTimestamp("change_requested_at")),
-                        rs.getObject("change_requested_by", UUID.class)));
+                        rs.getObject("change_requested_by", UUID.class),
+                        rs.getString("change_cause") == null || rs.getTimestamp("change_requested_at") == null ? null
+                                : ChangeCause.valueOf(rs.getString("change_cause"))));
     }
 
     @Override

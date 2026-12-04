@@ -236,7 +236,7 @@ errors:
   PRODUCTION_ORDER_NOT_RECEIVABLE:
     rules: ["03 BR-15", "03 BR-01"]
     nextSteps:
-      - "Đơn sản xuất phải đang sản xuất hoặc đã nhận một phần; nếu cần duyệt mẫu in thì khách duyệt mẫu trước."
+      - "Đơn sản xuất phải đang sản xuất hoặc đã nhận một phần; nếu cần duyệt mẫu in mà chưa có vòng mẫu nào thì Điều phối sản xuất tải vòng mẫu 1 lên trước, rồi khách duyệt mẫu."
 
   # ---- Production orders
   PRODUCTION_ORDER_STATUS_INVALID:

@@ -54,7 +54,7 @@ class AddressSuggestionWireMockTest {
     }
 
     private static AddressSuggestionService serviceWithKey(String key) {
-        GoongProperties properties = new GoongProperties(key, GOONG.baseUrl(), Duration.ofMillis(400));
+        GoongProperties properties = new GoongProperties(key, GOONG.baseUrl(), Duration.ofMillis(400), "truck");
         HttpClientProperties http = new HttpClientProperties(Duration.ofSeconds(1), Duration.ofSeconds(10));
         return new AddressSuggestionService(new GoongClient(new RestClientFactory(http), http, properties,
                 new ObjectMapper()), properties);

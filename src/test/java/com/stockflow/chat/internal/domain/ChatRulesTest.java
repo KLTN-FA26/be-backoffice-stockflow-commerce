@@ -176,7 +176,7 @@ class ChatRulesTest {
     /** An ACTIVE conversation of {@link #AGENT}, answered once. */
     private static Conversation active() {
         Conversation c = Conversation.open(UUID.randomUUID(), UUID.randomUUID(), "Hoi hang", null, PORTAL, null, T,
-                new Conversation.Due(T.plusSeconds(900), null), true);
+                new Conversation.Due(T.plusSeconds(900), null), null);
         c.route(AGENT_ID, T);
         c.acceptAgentMessage(AGENT, T);
         return c;
@@ -274,7 +274,7 @@ class ChatRulesTest {
         assertThat(c.answers(AGENT)).as("F34: the agent still answers while it is escalated").isTrue();
 
         Conversation queued = Conversation.open(UUID.randomUUID(), UUID.randomUUID(), null, null, PORTAL, null, T,
-                Conversation.Due.NONE, true);
+                Conversation.Due.NONE, null);
         queued.route(null, T);
         assertThat(queued.answers(SUPERVISOR)).as("no agent: a supervisor answers").isTrue();
         assertThat(queued.answers(AGENT)).isFalse();
@@ -351,20 +351,26 @@ class ChatRulesTest {
     void merge() {
         UUID customer = UUID.randomUUID();
         Conversation source = Conversation.open(UUID.randomUUID(), customer, "Hoi gia", null, PORTAL, null, T,
-                Conversation.Due.NONE, true);
+                Conversation.Due.NONE, null);
         source.route(AGENT_ID, T);
         source.acceptCustomerMessage(PORTAL, T.plusSeconds(5));
         Conversation target = Conversation.open(UUID.randomUUID(), customer, "Hoi don", null, PORTAL, null, T,
-                Conversation.Due.NONE, true);
+                Conversation.Due.NONE, null);
         target.route(AGENT_ID, T);
         target.acceptAgentMessage(AGENT, T);
         target.changeStatus(AGENT, ConversationStatus.WAITING_ON_CUSTOMER, null, T, WINDOW);
         Conversation other = Conversation.open(UUID.randomUUID(), UUID.randomUUID(), null, null, PORTAL, null, T,
-                Conversation.Due.NONE, true);
+                Conversation.Due.NONE, null);
         other.route(AGENT_ID, T);
 
         assertThat(source.mergeRefusal(AGENT, source)).isEqualTo("mergeSelf");
         assertThat(source.mergeRefusal(AGENT, other)).isEqualTo("mergeOtherCustomer");
+        // Audit round 2 C1: one conversation per project - a project's conversation merges only into its project's.
+        Conversation ofProject = Conversation.open(UUID.randomUUID(), customer, "Du an", null, PORTAL, null, T,
+                Conversation.Due.NONE, UUID.randomUUID());
+        ofProject.route(AGENT_ID, T);
+        assertThat(source.mergeRefusal(SUPERVISOR, ofProject)).isEqualTo("mergeOtherProject");
+        assertThat(ofProject.mergeRefusal(SUPERVISOR, target)).isEqualTo("mergeOtherProject");
         assertThat(source.mergeRefusal(COLLEAGUE, target)).isEqualTo("mergeNotInCharge");
         assertThat(source.mergeRefusal(SUPERVISOR, target)).isNull();
         assertThat(source.mergeRefusal(AGENT, target)).as("the same agent on both").isNull();
@@ -390,7 +396,7 @@ class ChatRulesTest {
     @DisplayName("D12.1: whom a conversation waits on, since when")
     void waitingOn() {
         Conversation queued = Conversation.open(UUID.randomUUID(), UUID.randomUUID(), null, null, PORTAL, null, T,
-                Conversation.Due.NONE, true);
+                Conversation.Due.NONE, null);
         queued.route(null, T);
         assertThat(queued.waitingOn(null, null).on()).isEqualTo(Conversation.WaitingOn.SALES_CLAIM);
         Conversation c = active();

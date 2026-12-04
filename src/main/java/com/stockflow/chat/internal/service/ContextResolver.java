@@ -39,8 +39,15 @@ public class ContextResolver {
      * @param customerId        whose it is; null for a catalogue product, which is anyone's to ask about
      * @param label             its number or name, for the conversation page
      * @param status            its own status, as its module names it
+     * @param projectId         the design project it belongs to, whose conversation its cards and the customer's
+     *                          messages about it go to (design §7.0); null when it names none (a legacy quote, a
+     *                          catalogue product, an invoice, whose order the caller asks about instead)
      */
-    public record Resolved(ContextRef ref, UUID customerId, String label, String status) {
+    public record Resolved(ContextRef ref, UUID customerId, String label, String status, UUID projectId) {
+
+        public Resolved(ContextRef ref, UUID customerId, String label, String status) {
+            this(ref, customerId, label, status, null);
+        }
     }
 
     private final ProductService products;
@@ -96,9 +103,10 @@ public class ContextResolver {
                     p.status() == null ? null : p.status().name()));
             case CUSTOMER_SKU -> customerSkus.findById(id).map(s -> new Resolved(ref, s.ownerCustomerId(),
                     s.sku(), s.status()));
-            case DESIGN -> designs.design(id).map(d -> new Resolved(ref, d.customerId(), d.name(), d.status()));
+            case DESIGN -> designs.design(id).map(d -> new Resolved(ref, d.customerId(), d.name(), d.status(),
+                    d.projectId()));
             case DESIGN_PROJECT -> designs.project(id).map(d -> new Resolved(ref, d.customerId(), d.name(),
-                    d.status()));
+                    d.status(), d.id()));
             case QUOTE -> (forCustomer ? documents.quoteAsCustomerSees(id) : documents.quote(id))
                     .map(d -> resolved(ref, d));
             case ORDER -> documents.order(id).map(d -> resolved(ref, d));
@@ -113,6 +121,22 @@ public class ContextResolver {
         };
     }
 
+    /**
+     * The design project whose conversation {@code found} belongs in (design §7.0): its own, or - for an invoice, which
+     * names none - its order's. Empty for a document of no project (a quote made before quotes named projects, a
+     * catalogue product): the general conversation.
+     */
+    public Optional<UUID> projectOf(Resolved found) {
+        if (found.projectId() != null) {
+            return Optional.of(found.projectId());
+        }
+        if (found.ref().kind() == ContextKind.EINVOICE) {
+            return einvoices.card(found.ref().id()).map(IssuedEInvoices.Card::orderId)
+                    .flatMap(documents::order).map(CustomerDocument::projectId);
+        }
+        return Optional.empty();
+    }
+
     private static boolean visibleToCustomer(Resolved found) {
         if (found.ref().kind() == ContextKind.PRODUCT || found.ref().kind() == ContextKind.VARIANT) {
             return Objects.equals(found.status(), ProductStatus.PUBLISHED.name());
@@ -123,6 +147,6 @@ public class ContextResolver {
     }
 
     private static Resolved resolved(ContextRef ref, CustomerDocument document) {
-        return new Resolved(ref, document.customerId(), document.number(), document.status());
+        return new Resolved(ref, document.customerId(), document.number(), document.status(), document.projectId());
     }
 }

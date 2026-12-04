@@ -164,6 +164,12 @@ class CustomerServiceImpl implements CustomerService {
 
     @Override
     @Transactional(readOnly = true)
+    public java.util.Map<UUID, String> addressLabels(java.util.Collection<UUID> addressIds) {
+        return search.addressLabels(addressIds);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public java.util.Map<UUID, com.stockflow.customer.api.CustomerLabel> labels(
             java.util.Collection<UUID> customerIds) {
         return search.labels(customerIds);

@@ -13,7 +13,16 @@ import java.util.UUID;
  * @param designSnapshotId the approved snapshot the SKU was issued for ({@code product.customer_skus}); the SKU is
  *                   made to it and the link never changes, so a line of the SKU is printed to it (flow audit L5)
  */
-public record SkuDesign(String sku, UUID designId, String name, String previewUrl, UUID designSnapshotId) {
+public record SkuDesign(String sku, UUID designId, String name, String previewUrl, UUID designSnapshotId,
+                        UUID projectId, String projectName) {
+
+    /**
+     * Without the project. {@code projectId} is the project the design is in now (flow audit 2026-12-03 §2): a quote's
+     * lines are checked against it.
+     */
+    public SkuDesign(String sku, UUID designId, String name, String previewUrl, UUID designSnapshotId) {
+        this(sku, designId, name, previewUrl, designSnapshotId, null, null);
+    }
 
     /** Without the snapshot. */
     public SkuDesign(String sku, UUID designId, String name, String previewUrl) {

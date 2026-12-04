@@ -39,5 +39,11 @@ public interface DesignProjectJpaRepository extends BaseJpaRepository<DesignProj
     Optional<UUID> findDefaultOf(@Param("customerId") UUID customerId);
 
     /** How many of the customer's projects have ever been their default by name: the next default's number (B50). */
+    /** A customer's projects, archived ones only when asked, the most recently created first (the staff's picker). */
+    @Query("select p from DesignProjectJpaEntity p where p.customerId = :customerId and p.status in :statuses "
+            + "order by p.createdAt desc, p.id desc")
+    java.util.List<DesignProjectJpaEntity> findOfCustomer(@Param("customerId") UUID customerId,
+                                                          @Param("statuses") Collection<ProjectStatus> statuses);
+
     long countByCustomerIdAndNameStartingWith(UUID customerId, String prefix);
 }

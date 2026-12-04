@@ -25,4 +25,10 @@ public interface RequestQuotes {
      * request id; none is absent.
      */
     Map<UUID, Answer> ofProjectRequests(Collection<UUID> requestIds);
+
+    /**
+     * The quotes {@code quoteIds} by id - the ones merge asks name and were merged into (flow audit 2026-12-03 §4.1) -
+     * read in one statement; an id of no quote is absent.
+     */
+    Map<UUID, Answer> ofQuotes(Collection<UUID> quoteIds);
 }

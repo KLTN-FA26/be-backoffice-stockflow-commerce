@@ -14,11 +14,16 @@ import java.util.UUID;
  * @param contractVersion the contract's version now: what an approval or a refusal is sent with
  * @param customer        the customer's name and code, as on the credit holds; null for one the customer module lost
  * @param checkOutcome    OVERDUE or OVER_LIMIT
+ * @param openSupplement  audit C5: the order's supplementary quote still open - {@code quoteId}, {@code quoteNumber},
+ *                        {@code visibleToCustomer} - or null. While there is one, approving is refused (409
+ *                        {@code CONTRACT_SUPPLEMENT_OPEN}): approving sends the contract, which waits for the supplement
  */
 @Schema(name = "ContractCreditReview")
 public record ContractCreditReviewResponse(UUID reviewId, UUID orderId, String orderNumber, UUID contractId,
                                            String contractNumber, long contractVersion, UUID customerId,
                                            CustomerLabel customer, String checkOutcome, BigDecimal creditLimit,
                                            BigDecimal exposure, BigDecimal afterDelivery, BigDecimal overdueAmount,
-                                           UUID submittedBy, Instant submittedAt) {
+                                           UUID submittedBy, Instant submittedAt,
+                                           com.stockflow.order.internal.service.SalesContracts.OpenSupplement
+                                                   openSupplement) {
 }

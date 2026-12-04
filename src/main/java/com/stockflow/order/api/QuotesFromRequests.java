@@ -42,4 +42,16 @@ public interface QuotesFromRequests {
      *         refusals ({@code CUSTOMER_NOT_ACTIVE}, an inactive SKU...)
      */
     Drawn draw(CurrentUser staff, Scope scope, UUID requestId);
+
+    /**
+     * The request id of the quote drawn from quote request {@code requestId}: the same request always names the same
+     * quote, from whichever screen. The scope's name stays in what is hashed - quote requests on a single design were
+     * once rows of another table, answered by the same derivation - so the id of a quote already drawn from a
+     * project's request does not change; dropping it would let the same request draw a second quote. Public so a
+     * reader of the project's documents (the chat's dossier) can find the quote that answered a request.
+     */
+    static UUID requestKeyOf(Scope scope, UUID requestId) {
+        return UUID.nameUUIDFromBytes(("quote-from-request:" + scope.name() + ":" + requestId)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
 }

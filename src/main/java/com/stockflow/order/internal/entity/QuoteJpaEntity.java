@@ -57,6 +57,23 @@ public class QuoteJpaEntity extends BaseEntity {
     @Column(name = "sales_owner_id", updatable = false)
     private UUID salesOwnerId;
 
+    /** V20270301000100 (flow audit 2026-12-03 §2): the design project; set once, from NULL only on a legacy draft. */
+    @Column(name = "project_id")
+    private UUID projectId;
+
+    /** V20270301000100: drawn up before quotes had a project; a trace written by the migration and never changed. */
+    @Column(name = "legacy_no_project", nullable = false, updatable = false)
+    private boolean legacyNoProject;
+
+    /** V20270301000200 (flow audit 2026-12-03 §5): why a quote that was sent is a draft again; null otherwise. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "revision_cause", length = 20)
+    private com.stockflow.order.internal.domain.Quote.RevisionCause revisionCause;
+
+    /** V20270301000200: the reason Sales gave the customer when they took the quote back. */
+    @Column(name = "revision_note", length = 2000)
+    private String revisionNote;
+
     @Column(name = "responded_at")
     private Instant respondedAt;
 
@@ -123,6 +140,22 @@ public class QuoteJpaEntity extends BaseEntity {
     @OneToMany(mappedBy = "quote", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     private List<QuoteFeeLineJpaEntity> fees = new ArrayList<>();
 
+    /** Flow audit 2026-12-03 §6: STANDARD or SUPPLEMENT, and what a supplement amends; fixed when drawn up. */
+    @Column(name = "kind", nullable = false, length = 16, updatable = false)
+    private String kind = "STANDARD";
+
+    @Column(name = "base_quote_id", updatable = false)
+    private UUID baseQuoteId;
+
+    @Column(name = "amends_order_id", updatable = false)
+    private UUID amendsOrderId;
+
+    @Column(name = "supplement_no", updatable = false)
+    private Integer supplementNo;
+
+    @OneToMany(mappedBy = "quote", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
+    private List<QuoteLineRemovalJpaEntity> removals = new ArrayList<>();
+
     protected QuoteJpaEntity() {
     }
 
@@ -150,6 +183,14 @@ public class QuoteJpaEntity extends BaseEntity {
         this.cancellationReason = cancellationReason;
         this.convertedOrderId = convertedOrderId;
         this.convertedAt = convertedAt;
+    }
+
+    /** The project (bound once) and why a sent quote is a draft again (flow audit 2026-12-03 §2, §5). */
+    public void projectAndRevision(UUID projectId, com.stockflow.order.internal.domain.Quote.RevisionCause cause,
+                                   String note) {
+        this.projectId = projectId;
+        this.revisionCause = cause;
+        this.revisionNote = note;
     }
 
     /** The delivery plan of the offer (QF), changed with it. */
@@ -222,6 +263,10 @@ public class QuoteJpaEntity extends BaseEntity {
     public Instant getSentAt() { return sentAt; }
     public UUID getSentBy() { return sentBy; }
     public UUID getSalesOwnerId() { return salesOwnerId; }
+    public UUID getProjectId() { return projectId; }
+    public boolean isLegacyNoProject() { return legacyNoProject; }
+    public com.stockflow.order.internal.domain.Quote.RevisionCause getRevisionCause() { return revisionCause; }
+    public String getRevisionNote() { return revisionNote; }
     public Instant getRespondedAt() { return respondedAt; }
     public UUID getRespondedBy() { return respondedBy; }
     public String getCustomerFeedback() { return customerFeedback; }
@@ -236,4 +281,23 @@ public class QuoteJpaEntity extends BaseEntity {
     }
 
     public List<QuoteFeeLineJpaEntity> getFees() { return fees; }
+
+    /** §6: marks a new row as a supplement of {@code baseQuoteId} amending {@code amendsOrderId}. */
+    public void supplement(UUID baseQuoteId, UUID amendsOrderId, int number) {
+        this.kind = "SUPPLEMENT";
+        this.baseQuoteId = baseQuoteId;
+        this.amendsOrderId = amendsOrderId;
+        this.supplementNo = number;
+    }
+
+    public String getKind() { return kind; }
+    public UUID getBaseQuoteId() { return baseQuoteId; }
+    public UUID getAmendsOrderId() { return amendsOrderId; }
+    public Integer getSupplementNo() { return supplementNo; }
+    public List<QuoteLineRemovalJpaEntity> getRemovals() { return removals; }
+
+    public void addRemoval(QuoteLineRemovalJpaEntity removal) {
+        removal.attachTo(this);
+        removals.add(removal);
+    }
 }

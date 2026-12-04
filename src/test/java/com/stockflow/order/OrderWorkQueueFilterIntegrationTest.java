@@ -589,7 +589,7 @@ class OrderWorkQueueFilterIntegrationTest {
         // SENT in SQL and tg_quote_send_ready refuses a quote without them.
         return WithCurrentUser.call(sales, DataScope.ALL, () -> new com.stockflow.support.SendableQuotes(quotes,
                 freightBudgets, freightCustomers).ready(sales, quotes.create(sales,
-                new Quotes.Create(UUID.randomUUID(), customerId, draft)))).id();
+                com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft)))).id();
     }
 
     /** The quote as sent by its salesperson. */

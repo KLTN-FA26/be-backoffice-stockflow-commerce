@@ -335,7 +335,8 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
     public Page<OrderSummary> search(Criteria criteria, Pageable pageable) {
         Specification<OrderJpaEntity> spec = Specification.<OrderJpaEntity>where(
                         Specs.eq("customerId", criteria.customerId()))
-                .and(statusIn(criteria.statuses()))
+                .and(criteria.reopenedDrafts() ? statusInOrReopenedDraft(criteria.statuses())
+                        : statusIn(criteria.statuses()))
                 .and(placedBetween(criteria.placedFrom(), criteria.placedBefore()))
                 .and(matches(criteria.search()))
                 .and(inWarehouses(criteria.warehouseIds()))
@@ -535,6 +536,23 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
         } catch (IllegalArgumentException unknown) {
             return null;
         }
+    }
+
+    /**
+     * Audit C1: one of {@code statuses} (none: no other status), or a DRAFT whose live contract is a draft at revision 2
+     * or later - sent to the customer once, and reopened by their change request or by a supplement applied (§6.4) -
+     * which the customer keeps seeing while Sales redraw it, as the portal's contract does.
+     */
+    private static Specification<OrderJpaEntity> statusInOrReopenedDraft(List<OrderStatus> statuses) {
+        return (root, query, cb) -> {
+            var contracts = query.subquery(Integer.class);
+            var contract = contracts.from(com.stockflow.order.internal.entity.SalesContractJpaEntity.class);
+            contracts.select(cb.literal(1)).where(cb.equal(contract.get("orderId"), root.get("id")),
+                    cb.equal(contract.get("status"), com.stockflow.order.internal.domain.SalesContractStatus.DRAFT),
+                    cb.greaterThan(contract.<Integer>get("revision"), 1));
+            var reopened = cb.and(cb.equal(root.get("status"), OrderStatus.DRAFT), cb.exists(contracts));
+            return statuses == null || statuses.isEmpty() ? reopened : cb.or(root.get("status").in(statuses), reopened);
+        };
     }
 
     private static Specification<OrderJpaEntity> statusIn(List<OrderStatus> statuses) {

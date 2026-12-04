@@ -11,6 +11,7 @@ import com.stockflow.identity.api.IdentityService;
 import com.stockflow.inventory.api.UomConversionService;
 import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.order.internal.domain.FreightBudgetMath;
+import com.stockflow.order.internal.domain.FreightDistancePricing;
 import com.stockflow.order.internal.domain.QuoteDeliveryAddress;
 import com.stockflow.order.internal.entity.QuoteShippingEstimateJpaEntity;
 import com.stockflow.order.internal.repository.QuoteShippingEstimateJpaRepository;
@@ -73,7 +74,7 @@ import java.util.stream.Collectors;
  * other quote step (14 BR-25, {@link CustomerOwnership#requireMayActFor}).</p>
  */
 @Service
-public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
+public class QuoteShippingEstimateService implements QuoteShippingSnapshots, QuoteShippingFeeDetails {
 
     /** More cartons than an estimate places at once (the planner's box cap, {@code EstimateCartons.MAX_BOXES}). */
     static final int MAX_CARTONS = 3000;
@@ -152,11 +153,21 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
      * @param cartonVolumeM3 one carton's m³, unrounded; null when it cannot be measured
      * @param budgetShare    the line's part of the budget in VND ({@code B x c_i x v_i / V}, 4 dp)
      * @param budgetPerCarton {@code b_i} (4 dp), internal: copied to the order line (VC-11)
-     * @param suggestedSurchargePerCarton {@code s_i}, whole VND, rounded up
+     * @param suggestedSurchargePerCarton the distance fee shared by volume, whole VND per carton, rounded up: what Sales
+     *                    may type as the line's shipping surcharge (pricing round 2 item 4); null when the distance fee
+     *                    was not priced or the line cannot be measured
+     * @param budgetSurchargePerCarton {@code s_i} of the vehicle budget, whole VND, rounded up: a staff figure for the
+     *                    profit and loss, never the suggestion (pricing round 2 item 4)
      */
     public record LineBudget(String sku, int cartons, List<Integer> batchCartons, BigDecimal cartonVolumeM3,
                              BigDecimal volumeM3, boolean estimable, String missingReason, BigDecimal budgetShare,
-                             BigDecimal budgetPerCarton, BigDecimal suggestedSurchargePerCarton) {
+                             BigDecimal budgetPerCarton, BigDecimal suggestedSurchargePerCarton,
+                             BigDecimal budgetSurchargePerCarton) {
+
+        LineBudget withSuggestions(BigDecimal suggested, BigDecimal byBudget) {
+            return new LineBudget(sku, cartons, batchCartons, cartonVolumeM3, volumeM3, estimable, missingReason,
+                    budgetShare, budgetPerCarton, suggested, byBudget);
+        }
     }
 
     /** One line's surcharge as it was sent (VC-2). */
@@ -177,7 +188,53 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
                          BigDecimal contingencyPercent, String status, String notPricedReason, Totals totals,
                          List<BudgetBatch> batches, BigDecimal estimatedCost, BigDecimal budget,
                          List<LineBudget> lines, BigDecimal suggestedFee, BigDecimal suggestedDifference,
-                         String fingerprint) {
+                         String fingerprint, DistanceFreight distanceFreight) {
+
+        public Budget(UUID estimateId, UUID quoteId, Instant computedAt, String computedByName,
+                      UUID originWarehouseId, String deliveryProvinceCode, String routeKind,
+                      BigDecimal contingencyPercent, String status, String notPricedReason, Totals totals,
+                      List<BudgetBatch> batches, BigDecimal estimatedCost, BigDecimal budget,
+                      List<LineBudget> lines, BigDecimal suggestedFee, BigDecimal suggestedDifference,
+                      String fingerprint) {
+            this(estimateId, quoteId, computedAt, computedByName, originWarehouseId, deliveryProvinceCode, routeKind,
+                    contingencyPercent, status, notPricedReason, totals, batches, estimatedCost, budget, lines,
+                    suggestedFee, suggestedDifference, fingerprint, null);
+        }
+    }
+
+    /** Freight status of a band chosen by hand (pricing plan section 2). */
+    public static final String BAND_BY_HAND = "BAND_BY_HAND";
+
+    /** Freight status when a line cannot be measured: not priced, its SKUs named (pricing round 2 item 5). */
+    public static final String INCOMPLETE = "INCOMPLETE";
+
+    /**
+     * The shipping fee by distance band x m3 (pricing plan 2026-12-03 section 2, formula 2.1): what the quote suggests
+     * the customer pays for carriage, beside the vehicle budget, which stays a staff figure (Q2).
+     *
+     * @param policyId        the policy version priced under ({@code policyVersionNo})
+     * @param status          {@code ROAD}, {@code BAND_BY_HAND}, or why nothing was priced: {@code NO_ORIGIN},
+     *                        {@code NO_DESTINATION}, {@code UNAVAILABLE} (no distance and no band chosen),
+     *                        {@code NOTHING_ESTIMABLE} (a batch with no carton that can be measured)
+     * @param km              the road distance; {@code ROAD} only
+     * @param batches         each batch's m3 and fee; empty when not priced
+     * @param fee             the sum of the batches' fees, whole VND excl. VAT; null when not priced
+     * @param suggestedSurchargePerCarton per SKU, the fee shared out by volume and rounded up to whole VND per carton,
+     *                        what Sales may type as each line's shipping surcharge; empty when not priced
+     * @param unmeasuredSkus  the SKUs whose carton cannot be measured (status {@code INCOMPLETE}); empty when none
+     * @param bands           the bands of the policy in force, so Sales may choose one by hand without the settings
+     *                        permission (BO note 2026-12-03)
+     */
+    public record DistanceFreight(UUID policyId, int policyVersionNo, String status, BigDecimal km, String bandCode,
+                                  boolean bandChosenByHand, List<FreightDistancePricing.BatchFee> batches,
+                                  BigDecimal fee, Map<String, BigDecimal> suggestedSurchargePerCarton,
+                                  List<String> unmeasuredSkus,
+                                  List<com.stockflow.order.internal.domain.FreightDistancePolicy.Band> bands) {
+
+        public DistanceFreight {
+            unmeasuredSkus = unmeasuredSkus == null ? List.of() : List.copyOf(unmeasuredSkus);
+            bands = bands == null ? List.of() : List.copyOf(bands);
+        }
     }
 
     /**
@@ -209,6 +266,8 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
     private static final TypeReference<List<BudgetBatch>> BATCHES = new TypeReference<>() { };
     private static final TypeReference<List<LineBudget>> LINE_BUDGETS = new TypeReference<>() { };
     private static final TypeReference<List<SentSurcharge>> SURCHARGES = new TypeReference<>() { };
+    private static final TypeReference<List<FreightDistancePricing.BatchFee>> FREIGHT_BATCHES =
+            new TypeReference<>() { };
 
     private final QuoteShippingEstimateJpaRepository estimates;
     private final CartonMeasures measures;
@@ -388,13 +447,191 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
 
     /** A stored budget row read back as the answer it was (its lines and batches from the JSON). */
     Budget budget(QuoteShippingEstimateJpaEntity row, String computedByName) {
+        return budget(row, computedByName, bandsInForce);
+    }
+
+    private Budget budget(QuoteShippingEstimateJpaEntity row, String computedByName,
+                          java.util.function.Supplier<List<com.stockflow.order.internal.domain.FreightDistancePolicy.Band>>
+                                  bands) {
         List<LineBudget> lines = lineBudgets(row);
         return new Budget(row.getId(), row.getQuoteId(), row.getComputedAt(), computedByName,
                 row.getOriginWarehouseId(), row.getDeliveryProvinceCode(), row.getRouteKind(),
                 row.getContingencyPercent(), row.getStatus(), row.getNotPricedReason(), storedTotals(row),
                 batches(row), row.getEstimatedCost(), wholeOrNull(row.getBudget()), lines, suggestedFee(row, lines),
-                suggestedFee(row, lines) == null ? null : suggestedFee(row, lines).subtract(row.getBudget()),
-                row.getLinesFingerprint());
+                suggestedFee(row, lines) == null || row.getBudget() == null ? null
+                        : suggestedFee(row, lines).subtract(row.getBudget()),
+                row.getLinesFingerprint(), distanceFreight(row, lines, bands));
+    }
+
+    /** The shipping fee by distance a row kept; null on a row written before it was priced (pricing plan section 2). */
+    DistanceFreight distanceFreight(QuoteShippingEstimateJpaEntity row, List<LineBudget> lines) {
+        return distanceFreight(row, lines, bandsInForce);
+    }
+
+    private DistanceFreight distanceFreight(QuoteShippingEstimateJpaEntity row, List<LineBudget> lines,
+                                            java.util.function.Supplier<List<
+                                                    com.stockflow.order.internal.domain.FreightDistancePolicy.Band>>
+                                                    bands) {
+        if (row.getFreightStatus() == null) {
+            return null;
+        }
+        List<FreightDistancePricing.BatchFee> batches = row.getFreightBatches() == null
+                || row.getFreightBatches().isNull() ? List.of()
+                : json.convertValue(row.getFreightBatches(), FREIGHT_BATCHES);
+        BigDecimal fee = wholeOrNull(row.getFreightFee());
+        return new DistanceFreight(row.getFreightPolicyId(), row.getFreightPolicyVersion(), row.getFreightStatus(),
+                row.getFreightKm(), row.getFreightBandCode(), BAND_BY_HAND.equals(row.getFreightStatus()), batches, fee,
+                suggestedPerCarton(fee, lines), storedTotals(row).missing().stream().map(m -> m.sku()).distinct()
+                        .toList(), bands == null ? List.of() : bands.get());
+    }
+
+    /** Pricing round 2 item 5: the SKUs of the lines whose carton cannot be measured, once each, in line order. */
+    static List<String> unmeasuredSkus(List<Measured> measured) {
+        return measured.stream().filter(m -> m.missing() != null).map(Measured::sku).distinct().toList();
+    }
+
+    /** The bands of a policy, for Sales choosing one by hand (BO note 2026-12-03). */
+    static List<com.stockflow.order.internal.domain.FreightDistancePolicy.Band> bandsOf(
+            com.stockflow.order.internal.domain.FreightDistancePolicy policy) {
+        return policy == null ? List.of() : policy.bands();
+    }
+
+    /**
+     * Pricing round 2 item 4: each line's suggestion from the distance fee ({@link #suggestedPerCarton}); the vehicle
+     * budget's figure moves to {@code budgetSurchargePerCarton}, kept as given.
+     */
+    static List<LineBudget> withDistanceSuggestions(List<LineBudget> lines, BigDecimal distanceFee) {
+        Map<String, BigDecimal> suggested = suggestedPerCarton(distanceFee, lines);
+        return lines.stream().map(l -> l.withSuggestions(l.estimable() ? suggested.get(l.sku()) : null,
+                l.budgetSurchargePerCarton())).toList();
+    }
+
+    /**
+     * {@code sum of s_i x c_i} over the lines with a suggestion (by distance, item 4): what the shipping fee comes to
+     * when Sales take every suggestion; null when no line has one.
+     */
+    static BigDecimal suggestedFeeOf(List<LineBudget> lines) {
+        if (lines.stream().noneMatch(l -> l.suggestedSurchargePerCarton() != null)) {
+            return null;
+        }
+        return lines.stream().filter(l -> l.suggestedSurchargePerCarton() != null)
+                .map(l -> l.suggestedSurchargePerCarton().multiply(BigDecimal.valueOf(l.cartons())))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    /** The distance fee shared out by volume over the lines that can be measured, rounded up per carton. */
+    static Map<String, BigDecimal> suggestedPerCarton(BigDecimal fee, List<LineBudget> lines) {
+        if (fee == null) {
+            return Map.of();
+        }
+        FreightBudgetMath.Result shared = FreightBudgetMath.of(fee, BigDecimal.ZERO, lines.stream()
+                .map(l -> new FreightBudgetMath.LineInput(l.sku(), l.cartons(), l.estimable() ? l.cartonVolumeM3()
+                        : null)).toList());
+        Map<String, BigDecimal> out = new LinkedHashMap<>();
+        shared.lines().stream().filter(l -> l.suggestedSurchargePerCarton() != null)
+                .forEach(l -> out.put(l.sku(), l.suggestedSurchargePerCarton()));
+        return out;
+    }
+
+    /** The budget a quote was last sent with, and the revision sent. */
+    public record SentBudget(int revision, Budget budget) {
+    }
+
+    /** Pricing plan section 5: the newest SENT budget row of the quote, for the profit and loss of its order. */
+    @Transactional(readOnly = true)
+    public Optional<SentBudget> sentBudget(UUID quoteId) {
+        return estimates.findAllByQuoteIdAndKindOrderByComputedAtDescIdDesc(quoteId,
+                        QuoteShippingEstimateJpaEntity.SENT).stream()
+                .filter(row -> QuoteShippingEstimateJpaEntity.BUDGET.equals(row.getMethod()))
+                .findFirst()
+                .map(row -> new SentBudget(row.getRevision(), budget(row, null)));
+    }
+
+    /**
+     * {@link #sentBudget} for several quotes in one read (the freight P&L report, owner decision 2026-12-04): the
+     * newest SENT budget row of each, the bands in force read at most once for them all.
+     */
+    @Transactional(readOnly = true)
+    public Map<UUID, SentBudget> sentBudgets(Collection<UUID> quoteIds) {
+        Map<UUID, SentBudget> found = new LinkedHashMap<>();
+        if (quoteIds.isEmpty()) {
+            return found;
+        }
+        java.util.concurrent.atomic.AtomicReference<List<com.stockflow.order.internal.domain.FreightDistancePolicy.Band>>
+                read = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.function.Supplier<List<com.stockflow.order.internal.domain.FreightDistancePolicy.Band>> once =
+                bandsInForce == null ? null : () -> read.updateAndGet(b -> b != null ? b : bandsInForce.get());
+        for (QuoteShippingEstimateJpaEntity row : estimates.findAllByQuoteIdInAndKindAndMethodOrderByComputedAtDescIdDesc(
+                new LinkedHashSet<>(quoteIds), QuoteShippingEstimateJpaEntity.SENT,
+                QuoteShippingEstimateJpaEntity.BUDGET)) {
+            found.computeIfAbsent(row.getQuoteId(), q -> new SentBudget(row.getRevision(), budget(row, null, once)));
+        }
+        return found;
+    }
+
+    // ---- what the reader of a quote is shown (pricing plan 2026-12-03 section 2, Q3) ----------------------------
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<Quotes.ShippingFeeDetail> latest(UUID quoteId, SentFreight offer) {
+        return estimates.findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(quoteId,
+                        QuoteShippingEstimateJpaEntity.ON_DEMAND, QuoteShippingEstimateJpaEntity.BUDGET)
+                .map(row -> feeDetail(row, false, offer));
+    }
+
+    /** The newest SENT budget row kept at or before {@code revision}: what that offer went out with. */
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<Quotes.ShippingFeeDetail> sent(UUID quoteId, int revision, SentFreight offer) {
+        return estimates.findAllByQuoteIdAndKindOrderByComputedAtDescIdDesc(quoteId,
+                        QuoteShippingEstimateJpaEntity.SENT).stream()
+                .filter(row -> row.getRevision() <= revision)
+                .filter(row -> QuoteShippingEstimateJpaEntity.BUDGET.equals(row.getMethod()))
+                .findFirst()
+                .map(row -> feeDetail(row, true, offer));
+    }
+
+    /**
+     * Pricing round 2 item 11: beside each batch's fee by distance, what the offer charges for it - the lines' shipping
+     * surcharges times the batch's cartons ({@code chargedFee}) - and the whole fee charged less the fee computed
+     * ({@code roundingDifference}): each line's surcharge is the fee shared by volume rounded UP per carton, so the
+     * shipping fee charged is at least the fee computed, and the difference is said, not hidden.
+     */
+    private Quotes.ShippingFeeDetail feeDetail(QuoteShippingEstimateJpaEntity row, boolean sent, SentFreight offer) {
+        DistanceFreight freight = distanceFreight(row, lineBudgets(row));
+        if (freight == null) {
+            return null;
+        }
+        BigDecimal shippingFee = offer == null || offer.shippingFee() == null ? BigDecimal.ZERO : offer.shippingFee();
+        Map<Integer, BigDecimal> charged = chargedPerBatch(offer);
+        return new Quotes.ShippingFeeDetail(row.getRevision(), sent, freight.policyId(),
+                freight.policyVersionNo(), freight.status(), freight.km(), freight.bandCode(),
+                freight.bandChosenByHand(), freight.batches().stream().map(b -> new Quotes.ShippingFeeBatch(
+                        b.batchNo(), b.volumeM3(), b.dropFee(), b.volumeFee(), b.extraKmFee(), b.subtotal(),
+                        b.minimumApplied(), b.fee(), charged.get(b.batchNo()))).toList(), freight.fee(), shippingFee,
+                row.getComputedAt(), freight.unmeasuredSkus(),
+                freight.fee() == null ? null : shippingFee.subtract(freight.fee()));
+    }
+
+    /**
+     * Per batch number, the offer's lines' shipping surcharges times their cartons in it; empty when a line has no
+     * surcharge or no split (the fee was typed, not derived from the lines).
+     */
+    static Map<Integer, BigDecimal> chargedPerBatch(SentFreight offer) {
+        Map<Integer, BigDecimal> charged = new LinkedHashMap<>();
+        if (offer == null || offer.lines().isEmpty()) {
+            return charged;
+        }
+        for (SentLine line : offer.lines()) {
+            if (line.surchargePerCarton() == null || line.batchCartons() == null) {
+                return Map.of();
+            }
+            for (int k = 0; k < line.batchCartons().size(); k++) {
+                charged.merge(k + 1, line.surchargePerCarton().multiply(BigDecimal.valueOf(line.batchCartons().get(k))),
+                        BigDecimal::add);
+            }
+        }
+        return charged;
     }
 
     private Snapshot snapshot(QuoteShippingEstimateJpaEntity row, String sentByName) {
@@ -433,9 +670,26 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
         return node == null || node.isNull() ? List.of() : json.convertValue(node, BATCHES);
     }
 
+    /**
+     * The row's lines, their two figures per carton worked out again from what the row kept (pricing round 2 item 4):
+     * the vehicle budget's from its cost and contingency, the suggestion from its distance fee. A row written before
+     * kept the vehicle budget's figure as the suggestion; read back, it is where it belongs.
+     */
     private List<LineBudget> lineBudgets(QuoteShippingEstimateJpaEntity row) {
         JsonNode node = row.getLineBudgets();
-        return node == null || node.isNull() ? List.of() : json.convertValue(node, LINE_BUDGETS);
+        List<LineBudget> stored = node == null || node.isNull() ? List.of() : json.convertValue(node, LINE_BUDGETS);
+        if (stored.isEmpty()) {
+            return stored;
+        }
+        FreightBudgetMath.Result math = FreightBudgetMath.of(row.getEstimatedCost(), row.getContingencyPercent(),
+                stored.stream().map(l -> new FreightBudgetMath.LineInput(l.sku(), l.cartons(),
+                        l.estimable() ? l.cartonVolumeM3() : null)).toList());
+        List<LineBudget> lines = new java.util.ArrayList<>();
+        for (int i = 0; i < stored.size(); i++) {
+            LineBudget l = stored.get(i);
+            lines.add(l.withSuggestions(null, math.lines().get(i).suggestedSurchargePerCarton()));
+        }
+        return withDistanceSuggestions(lines, wholeOrNull(row.getFreightFee()));
     }
 
     private List<SentSurcharge> surcharges(QuoteShippingEstimateJpaEntity row) {
@@ -449,12 +703,7 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
      * priced or no line has one.
      */
     private static BigDecimal suggestedFee(QuoteShippingEstimateJpaEntity row, List<LineBudget> lines) {
-        if (row.getBudget() == null || lines.stream().noneMatch(l -> l.suggestedSurchargePerCarton() != null)) {
-            return null;
-        }
-        return lines.stream().filter(l -> l.suggestedSurchargePerCarton() != null)
-                .map(l -> l.suggestedSurchargePerCarton().multiply(BigDecimal.valueOf(l.cartons())))
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        return suggestedFeeOf(lines);
     }
 
     private static BigDecimal wholeOrNull(BigDecimal amount) {
@@ -486,7 +735,9 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
                 asked.getContingencyPercent(), asked.getStatus(), asked.getNotPricedReason(),
                 asked.getEstimatedCost(), asked.getBudget(), asked.getBatches(), asked.getLineBudgets(),
                 freight.shippingFee().setScale(0, java.math.RoundingMode.UNNECESSARY),
-                json.valueToTree(surcharges)));
+                json.valueToTree(surcharges)).freight(asked.getFreightPolicyId(), asked.getFreightPolicyVersion(),
+                asked.getFreightStatus(), asked.getFreightKm(), asked.getFreightBandCode(), asked.getFreightBatches(),
+                asked.getFreightFee()).freightOrigin(asked.getFreightOriginKey()));
         Map<String, BigDecimal> perCarton = new LinkedHashMap<>();
         for (LineBudget line : lineBudgets(asked)) {
             if (line.budgetPerCarton() != null) {
@@ -528,12 +779,53 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots {
         String fingerprint = budgetFingerprint(freight.originWarehouseId(), freight.deliveryAddressKey(),
                 plannedDeliveryBatches == null ? 0 : plannedDeliveryBatches, freight.lines());
         String named = quoteNumber == null ? quoteId.toString() : quoteNumber;
-        return estimates.findFirstByQuoteIdAndKindAndMethodAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
+        QuoteShippingEstimateJpaEntity found = estimates
+                .findFirstByQuoteIdAndKindAndMethodAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
                         QuoteShippingEstimateJpaEntity.ON_DEMAND, QuoteShippingEstimateJpaEntity.BUDGET, fingerprint)
-                .orElseThrow(() -> new BusinessException(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE, ("Quote %s: no "
-                        + "shipping budget was estimated for these lines, batches, address and warehouse")
-                        .formatted(named)).localized("refusal.quote.shippingEstimateStale", named));
+                .orElseThrow(() -> stale(named));
+        // Pricing plan section 2: a quote goes out priced under the shipping fee policy of its day. An estimate priced
+        // under a version since replaced is estimated again; one from before the policy existed priced nothing by
+        // distance and is not held to it.
+        if (policyInForce != null && found.getFreightPolicyVersion() != null
+                && found.getFreightPolicyVersion() != policyInForce.getAsInt()) {
+            throw stale(named);
+        }
+        // Pricing round 2 item 9: the same for the departure point - an estimate asked from an origin since moved (or
+        // set, or never set then) is estimated again. A row from before kept none and is not held to it.
+        if (originOf != null && found.getFreightOriginKey() != null
+                && !found.getFreightOriginKey().equals(originOf.apply(freight.originWarehouseId()))) {
+            throw stale(named);
+        }
+        return found;
     }
+
+    private static BusinessException stale(String named) {
+        return new BusinessException(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE, ("Quote %s: no shipping budget was "
+                + "estimated for these lines, batches, address and warehouse under the shipping fee policy in force")
+                .formatted(named)).localized("refusal.quote.shippingEstimateStale", named);
+    }
+
+    /** The version number of the shipping fee policy in force; null in a unit test that wires none. */
+    private java.util.function.IntSupplier policyInForce;
+
+    /** The departure point key of a warehouse (item 9); null in a unit test that wires none. */
+    private java.util.function.Function<UUID, String> originOf;
+
+    /** The bands of the policy in force (BO note); null in a unit test that wires none. */
+    private java.util.function.Supplier<List<com.stockflow.order.internal.domain.FreightDistancePolicy.Band>>
+            bandsInForce;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void freightPolicy(FreightDistancePolicyService policies) {
+        this.policyInForce = () -> policies.current().versionNo();
+        this.bandsInForce = () -> policies.current().policy().bands();
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void freightOrigins(FreightDistanceService distances) {
+        this.originOf = distances::originKey;
+    }
+
 
     // ---- the figures ------------------------------------------------------------------------------------------------
 

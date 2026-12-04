@@ -147,10 +147,11 @@ class OrderController {
                 .filter(order -> ownCustomerId != null || warehouseVisibility.visible(orderId, user))
                 .map(order -> ownCustomerId == null
                         // Staff read the customer's name on the order; a customer reads their own order as before.
-                        ? forReader(withNextSteps(withWarehouse(withSettlement(OrderWebMapper.toResponse(order, true,
-                                OrderWebMapper.labelOf(customerService.labels(java.util.List.of(order.customerId())),
-                                        order.customerId()), extras(order))))), user)
-                        : OrderWebMapper.toResponse(order, false, null, extras(order)))
+                        ? forReader(withSupplements(withNextSteps(withWarehouse(withSettlement(
+                                OrderWebMapper.toResponse(order, true, OrderWebMapper.labelOf(customerService.labels(
+                                        java.util.List.of(order.customerId())), order.customerId()), extras(order))))),
+                                false), user)
+                        : withSupplements(OrderWebMapper.toResponse(order, false, null, extras(order)), true))
                 .map(ApiResponse::ok)
                 .orElseThrow(() -> new BusinessException(
                         ErrorCode.NOT_FOUND, "No order with id " + orderId));
@@ -450,7 +451,9 @@ class OrderController {
                                                             @AuthenticatedUser CurrentUser user) {
         CustomerOrders.Detail detail = customerOrders.myOrder(requiredOwnCustomerId(user), orderId);
         return ApiResponse.ok(CustomerOrderWebMapper.toResponse(detail, sources.of(detail.orderId(),
-                detail.lines().stream().map(CustomerOrders.Line::sku).toList())));
+                detail.lines().stream().map(CustomerOrders.Line::sku).toList()),
+                supplementViews == null ? java.util.List.of() : supplementViews.amendments(orderId),
+                supplementViews == null ? null : supplementViews.open(orderId, true)));
     }
 
     /** The quote an order came from and its lines' designs (R5-3, R5-7), for the one order a detail page shows. */
@@ -482,6 +485,22 @@ class OrderController {
                 .customerId();
     }
 
+    private com.stockflow.order.internal.service.OrderSupplementViews supplementViews;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void supplementViews(com.stockflow.order.internal.service.OrderSupplementViews supplementViews) {
+        this.supplementViews = supplementViews;
+    }
+
+    /**
+     * Flow audit 2026-12-03 §6.4-§6.5: the detail names the supplements applied to the order and the one still open, so
+     * neither screen searches the quotes for {@code <base>-BS} (the customer reads an open one only once sent).
+     */
+    private OrderResponse withSupplements(OrderResponse response, boolean forCustomer) {
+        return supplementViews == null ? response : response.withSupplements(
+                supplementViews.amendments(response.orderId()), supplementViews.open(response.orderId(), forCustomer));
+    }
+
     /** The staff detail names the warehouse it was released from (null until released). */
     private OrderResponse withWarehouse(OrderResponse response) {
         return response.warehouseId() == null ? response : OrderWebMapper.withWarehouse(response,
@@ -495,9 +514,13 @@ class OrderController {
     private OrderResponse withNextSteps(OrderResponse response) {
         var chosen = shippingWarehouses.chosenWarehouse(response.orderId()).orElse(null);
         var readiness = releases.readiness(response.orderId());
-        return response.withShippingWarehouse(chosen == null ? null : chosen.id(), chosen == null ? null
+        OrderResponse next = response.withShippingWarehouse(chosen == null ? null : chosen.id(), chosen == null ? null
                         : chosen.code(), chosen == null ? null : chosen.name())
                 .withReleaseReadiness(OrderWebMapper.toReadiness(readiness));
+        // Audit C6: a PAYMENT hold is resolved only once the installments due on signing are paid again.
+        return "ON_HOLD".equals(response.status()) && "PAYMENT".equals(response.holdReason())
+                ? next.withSigningInstallmentsPaid(payments.installmentStanding(response.orderId()).onSigningPaid())
+                : next;
     }
 
     /** F-1 (BE-34): the order's detail for staff carries when it was refunded and what it still waits for. */

@@ -70,6 +70,8 @@ public class ReturnRequestQueries {
     private final FileTransfers files;
     private final ReturnWarehouseScope warehouseScope;
     private final com.stockflow.inventory.api.CartonReturns cartonReturns;
+    private com.stockflow.order.internal.domain.OrderRepository orders;
+    private com.stockflow.warehouse.api.WarehouseService warehouses;
 
     ReturnRequestQueries(ReturnRequestRepository returns, ReturnRequestSearch search, FileTransfers files,
                          ReturnWarehouseScope warehouseScope, com.stockflow.inventory.api.CartonReturns cartonReturns) {
@@ -119,6 +121,26 @@ public class ReturnRequestQueries {
         requireStaffWarehouse(request, ownCustomerId);
         return new Detail(request, returns.history(returnId),
                 ownCustomerId == null ? cartonReturns.heldFor(returnId) : List.of());
+    }
+
+    /**
+     * The warehouse the return's goods are sent back to (audit D2): its order's warehouse, where the return receipt is
+     * opened ({@code ReturnReceiptService}); empty when the order has none.
+     */
+    public java.util.Optional<com.stockflow.warehouse.api.WarehouseView> returnWarehouse(ReturnRequest request) {
+        if (orders == null || warehouses == null) {
+            return java.util.Optional.empty();
+        }
+        return orders.findById(new com.stockflow.order.internal.domain.OrderId(request.orderId()))
+                .map(com.stockflow.order.internal.domain.Order::warehouseId)
+                .flatMap(warehouses::findWarehouse);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void returnWarehouses(com.stockflow.order.internal.domain.OrderRepository orders,
+                          com.stockflow.warehouse.api.WarehouseService warehouses) {
+        this.orders = orders;
+        this.warehouses = warehouses;
     }
 
     /** The cartons of the return held for the customer or whose custody ended (WF-05 Q-4), by LPN. */

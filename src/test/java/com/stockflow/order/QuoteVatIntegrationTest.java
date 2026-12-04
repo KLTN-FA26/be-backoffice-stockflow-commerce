@@ -147,7 +147,7 @@ class QuoteVatIntegrationTest {
                 .add(com.stockflow.support.VatOfTheDay.tax(300_000, rate));
         BigDecimal total = tax.add(new BigDecimal("890000"));
 
-        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 draft(sku, List.of())));
         assertThat(drafted.fees()).singleElement().satisfies(fee -> {
             assertThat(fee.kind()).isEqualTo(FeeKind.PLATE_FEE);
@@ -221,10 +221,10 @@ class QuoteVatIntegrationTest {
 
         // The order waits for its transfer, so nothing was produced yet: another quote still carries a plate fee. Once
         // an order of the SKU is confirmed, a reorder has none (14 BR-17).
-        assertThat(quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId, draft(sku, List.of())))
+        assertThat(quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft(sku, List.of())))
                 .fees()).extracting(Quotes.FeeView::kind).containsExactly(FeeKind.PLATE_FEE);
         CustomerSkuRows.produced(jdbc, tx, customerId, sku);
-        assertThat(quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId, draft(sku, List.of())))
+        assertThat(quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft(sku, List.of())))
                 .fees()).as("produced before").isEmpty();
     }
 
@@ -232,12 +232,14 @@ class QuoteVatIntegrationTest {
     @DisplayName("produced before when drafted, its only order gone since: the quote is sent with a plate fee (BR-17)")
     void thePlateFeeIsCheckedAgainWhenSent() {
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10, "STANDARD", true).sku();
-        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 draft(sku, List.of())));
         assertThat(drafted.fees()).as("a reorder").isEmpty();
         tx.executeWithoutResult(s -> {
             List<UUID> orders = jdbc.queryForList("SELECT order_id FROM ordering.order_line WHERE sku = ?", UUID.class,
                     sku);
+            // An order past DRAFT keeps its lines (tg_order_line_frozen): a fixture rewrites them with triggers off.
+            jdbc.execute("SET LOCAL session_replication_role = replica");
             jdbc.update("DELETE FROM ordering.order_line WHERE sku = ?", sku);
             orders.forEach(order -> jdbc.update("DELETE FROM ordering.customer_order WHERE id = ?", order));
         });
@@ -252,7 +254,7 @@ class QuoteVatIntegrationTest {
     @DisplayName("QD4: produced since the draft was edited, the plate fee still on it: refused when sent")
     void thePlateFeeIsChargedOnce() {
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10, "STANDARD", false).sku();
-        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 draft(sku, List.of(new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000"))))));
         assertThat(drafted.fees()).as("produced for the first time").extracting(Quotes.FeeView::kind)
                 .containsExactly(FeeKind.PLATE_FEE);
@@ -280,12 +282,12 @@ class QuoteVatIntegrationTest {
                         created_at)
                     VALUES (?, ?, 1, 4000, 0, NOW())""", Identifiers.newId(), price);
         });
-        Quotes.QuoteView near = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+        Quotes.QuoteView near = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 3,
                         List.of(new Quotes.Tier(1, new BigDecimal("3800"))))), null, List.of())));
         assertThat(sendable().send(sales, near.id(), near.version()).status()).as("5% below is within the threshold")
                 .isEqualTo(QuoteStatus.SENT);
-        Quotes.QuoteView deep = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+        Quotes.QuoteView deep = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 draft(sku, List.of())));
         Quotes.QuoteView waiting = sendable().send(sales, deep.id(), deep.version());
 
@@ -301,7 +303,7 @@ class QuoteVatIntegrationTest {
     @DisplayName("a product without a tax class: the quote is drafted, not sent (14 §4.1 step 3)")
     void noTaxClassNoSending() {
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10, null, true).sku();
-        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId,
+        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 draft(sku, List.of())));
         assertThat(drafted.lines().getFirst().taxRate()).isNull();
         assertThat(drafted.proposed().tax()).isNull();

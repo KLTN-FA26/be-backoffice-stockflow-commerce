@@ -370,7 +370,8 @@ class ReturnRequestController {
     /** The caller's own view: staff see every step and note, a customer only what is theirs to see. */
     private ReturnView view(ReturnRequest request, boolean backOffice) {
         return backOffice ? staff(request, List.of(), key -> null, null)
-                : ReturnWebMapper.toCustomerResponse(request, List.of(), key -> null, namesOf(request));
+                : ReturnWebMapper.toCustomerResponse(request, List.of(), key -> null, namesOf(request),
+                        queries.returnWarehouse(request).orElse(null));
     }
 
     /** What each line's SKU is called, read once for the return (the customer's copy names its lines). */
@@ -408,7 +409,7 @@ class ReturnRequestController {
                                                         @AuthenticatedUser CurrentUser user) {
         ReturnRequestQueries.Detail detail = queries.detail(returnId, ownCustomerId(user));
         return ApiResponse.ok(ReturnWebMapper.toCustomerResponse(detail.request(), detail.history(), queries::thumbnail,
-                namesOf(detail.request())));
+                namesOf(detail.request()), queries.returnWarehouse(detail.request()).orElse(null)));
     }
 
     // ---- the back office -----------------------------------------------------------------------------------------------

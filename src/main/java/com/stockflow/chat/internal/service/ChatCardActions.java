@@ -23,6 +23,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -58,7 +59,12 @@ public class ChatCardActions {
      * @param comment  RATE: optional
      */
     public record Action(String action, Long version, Map<UUID, Integer> cartons, String note, Integer score,
-                         String comment) {
+                         String comment, UUID productionOrderLineId) {
+
+        public Action(String action, Long version, Map<UUID, Integer> cartons, String note, Integer score,
+                      String comment) {
+            this(action, version, cartons, note, score, comment, null);
+        }
     }
 
     private final ChatCallers callers;
@@ -126,10 +132,15 @@ public class ChatCardActions {
                 boolean approved = CardActions.APPROVE.equals(action);
                 String note = approved ? null : required(request.note(), "Say why the sample is to be printed again",
                         "refusal.chat.reprintNote");
+                // D134: one SKU of the round when the card names it, else every SKU still waiting.
                 SampleRoundCards.Card round = samples.answer(caller.customerId(), user.userId(),
-                        uuid(payload, "roundId"), approved, note);
-                cards.update(card.id(), CardState.ACTED, samplePayload(payload, round), actor, action,
-                        "{\"roundId\":\"" + round.roundId() + "\",\"result\":\"" + round.status() + "\"}");
+                        uuid(payload, "roundId"), request.productionOrderLineId(), approved, note);
+                // Some SKU still waiting: the card stays open for it.
+                CardState state = "WAITING".equals(round.status()) ? null : CardState.ACTED;
+                cards.update(card.id(), state, documents.samplePayload(round), actor, action,
+                        "{\"roundId\":\"" + round.roundId() + "\",\"result\":\"" + round.status() + "\""
+                                + (request.productionOrderLineId() == null ? ""
+                                : ",\"productionOrderLineId\":\"" + request.productionOrderLineId() + "\"") + "}");
             }
             case CardActions.RATE -> {
                 int score = request.score() == null ? 0 : request.score();
@@ -213,14 +224,19 @@ public class ChatCardActions {
      * draws the card - the company's account from configuration, the amount and content from the installment -
      * {@code reminder} marking it as a reminder of an overdue one. There is no other way to send an account number.
      *
+     * <p>The card goes where the contract's cards go (design §7.0, audit round 2 C2): the conversation of the
+     * contract's project, opened if none is, else the general one - not whichever conversation Sales happen to have
+     * open, so a project's money talk never lands in another project's thread. Its payload names the project. The
+     * view returned carries the conversation it landed in. Lock order as every card: {@code chat-open:<customer>} then
+     * that conversation (the one Sales act from is read, not locked).</p>
+     *
      * @throws BusinessException {@code CHAT_CONTEXT_NOT_FOUND} for an installment that is not the conversation's
      *         customer's (BR-02); {@code CHAT_CARD_ACTION_NOT_ALLOWED} for one paid or cancelled
      */
     public ChatMessageView sendTransferDetails(CurrentUser user, UUID conversationId, UUID installmentId,
                                                boolean reminder) {
         Actor staff = callers.staff(user);
-        Conversation c = writer.lock(conversationId);
-        access.requireReadable(user, c);
+        Conversation c = access.requireReadable(user, conversationId);
         c.requireInCharge(staff, false);
         CustomerInstallments.Transfer transfer = installments.transfer(installmentId)
                 .filter(t -> t.customerId().equals(c.customerId()))
@@ -231,10 +247,13 @@ public class ChatCardActions {
                     .formatted(transfer.transferReference()))
                     .localized("refusal.chat.nothingOwed", transfer.transferReference());
         }
-        UUID contextId = cards.attach(c, new ContextRef(ContextKind.CONTRACT, transfer.contractId()), staff);
-        UUID posted = cards.postInto(c, contextId, reminder ? CardKind.PAYMENT_REMINDER : CardKind.PAYMENT_INFO,
-                documents.transferPayload(transfer, reminder), (reminder ? "Nhắc thanh toán " : "Thông tin chuyển khoản ")
-                        + transfer.transferReference(), staff).messageId();
+        List<ContextRef> related = transfer.orderId() == null ? List.of()
+                : List.of(new ContextRef(ContextKind.ORDER, transfer.orderId()));
+        UUID posted = cards.post(new ChatCards.NewCard(c.customerId(),
+                new ContextRef(ContextKind.CONTRACT, transfer.contractId()), related,
+                reminder ? CardKind.PAYMENT_REMINDER : CardKind.PAYMENT_INFO, documents.transferPayload(transfer,
+                reminder), (reminder ? "Nhắc thanh toán " : "Thông tin chuyển khoản ") + transfer.transferReference(),
+                staff.userId(), false)).messageId();
         return views.message(messages.findById(posted, Audience.STAFF).orElseThrow());
     }
 
@@ -260,24 +279,22 @@ public class ChatCardActions {
                     ? "This is the staff's to do" : "This is the customer's to do on the card (16 BR-10, BR-11)")
                     .localized(customer ? "refusal.chat.staffAction" : "refusal.chat.customerAction");
         }
-        CardActions.Available offered = CardActions.of(card.card().kind(), card.card().state(),
-                cards.readPayload(card.card().payloadJson()));
+        com.fasterxml.jackson.databind.JsonNode payload = cards.readPayload(card.card().payloadJson());
+        CardActions.Available offered = CardActions.of(card.card().kind(), card.card().state(), payload);
         if (!(customer ? offered.customer() : offered.staff()).contains(action)) {
             if (card.card().kind() == CardKind.QUOTE_REQUEST && card.card().state() == CardState.OPEN
                     && CardActions.CREATE_QUOTE.equals(action)) {
+                if (payload != null && "PENDING".equals(payload.path("merge").path("state").asText())) {
+                    // G7: the customer's merge ask is Sales' to answer first, not a design to approve.
+                    throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED,
+                            "The customer asked to merge this request into a quote: answer the ask first")
+                            .localized("refusal.chat.mergeAskPending");
+                }
                 throw new BusinessException(ErrorCode.CHAT_DESIGN_NOT_APPROVED);
             }
             throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED);
         }
         return action;
-    }
-
-    private static ObjectNode samplePayload(JsonNode old, SampleRoundCards.Card round) {
-        ObjectNode next = (ObjectNode) old.deepCopy();
-        next.put("status", round.status());
-        next.put("productionOrderStatus", round.productionOrderStatus());
-        next.put("answeredAt", round.answeredAt() == null ? null : round.answeredAt().toString());
-        return next;
     }
 
     private static String required(String text, String why, String key) {

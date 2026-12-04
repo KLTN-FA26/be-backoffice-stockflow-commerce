@@ -345,7 +345,7 @@ class AssistantSalesIntegrationTest {
         Quotes.Draft draft = new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), "Prices exclude VAT",
                 List.of(line));
         Quotes.QuoteView quote = WithCurrentUser.call(salesUser, DataScope.ALL,
-                () -> quotes.create(salesUser, new Quotes.Create(UUID.randomUUID(), DemoData.CUSTOMER_ID, draft)));
+                () -> quotes.create(salesUser, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), DemoData.CUSTOMER_ID, draft)));
         UUID manager = staff("SALES_MANAGER");
 
         String body = http.asRole(Role.SALES_MANAGER, manager, get(BASE + "/quotes/" + quote.id() + "/price-review"))

@@ -385,6 +385,18 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     }
 
     public List<OrderFeeLineJpaEntity> getFees() { return fees; }
+
+    /**
+     * Flow audit 2026-12-03 §6.4: the fee lines written whole after a supplementary quote amended the order - a fee of
+     * the same id is written in place (the merge copies it onto the row), a fee gone is removed with it.
+     */
+    public void replaceFees(List<OrderFeeLineJpaEntity> replacement) {
+        this.fees.clear();
+        replacement.forEach(fee -> {
+            fee.attachTo(this);
+            this.fees.add(fee);
+        });
+    }
     public java.math.BigDecimal getTaxAmount() { return taxAmount; }
 
     public void replaceLines(List<OrderLineJpaEntity> replacement) {

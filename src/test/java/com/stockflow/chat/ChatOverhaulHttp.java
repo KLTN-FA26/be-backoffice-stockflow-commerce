@@ -87,8 +87,24 @@ final class ChatOverhaulHttp {
         return id(open(who, "{\"subject\":\"Hoi Sale\",\"text\":\"" + text + "\"}").andExpect(status().isCreated()));
     }
 
+    /**
+     * Another open conversation of the customer. A fresh general one is no more (owner decision Q8, V20270301000800:
+     * one open general conversation per customer, one per design project): it is the conversation of a new project.
+     */
     UUID openFresh(Portal who, String subject) throws Exception {
-        return id(open(who, "{\"fresh\":true,\"subject\":\"" + subject + "\"}").andExpect(status().isCreated()));
+        return id(open(who, "{\"contextKind\":\"DESIGN_PROJECT\",\"contextId\":\"" + project(who)
+                + "\",\"subject\":\"" + subject + "\",\"text\":\"" + subject + "\"}")
+                .andExpect(status().isCreated()));
+    }
+
+    /** A new design project of the customer. */
+    UUID project(Portal who) {
+        UUID project = Identifiers.newId();
+        tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+                VALUES (?, ?, ?, ?, 'ACTIVE', NOW())""", project, who.customer(), who.account(),
+                "Du an " + project.toString().substring(24)));
+        return project;
     }
 
     /** A conversation the customer opened, taken and answered by {@code agent}: ACTIVE. */

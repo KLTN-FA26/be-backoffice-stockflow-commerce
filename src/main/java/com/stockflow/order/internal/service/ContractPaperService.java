@@ -265,6 +265,13 @@ public class ContractPaperService {
             names.add(t.getString("contract.pdf.fee." + FeeKind.PLATE_FEE.name()));
             named = named.add(plates);
         }
+        // Pricing plan section 4: the carton surcharges, named as the contract names them - of the cartons not closed
+        // only (D133, proposed rule): a closure took the surcharge of its cartons off the books with them.
+        BigDecimal surcharges = order.cartonSurchargeLive().amount();
+        if (surcharges.signum() > 0) {
+            names.add(t.getString("contract.pdf.fee." + FeeKind.CARTON_SURCHARGE.name()));
+            named = named.add(surcharges);
+        }
         BigDecimal shipping = order.fees().stream().filter(fee -> fee.kind() == FeeKind.SHIPPING_FEE)
                 .map(fee -> fee.gross().amount()).reduce(BigDecimal.ZERO, BigDecimal::add);
         // Review money m2: what was waived is read whole - the shipments' and the closures' of the rest - and never

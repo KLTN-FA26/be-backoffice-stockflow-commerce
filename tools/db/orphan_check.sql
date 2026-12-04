@@ -143,6 +143,7 @@ WITH reviewed(col, why) AS (
     ('product.customer_skus.sku', 'the customer''s SKU''s own definition (V20270105000100)'),
     ('inventory.stock_package.lpn', 'the carton''s own LPN'),
     ('warehouse.storage_location.location_code', 'the location''s own code'),
+    ('ordering.quote_shipping_estimate.freight_band_code', 'the band of the policy version the row names, copied as the customer read it: append-only, kept after the version is replaced (pricing plan 2026-12-03 section 2)'),
     ('reporting.processed_order_closures.closure_id', 'the closure event''s own id'),
     ('ordering.order_remainder_closure.closure_id', 'the closure''s own key (unique); payment settles the closure under the same id'),
     ('ordering.order_shipment_loss_closure.closure_id', 'the lost shipment''s closure key (unique, WF-05 Q-12); payment settles it under the same id'),
@@ -193,7 +194,9 @@ WITH reviewed(col, why) AS (
     ('payment.bank_transaction.account_number', 'the bank account SePay reported, kept verbatim'),
     ('payment.bank_transaction.payment_code', 'what SePay read out of the transfer''s content, kept verbatim'),
     ('ordering.sales_contract.verification_code', 'the contract''s own public lookup code (unique, printed on its certificate page)'),
-    ('product.variants.published_by', 'who marked the variant for the storefront: a user id kept as text, like created_by (kltn-docs 13 BR-19)')
+    ('product.variants.published_by', 'who marked the variant for the storefront: a user id kept as text, like created_by (kltn-docs 13 BR-19)'),
+    ('ordering.plate_fee_default_change.plate_fee_default_id', 'the log of a default plate fee outlives the row it names: a removal is logged, so no FK (pricing plan 2026-12-03 section 3)'),
+    ('ordering.plate_fee_default_change.product_id', 'the log keeps the product a removed default named, even once the product is gone (pricing plan 2026-12-03 section 3)')
 ), reviewed_pattern(pat, why) AS (
     VALUES
     ('%reason_code', 'enumeration code, checked by a CHECK'),    ('%province_code', 'address code'),    ('%ward_code', 'address code'),    ('%postal_code', 'address code'),    ('%country_code', 'address code'),    ('%tax_code', 'tax identifier of a party'),    ('lot_number', 'copy of the lot, which the row reaches by a keyed lot id or the lot table itself'),    ('%waybill_no', 'the carrier''s waybill number, free text'),    ('tracking_number', 'the carrier''s tracking number'),    ('scanned_code', 'what a scanner read, kept verbatim'),    ('scanned_location_code', 'what a scanner read, kept verbatim'),    ('label_code', 'the carton''s own label'),    ('vehicle_code', 'snapshot of the vehicle type''s code')

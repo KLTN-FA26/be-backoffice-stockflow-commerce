@@ -383,6 +383,9 @@ stockflow:
     # goes through one transport. resend: Resend's HTTP API (the dev and prod profiles' default); smtp: spring.mail
     # above (Mailpit locally); recording: kept in memory, never sent (the test profile). See EmailProperties.
     # -------------------------------------------------------------------------
+    # The storefront's origin (e.g. https://shop.example.vn): customer e-mail links to its pages - the print-sample page
+    # /my-designs/print-samples (D134). Blank: the mail says where to look on the customer portal, with no link.
+    storefront-url: ${STOREFRONT_URL:}
     email:
       provider: ${EMAIL_PROVIDER:smtp}
       # "StockFlow <no-reply@your-domain>". With Resend the domain must be verified in its dashboard.
@@ -402,6 +405,12 @@ stockflow:
         # agreed (NĐ 254/2026/NĐ-CP Điều 12 khoản 3) - the e-mail the invoice names, and the portal - so it does not
         # wait for the order mail's later phase. Turn it off only on a server that must never write to real buyers.
         einvoice-enabled: ${EINVOICE_EMAIL_ENABLED:true}
+        # Print sample mail to the customer (a round to look at, more photos, the reminder; D134): its own switch, ON by
+        # default - the owner decided on 2026-12-03 that the customer hears by e-mail as well as in the app.
+        sample-enabled: ${SAMPLE_EMAIL_ENABLED:true}
+        # Mail telling the customer Sales sent them a quote, a supplementary quote or the contract to sign (flow audit
+        # 2026-12-03 G1): its own switch, ON by default like the sample mail - each waits on the customer's answer.
+        document-enabled: ${DOCUMENT_EMAIL_ENABLED:true}
         max-attempts: 10
         first-retry-delay: PT1M
         max-retry-delay: PT6H
@@ -839,10 +848,8 @@ stockflow:
       # How long a quote drawn up from a customer's quote request - on the chat's card or in the request inbox - is
       # valid until Sales change it.
       draft-from-request-validity: ${QUOTE_DRAFT_FROM_REQUEST_VALIDITY:P14D}
-      # kltn-docs 14 BR-10 (2026-11-26, replacing decision D-1's alert after the send): a quote with a price break more
-      # than this percent below its reference - the customer's own price, else the variant's standard price - or with no
-      # reference, waits for the Sales Manager (sales-quote-price-approvals:APPROVE) to approve it before it is sent.
-      price-approval-percent: ${QUOTE_PRICE_APPROVAL_PERCENT:10}
+      # (The price-approval threshold of 14 BR-10 is no longer configured here: the Sales Manager keeps it on screen,
+      # ordering.price_approval_setting, pricing plan 2026-12-03 Q6.)
     contract:
       # Print-sample rounds a new contract offers without charge (14 BR-18, decided 2026-11-05); Sales may change it.
       free-sample-rounds: ${CONTRACT_FREE_SAMPLE_ROUNDS:2}
@@ -891,6 +898,11 @@ stockflow:
       unsigned-contract-after: ${SALES_FOLLOW_UP_UNSIGNED_CONTRACT_AFTER:P3D}
       unpaid-order-after: ${SALES_FOLLOW_UP_UNPAID_ORDER_AFTER:P3D}
       interval: ${SALES_FOLLOW_UP_INTERVAL:PT1H}
+    sample-reminder:
+      # D134: the customer is reminded (the bell and an e-mail) of a print sample round still waiting for their answer
+      # after this many days, at most once a day per round; the job looks every interval.
+      after-days: ${SAMPLE_REMINDER_AFTER_DAYS:2}
+      interval: ${SAMPLE_REMINDER_INTERVAL:PT1H}
 
   customer:
     # Where the portal invitation e-mail sends the customer's contact (SCRUM-450); the token is
@@ -906,6 +918,9 @@ stockflow:
       api-key: ${GOONG_API_KEY:}
       base-url: ${GOONG_BASE_URL:https://rsapi.goong.io}
       read-timeout: ${GOONG_READ_TIMEOUT:PT3S}
+      # The vehicle Goong's distance matrix routes for when a shipping fee is priced by road distance (pricing plan
+      # 2026-12-03 section 2.2). Same key; no key, no distance - Sales choose the distance band by hand.
+      distance-vehicle: ${GOONG_DISTANCE_VEHICLE:truck}
 
   identity:
     portal-invitation:

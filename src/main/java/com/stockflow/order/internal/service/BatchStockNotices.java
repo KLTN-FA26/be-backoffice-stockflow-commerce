@@ -14,6 +14,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -136,6 +137,34 @@ public class BatchStockNotices {
                 texts.getString("inbox.order.batch-releasable.body").formatted(seq, number, cartons),
                 "/admin/orders/" + order.id().value(), "ORDER", order.id().value().toString(),
                 "batch-releasable:" + subject));
+    }
+
+    /**
+     * Audit D1: Sales decided to deliver again the goods of a failed delivery - on a trip of their own, or with the next
+     * batch - so the warehouse managers of the warehouse the goods came back to (holders of {@value #RELEASES} assigned
+     * to it) are told to release it, once per case and decision ({@code redelivery-decided:<case>:<moment>}): a
+     * decision withdrawn and taken again is a new one. In the decision's transaction. Numbers and codes only.
+     *
+     * @param batchSeq the batch the goods ride with (WITH_NEXT_BATCH); null for a trip of their own
+     * @return how many recipients were newly told
+     */
+    public int redeliveryDecided(Order order, UUID caseId, String receiptNumber, UUID warehouseId, Integer batchSeq,
+                                 Instant decidedAt) {
+        String number = order.orderNumber().value();
+        List<UUID> managers = recipients(RELEASES, warehouseId);
+        if (managers.isEmpty()) {
+            log.warn("Order {}: the goods of receipt {} are to be delivered again and nobody holds {} at their warehouse "
+                    + "- nobody was told", number, receiptNumber, RELEASES);
+            return 0;
+        }
+        ResourceBundle texts = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"));
+        String mode = batchSeq == null ? "own-trip" : "with-next-batch";
+        return inbox.post(managers, new InboxMessage(CATEGORY, InboxSeverity.INFO,
+                texts.getString("inbox.order.redelivery-decided." + mode + ".title").formatted(number),
+                texts.getString("inbox.order.redelivery-decided." + mode + ".body").formatted(number, receiptNumber,
+                        batchSeq == null ? 0 : batchSeq),
+                "/admin/orders/" + order.id().value(), "ORDER", order.id().value().toString(),
+                "redelivery-decided:%s:%d".formatted(caseId, decidedAt.toEpochMilli())));
     }
 
     private List<UUID> recipients(String permission, UUID warehouseId) {

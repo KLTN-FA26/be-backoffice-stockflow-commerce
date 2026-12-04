@@ -67,6 +67,34 @@ class ReturnEmailComposerTest {
     }
 
     @Test
+    @DisplayName("Audit D2: approved with goods to send - the e-mail names the warehouse they go to, and its address")
+    void approvedNamesTheReceivingWarehouse() {
+        UUID warehouseId = UUID.randomUUID();
+        com.stockflow.warehouse.api.WarehouseService warehouses =
+                org.mockito.Mockito.mock(com.stockflow.warehouse.api.WarehouseService.class);
+        org.mockito.Mockito.when(warehouses.findWarehouse(warehouseId)).thenReturn(java.util.Optional.of(
+                new com.stockflow.warehouse.api.WarehouseView(warehouseId, "HCM", "Kho Thủ Đức",
+                        "12 Võ Văn Ngân, TP Thủ Đức", true)));
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<com.stockflow.warehouse.api.WarehouseService> provider =
+                org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+        org.mockito.Mockito.when(provider.getIfAvailable()).thenReturn(warehouses);
+        CustomerEmailComposer withWarehouses = new CustomerEmailComposer(properties());
+        withWarehouses.warehouses(provider);
+        var event = new ReturnApproved(returnId, RMA, UUID.randomUUID(), ORDER, customer, true,
+                Instant.parse("2026-11-08T16:59:00Z"),
+                List.of(new ReturnApproved.Line(UUID.randomUUID(), "CUP-PET-500", 10, 10)), UUID.randomUUID(), AT,
+                warehouseId);
+        EmailContent content = withWarehouses.returnApproved(event).orElseThrow().draft().write(null);
+
+        assertThat(content.facts()).extracting(EmailContent.Fact::label, EmailContent.Fact::value)
+                .contains(org.assertj.core.groups.Tuple.tuple("Gửi hàng về kho", "Kho Thủ Đức"),
+                        org.assertj.core.groups.Tuple.tuple("Địa chỉ kho", "12 Võ Văn Ngân, TP Thủ Đức"));
+        assertThat(all(composer.returnApproved(event).orElseThrow().draft().write(null)))
+                .as("no warehouse service: nothing said of the warehouse").doesNotContain("Gửi hàng về kho");
+    }
+
+    @Test
     @DisplayName("approved on the photos alone: no goods to send, no deadline, nothing said about cut lines")
     void approvedWithoutReturn() {
         var event = new ReturnApproved(returnId, RMA, UUID.randomUUID(), ORDER, customer, false, null,

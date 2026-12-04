@@ -590,13 +590,19 @@ public final class ProductionOrder {
         return whyNotReceivable().isEmpty();
     }
 
-    /** Why goods cannot be received against it now, in words for the receiver; empty when they can. */
+    /**
+     * Why goods cannot be received against it now, in words for the receiver; empty when they can. Audit P5: SENT or
+     * ACCEPTED with a sample to approve has no sample round yet (round 1 moves it to SAMPLE_PENDING), so the customer
+     * has nothing to approve - the Production Coordinator uploads round 1 first; saying the customer is waited for
+     * sent the receiver to the wrong person.
+     */
     public Optional<String> whyNotReceivable() {
         return switch (status) {
             case IN_PRODUCTION, PARTIALLY_RECEIVED -> Optional.empty();
             case SENT, ACCEPTED -> sampleApprovalRequired
-                    ? Optional.of(("Production order %s waits for the customer to approve its print sample: nothing is "
-                    + "received against it before (03 BR-15)").formatted(code))
+                    ? Optional.of(("Production order %s has a print sample to approve and no sample round yet: the "
+                    + "Production Coordinator uploads round 1 for the customer to approve; nothing is received against it "
+                    + "before (03 BR-15)").formatted(code))
                     : Optional.empty();
             case SAMPLE_PENDING -> Optional.of(("Production order %s waits for the customer to approve its print sample: "
                     + "nothing is received against it before (03 BR-15)").formatted(code));
@@ -604,6 +610,21 @@ public final class ProductionOrder {
                     + "producer (03 BR-01)").formatted(code, status));
             case RECEIVED -> Optional.of("Production order %s is received in full (03 BR-01)".formatted(code));
             case CANCELLED, CLOSED -> Optional.of("Production order %s is %s (03 BR-01)".formatted(code, status));
+        };
+    }
+
+    /**
+     * The message key of {@link #whyNotReceivable} (arguments: the code, the status), so the receiver reads it in their
+     * language; null when goods can be received.
+     */
+    public String notReceivableKey() {
+        return switch (status) {
+            case IN_PRODUCTION, PARTIALLY_RECEIVED -> null;
+            case SENT, ACCEPTED -> sampleApprovalRequired ? "refusal.productionOrder.notReceivable.noSampleRound" : null;
+            case SAMPLE_PENDING -> "refusal.productionOrder.notReceivable.samplePending";
+            case DRAFT, PENDING_APPROVAL -> "refusal.productionOrder.notReceivable.notSent";
+            case RECEIVED -> "refusal.productionOrder.notReceivable.received";
+            case CANCELLED, CLOSED -> "refusal.productionOrder.notReceivable.ended";
         };
     }
 
@@ -622,7 +643,8 @@ public final class ProductionOrder {
     public void receive(Map<UUID, Integer> cartonsByLine, String receipt, UUID by, Instant at) {
         Optional<String> refused = whyNotReceivable();
         if (refused.isPresent()) {
-            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_NOT_RECEIVABLE, refused.get());
+            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_NOT_RECEIVABLE, refused.get())
+                    .localized(notReceivableKey(), code, status.name());
         }
         Objects.requireNonNull(cartonsByLine, "cartonsByLine");
         if (cartonsByLine.isEmpty()) {

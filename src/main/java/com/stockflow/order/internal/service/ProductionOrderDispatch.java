@@ -133,7 +133,8 @@ public class ProductionOrderDispatch {
     }
 
     /** What a production order's dispatch looks like: its producer's channel, its slip and every message attempted. */
-    public record DispatchView(String channel, ProductionOrderSlip slip, PageResponse<DeliveryAttemptSummary> messages) {
+    public record DispatchView(String channel, ProductionOrderSlip slip, PageResponse<DeliveryAttemptSummary> messages,
+                               List<DeliveryAttemptSummary> latest) {
     }
 
     private final ProductionOrderRepository productionOrders;
@@ -367,7 +368,8 @@ public class ProductionOrderDispatch {
         ProductionOrder production = visible(id);
         String channel = producers.findById(production.producerId()).map(p -> p.channel().name()).orElse(null);
         return new DispatchView(channel, slips.find(id).orElse(null),
-                notifications.productionOrderDeliveries(id, page, size));
+                notifications.productionOrderDeliveries(id, page, size),
+                notifications.productionOrderLatestDeliveries(id));
     }
 
     /**
