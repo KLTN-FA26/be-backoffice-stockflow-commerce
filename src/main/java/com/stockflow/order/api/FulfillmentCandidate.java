@@ -19,6 +19,8 @@ import java.util.UUID;
  * @param lines                  every line of the order, in line order
  * @param status                 READY_TO_FULFILL, PARTIALLY_FULFILLED (a later batch) or AWAITING_STOCK
  * @param partialShipmentAllowed Sales allowed the order to ship in parts (17 BR-15)
+ * @param releaseStagingLocationCode the STAGING area its release sent the cartons to (decided 2026-12-04): the task's
+ *                               default destination; null: the dispatch area
  */
 public record FulfillmentCandidate(
         UUID orderId,
@@ -30,11 +32,20 @@ public record FulfillmentCandidate(
         Instant releasedAt,
         List<Line> lines,
         OrderStatus status,
-        boolean partialShipmentAllowed
+        boolean partialShipmentAllowed,
+        String releaseStagingLocationCode
 ) {
 
     public FulfillmentCandidate {
         lines = lines == null ? List.of() : List.copyOf(lines);
+    }
+
+    /** Its cartons going to the dispatch area. */
+    public FulfillmentCandidate(UUID orderId, String orderNumber, UUID customerId, String customerName,
+                                UUID warehouseId, Instant placedAt, Instant releasedAt, List<Line> lines,
+                                OrderStatus status, boolean partialShipmentAllowed) {
+        this(orderId, orderNumber, customerId, customerName, warehouseId, placedAt, releasedAt, lines, status,
+                partialShipmentAllowed, null);
     }
 
     /** A released order, READY_TO_FULFILL, that does not ship in parts. */
@@ -47,7 +58,13 @@ public record FulfillmentCandidate(
     /** The same candidate naming its customer. */
     public FulfillmentCandidate withCustomerName(String name) {
         return new FulfillmentCandidate(orderId, orderNumber, customerId, name, warehouseId, placedAt, releasedAt, lines,
-                status, partialShipmentAllowed);
+                status, partialShipmentAllowed, releaseStagingLocationCode);
+    }
+
+    /** The same candidate naming where its release sent the cartons. */
+    public FulfillmentCandidate withReleaseStagingArea(String stagingLocationCode) {
+        return new FulfillmentCandidate(orderId, orderNumber, customerId, customerName, warehouseId, placedAt,
+                releasedAt, lines, status, partialShipmentAllowed, stagingLocationCode);
     }
 
     /**

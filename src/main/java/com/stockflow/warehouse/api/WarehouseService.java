@@ -41,6 +41,39 @@ public interface WarehouseService {
     java.util.List<StorageLocationView> areasOf(UUID warehouseId, StorageLocationView.AreaType type);
 
     /**
+     * The STAGING area cartons of {@code warehouseId} are picked to (kltn-docs 07 §4.1, 20 §4.9): {@code requested} when
+     * it is an active staging area of that warehouse, else - none requested - the warehouse's only active one. Asked
+     * where a destination is chosen: opening a pick task, and releasing an order (decided 2026-12-04).
+     *
+     * @throws com.stockflow.common.error.BusinessException 422 {@code STAGING_AREA_INVALID}: the code is not an active
+     *         staging area of the warehouse, or none is named and the warehouse has none or several
+     */
+    default String stagingArea(UUID warehouseId, String requested) {
+        if (requested != null && !requested.isBlank()) {
+            return findLocation(requested.trim())
+                    .filter(view -> view.areaType() == StorageLocationView.AreaType.STAGING)
+                    .filter(view -> warehouseId.equals(view.warehouseId()) && view.usable())
+                    .map(StorageLocationView::locationCode)
+                    .orElseThrow(() -> new com.stockflow.common.error.BusinessException(
+                            com.stockflow.common.error.ErrorCode.STAGING_AREA_INVALID,
+                            "%s is not an active staging area of the warehouse".formatted(requested.trim()),
+                            java.util.List.of(com.stockflow.common.api.FieldError.of("stagingLocationCode",
+                                    "must be an active staging area of the warehouse"))));
+        }
+        java.util.List<String> areas = areasOf(warehouseId, StorageLocationView.AreaType.STAGING).stream()
+                .filter(StorageLocationView::usable).map(StorageLocationView::locationCode).toList();
+        if (areas.size() != 1) {
+            throw new com.stockflow.common.error.BusinessException(
+                    com.stockflow.common.error.ErrorCode.STAGING_AREA_INVALID, areas.isEmpty()
+                    ? "The warehouse has no active staging area" : "The warehouse has %d active staging areas; name one"
+                            .formatted(areas.size()),
+                    java.util.List.of(com.stockflow.common.api.FieldError.of("stagingLocationCode", areas.isEmpty()
+                            ? "the warehouse has no active staging area" : "name one of " + String.join(", ", areas))));
+        }
+        return areas.get(0);
+    }
+
+    /**
      * The location codes of every storage area of {@code type}, in every warehouse, whatever their status. Inventory
      * leaves the stock standing in a {@code STAGING} area out of available to promise with these (kltn-docs 20 BR-20):
      * staging areas are a handful of locations, so the set is small, and asking for it beats a cross-schema join.

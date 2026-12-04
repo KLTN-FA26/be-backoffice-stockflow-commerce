@@ -89,6 +89,34 @@ class SalesContractTest {
     }
 
     @Test
+    @DisplayName("plan 2 section A: what sendBlockers says is what send refuses, the first blocker first")
+    void readinessIsWhatSendRefuses() {
+        Order order = order(true);
+        SalesContract missing = contract(order, null);
+        List<SendBlocker> blockers = missing.sendBlockers(order, NOW);
+        assertThat(blockers).extracting(SendBlocker::code).containsExactly("WINDOW_MISSING");
+        assertThat(blockers.getFirst().field()).isEqualTo("deliverySchedule[0].windowStart");
+        assertThat(blockers.getFirst().params()).containsEntry("batch", 1);
+        assertThat(blockers.getFirst().messageKey()).isNotBlank();
+        assertThatThrownBy(() -> missing.send(order, NOW, SALES, "x"))
+                .hasMessage(blockers.getFirst().refusal().getMessage())
+                .extracting(SalesContractTest::code).isEqualTo(blockers.getFirst().refusal().errorCode());
+
+        SalesContract past = contract(order, TODAY.minusDays(1));
+        assertThat(past.sendBlockers(order, NOW)).extracting(SendBlocker::code).containsExactly("WINDOW_PAST");
+        assertThatThrownBy(() -> past.send(order, NOW, SALES, "x"))
+                .extracting(SalesContractTest::code).isEqualTo(ErrorCode.DELIVERY_SCHEDULE_INVALID);
+
+        SalesContract ready = contract(order, TODAY.plusDays(20));
+        assertThat(ready.sendBlockers(order, NOW)).as("ready: send succeeds").isEmpty();
+        ready.send(order, NOW, SALES, "x");
+        assertThat(ready.status()).isEqualTo(SalesContractStatus.SENT);
+        assertThat(ready.sendBlockers(order, NOW)).extracting(SendBlocker::code).containsExactly("NOT_DRAFT");
+        assertThatThrownBy(() -> ready.send(order, NOW, SALES, "x"))
+                .extracting(SalesContractTest::code).isEqualTo(ErrorCode.SALES_CONTRACT_STATUS_INVALID);
+    }
+
+    @Test
     @DisplayName("sent with every window known and none in the past")
     void notSentWithoutItsWindows() {
         Order order = order(true);

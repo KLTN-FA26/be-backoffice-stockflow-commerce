@@ -614,15 +614,16 @@ public class ProductVariantService {
     }
 
     /**
-     * Marks the variant to go on the storefront (BR-19). Its product approved or published - not necessarily
-     * published (Q13: the product's publication needs a marked variant) - and the variant ACTIVE; the caller checked
-     * the variant has a published image of its own. No print template needed (Q14). Already marked: unchanged.
+     * Marks the variant to go on the storefront (BR-19). Its product published first (kltn-docs 13, chốt lại
+     * 2026-12-04: the product goes up, then its variants; a product that leaves PUBLISHED has its variants unmarked
+     * by the database, V20270312000100) and the variant ACTIVE; the caller checked the variant has a published image
+     * of its own. No print template needed (Q14). Already marked: unchanged.
      */
     @Auditable(action = AuditAction.TRANSITION, resourceType = "product-variant", resourceId = "#variantId")
     public VariantJpaEntity publishVariant(UUID productId, UUID variantId, String by) {
         Product product = requireChangeable(productId);
-        if (product.status() != ProductStatus.APPROVED && product.status() != ProductStatus.PUBLISHED) {
-            throw new BusinessException(ErrorCode.PRODUCT_NOT_APPROVED);
+        if (product.status() != ProductStatus.PUBLISHED) {
+            throw new BusinessException(ErrorCode.PRODUCT_NOT_PUBLISHED);
         }
         VariantJpaEntity variant = requireVariant(productId, variantId);
         if (variant.getStatus() != VariantStatus.ACTIVE) {

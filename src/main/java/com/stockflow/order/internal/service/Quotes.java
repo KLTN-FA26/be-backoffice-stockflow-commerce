@@ -407,7 +407,8 @@ public interface Quotes {
      * line's cartons now, null for a design not on it.
      */
     record PendingMergeAsk(UUID requestId, Instant requestedAt, UUID deliveryAddressId, String deliveryAddressLabel,
-                           java.time.LocalDate desiredDeliveryDate, List<PendingMergeLine> lines) {
+                           java.time.LocalDate desiredDeliveryDate, List<PendingMergeLine> lines,
+                           List<java.time.LocalDate> desiredDeliveryDates) {
     }
 
     record PendingMergeLine(UUID designId, String designName, String customerSku, int cartons, String onExisting,
@@ -423,7 +424,8 @@ public interface Quotes {
      */
     record BaseQuotePendingMergeAsk(UUID requestId, UUID baseQuoteId, String baseQuoteNumber, long baseQuoteVersion,
                                     Instant requestedAt, UUID deliveryAddressId, String deliveryAddressLabel,
-                                    java.time.LocalDate desiredDeliveryDate, List<PendingMergeLine> lines) {
+                                    java.time.LocalDate desiredDeliveryDate, List<PendingMergeLine> lines,
+                                    List<java.time.LocalDate> desiredDeliveryDates) {
     }
 
     record QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,

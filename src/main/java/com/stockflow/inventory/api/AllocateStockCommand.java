@@ -10,8 +10,12 @@ import java.util.UUID;
  * @param warehouseCode  the warehouse's prefix ({@code HCM}), the first part of every location code in it
  * @param reservationIds 4B-8 (kltn-docs 17 BR-29): only these SKU reservations of the order - one delivery batch's -
  *                       are allocated; null: every one the order holds
+ * @param walkFrom       where the cartons go, a location code: among cartons received the same day the nearest walk
+ *                       from there is taken (decided 2026-12-04: the STAGING area the release chose); null: the
+ *                       warehouse's dispatch area
  */
-public record AllocateStockCommand(UUID orderId, String warehouseCode, java.util.Set<UUID> reservationIds) {
+public record AllocateStockCommand(UUID orderId, String warehouseCode, java.util.Set<UUID> reservationIds,
+                                   String walkFrom) {
 
     public AllocateStockCommand {
         Objects.requireNonNull(orderId, "orderId");
@@ -19,6 +23,11 @@ public record AllocateStockCommand(UUID orderId, String warehouseCode, java.util
             throw new IllegalArgumentException("warehouseCode is required");
         }
         reservationIds = reservationIds == null ? null : java.util.Set.copyOf(reservationIds);
+    }
+
+    /** From the warehouse's dispatch area. */
+    public AllocateStockCommand(UUID orderId, String warehouseCode, java.util.Set<UUID> reservationIds) {
+        this(orderId, warehouseCode, reservationIds, null);
     }
 
     /** Every SKU reservation the order holds. */

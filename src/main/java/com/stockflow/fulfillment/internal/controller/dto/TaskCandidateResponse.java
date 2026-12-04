@@ -14,6 +14,10 @@ import java.util.UUID;
  *                      held is picked before its release (kltn-docs 07 §4.1 steps 1-2): to the staging area, or to
  *                      dispatch only when {@code partialShipmentAllowed}
  * @param partialShipmentAllowed Sales allowed the order to ship in parts (17 BR-15)
+ * @param releaseDestination     where its release sent the cartons, {@code DISPATCH} or {@code STAGING} (decided
+ *                               2026-12-04): the cartons were chosen nearest it, so the dialog proposes it; a task
+ *                               created without a destination takes it
+ * @param releaseStagingLocationCode the STAGING area for {@code STAGING}; null otherwise
  */
 public record TaskCandidateResponse(
         UUID orderId,
@@ -27,7 +31,9 @@ public record TaskCandidateResponse(
         int totalQuantity,
         List<Line> lines,
         String orderStatus,
-        boolean partialShipmentAllowed
+        boolean partialShipmentAllowed,
+        String releaseDestination,
+        String releaseStagingLocationCode
 ) {
 
     public record Line(UUID orderLineId, String sku, int quantity, boolean printed) {

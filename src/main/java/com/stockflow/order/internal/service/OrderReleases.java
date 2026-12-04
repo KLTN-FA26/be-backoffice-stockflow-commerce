@@ -34,6 +34,19 @@ public interface OrderReleases {
     OrderSummary release(UUID orderId, UUID warehouseId, UUID deliveryBatchId, UUID releasedBy);
 
     /**
+     * The same, choosing where the cartons go (decided 2026-12-04, kltn-docs 07 §4.1): to a STAGING area of the
+     * warehouse, or - {@code toStaging} false - to its dispatch area. The cartons are chosen nearest that place among
+     * those received the same day, and the pick task opened afterwards takes it as its default. The other two forms
+     * choose nothing and keep the order's last choice (the dispatch area when none was ever made).
+     *
+     * @param stagingLocationCode the STAGING area when {@code toStaging}; null: the warehouse's only active one
+     * @throws com.stockflow.common.error.BusinessException 422 {@code STAGING_AREA_INVALID}, and what
+     *         {@link #release(UUID, UUID, UUID, UUID)} throws
+     */
+    OrderSummary release(UUID orderId, UUID warehouseId, UUID deliveryBatchId, boolean toStaging,
+                         String stagingLocationCode, UUID releasedBy);
+
+    /**
      * What the person about to release the order should know, never a reason to refuse it (WF4-OVERDUE-WARN): the
      * customer has an installment overdue (15 §4.3 step 9, 11), as {@code creditWarning} warns when a contract is sent
      * (15 BR-11). Read when the release dialog opens; the release itself proceeds whatever it says.

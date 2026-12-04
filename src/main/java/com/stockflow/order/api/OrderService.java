@@ -286,6 +286,13 @@ public interface OrderService {
     Optional<UUID> shippingWarehouseId(UUID orderId);
 
     /**
+     * The STAGING area the order's last release - or its pick ahead of release - sent its cartons to (decided
+     * 2026-12-04, kltn-docs 07 §4.1): a pick task opened with no destination of its own picks there. Empty: the
+     * dispatch area, or an unknown order.
+     */
+    Optional<String> releaseStagingArea(UUID orderId);
+
+    /**
      * SCRUM-245/WBS 3.17.7. One customer's own order history, newest first, paginated. {@code
      * lines} is empty on every row — see {@code OrderSearchRepository} for why; a single order's
      * lines are available from {@link #findById}.

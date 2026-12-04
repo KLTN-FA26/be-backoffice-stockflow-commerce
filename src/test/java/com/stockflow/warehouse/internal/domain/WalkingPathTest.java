@@ -348,4 +348,27 @@ class WalkingPathTest {
                 new WalkingPath.Line(4, 1, 6, 1)))).containsExactly(new WalkingPath.Line(0, 0, 4, 0),
                 new WalkingPath.Line(6, 0, 10, 0), new WalkingPath.Line(12, 0, 20, 0));
     }
+
+    @Test
+    @DisplayName("distances are walked round a shelf: the bin behind it is far, and the route visits it last")
+    void distancesGoRoundAShelf() {
+        // A long shelf from the west wall to x = 17: what lies just behind it is reached round its east end.
+        WalkingPath map = map("20", "20", List.of(box("0", "9", "17", "1", 0)));
+        Point here = p("2", "8");
+        Point behind = p("2", "11");    // 3 m away as the crow flies along the axes
+        Point ahead = p("10", "8");     // 8 m away, nothing in the way
+        var distance = map.distancesFrom(here);
+
+        assertThat(distance.applyAsDouble(here)).isZero();
+        assertThat(distance.applyAsDouble(ahead)).isCloseTo(8.0, org.assertj.core.data.Offset.offset(1e-9));
+        assertThat(distance.applyAsDouble(behind)).as("round the shelf's end at x = 17").isGreaterThan(30);
+        assertThat(distance.applyAsDouble(p("25", "5"))).as("off the map").isInfinite();
+
+        var stops = List.of(new PutawayRoute.Stop(java.util.UUID.randomUUID(), "A-BEHIND", behind, false),
+                new PutawayRoute.Stop(java.util.UUID.randomUUID(), "B-AHEAD", ahead, false));
+        assertThat(PutawayRoute.order(here, stops)).extracting(PutawayRoute.Stop::locationCode)
+                .as("Manhattan goes through the shelf").containsExactly("A-BEHIND", "B-AHEAD");
+        assertThat(PutawayRoute.order(here, stops, map::distancesFrom)).extracting(PutawayRoute.Stop::locationCode)
+                .as("the walk goes round it").containsExactly("B-AHEAD", "A-BEHIND");
+    }
 }
