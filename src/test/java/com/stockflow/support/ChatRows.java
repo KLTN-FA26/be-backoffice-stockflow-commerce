@@ -23,9 +23,8 @@ public final class ChatRows {
 
     /**
      * A message {@code senderType} ({@code CUSTOMER}, {@code AGENT}, {@code SYSTEM}) sent in a new conversation of
-     * {@code customerId}, about {@code orderId} or about no order when it is null - or, when the customer has an open
-     * general conversation already (one per customer since V20270301000800), the next message of that one. Returns the
-     * message.
+     * {@code customerId}, about {@code orderId} or about no order when it is null (the customer's open general
+     * conversation, if any, is closed first: see {@link #openGeneral}). Returns the message.
      */
     public static UUID message(JdbcTemplate jdbc, TransactionTemplate tx, UUID customerId, UUID orderId,
                                String senderType) {
@@ -38,6 +37,7 @@ public final class ChatRows {
         UUID conversation = Identifiers.newId();
         UUID message = Identifiers.newId();
         UUID sender = "SYSTEM".equals(senderType) ? null : Identifiers.newId();
+        openGeneral(jdbc, tx, conversation, customerId, orderId, "Lich giao");
         tx.executeWithoutResult(s -> {
             if (sender != null) {
                 jdbc.update("""
@@ -45,29 +45,57 @@ public final class ChatRows {
                         VALUES (?, ?, ?, '!test-no-login', 'ACTIVE', 0, NOW())""", sender, "chat-" + sender,
                         "chat-" + sender + "@example.com");
             }
-            // V20270301000800: a customer has one open general conversation - a second message joins it.
-            java.util.List<java.util.Map<String, Object>> open = jdbc.queryForList("""
-                    SELECT id, COALESCE(last_message_seq, 0) AS seq FROM chat.conversation
-                     WHERE customer_id = ? AND project_id IS NULL
-                       AND status NOT IN ('RESOLVED', 'AUTO_CLOSED', 'CLOSED') FOR UPDATE""", customerId);
-            UUID into = open.isEmpty() ? conversation : (UUID) open.getFirst().get("id");
-            long seq = open.isEmpty() ? 1 : ((Number) open.getFirst().get("seq")).longValue() + 1;
-            if (open.isEmpty()) {
-                jdbc.update("""
-                        INSERT INTO chat.conversation (id, customer_id, order_id, subject, status, opened_by_type,
-                                                       status_changed_at, version, created_at)
-                        VALUES (?, ?, ?, 'Lich giao', 'QUEUED', 'CUSTOMER', NOW(), 0, NOW())""",
-                        conversation, customerId, orderId);
-            }
             jdbc.update("""
                     INSERT INTO chat.message (id, conversation_id, seq, sender_type, sender_id, body, sent_at, version,
                                               created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 0, NOW())""", message, into, seq,
+                    VALUES (?, ?, 1, ?, ?, ?, ?, 0, NOW())""", message, conversation,
                     senderType, sender, body, java.sql.Timestamp.from(sentAt));
-            jdbc.update("UPDATE chat.conversation SET last_message_seq = ?, last_message_at = NOW() WHERE id = ?",
-                    seq, into);
+            jdbc.update("UPDATE chat.conversation SET last_message_seq = 1, last_message_at = NOW() WHERE id = ?",
+                    conversation);
         });
         return message;
+    }
+
+    /**
+     * Opens {@code conversation}, a new general conversation of the customer about {@code orderId} (or about none),
+     * with no message yet. A customer has one open general conversation since V20270301000800, so the one it has open
+     * is closed first, as rows (the lifecycle trigger is not what is under test): a fixture's message stays in a
+     * conversation of its own order, as the consent rules read it (kltn-docs 17 BR-28). The chat's own listeners may
+     * open one at the same moment (a card of a document of no design project goes to the general conversation), so a
+     * clash with one is closed and the conversation written again. The listeners still at work on events naming the
+     * customer are let finish first (for a while, no longer), so none of their cards lands in this conversation.
+     */
+    public static void openGeneral(JdbcTemplate jdbc, TransactionTemplate tx, UUID conversation, UUID customerId,
+                                   UUID orderId, String subject) {
+        try {
+            Await.until("listeners of events naming the customer", java.time.Duration.ofSeconds(10),
+                    () -> jdbc.queryForObject("SELECT count(*) FROM event_publication WHERE completion_date IS NULL "
+                            + "AND serialized_event LIKE ?", Long.class, "%" + customerId + "%") == 0);
+        } catch (AssertionError stillPending) {
+            // A publication left incomplete by a listener that failed: nothing more to wait for.
+        }
+        for (int attempt = 1; ; attempt++) {
+            try {
+                tx.executeWithoutResult(s -> {
+                    jdbc.execute("SET LOCAL session_replication_role = replica");
+                    jdbc.update("""
+                            UPDATE chat.conversation SET status = 'CLOSED', closed_at = NOW(), status_changed_at = NOW()
+                             WHERE customer_id = ? AND project_id IS NULL
+                               AND status NOT IN ('RESOLVED', 'AUTO_CLOSED', 'CLOSED')""", customerId);
+                    jdbc.execute("SET LOCAL session_replication_role = origin");
+                    jdbc.update("""
+                            INSERT INTO chat.conversation (id, customer_id, order_id, subject, status, opened_by_type,
+                                                           status_changed_at, version, created_at)
+                            VALUES (?, ?, ?, ?, 'QUEUED', 'CUSTOMER', NOW(), 0, NOW())""",
+                            conversation, customerId, orderId, subject);
+                });
+                return;
+            } catch (org.springframework.dao.DuplicateKeyException clash) {
+                if (attempt == 5) {
+                    throw clash;
+                }
+            }
+        }
     }
 
     /** The author took the message back: soft-deleted, its text no longer shown (kltn-docs 16). */

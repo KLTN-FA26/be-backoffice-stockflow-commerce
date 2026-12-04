@@ -206,11 +206,13 @@ class DeliveryBatchReleaseIntegrationTest {
         java.time.Instant now = java.time.Instant.now();
 
         UUID oldest = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER", "Em dong y nhan hang som", now.minusSeconds(900));
-        UUID general = ChatRows.message(jdbc, tx, customer, null, "CUSTOMER", "Cho em nhan dot 2 vao 28/11", now.minusSeconds(300));
         UUID takenBack = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER", "Nham don", now.minusSeconds(120));
         ChatRows.takeBack(jdbc, tx, takenBack);
         ChatRows.message(jdbc, tx, customer, orderId, "AGENT", "Da ghi nhan, em bao kho", now.minusSeconds(60));
         ChatRows.message(jdbc, tx, customer, elsewhere, "CUSTOMER", "Ve don khac", now.minusSeconds(30));
+        // Written last of the customer's: one general conversation is open per customer (V20270301000800), and the
+        // one of this message is assigned below while open.
+        UUID general = ChatRows.message(jdbc, tx, customer, null, "CUSTOMER", "Cho em nhan dot 2 vao 28/11", now.minusSeconds(300));
         ChatRows.message(jdbc, tx, stranger, null, "CUSTOMER", "Khach khac", now.minusSeconds(10));
 
         List<DeliveryBatchService.ConsentMessageView> offered = WithCurrentUser.call(sales, DataScope.ALL,
