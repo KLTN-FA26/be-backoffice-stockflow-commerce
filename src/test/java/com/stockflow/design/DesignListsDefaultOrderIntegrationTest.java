@@ -71,7 +71,7 @@ class DesignListsDefaultOrderIntegrationTest {
     void reviewQueues() {
         SqlLog.assertOrder("design.design_draft", () -> asAdmin(() -> reviewQueue.queue(PageRequest.of(0, 20))),
                 UPDATED_JPQL);
-        SqlLog.assertOrder("design.design_review_round", () -> asAdmin(() -> reviewRounds.queue(PageRequest.of(0, 20))),
+        SqlLog.assertOrder("design.design_review_round", () -> asAdmin(() -> reviewRounds.queue(null, PageRequest.of(0, 20))),
                 UPDATED_JPQL);
     }
 
