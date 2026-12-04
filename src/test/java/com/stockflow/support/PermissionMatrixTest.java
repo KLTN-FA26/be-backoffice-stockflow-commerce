@@ -228,6 +228,9 @@ class PermissionMatrixTest {
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/cartons/{lpn}/label-reprint", "fulfillment-packing:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/cartons/{lpn}/removal", "fulfillment-packing:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/shipping-labels", "fulfillment-packing:READ"),
+            // XUAT3-KT (V20270222000100): the whole set printed as one PDF, and the test scan that writes nothing
+            Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/print-set", "fulfillment-packing:UPDATE"),
+            Map.entry("GET /api/v1/fulfillment/tasks/{taskId}/scan-preview", "fulfillment-packages:READ"),
             Map.entry("POST /api/v1/fulfillment/carriers", "fulfillment-carriers:UPDATE"),
             Map.entry("PUT /api/v1/fulfillment/carriers/{carrierId}", "fulfillment-carriers:UPDATE"),
             // SCRUM-287 PR B (V20261022000700): born permission-guarded; listed so the guards cannot drift.

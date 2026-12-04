@@ -118,6 +118,8 @@ class CartonCheckService implements CartonChecks {
     private final ForeignCartonReports foreignCartons;
     /** Tells the warehouse managers and the order's Sales of an installment due before delivery still unpaid. */
     private final PaymentDueReports paymentDueReports;
+    /** Draws the session's print set (XUAT3-KT): the labels and the print-all sheet as one PDF. */
+    private final CartonPrintSetPdf printSetPdf;
 
     @SuppressWarnings("java:S107")
     CartonCheckService(PickJpaRepository picks, PackJpaRepository packs, PackageJpaRepository packages,
@@ -128,7 +130,8 @@ class CartonCheckService implements CartonChecks {
                        com.stockflow.fulfillment.internal.repository.PickLineJpaRepository pickLines,
                        com.stockflow.order.api.OrderReservations orderReservations, PickLists pickLists,
                        ForeignCartonReports foreignCartons, PaymentDueReports paymentDueReports,
-                       com.stockflow.order.api.CartonRemovals cartonRemovals) {
+                       com.stockflow.order.api.CartonRemovals cartonRemovals, CartonPrintSetPdf printSetPdf) {
+        this.printSetPdf = printSetPdf;
         this.paymentDueReports = paymentDueReports;
         this.cartonRemovals = cartonRemovals;
         this.pickLists = pickLists;
@@ -437,15 +440,51 @@ class CartonCheckService implements CartonChecks {
         return view(ctx, check);
     }
 
+    /**
+     * The labels of a lone carton, or of every carton not handed over, as the label download wants them - and the print
+     * is recorded (XUAT3-KT): each carton printed now has the version it carries printed, by the caller, now. Not a
+     * read any more, so it takes the pick's lock like every write of the session; it still asks no owner and no status
+     * of the session, so a label can be printed once the check is completed, until the shipment is handed over.
+     */
     @Override
-    @Transactional(readOnly = true)
     public List<ShippingLabelSheet.ShippingLabel> labels(UUID taskId, List<String> lpns, CurrentUser actor) {
-        PickJpaEntity pick = picks.findById(taskId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        PickJpaEntity pick = picks.lockById(taskId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         WarehouseScope.requireWarehouse(pick.getWarehouseId());
         OrderSummary order = requireOrder(pick.getOrderId());
-        CartonCheck check = store.load(requirePack(pick), order.orderId(), order.orderNumber());
-        List<CartonCheck.Carton> chosen = chosenForPrint(check, lpns, order.orderNumber(),
-                waitingShipments(pick));
+        PackJpaEntity pack = requirePack(pick);
+        CartonCheck check = store.load(pack, order.orderId(), order.orderNumber());
+        List<CartonCheck.Carton> chosen = chosenForPrint(check, lpns, order.orderNumber(), waitingShipments(pick));
+        check.markPrinted(chosen, actor.userId(), clock.instant());
+        store.save(check, pack);
+        log.info("Order {}: {} shipping label(s) printed by {}", order.orderNumber(), chosen.size(), actor.userId());
+        return shippingLabels(pick, order, chosen);
+    }
+
+    @Override
+    public PrintedSet printSet(UUID taskId, CurrentUser actor) {
+        Context ctx = forWork(taskId);
+        CartonCheck check = load(ctx);
+        check.requirePrintable();
+        requireNotHeld(ctx);
+        Instant now = clock.instant();
+        // The labels of a carton that has none are issued first (08 §4.3; the same rules and refusals as carton-labels):
+        // all or nothing, and a refusal changes nothing, so a set is never printed half issued.
+        check.label(null, specs(check.cartons()), measures.divisor(), actor.userId(), now);
+        List<CartonCheck.Carton> printed = check.printSet(actor.userId(), now);
+        store.save(check, ctx.pack());
+        var warehouse = warehouses.findWarehouse(ctx.pick().getWarehouseId());
+        CartonChecks.LabelSheetView sheet = new LabelSheetView(ctx.order().orderNumber(), ctx.pick().getTaskNumber(),
+                warehouse.map(w -> w.name()).orElse(null), printed.stream()
+                .map(c -> new LabelSheetRow(c.lpn(), c.labelBarcode(), c.sku(), c.quantity())).toList());
+        byte[] pdf = printSetPdf.render(shippingLabels(ctx.pick(), ctx.order(), printed), sheet);
+        log.info("Order {}: print set of {} carton label(s) printed by {}", ctx.order().orderNumber(), printed.size(),
+                actor.userId());
+        return new PrintedSet(ctx.order().orderNumber(), pdf);
+    }
+
+    /** What each label prints: the carton's own facts, the order's recipient and delivery address, the warehouse. */
+    private List<ShippingLabelSheet.ShippingLabel> shippingLabels(PickJpaEntity pick, OrderSummary order,
+                                                                  List<CartonCheck.Carton> chosen) {
         var address = order.shippingAddress();
         String recipient = address == null || address.recipientName() == null ? order.contactName()
                 : address.recipientName();
@@ -676,8 +715,8 @@ class CartonCheckService implements CartonChecks {
     /**
      * LC-DOIDC (owner decision, 2026-12-02): the order's delivery address changed. The label of a carton prints the
      * address, so every carton of the task that has a label and is not removed gets its label printed again at the next
-     * version (reason {@code SPEC_CHANGED}) - the old one is void, the carton must have the new one stuck and scanned
-     * (loading refuses the old version). The order is not on a truck (the order refused the change otherwise), so every
+     * version (reason {@code SPEC_CHANGED}) - the old one is void, and the carton "needs its label printed again" until
+     * the new one is printed and stuck on (XUAT3-KT: nothing is scanned; loading still refuses the old version). The order is not on a truck (the order refused the change otherwise), so every
      * live labelled carton qualifies. Called by the address-change listener under the pick's lock; idempotent per call
      * only in that a carton printed again is printed once more by the next change.
      *
@@ -988,39 +1027,41 @@ class CartonCheckService implements CartonChecks {
         List<ShipmentSummary> made = shipments.findByPackIdOrderByReadyAtAscIdAsc(ctx.pack().getId()).stream()
                 .map(row -> new ShipmentSummary(row.getId(), row.getCode(), row.getStatus().name(),
                         row.getPackageCount(), row.isPartial(), row.getPartialNote(), row.getReadyAt())).toList();
-        Map<UUID, Integer> addressChanged = store.addressChangedLabels(cartons.stream()
-                .filter(CartonCheck.Carton::stored).map(CartonCheck.Carton::id).toList());
-        String startedByName = check.startedBy() == null ? null
-                : identities.displayNames(List.of(check.startedBy())).get(check.startedBy());
+        CartonCheck.PrintSet printedSet = check.lastPrintSet();
+        List<UUID> named = java.util.stream.Stream.of(check.startedBy(),
+                printedSet == null ? null : printedSet.printedBy()).filter(Objects::nonNull).distinct().toList();
+        Map<UUID, String> people = named.isEmpty() ? Map.of() : identities.displayNames(named);
+        String startedByName = check.startedBy() == null ? null : people.get(check.startedBy());
         // No label locks the order (owner decision LC-KHOA2-0212); only a packed-for-good order is locked.
         boolean locked = order.lifecycle() != null && order.lifecycle().packedForGood();
         return new Session(ctx.pick().getId(), order.orderId(), order.orderNumber(), ctx.pick().getWarehouseId(),
                 check.status().name(), check.startedBy(), startedByName, check.startedAt(), check.completedAt(), locked,
-                lines, cartons.stream().map(c -> cartonView(c, addressChanged)).toList(), made, paymentDue(order),
+                lines, cartons.stream().map(CartonCheckService::cartonView).toList(), made, paymentDue(order),
                 List.copyOf(unmeasured),
                 // No reason for the check reopened for replacement cartons (RTM-RTDCANCEL): label and complete are open
                 // there although the order waits on the shortage hold, so the station must not read it as a block.
                 order.status() == OrderStatus.ON_HOLD && order.lifecycle() != null
                         && order.lifecycle().holdReason() != null && !reopenedForReplacement(ctx)
                         ? order.lifecycle().holdReason().name() : null,
-                toLabel.size(), "EXACT");
+                toLabel.size(), "EXACT", printedSet == null ? null : new PrintSet(printedSet.printedAt(),
+                        people.get(printedSet.printedBy()), printedSet.cartonCount()));
     }
 
     private static String holdReasonOf(OrderHoldState state) {
         return state.status() == OrderStatus.ON_HOLD && state.holdReason() != null ? state.holdReason().name() : null;
     }
 
-    private static Carton cartonView(CartonCheck.Carton c, Map<UUID, Integer> addressChanged) {
-        // Needs its label printed again: labelled the old way, or its label was replaced by the address change and the
-        // new one is not scanned yet (LC-DOIDC).
-        boolean needsReprint = c.legacyLabel() || c.stored() && !c.labelVerified()
-                && Objects.equals(addressChanged.get(c.id()), c.labelVersion());
+    private static Carton cartonView(CartonCheck.Carton c) {
         return new Carton(c.stored() ? c.id() : null, c.packageNo(), c.labelCode(), c.lpn(), c.pickLineId(),
                 c.orderLineId(), c.sku(), c.lotNumber(), c.quantity(), c.status().name(), c.checkedAt(),
                 c.labeledAt(), c.labelVersion(), c.lengthCm(), c.widthCm(), c.heightCm(), c.weightKg(),
                 c.dimWeightKg(), c.rotatable(), c.shipmentId(),
                 c.removalReason() == null ? null : c.removalReason().name(), c.removalNote(), c.labelBarcode(),
-                c.labelVerified(), c.labelVerifiedAt(), needsReprint);
+                c.labelVerified(), c.labelVerifiedAt(),
+                // Its label must be printed (again) before "Đã kiểm thùng": labelled the old way, a first label never
+                // printed (labelPrintedAt null), or a version a reprint or an address change made (LC-DOIDC) not
+                // printed yet (XUAT3-KT).
+                c.needsReprint(), c.labelPrintedAt());
     }
 
     /**
