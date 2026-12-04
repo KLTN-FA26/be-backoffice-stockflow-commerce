@@ -116,6 +116,39 @@ class ShipmentServiceTest {
         }
 
         @Test
+        @DisplayName("a shipment waiting for dispatch shows the carrier booked on its live load; none for a cancelled load")
+        void bookedCarrierShowsBeforeHandover() {
+            Shipment s = FulfillmentFixtures.readyShipment(1);
+            ShipmentJpaEntity row = FulfillmentFixtures.row(s);
+            UUID carrierId = UUID.randomUUID();
+            UUID loadId = UUID.randomUUID();
+            when(shipments.findById(row.getId())).thenReturn(Optional.of(row));
+            var member = mock(com.stockflow.fulfillment.internal.entity.DispatchLoadShipmentJpaEntity.class);
+            when(member.getShipmentId()).thenReturn(row.getId());
+            when(member.getLoadId()).thenReturn(loadId);
+            when(members.findByShipmentIdInAndActiveTrue(Set.of(row.getId()))).thenReturn(List.of(member));
+            CarrierJpaEntity ghn = new CarrierJpaEntity(carrierId, "GHN");
+            ghn.apply("GHN", "GHN Express", null, null, "ACTIVE");
+            when(carriers.findAllById(Set.of(carrierId))).thenReturn(List.of(ghn));
+            var load = mock(com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity.class);
+            when(load.getId()).thenReturn(loadId);
+            when(load.getCode()).thenReturn("LD-0002");
+            when(load.getCarrierId()).thenReturn(carrierId);
+            when(load.getStatus()).thenReturn(com.stockflow.fulfillment.internal.domain.LoadStatus.VEHICLE_BOOKED);
+            when(loads.findByIdIn(Set.of(loadId))).thenReturn(List.of(load));
+
+            var shown = service.get(row.getId()).shipment();
+            assertThat(shown.carrierName()).isEqualTo("GHN Express");
+            assertThat(shown.carrierCode()).isEqualTo("GHN");
+            assertThat(shown.carrierId()).isNull();
+
+            when(load.getStatus()).thenReturn(com.stockflow.fulfillment.internal.domain.LoadStatus.CANCELLED);
+            var none = service.get(row.getId()).shipment();
+            assertThat(none.carrierName()).isNull();
+            assertThat(none.carrierCode()).isNull();
+        }
+
+        @Test
         @DisplayName("the detail names its parcels, carrier, load and the people who recorded each step")
         void detailAssemblesTheView() {
             Shipment s = FulfillmentFixtures.readyShipment(2);

@@ -96,7 +96,7 @@ class DispatchWebMapper {
     ShipmentRowResponse toResponse(Shipments.ShipmentRow r) {
         return new ShipmentRowResponse(r.shipmentId(), r.code(), r.orderId(), r.orderNumber(), r.taskId(),
                 r.warehouseId(), r.status(), r.packageCount(), r.carrierId(), r.carrierName(),
-                r.loadId(), r.loadCode(), r.partial(), r.readyAt(), r.handedOverAt(), r.outcomeAt(),
+                r.carrierCode(), r.loadId(), r.loadCode(), r.partial(), r.readyAt(), r.handedOverAt(), r.outcomeAt(),
                 r.failureReason(), r.wholeOrderHandover(), r.version(), r.loadPlanId(), r.loadPlanCode());
     }
 
